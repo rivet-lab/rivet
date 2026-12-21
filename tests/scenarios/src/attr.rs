@@ -334,7 +334,10 @@ define_scenarios! {
         id: "a_mode_the_engine_does_not_carry_is_refused_by_its_code",
         what: "an export mode an engine does not carry (a capability the seam refuses for it) is refused when its config loads, by the seam's code and before any connect; a mode it carries loads. One body, one cell per `SourceType`: no per-engine match.",
         codes: &[codes::CONFIG_SOURCE_MODE_UNSUPPORTED],
-        body: Body::Source(crate::refusal::a_mode_the_engine_does_not_carry_is_refused_by_its_code),
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/tests/validation.rs",
+            test: "the_config_check_reads_the_capability_answer_on_every_engine",
+        }),
     };
     CdcVanishedAnchorLoud => {
         matrix: FailLoud,
@@ -840,7 +843,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "remote_plaintext_spelling_cannot_hide_the_host",
         what: "the remote-plaintext and cloud-endpoint loopback gates read a URL with the parser the HTTP client uses, so `http:/host`, `http:host`, `ht<TAB>tp://host` and `an http-scheme host\\@127.0.0.1` are refused with RIVET_CONFIG_REMOTE_PLAINTEXT (ClickHouse `load.url`, Slack `webhook_url`) or RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE (S3/GCS/Azure `endpoint`), and a URL that does not parse is refused with the same plaintext code; the host the client dials is the host named",
-        codes: &[codes::CONFIG_REMOTE_PLAINTEXT, codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE],
+        codes: &[codes::CONFIG_REMOTE_PLAINTEXT],
         body: Body::External(External {
             file: "crates/rivet-config/src/config/tests/validation.rs",
             test: "a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused",
@@ -930,7 +933,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cli_unknown_export_loud",
         what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)",
-        codes: &[codes::CLI_EXPORT_UNKNOWN],
+        codes: &[],
         body: Body::External(External {
             file: "src/pipeline/cli.rs",
             test: "inspect_handlers_reject_an_unknown_export",
@@ -940,7 +943,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cli_unresolved_placeholder_loud",
         what: "an unresolved ${var} in the config (run / plan / check) → loud error that names --param AND the env var, never a silent empty-string substitution (dogfood MED: the message used to blame only the environment variable)",
-        codes: &[codes::CONFIG_SECRET_UNSET],
+        codes: &[],
         body: Body::External(External {
             file: "crates/rivet-config/src/config/tests/mod.rs",
             test: "env_var_substitution_missing_var_is_hard_error",
@@ -1703,7 +1706,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "refusal_load_value_out_of_target_range__the_remedies_the_null_array_refusal_names_load",
         what: "the condition of row `refusal_load_value_out_of_target_range`, graded by this body.",
-        codes: &[codes::LOAD_VALUE_OUT_OF_TARGET_RANGE],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
             test: "the_remedies_the_null_array_refusal_names_load",
@@ -1793,7 +1796,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "refusal_load_run_not_loadable",
         what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone",
-        codes: &[codes::LOAD_RUN_NOT_LOADABLE, codes::LOAD_SOURCES_SHARED, codes::LOAD_TARGET_OBJECT_CONFLICT, codes::LOAD_MANIFEST_INCONSISTENT, codes::LOAD_SOURCE_FILE_MISMATCH],
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE, codes::LOAD_SOURCES_SHARED, codes::LOAD_MANIFEST_INCONSISTENT, codes::LOAD_SOURCE_FILE_MISMATCH],
         body: Body::External(External {
             file: "crates/rivet-load/src/load/reconcile.rs",
             test: "each_reconcile_refusal_carries_its_code",
@@ -1803,7 +1806,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "refusal_load_run_not_loadable__each_whole_table_stop_carries_its_code",
         what: "the condition of row `refusal_load_run_not_loadable`, graded by this body.",
-        codes: &[codes::LOAD_RUN_NOT_LOADABLE, codes::LOAD_SOURCES_SHARED, codes::LOAD_TARGET_OBJECT_CONFLICT, codes::LOAD_MANIFEST_INCONSISTENT, codes::LOAD_SOURCE_FILE_MISMATCH],
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE, codes::LOAD_TARGET_OBJECT_CONFLICT],
         body: Body::External(External {
             file: "src/load_tests/driver.rs",
             test: "each_whole_table_stop_carries_its_code",

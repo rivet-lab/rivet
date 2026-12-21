@@ -12,11 +12,8 @@ scenarios:
   - id: a_mode_the_engine_does_not_carry_is_refused_by_its_code
     what: "an export mode an engine does not carry (a capability the seam refuses for it) is refused when its config loads, by the seam's code and before any connect; a mode it carries loads. One body, one cell per `SourceType`: no per-engine match."
     code: [RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED]
-    postgres: { test: a_mode_the_engine_does_not_carry_is_refused_by_its_code_on_postgres }
-    mysql: { test: a_mode_the_engine_does_not_carry_is_refused_by_its_code_on_mysql }
-    mssql: { test: a_mode_the_engine_does_not_carry_is_refused_by_its_code_on_mssql }
-    oracle: { test: a_mode_the_engine_does_not_carry_is_refused_by_its_code_on_oracle }
-    mongo: { test: a_mode_the_engine_does_not_carry_is_refused_by_its_code_on_mongo }
+    varies: none
+    cell: { test: the_config_check_reads_the_capability_answer_on_every_engine }
 
   - id: cdc_vanished_anchor_loud
     what: "CDC resume anchor gone (slot dropped / binlog purged / LSN past retention) → loud error naming the re-baseline, never a silent re-anchor that skips changes"
@@ -295,7 +292,7 @@ scenarios:
 
   - id: remote_plaintext_spelling_cannot_hide_the_host
     what: "the remote-plaintext and cloud-endpoint loopback gates read a URL with the parser the HTTP client uses, so `http:/host`, `http:host`, `ht<TAB>tp://host` and `an http-scheme host\\@127.0.0.1` are refused with RIVET_CONFIG_REMOTE_PLAINTEXT (ClickHouse `load.url`, Slack `webhook_url`) or RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE (S3/GCS/Azure `endpoint`), and a URL that does not parse is refused with the same plaintext code; the host the client dials is the host named"
-    code: [RIVET_CONFIG_REMOTE_PLAINTEXT, RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE]
+    code: [RIVET_CONFIG_REMOTE_PLAINTEXT]
     varies: none
     cell: { test: a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused }
 
@@ -341,13 +338,11 @@ scenarios:
 
   - id: cli_unknown_export_loud
     what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)"
-    code: [RIVET_CLI_EXPORT_UNKNOWN]
     varies: none
     cell: { test: inspect_handlers_reject_an_unknown_export }
 
   - id: cli_unresolved_placeholder_loud
     what: "an unresolved ${var} in the config (run / plan / check) → loud error that names --param AND the env var, never a silent empty-string substitution (dogfood MED: the message used to blame only the environment variable)"
-    code: [RIVET_CONFIG_SECRET_UNSET]
     varies: none
     cell: { test: env_var_substitution_missing_var_is_hard_error }
 
@@ -801,7 +796,6 @@ scenarios:
 
   - id: refusal_load_value_out_of_target_range__the_remedies_the_null_array_refusal_names_load
     what: "the condition of row `refusal_load_value_out_of_target_range`, graded by this body."
-    code: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE]
     varies: none
     cell: { test: the_remedies_the_null_array_refusal_names_load }
 
@@ -855,13 +849,13 @@ scenarios:
 
   - id: refusal_load_run_not_loadable
     what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone"
-    code: [RIVET_LOAD_RUN_NOT_LOADABLE, RIVET_LOAD_SOURCES_SHARED, RIVET_LOAD_TARGET_OBJECT_CONFLICT, RIVET_LOAD_MANIFEST_INCONSISTENT, RIVET_LOAD_SOURCE_FILE_MISMATCH]
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE, RIVET_LOAD_SOURCES_SHARED, RIVET_LOAD_MANIFEST_INCONSISTENT, RIVET_LOAD_SOURCE_FILE_MISMATCH]
     varies: none
     cell: { test: each_reconcile_refusal_carries_its_code }
 
   - id: refusal_load_run_not_loadable__each_whole_table_stop_carries_its_code
     what: "the condition of row `refusal_load_run_not_loadable`, graded by this body."
-    code: [RIVET_LOAD_RUN_NOT_LOADABLE, RIVET_LOAD_SOURCES_SHARED, RIVET_LOAD_TARGET_OBJECT_CONFLICT, RIVET_LOAD_MANIFEST_INCONSISTENT, RIVET_LOAD_SOURCE_FILE_MISMATCH]
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE, RIVET_LOAD_TARGET_OBJECT_CONFLICT]
     varies: none
     cell: { test: each_whole_table_stop_carries_its_code }
 
