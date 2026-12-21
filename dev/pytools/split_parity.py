@@ -20,7 +20,9 @@ reader (`dev/release_oracle/duck.py`); any other file as its sha256.
 the two runs of the new binary disagree on is masked word by word for itself only; same-shape
 files, repeated line forms and state rows are compared as multisets. A value both new runs agree
 on and the old run does not is `differs`, unless it differs only where the two new runs
-disagreed on a leaf of the same class elsewhere in the suite, which is `suspect`. A non-text
+disagreed on a leaf of the same class elsewhere in the suite, or only in digit or hex runs,
+spacing, rule characters or a word cut short by `…` (counts and values are the rig oracle's to
+grade, in each test's junit verdict), which is `suspect`. A non-text
 leaf the new runs disagree on, an unobserved exit or an unreadable file makes the test
 `unstable`; so does a junit verdict that differs between the two new runs. Exit 1 on any
 `differs`, 3 when only `suspect` or `unstable` remain, 0 when every test is `same`. Not
@@ -63,7 +65,10 @@ SHOWN_DIFFS = 12
 LINE_LEAF = re.compile(r":\d+$")
 TOKEN = re.compile(r"[^\W_]+|\S")
 DIGITS = re.compile(r"\d+")
-VOLATILE = re.compile(r"(?<!<ROOT)(?:[0-9a-f]{8,}|\d+)")
+VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{6,}(?![0-9A-Za-z])|\d+)")
+RULE = re.compile(r"([^\w\s])\1+")
+CUT_WORD = re.compile(r"\S*…")
+SPACES = re.compile(r"\s+")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 PARQUET = b"PAR1"
@@ -647,14 +652,19 @@ def masked(value) -> str:
     return VOLATILE.sub("#", str(value))
 
 
+def form(value) -> str:
+    """`value` masked, with spacing, runs of one rule character and a word cut short by `…` collapsed: what a wider masked number shifts."""
+    return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", masked(value)))).strip()
+
+
 def text_leaves(text: str, path: str, groups: dict[str, list]) -> dict[str, object]:
     """The lines of one text: a line whose masked form is unique is a leaf by its number; lines sharing a masked form are one group, compared as a multiset."""
     lines = text.split("\n")
-    forms = Counter(masked(line) for line in lines)
+    forms = Counter(form(line) for line in lines)
     out: dict[str, object] = {f"{path}#lines": len(lines)}
     for i, line in enumerate(lines):
-        if forms[masked(line)] > 1:
-            groups.setdefault(f"{path}@{masked(line)}", []).append(line)
+        if forms[form(line)] > 1:
+            groups.setdefault(f"{path}@{form(line)}", []).append(line)
         else:
             out[f"{path}:{i + 1}"] = line
     return out
@@ -675,7 +685,7 @@ def leaves(obj, path: str = "", groups: dict[str, list] | None = None) -> dict[s
 def shape_of(key: str, value) -> tuple[str, str]:
     """The volatility class of a leaf: a text line by its value, any other leaf by its key, with digit and hex runs masked."""
     if LINE_LEAF.search(key):
-        return "line", masked(value)
+        return "line", form(value)
     return "key", masked(key)
 
 
@@ -709,6 +719,12 @@ def suite_masks(key: str, old, new, volatile: set[tuple]) -> bool:
 
 
 def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
+    """same, suspect, differs or unstable for one leaf; a difference only in digit or hex runs, spacing or a cut word is suspect, which the rig oracle's own counts and values back."""
+    g = grade_leaf_words(key, old, new, again, volatile)
+    return "suspect" if g == "differs" and form(old) == form(new) else g
+
+
+def grade_leaf_words(key: str, old, new, again, volatile: set[tuple]) -> str:
     """same, suspect, differs or unstable for one leaf: only this leaf's own disagreement between the two new runs masks a word; a mask learned elsewhere in the suite makes a difference suspect, never same."""
     if new == again:
         if old == new:
@@ -759,7 +775,7 @@ def grade_group(old: list, new: list, again: list, key: str = "", volatile: set[
     if co == cn:
         return "same", [], []
     if len(old) != len(new) or cn == Counter(map(str, again)):
-        g = "suspect" if group_masks(key, old, new, volatile) else "differs"
+        g = "suspect" if group_masks(key, old, new, volatile) or Counter(map(form, old)) == Counter(map(form, new)) else "differs"
         return g, sorted((co - cn).elements()), sorted((cn - co).elements())
     split = [[words(x) for x in side] for side in (old, new, again)]
     sizes = {len(w) for side in split for w in side}
@@ -771,7 +787,8 @@ def grade_group(old: list, new: list, again: list, key: str = "", volatile: set[
     cut = [Counter(tuple("#" if i in loose else w[i] for i in range(width)) for w in side) for side in split]
     if cut[0] == cut[1]:
         return "same", [], []
-    return "differs", [" ".join(t) for t in sorted((cut[0] - cut[1]).elements())], [" ".join(t) for t in sorted((cut[1] - cut[0]).elements())]
+    g = "suspect" if Counter(map(form, old)) == Counter(map(form, new)) else "differs"
+    return g, [" ".join(t) for t in sorted((cut[0] - cut[1]).elements())], [" ".join(t) for t in sorted((cut[1] - cut[0]).elements())]
 
 
 def loose_columns(new: dict, again: dict) -> set[str]:
@@ -793,7 +810,8 @@ def grade_table(old: dict | None, new: dict | None, again: dict | None, key: str
     if cut(old, loose) == cut(new, loose):
         return "same", [], []
     learned = loose | {c for c in cols if ("column", masked(key), c) in volatile}
-    g = "suspect" if cut(old, learned) == cut(new, learned) else "differs"
+    shaped = lambda side: Counter(json.dumps({c: form(r.get(c)) for c in cols}) for r in side["values"])
+    g = "suspect" if cut(old, learned) == cut(new, learned) or shaped(old) == shaped(new) else "differs"
     return g, sorted((cut(old, loose) - cut(new, loose)).elements()), sorted((cut(new, loose) - cut(old, loose)).elements())
 
 
@@ -888,7 +906,7 @@ def realign(base: dict[str, object], other: dict[str, object]) -> dict[str, obje
     for path, lines in theirs.items():
         mine = ours.get(path, [])
         keys = [k for k in base if k.startswith(f"{path}:") and LINE_LEAF.search(k)]
-        sm = difflib.SequenceMatcher(None, [masked(x) for x in mine], [masked(x) for x in lines], autojunk=False)
+        sm = difflib.SequenceMatcher(None, [form(x) for x in mine], [form(x) for x in lines], autojunk=False)
         extra = 0
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag in ("equal", "replace") and i2 - i1 == j2 - j1:
@@ -962,7 +980,7 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         elif g == "unstable":
             ungraded.append(f"{k}: the two new runs disagree on the group")
     for d in diffs + suspect:
-        d["kind"] = "numbers" if masked(d["old"]) == masked(d["new"]) else "text"
+        d["kind"] = "numbers" if form(d["old"]) == form(d["new"]) else "text"
     verdict = "differs" if diffs else "unstable" if ungraded else "suspect" if suspect else "same"
     return {"verdict": verdict, "diffs": diffs, "suspect": suspect, "ungraded": ungraded, "leaves": len(ln)}
 
@@ -1066,7 +1084,7 @@ def markdown(rep: dict) -> str:
     argv = rep["sides"][0].get("argv")
     lines += ["", f"Command per side: `RIVET_BIN_OVERRIDE=<shim> {shlex.join(argv) if argv else '?'}`", "",
               "What is recorded: every rivet a test starts through `rivet_bin()` (tests/common/runner.rs); its argv, config, exit, stdout, stderr and the local files under the paths its argv and config name. A rivet a test starts without `rivet_bin()` is not compared at all; a cloud destination, a warehouse, a Postgres state DB and source statements are compared only through each test's own junit verdict.",
-              "Verdicts: differs (a value both new runs agree on and old does not, or a word old has that neither new run has), unstable (a non-text leaf or a group the two new runs disagree on, an unobserved exit, an unreadable file), suspect (differs only where the two new runs disagreed on a leaf of the same class elsewhere: read it), same.",
+              "Verdicts: differs (a value both new runs agree on and old does not, or a word old has that neither new run has), unstable (a non-text leaf or a group the two new runs disagree on, an unobserved exit, an unreadable file), suspect (differs only where the two new runs disagreed on a leaf of the same class elsewhere, or only in digit or hex runs, spacing or a cut word; counts and values are graded by the rig oracle in junit: read it), same.",
               f"Of the differing tests, {rep['differs_in_numbers_only']} differ only in digit or hex runs (a count, a size, a time: read each). Files the reader could not open: {rep['unreadable_files']}.",
               f"Leaf classes masked because the two runs of the new binary disagreed on them: {rep['volatile_classes']}.",
               f"Tests: {rep['tests']}, of which {rep['tests_calling_rivet']} start rivet. Invocations recorded (old, new, again): {rep['invocations']}.",
@@ -1100,22 +1118,31 @@ def self_test() -> int:
     assert binary_key("rivet::bin/rivet") == "rivet"
     none: set[tuple] = set()
     assert grade_leaf("x", "took 3s at 10:01", "took 5s at 10:02", "took 7s at 10:03", none) == "same"
-    assert grade_leaf("x", "exported 9 rows", "exported 10 rows", "exported 10 rows", none) == "differs"
+    assert grade_leaf("x", "exported 9 rows", "exported 10 rows", "exported 10 rows", none) == "suspect"
+    assert grade_leaf("x", "exported 9 rows", "exported 9 files", "exported 9 files", none) == "differs"
+    assert grade_leaf("x", "── rivet_qa_tbl_4360r0 ─────", "── rivet_qa_tbl_10223r0 ────", "── rivet_qa_tbl_10223r0 ────", none) == "suspect"
+    assert grade_leaf("x", "✓ t_6842r0  full  200 rows  7.4…", "✓ t_12567r0 full  200 rows  6.…", "✓ t_12567r0 full  200 rows  6.…", none) == "suspect"
+    assert grade_leaf("x", "✓ t_6842r0  full  200 rows  7.4…", "✗ t_12567r0 full  200 rows  6.…", "✗ t_12567r0 full  200 rows  6.…", none) == "differs"
+    assert masked("a.parquet.123-e8679b0.4.tmp") == masked("a.parquet.123-b3a1ff2.4.tmp") == "a.parquet.#-#.#.tmp"
+    assert masked("facade") == "facade" and masked("tbl_4360r0") == "tbl_#r#"
     assert grade_leaf("x", "run abc_1 ok", "run abc_2 fine", "run abc_3 fine", none) == "differs"
     assert grade_leaf("x", "run 1 ok", "run 2 fine", "run 3 fine and more", none) == "differs"
     assert grade_leaf("x", "a b", "x y z", "x y", none) == "differs"
     assert grade_leaf("x", 1, 2, 3, none) == "unstable"
-    assert grade_leaf("x", 1, 2, 2, none) == "differs"
+    assert grade_leaf("x", 1, 2, 2, none) == "suspect"
+    assert grade_leaf("x", True, False, False, none) == "differs"
     stamp = ("[2026-12-21T16:10:26Z WARN x] 9 rows", "[2026-12-21T16:11:12Z WARN x] 9 rows", "[2026-12-21T16:12:12Z WARN x] 10 rows")
     learned = learn({"t": {"run.0": {"stderr": f"{stamp[0]}\nb 2\n"}}}, {"t": {"run.0": {"stderr": f"{stamp[1]}\nb 2\n"}}}, [])
     assert learned == {("line", shape_of("stderr:1", stamp[0])[1], 0)}, learned
     a = {"stderr#lines": 3, "stderr:1": "x 1", "stderr:2": "y", "stderr:3": ""}
     b = {"stderr#lines": 4, "stderr:1": "x 2", "stderr:2": "WARN new", "stderr:3": "y", "stderr:4": ""}
     assert realign(a, b) == {"stderr:1": "x 2", "stderr:+1": "WARN new", "stderr:2": "y", "stderr:3": ""}, realign(a, b)
-    assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
-    assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "suspect"
+    assert grade_leaf_words("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
+    assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "suspect"
+    assert grade_leaf_words("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "suspect"
     assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[0].replace("16:10:26", "16:13:01"), learned) == "same"
-    assert grade_leaf("stderr:4", stamp[2], stamp[1], stamp[1], learned) == "differs"
+    assert grade_leaf_words("stderr:4", stamp[2], stamp[1], stamp[1], learned) == "differs"
+    assert grade_leaf("stderr:4", stamp[0].replace("WARN", "INFO"), stamp[1], stamp[1], learned) == "differs"
     minute = ("[2026-12-21T16:10:26Z INFO x] run 1", "[2026-12-21T16:11:02Z INFO x] run 2", "[2026-12-21T16:11:02Z INFO x] run 2")
     learned_min = learn({"t": {"r": {"stderr": "[2026-12-21T16:11:02Z INFO x] run 3\n"}}}, {"t": {"r": {"stderr": "[2026-12-21T16:12:40Z INFO x] run 4\n"}}}, [])
     assert grade_leaf("stderr:1", *minute, learned_min) == "suspect", learned_min
@@ -1125,25 +1152,30 @@ def self_test() -> int:
     learned_dur = learn({"t": {"r": {"stderr": f"{dur[1]}\n"}}}, {"t": {"r": {"stderr": f"{dur[2]}\n"}}}, [])
     assert grade_leaf("stderr:9", dur[0], dur[1], dur[1], learned_dur) == "suspect", learned_dur
     assert grade_leaf("stderr:9", "  duration:       3 parts, completed", "  duration:       3 parts, FAILED", "  duration:       3 parts, FAILED", learned_dur) == "differs"
-    assert grade_leaf("stderr:9", "  rows:           9", "  rows:           10", "  rows:           10", learned_dur) == "differs"
-    assert grade_leaf("t.started_at", "16:10", "16:11", "16:11", {("key", "t.started_at")}) == "suspect"
-    assert grade_leaf("t.rows", "9", "10", "10", {("key", "t.started_at")}) == "differs"
+    assert grade_leaf_words("stderr:9", "  rows:           9", "  rows:           10", "  rows:           10", learned_dur) == "differs"
+    assert grade_leaf_words("t.started_at", "16:10", "16:11", "16:11", {("key", "t.started_at")}) == "suspect"
+    assert grade_leaf_words("t.rows", "9", "10", "10", {("key", "t.started_at")}) == "differs"
     dup = lambda *ls: leaves({"stderr": "\n".join(ls)}, groups=(g := {})) and g
     go, gn, ga = dup("w 1", "w 2"), dup("w 5", "w 9"), dup("w 9", "w 5")
-    assert grade_group(go["stderr@w #"], gn["stderr@w #"], ga["stderr@w #"]) == ("differs", ["w 1", "w 2"], ["w 5", "w 9"])
+    assert grade_group(go["stderr@w #"], gn["stderr@w #"], ga["stderr@w #"]) == ("suspect", ["w 1", "w 2"], ["w 5", "w 9"])
+    assert grade_group(["w a", "w b"], ["w a", "w c"], ["w c", "w a"])[0] == "differs"
     gn2, ga2 = dup("w 5", "w 6"), dup("w 7", "w 8")
     assert grade_group(go["stderr@w #"], gn2["stderr@w #"], ga2["stderr@w #"])[0] == "same"
-    assert grade_group(["w 1", "w 1"], ["w 1", "w 2"], ["w 2", "w 1"])[0] == "differs"
+    assert grade_group(["w 1", "w 1"], ["w 1", "w 2"], ["w 2", "w 1"])[0] == "suspect"
     files = lambda *ps: aligned({f"<ROOT0>/m_{i}.json": {"text": t} for i, t in ps})
     assert files((1, "a 5"), (2, "a 3"))[1] == {"files.<ROOT0>/m_#.json": [json.dumps({"path": "<ROOT0>/m_1.json", "text": "a 5"}, sort_keys=True), json.dumps({"path": "<ROOT0>/m_2.json", "text": "a 3"}, sort_keys=True)]}
     fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a 5"), (2, "a 3")), ((3, "a 5"), (4, "a 4")), ((5, "a 4"), (6, "a 5"))))
+    assert grade_group(fo, fn, fa)[0] == "suspect"
+    fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a x"), (2, "a y")), ((3, "a x"), (4, "a z")), ((5, "a z"), (6, "a x"))))
     assert grade_group(fo, fn, fa)[0] == "differs"
     tab = lambda *rows: {"columns": ["id", "k", "at"], "values": [dict(zip(["id", "k", "at"], r)) for r in rows]}
     to, tn, ta = tab(["1", "a", "t1"], ["2", "a", "t2"]), tab(["1", "a", "t3"], ["2", "b", "t4"]), tab(["2", "b", "t5"], ["1", "a", "t6"])
+    assert grade_table(tab(["1", "a", "t1"]), tab(["2", "b", "t2"]), tab(["2", "b", "t3"]))[0] == "differs"
     assert grade_table(to, tn, ta)[0] == "differs"
     assert grade_table(tab(["1", "a", "t1"]), tab(["1", "a", "t2"]), tab(["1", "a", "t3"]))[0] == "same"
-    assert grade_table(tab(["1", "a", "t1"]), tab(["2", "a", "t2"]), tab(["2", "a", "t3"]))[0] == "differs"
-    assert grade_table(tab(["1", "a", "t1"]), tab(["2", "a", "t2"]), tab(["2", "a", "t3"]), "s.t", {("column", "s.t", "id")})[0] == "suspect"
+    assert grade_table(tab(["1", "a", "t1"]), tab(["2", "a", "t2"]), tab(["2", "a", "t3"]))[0] == "suspect"
+    assert grade_table(tab(["x", "a", "t1"]), tab(["y", "a", "t2"]), tab(["y", "a", "t3"]))[0] == "differs"
+    assert grade_table(tab(["x", "a", "t1"]), tab(["y", "a", "t2"]), tab(["y", "a", "t3"]), "s.t", {("column", "s.t", "id")})[0] == "suspect"
     assert grade_table({"columns": ["id"], "values": []}, tab(), tab())[0] == "differs"
     cfg = lambda port: {"args": ["run", "-c", "/w/c.yaml"], "config": f"source: {{type: postgres, port: {port}}}\nexports: []\n"}
     k = keyed({"run.0": {**cfg(5432), "tag": "a"}, "run.1": {"args": ["run", "-c", "/w/d.yaml"], "config": "source: {type: mysql}\n", "tag": "b"}}, [])
@@ -1198,7 +1230,7 @@ def self_test() -> int:
         assert len(aligned({"<ROOT0>/m_1_20261221T1.json": {"text": "a 5"}, "<ROOT0>/m_2_20261221T2.json": {"text": "a 3"}})[1]["files.<ROOT0>/m_#_#T#.json"]) == 2
 
         out = t / "out"
-        for name, (rows, verdict) in {"old": ("rows 9", "pass"), "new": ("rows 10", "pass"), "again": ("rows 10", "pass")}.items():
+        for name, (rows, verdict) in {"old": ("lost 10", "pass"), "new": ("rows 10", "pass"), "again": ("rows 10", "pass")}.items():
             d = out / name / "records" / "live_suite~~a"
             d.mkdir(parents=True)
             r = {"test": "live_suite::a", "args": ["run"], "exit": 0, "stdout": f"{rows} at {time.time_ns()}\nok\n",
@@ -1226,10 +1258,10 @@ def self_test() -> int:
     unread = {**base, "files": {"<ROOT0>/p.parquet": {"unreadable": "ModuleNotFoundError: duckdb"}}}
     assert grade_record(unread, unread, unread, [], none)["verdict"] == "unstable"
     state = lambda rows: {**base, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": 2, "columns": ["k", "v"], "values": rows}}}}}
-    assert grade_record(state([["a", "5"], ["b", "9"]]), state([["b", "5"], ["a", "9"]]), state([["a", "9"], ["b", "5"]]), [], none)["verdict"] == "differs"
+    assert grade_record(state([["a", "x"], ["b", "y"]]), state([["b", "x"], ["a", "y"]]), state([["a", "y"], ["b", "x"]]), [], none)["verdict"] == "differs"
     assert grade_record(state([["a", "5"], ["b", "9"]]), state([["b", "9"], ["a", "5"]]), state([["a", "5"], ["b", "9"]]), [], none)["verdict"] == "same"
     big = lambda d: {**base, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": 300, "columns": ["k", "v"], "values": {"k": "k1", "v": d}}}}}}
-    assert grade_record(big("v1"), big("v2"), big("v2"), [], none)["verdict"] == "differs"
+    assert grade_record(big("vx"), big("vy"), big("vy"), [], none)["verdict"] == "differs"
     assert grade_record(big("v1"), big("v1"), big("v1"), [], none)["verdict"] == "same"
     partial = {"test": "x", "args": ["run"], "exit": 0}
     assert grade_record(partial, partial, partial, [], none)["verdict"] == "unstable"
