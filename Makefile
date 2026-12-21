@@ -55,7 +55,7 @@ crate-timing:  ## Incremental cargo check and cargo test --no-run after a code e
 	python3 -m dev.pytools.crate_timing $(ARGS)
 
 .PHONY: split-parity
-split-parity: sweep-test-db sweep-test-cloud  ## Old-versus-new behaviour over the whole suite (ADR-0044 final check): SPLIT_OLD=<downloaded release binary> SPLIT_NEW=<release build> SPLIT_OUT=<dir>; ARGS="-- <nextest args>" narrows it.
+split-parity: sweep-test-db sweep-test-cloud  ## Old-versus-new behaviour over the whole suite (ADR-0044 final check): SPLIT_OLD=<release asset or main release build> SPLIT_NEW=<release build under test> SPLIT_OUT=<dir>; ARGS="-- <nextest args>" narrows it.
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.pytools.split_parity run --old $(SPLIT_OLD) --new $(SPLIT_NEW) --out $(or $(SPLIT_OUT),target/split-parity) $(ARGS)
 
 .PHONY: affected-crates
