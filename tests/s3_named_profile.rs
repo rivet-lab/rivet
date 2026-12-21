@@ -39,7 +39,7 @@ macro_rules! test_name {
     }};
 }
 
-const CHILD: &str = "RIVET_S3_NAMED_PROFILE_CHILD";
+const CHILD: &str = "rivet-s3-named-profile-child";
 
 struct Stand {
     _dir: tempfile::TempDir,
@@ -54,20 +54,13 @@ impl Stand {
         env: &[(&'static str, &str)],
     ) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the harness reads its own child marker"
-        )]
-        let is_child = std::env::var_os(CHILD).is_some();
-        if is_child {
+        if std::env::args().any(|a| a == CHILD) {
             return Some(Self { _dir: dir });
         }
         std::fs::write(dir.path().join("credentials"), credentials).unwrap();
         std::fs::write(dir.path().join("config"), config).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .args(["--exact", name, "--test-threads=1"])
-            .env(CHILD, "1");
+        child.args(["--exact", name, CHILD, "--test-threads=1"]);
         for k in AWS_ENV {
             child.env_remove(k);
         }
