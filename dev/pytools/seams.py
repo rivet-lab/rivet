@@ -496,7 +496,7 @@ def self_test() -> int:
     assert list(fns) == ["open_{engine}"] and fns["open_{engine}"]["present"] == ["postgres", "sqlite"], fns
     env = got["env reads (src)"]["sites"]
     assert [(s["path"], s["line"], s["kind"]) for s in env] == [("crates/rivet-state/src/state/mod.rs", 1, "prod"), ("crates/rivet-state/src/state/mod.rs", 6, "test")], env
-    assert [(s["path"], s["line"]) for s in got["refusal sites"]["sites"]] == [("crates/rivet-source-pg/src/source/postgres/cdc.rs", 1)]
+    assert [(s["path"], s["line"]) for s in got["refusal sites"]["sites"]] == [("crates/rivet-source/src/source/postgres/cdc.rs", 1)]
     assert [(s["path"], s["line"]) for s in got["silent return in live tests without skip_live"]["sites"]] == [("tests/live/a.rs", 3)]
     assert [s["path"] for s in got["Command::new outside tests/common"]["sites"]] == ["tests/live/a.rs"]
     assert [s["path"] for s in got["accepted-red ledgers"]["sites"]] == ["dev/release_oracle/known_red.py"]
