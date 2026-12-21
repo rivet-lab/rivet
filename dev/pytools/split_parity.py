@@ -988,13 +988,18 @@ def keyed(recs: dict[str, dict], metas: list[dict]) -> dict[str, dict]:
     return out
 
 
+def alike(a, b) -> bool:
+    """Whether two values have one form, or agree up to where one was cut short."""
+    return form(a) == form(b) or cut_alike(form(a), form(b))
+
+
 def moved_lines(lo: dict, ln: dict, la: dict) -> list[tuple[str, str]]:
     """Pairs (old-only line key, new-only line key) of one text whose lines have the same form: a line that changed place, as lines of concurrent children do."""
     only_new = [k for k in ln if k in la and k not in lo and LINE_LEAF.search(k)]
     pairs = []
     for k in [k for k in lo if k not in ln and k not in la and ":" in k]:
         text = k.rsplit(":", 1)[0]
-        hit = next((k2 for k2 in only_new if k2.rsplit(":", 1)[0] == text and form(lo[k]) == form(ln[k2]) and ln[k2] == la[k2]), None)
+        hit = next((k2 for k2 in only_new if k2.rsplit(":", 1)[0] == text and alike(lo[k], ln[k2]) and alike(ln[k2], la[k2])), None)
         if hit:
             only_new.remove(hit)
             pairs.append((k, hit))
@@ -1357,6 +1362,8 @@ def self_test() -> int:
     assert grade_record(big("v1"), big("v1"), big("v1"), [], none)["verdict"] == "same"
     kids = lambda *ls: {**base, "stderr": "\n".join(ls) + "\n"}
     assert grade_record(kids("a", "b 1", "c", "✗ m_61968r1 failed"), kids("a", "b 2", "✗ m_66583r1 failed", "c"), kids("a", "b 3", "✗ m_66583r1 failed", "c"), [], none)["verdict"] == "suspect"
+    swap = grade_record(kids("h", "✗ m_61968r1 failed: the table it reads …", "✓ t_61968r0 full 10 rows 0…"), kids("h", "✓ t_66583r0 full 10 rows 0…", "✗ m_66583r1 failed: the table it …"), kids("h", "✓ t_71050r0 full 10 rows 0…", "✗ m_71050r1 failed: the table it …"), [], none)
+    assert swap["verdict"] == "suspect" and [d["kind"] for d in swap["suspect"]] == ["order"], swap
     assert grade_record(kids("a", "c", "✗ m_61968r1 failed"), kids("a", "✗ m_66583r1 lost", "c"), kids("a", "✗ m_66583r1 lost", "c"), [], none)["verdict"] == "differs"
     assert form("  duration:       585ms") == form("  duration:       2.3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
     assert grade_leaf("stdout:3", "success  10  585ms  20MB", "success  10  2.3s  21MB", "success  10  2.3s  21MB", none) == "suspect"
