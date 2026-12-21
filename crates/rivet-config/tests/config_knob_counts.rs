@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_config::config::Config;
+use rivet_config::facade::config::Config;
 
 fn export(source: &str, body: &str) -> String {
     format!(

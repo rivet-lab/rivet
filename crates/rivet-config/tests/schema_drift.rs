@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_config::config::generate_config_schema_pretty;
+use rivet_config::facade::config::generate_config_schema_pretty;
 
 const TRACKED_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_config::config::{Config, resolve_vars};
+use rivet_config::facade::config::{Config, resolve_vars};
 
 /// Magic marker string used as a stand-in for a real secret.  Any test that
 /// fails because this marker appears in an error message indicates a leak.
@@ -246,7 +246,7 @@ fn credential_properties(node: &serde_json::Value, path: &str, out: &mut Vec<(St
 #[test]
 fn every_credential_property_of_the_config_schema_is_a_write_only_secret() {
     let schema: serde_json::Value = serde_json::from_str(
-        &rivet_config::config::generate_config_schema_pretty().expect("schema generates"),
+        &rivet_config::facade::config::generate_config_schema_pretty().expect("schema generates"),
     )
     .expect("schema is JSON");
     let mut found = Vec::new();

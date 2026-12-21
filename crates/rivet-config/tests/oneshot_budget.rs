@@ -29,7 +29,7 @@ exports:
       oneshot_budget_mb: 128
 "#;
     let cfg =
-        rivet_config::config::Config::from_yaml(yaml).expect("config with the key must parse");
+        rivet_config::facade::config::Config::from_yaml(yaml).expect("config with the key must parse");
     assert_eq!(
         cfg.exports[0].destination.oneshot_budget_mb,
         Some(128),
@@ -38,7 +38,7 @@ exports:
 
     // Second-run: parsing the same config again resolves identically (the
     // field is deterministic across loads, not stateful).
-    let again = rivet_config::config::Config::from_yaml(yaml).expect("re-load must parse");
+    let again = rivet_config::facade::config::Config::from_yaml(yaml).expect("re-load must parse");
     assert_eq!(
         again.exports[0].destination.oneshot_budget_mb,
         Some(128),
@@ -65,7 +65,7 @@ exports:
       type: s3
       bucket: b
 "#;
-    let cfg = rivet_config::config::Config::from_yaml(bare).expect("legacy config must parse");
+    let cfg = rivet_config::facade::config::Config::from_yaml(bare).expect("legacy config must parse");
     assert_eq!(
         cfg.exports[0].destination.oneshot_budget_mb, None,
         "omitting the key must leave the default (shared process-wide pool) intact"
@@ -75,7 +75,7 @@ exports:
         "      type: s3\n      bucket: b\n",
         "      type: s3\n      bucket: b\n      oneshot_budget_mb: 0\n",
     );
-    let cfg = rivet_config::config::Config::from_yaml(&zero).expect("0 is a valid disable value");
+    let cfg = rivet_config::facade::config::Config::from_yaml(&zero).expect("0 is a valid disable value");
     assert_eq!(cfg.exports[0].destination.oneshot_budget_mb, Some(0));
 }
 
@@ -98,7 +98,7 @@ exports:
       bucket: b
       oneshot_budget_mb: -1
 "#;
-    let err = rivet_config::config::Config::from_yaml(yaml)
+    let err = rivet_config::facade::config::Config::from_yaml(yaml)
         .expect_err("a negative MB budget must be rejected");
     let msg = format!("{err:#}");
     assert!(
