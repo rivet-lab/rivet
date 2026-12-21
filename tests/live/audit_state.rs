@@ -16,6 +16,7 @@
 //!
 //! Run with: `cargo test --test audit_state -- --ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Chunked-checkpoint rig for `table` so a real chunk run is recorded in the
@@ -52,9 +53,9 @@ fn run_export(rig: &Rig, export: &str) {
 
 // AUDIT-RED state-guardrails: `state reset-chunks -e <typo>` silently succeeds (exit 0). Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_reset_chunks_rejects_unknown_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Seed + run a chunked-checkpoint export so chunk_run rows exist for the
     // real export name; the typo'd name below is NOT in the config.
@@ -86,9 +87,9 @@ fn audit_reset_chunks_rejects_unknown_export() {
 
 // AUDIT-RED state-guardrails: `state reset` leaves export_progression stale — progression still reports the committed boundary. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_reset_clears_progression() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Incremental export advances the cursor AND records a committed boundary
     // in export_progression.
@@ -140,9 +141,9 @@ fn audit_reset_clears_progression() {
 
 // state-guardrails: `state show -c <missing>.yaml` must refuse the path, exit non-zero and create no state DB beside it (fixed; it used to print "No state" and exit 0).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_state_show_refuses_a_missing_config_path() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Point at a config path that does not exist. A read-only inspect must
     // surface the bad path rather than silently opening a fresh state DB

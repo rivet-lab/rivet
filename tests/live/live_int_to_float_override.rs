@@ -1,5 +1,6 @@
 //! An integer column under a `float4`/`float8` override is delivered as the same numbers, refused by code, or never written as NULL.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const NOT_EXACT: &str = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
@@ -217,9 +218,9 @@ fn an_unparsable_text_under_a_float_override_is_refused_never_nulled_mysql() {
 
 /// PostgreSQL refuses an int4 column declared float8 at `check` and at `run` with the wire code.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int_column_declared_float8_is_refused_by_check_and_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovf_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
