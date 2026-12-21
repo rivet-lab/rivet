@@ -312,6 +312,19 @@ mod pipeline_answer_tests {
         config(load).or_else(|_| config("")).unwrap()
     }
 
+    /// The code an engine without key ranges refuses a parallel key-range split by.
+    fn refusal_of_no_key_ranges(engine: SourceType) -> &'static str {
+        match engine {
+            #[cfg(not(feature = "oracle"))]
+            SourceType::Oracle => "RIVET_CONFIG_SOURCE_FEATURE_MISSING",
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+                "RIVET_CONFIG_MODE_SETTING_INVALID"
+            }
+            #[cfg(feature = "oracle")]
+            SourceType::Oracle => "RIVET_CONFIG_MODE_SETTING_INVALID",
+        }
+    }
+
     /// Whether `engine` keeps a resume slot, records collection incarnations and splits key ranges: only the server can answer for those that do.
     fn asks_the_server(engine: SourceType) -> (bool, bool) {
         match engine {
@@ -355,11 +368,17 @@ mod pipeline_answer_tests {
             );
             let dir = tempfile::tempdir().unwrap();
             let config = keyed_cdc(dir.path(), engine);
-            assert!(
-                e.split_key_ranges(url, &config.source, "orders", None, 2)
-                    .is_err(),
-                "{engine:?}"
-            );
+            let split = e.split_key_ranges(url, &config.source, "orders", None, 2);
+            let err = split
+                .err()
+                .expect("a dead server or an engine without key ranges refuses");
+            if !collections {
+                assert_eq!(
+                    crate::error::error_code(&err),
+                    Some(refusal_of_no_key_ranges(engine)),
+                    "{engine:?}"
+                );
+            }
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
             assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
         }
@@ -385,23 +404,5 @@ mod pipeline_answer_tests {
                 assert!(reads.is_empty(), "{engine:?}");
             }
         }
-    }
-
-    /// A source that splits no key ranges refuses by code, before any read.
-    #[test]
-    fn a_sql_source_refuses_a_key_range_split_by_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = keyed_cdc(dir.path(), SourceType::Postgres);
-        let err = super::of(SourceType::Postgres)
-            .split_key_ranges(
-                dead_url(SourceType::Postgres),
-                &config.source,
-                "orders",
-                None,
-                2,
-            )
-            .err()
-            .expect("a SQL source splits no key ranges");
-        crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }
 }
