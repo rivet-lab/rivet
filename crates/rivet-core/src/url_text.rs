@@ -61,7 +61,7 @@ pub(crate) fn userinfo_password_forms(url: &str) -> Vec<String> {
     };
     let mut forms = vec![written.to_string()];
     match percent_encoding::percent_decode_str(written).decode_utf8() {
-        Ok(decoded) if decoded != written => forms.push(decoded.into_owned()),
+        Ok(plain) if plain != written => forms.push(plain.into_owned()),
         _ => {}
     }
     forms
@@ -69,7 +69,7 @@ pub(crate) fn userinfo_password_forms(url: &str) -> Vec<String> {
 
 /// `host[:port]` or `[v6][:port]` split into the host (brackets kept) and its port, `default_port` when none is named; `Err` holds the port text that is no port.
 pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &str> {
-    let (host, port) = match hosts
+    let (hostname, port) = match hosts
         .strip_prefix('[')
         .and_then(|r| r.split_once(']'))
         .filter(|_| seeded!("url-part-read-raw", false, true))
@@ -81,8 +81,8 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
         },
     };
     match port {
-        Some(p) => p.parse::<u16>().map(|port| (host, port)).map_err(|_| p),
-        None => Ok((host, default_port)),
+        Some(p) => p.parse::<u16>().map(|port| (hostname, port)).map_err(|_| p),
+        None => Ok((hostname, default_port)),
     }
 }
 
@@ -90,8 +90,8 @@ pub fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u16), &s
 pub fn is_host_list(hosts: &str) -> bool {
     hosts.split(',').all(|entry| {
         let name = match entry.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            Some((_, tail)) => {
-                (tail.is_empty() || tail.strip_prefix(':').is_some_and(is_port)).then_some("")
+            Some((_, rest)) => {
+                (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_port)).then_some("")
             }
             None => match entry.rsplit_once(':') {
                 Some((name, port)) => is_port(port).then_some(name),
@@ -125,10 +125,10 @@ pub fn credential_span(text: &str, mask: Mask) -> Option<(usize, usize)> {
 /// The userinfo of the first `scheme://user:password@` in a whitespace-free word, as (userinfo start, its `@`): the LAST `@` of the word ends it, and a `:` must precede that `@`.
 fn password_span(word: &str) -> Option<(usize, usize)> {
     let at = word.rfind('@')?;
-    let last_colon = word.get(..at)?.rfind(':')?;
+    let colon = word.get(..at)?.rfind(':')?;
     word.match_indices("://")
         .map(|(scheme_end, _)| (scheme_end, scheme_end + 3))
-        .take_while(|(_, userinfo)| *userinfo <= last_colon)
+        .take_while(|(_, userinfo)| *userinfo <= colon)
         .find(|(scheme_end, _)| {
             word.as_bytes()[..*scheme_end]
                 .iter()
@@ -145,12 +145,12 @@ fn is_scheme_byte(b: u8) -> bool {
 }
 
 /// The userinfo of a `scheme://` URL as (userinfo start, its `@`): the LAST `@` ends it when it sits in the authority or a `:` precedes it.
-fn any_userinfo_span(raw: &str) -> Option<(usize, usize)> {
-    let scheme = raw.find("://")? + 3;
-    let rest = &raw[scheme..];
+fn any_userinfo_span(text: &str) -> Option<(usize, usize)> {
+    let scheme = text.find("://")? + 3;
+    let rest = &text[scheme..];
     let at = rest.rfind('@')?;
-    let before = &rest[..at];
-    (!before.contains(['/', '?', '#']) || before.contains(':')).then_some((scheme, scheme + at))
+    let head = &rest[..at];
+    (!head.contains(['/', '?', '#']) || head.contains(':')).then_some((scheme, scheme + at))
 }
 
 /// The text of a URL after its userinfo (the host list and path, query included): the RFC 3986 authority decides it, and a host list that is no host list falls back to the credential reading.
