@@ -175,21 +175,25 @@ def roots(args: list[str], cwd: Path, config_text: str | None) -> list[Path]:
     return outer
 
 
-class Readers:
-    """The independent reader for Parquet and SQLite files, opened on first use."""
+def oracle_class():
+    """The independent reader's session class, `dev/release_oracle/duck.py`: `Oracle`."""
+    sys.path.insert(0, str(ROOT))
+    from dev.release_oracle.duck import Oracle
+
+    return Oracle
+
+
+class Readers(contextlib.ExitStack):
+    """The independent reader for Parquet and SQLite files; the Parquet session opens on first use and closes with this stack."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.oracle = None
 
-    def session(self, state: str | None = None):
-        """A `duck.Oracle` session, with `state` attached as `st` when given."""
-        sys.path.insert(0, str(ROOT))
-        from dev.release_oracle.duck import Oracle
-
-        if state is not None:
-            return Oracle(state=state)
+    def session(self):
+        """The shared `duck.Oracle` session for Parquet reads."""
         if self.oracle is None:
-            self.oracle = Oracle()
+            self.oracle = self.enter_context(oracle_class()())
         return self.oracle
 
     def parquet(self, path: Path) -> dict:
@@ -210,7 +214,7 @@ class Readers:
 
     def sqlite(self, path: Path) -> dict:
         """Each table of one SQLite file: its columns, row count and sorted values per column."""
-        with self.session(state=str(path)) as o:
+        with oracle_class()(state=str(path)) as o:
             tables = [t for (t,) in o.rows("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'st' ORDER BY 1")]
             out = {}
             for t in tables:
@@ -328,7 +332,8 @@ def shim_main(side_dir: str, binary: str, args: list[str]) -> None:
     rec.update(exit=code if code >= 0 else f"signal {-code}", stdout=out.decode(errors="replace"),
                stderr=err.decode(errors="replace"), roots=[str(d) for d in dirs])
     try:
-        rec["files"] = snapshot(dirs, Readers())
+        with Readers() as readers:
+            rec["files"] = snapshot(dirs, readers)
     except Exception as e:
         rec["files"] = {"<snapshot failed>": {"unreadable": f"{type(e).__name__}: {e}"}}
     record.write_text(json.dumps(rec))
