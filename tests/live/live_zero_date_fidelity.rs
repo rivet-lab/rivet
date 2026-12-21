@@ -1,5 +1,6 @@
 //! A MySQL temporal column that can hold a zero or partial date never claims `exact`, and `validate` and `--reconcile` count the cells written as NULL.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 const DDL: &str =
@@ -71,9 +72,9 @@ fn text(o: &std::process::Output) -> String {
 
 /// A batch run over zero dates labels the date columns below exact and keeps the other columns exact.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn zero_dates_are_labelled_compatible_batch_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, _guard) = seeded_table();
     let rig = Rig::mysql_batch(&table);
     rig.run_ok();
@@ -88,9 +89,9 @@ fn zero_dates_are_labelled_compatible_batch_mysql() {
 
 /// A batch run over zero dates is counted by the reconcile row and by validate.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn zero_dates_are_counted_by_validate_and_reconcile_batch_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, _guard) = seeded_table();
     let rig = Rig::mysql_batch(&table);
     let run = rig.run_args(&["--reconcile"]);
@@ -136,10 +137,10 @@ fn cdc_zero_dates() -> CdcScenario {
 
 /// A run with no zero or partial date writes no count row and keeps its values.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_clean_temporal_column_is_delivered_and_validated_without_a_count_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("zdf_clean");
     let mut c = mysql_connect();
     c.query_drop(format!("CREATE TABLE {table} ({DDL})"))

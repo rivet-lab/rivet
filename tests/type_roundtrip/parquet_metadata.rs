@@ -25,7 +25,7 @@ use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -183,9 +183,9 @@ fn parquet_metadata_pins_postgres_matrix_field_provenance() {
 // ─── MySQL matrix ──────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parquet_metadata_pins_mysql_matrix_field_provenance() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table_name = unique_name("pmd_my");
     setup_mysql_matrix_table(&table_name);

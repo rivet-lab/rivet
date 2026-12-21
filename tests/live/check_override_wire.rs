@@ -1,6 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -162,9 +162,9 @@ fn check_says_it_read_no_values_only_under_columns_postgres() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_says_it_read_no_values_only_under_columns_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("ovw_note_my");
     let out = tempfile::tempdir().unwrap();
     let rig = || {
@@ -292,9 +292,9 @@ fn a_lossy_scale_override_is_refused_by_check_like_the_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for (declared, remedy, label) in [
         (
             "timestamp_ns",
@@ -327,9 +327,9 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_mysql() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_on_an_empty_source_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("ovw_ns_my_empty");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&name)
@@ -340,7 +340,8 @@ fn a_nanosecond_timestamp_override_is_refused_on_an_empty_source_mysql() {
         .export_line("columns:")
         .export_line("  ts: \"timestamp_ns\"")
         .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike(rig, &name);
+    let stderr = check_and_run_refuse_alike(rig, &name);
+    assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
 #[test]
@@ -537,9 +538,9 @@ fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_postgres()
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("fmt_dec_my");
     let rig = Rig::mysql_batch(&name)
         .query("SELECT CAST(12.5 AS DECIMAL(10,2)) AS d")
@@ -571,7 +572,7 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
 #[test]
 #[ignore = "live+gate-only: mysql"]
 fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&name)
@@ -826,12 +827,12 @@ fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
     check_probes_an_override_once(
         |name| Rig::mysql_batch(name).query("SELECT CAST(1.5 AS DECIMAL(12,2)) AS n"),
-        MYSQL_URL,
+        &mysql.url(),
         "n",
         "decimal(12,2)",
         "ovw_once_my",

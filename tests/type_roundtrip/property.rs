@@ -12,6 +12,7 @@
 //! (where signedness/precision bugs live). Random *schemas* over the full type
 //! universe + Postgres are documented follow-ups.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
@@ -61,9 +62,10 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
     #[test]
-    #[ignore = "live: requires docker compose up -d mysql"]
+    #[ignore = "live: requires docker compose stand"]
     fn mysql_value_roundtrip(rows in proptest::collection::vec(row_strategy(), 1..16)) {
-        require_alive(LiveService::Mysql);
+        let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
         let table = unique_name("type_rt_prop");
         let _guard = MysqlCleanup(table.clone());
@@ -106,7 +108,7 @@ proptest! {
         let cfg_dir = tempfile::tempdir().unwrap();
         let out_dir = tempfile::tempdir().unwrap();
         let yaml = format!(
-            "source:\n  type: mysql\n  url: \"{MYSQL_URL}\"\nexports:\n  - name: {export_name}\n    \
+            "source:\n  type: mysql\n  url: \"{mysql_url}\"\nexports:\n  - name: {export_name}\n    \
              query: >-\n      SELECT id, c_tinyint_u, c_int, c_bigint, c_bigint_u, c_text, c_bool \
              FROM {table} ORDER BY id\n    mode: full\n    format: parquet\n    compression: zstd\n    \
              destination:\n      type: local\n      path: {out}\n",
