@@ -1,10 +1,10 @@
-use super::HealthVerdict;
+use super::diagnostic::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
 
 /// B1: Human-readable strategy name derived from mode + config.
-pub(crate) fn derive_strategy(export: &ExportConfig) -> String {
+pub fn derive_strategy(export: &ExportConfig) -> String {
     derive_strategy_resolved(export, None)
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn preflight_range_col(export: &ExportConfig) -> Option<&str> {
 }
 
 /// [`preflight_range_col`] plus the planner's AUTO-RESOLUTION.
-pub(crate) fn preflight_range_col_resolved<'a>(
+pub fn preflight_range_col_resolved<'a>(
     export: &'a ExportConfig,
     auto_pk: Option<&'a str>,
 ) -> Option<&'a str> {
@@ -110,7 +110,7 @@ pub(crate) fn strategy_probes_index(export: &ExportConfig) -> bool {
 }
 
 /// The base relation the catalog probes key on, for the PG/MySQL diagnostics.
-pub(crate) fn preflight_base_table<'a>(
+pub fn preflight_base_table<'a>(
     export: &'a ExportConfig,
     base_query: &'a str,
 ) -> Option<std::borrow::Cow<'a, str>> {
@@ -118,7 +118,7 @@ pub(crate) fn preflight_base_table<'a>(
         .table
         .as_deref()
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| super::postgres::table_from_simple_query(base_query))
+        .or_else(|| crate::sql::table_from_simple_query(base_query))
 }
 
 /// Whether a single-table query returns every row of its table (no filter, grouping, set, join or row cap).
@@ -164,15 +164,12 @@ pub(crate) fn reads_every_row(query: &str) -> bool {
 }
 
 /// `base_table` when the query reads all of it, so catalog stats and bare-table MIN/MAX describe the export.
-pub(crate) fn whole_table_relation<'a>(
-    base_table: Option<&'a str>,
-    base_query: &str,
-) -> Option<&'a str> {
+pub fn whole_table_relation<'a>(base_table: Option<&'a str>, base_query: &str) -> Option<&'a str> {
     base_table.filter(|_| reads_every_row(base_query))
 }
 
 /// The table an engine runs its single-int-PK probe against.
-pub(crate) fn auto_pk_probe_target<'a>(
+pub fn auto_pk_probe_target<'a>(
     export: &ExportConfig,
     base_table: Option<&'a str>,
 ) -> Option<&'a str> {
@@ -184,7 +181,7 @@ pub(crate) fn auto_pk_probe_target<'a>(
 }
 
 /// The `(table, column)` an engine runs its leading-key index probe against.
-pub(crate) fn index_probe_target<'a>(
+pub fn index_probe_target<'a>(
     export: &'a ExportConfig,
     auto_pk: Option<&'a str>,
     base_table: Option<&'a str>,
@@ -246,8 +243,8 @@ fn measured_this_source(
     }
 }
 
-pub(crate) fn overlay_measured_rows(
-    diag: &mut super::ExportDiagnostic,
+pub fn overlay_measured_rows(
+    diag: &mut super::diagnostic::ExportDiagnostic,
     export: &ExportConfig,
     source: crate::config::SourceType,
     state: &crate::state::StateStore,
@@ -328,11 +325,12 @@ pub(crate) fn diagnose_mode_str(export: &ExportConfig) -> String {
 }
 
 /// Resolve the base query the runner will issue, for the preflight probes.
-pub(crate) fn resolve_preflight_base_query(export: &ExportConfig) -> String {
+pub fn resolve_preflight_base_query(export: &ExportConfig) -> String {
     match export.resolve_query(std::path::Path::new(""), None) {
         Ok(q) => q,
         Err(e) => {
             log::debug!(
+                target: "rivet::preflight::analysis",
                 "preflight: base-query resolution failed for export '{}': {e}",
                 export.name
             );
@@ -345,7 +343,7 @@ pub(crate) fn resolve_preflight_base_query(export: &ExportConfig) -> String {
 }
 
 /// B2: Recommend tuning profile based on row estimate and index usage.
-pub(crate) fn recommend_profile(
+pub fn recommend_profile(
     row_estimate: Option<i64>,
     uses_index: bool,
     export: &ExportConfig,
@@ -369,7 +367,7 @@ pub(crate) fn recommend_profile(
 
 /// Key-range sparsity for chunked `BETWEEN` windows.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ChunkSparsityInfo {
+pub struct ChunkSparsityInfo {
     pub is_sparse: bool,
     pub density: f64,
     pub range_span: i64,
@@ -377,7 +375,7 @@ pub(crate) struct ChunkSparsityInfo {
     pub row_count: i64,
 }
 
-pub(crate) fn chunk_sparsity_from_counts(
+pub fn chunk_sparsity_from_counts(
     row_count: i64,
     min_i: i64,
     max_i: i64,
@@ -398,7 +396,7 @@ pub(crate) fn chunk_sparsity_from_counts(
 }
 
 /// B3: Detect sparse range risk for chunked mode.
-pub(crate) fn check_sparse_range(
+pub fn check_sparse_range(
     export: &ExportConfig,
     row_estimate: Option<i64>,
     cursor_min: Option<&str>,
@@ -498,7 +496,7 @@ pub(crate) fn check_oversized_chunk(
 }
 
 /// B4: Warn about dense surrogate sort cost when query uses ROW_NUMBER.
-pub(crate) fn check_dense_surrogate_cost(export: &ExportConfig) -> Option<String> {
+pub fn check_dense_surrogate_cost(export: &ExportConfig) -> Option<String> {
     let query = export.query.as_deref().unwrap_or("");
     let q_upper = query.to_uppercase();
     if export.mode == ExportMode::Chunked && q_upper.contains("ROW_NUMBER") {
@@ -517,10 +515,7 @@ pub(crate) fn check_dense_surrogate_cost(export: &ExportConfig) -> Option<String
 const CONNECTION_HEADROOM: u32 = 3;
 
 /// Warn when configured parallelism meets or exceeds the DB's max_connections limit.
-pub(crate) fn check_connection_limit(
-    parallel: usize,
-    db_max_connections: Option<u32>,
-) -> Option<String> {
+pub fn check_connection_limit(parallel: usize, db_max_connections: Option<u32>) -> Option<String> {
     if parallel <= 1 {
         return None;
     }
@@ -543,7 +538,7 @@ pub(crate) fn check_connection_limit(
 }
 
 /// B5: Warn about parallel memory risk.
-pub(crate) fn check_parallel_memory_risk(
+pub fn check_parallel_memory_risk(
     export: &ExportConfig,
     row_estimate: Option<i64>,
 ) -> Option<String> {
@@ -565,7 +560,7 @@ pub(crate) fn check_parallel_memory_risk(
 }
 
 /// L6: Recommend parallelism level.
-pub(crate) fn recommend_parallelism(
+pub fn recommend_parallelism(
     export: &ExportConfig,
     row_estimate: Option<i64>,
     uses_index: bool,
@@ -637,7 +632,7 @@ pub(crate) fn check_missing_checkpoint(
     )
 }
 
-pub(super) fn collect_warnings(
+pub fn collect_warnings(
     export: &ExportConfig,
     row_estimate: Option<i64>,
     avg_row_bytes: Option<i64>,
@@ -682,7 +677,7 @@ pub(crate) fn export_verdict(
     )
 }
 
-pub(crate) fn compute_verdict(
+pub fn compute_verdict(
     row_estimate: Option<i64>,
     uses_index: bool,
     has_cursor: bool,
@@ -712,7 +707,7 @@ pub(crate) fn compute_verdict(
     }
 }
 
-pub(crate) fn build_suggestion(
+pub fn build_suggestion(
     verdict: &HealthVerdict,
     row_estimate: Option<i64>,
     uses_index: bool,
@@ -826,7 +821,7 @@ pub(crate) fn build_suggestion(
 }
 
 /// What one engine's catalog/plan probes ANSWERED about an export.
-pub(crate) struct ProbeFacts {
+pub struct ProbeFacts {
     /// The single-integer PK the planner would auto-resolve an unset chunked `chunk_column` to (`build_plan`).
     pub auto_pk: Option<String>,
     /// Scan-free row estimate (PG EXPLAIN `rows=`, MySQL EXPLAIN `rows`, MSSQL `sys.partitions`).
@@ -847,10 +842,10 @@ pub(crate) struct ProbeFacts {
 }
 
 /// Turn one engine's [`ProbeFacts`] into the export's [`ExportDiagnostic`].
-pub(crate) fn assemble_diagnostic(
+pub fn assemble_diagnostic(
     export: &ExportConfig,
     facts: ProbeFacts,
-) -> super::ExportDiagnostic {
+) -> super::diagnostic::ExportDiagnostic {
     let ProbeFacts {
         auto_pk,
         row_estimate,
@@ -882,7 +877,7 @@ pub(crate) fn assemble_diagnostic(
     );
     let suggestion = build_suggestion(&verdict, row_estimate, uses_index, export);
 
-    super::ExportDiagnostic {
+    super::diagnostic::ExportDiagnostic {
         row_source: None,
         export_name: export.name.clone(),
         strategy,
@@ -909,7 +904,7 @@ pub(crate) fn assemble_diagnostic(
 mod tests {
     #[test]
     fn only_a_whole_table_read_may_borrow_the_tables_stats() {
-        use crate::preflight::table_from_simple_query;
+        use crate::sql::table_from_simple_query;
         let whole = |q: &str| {
             let t = table_from_simple_query(q).map(|c| c.into_owned());
             whole_table_relation(t.as_deref(), q).map(str::to_string)
@@ -1050,8 +1045,8 @@ mod tests {
         assert_eq!(src, "catalog estimate");
     }
 
-    fn scope_diag() -> super::super::ExportDiagnostic {
-        super::super::ExportDiagnostic {
+    fn scope_diag() -> super::super::diagnostic::ExportDiagnostic {
+        super::super::diagnostic::ExportDiagnostic {
             export_name: "rivet_type_matrix".into(),
             strategy: "full-scan".into(),
             mode: "full".into(),
@@ -1063,7 +1058,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: super::super::HealthVerdict::Degraded,
+            verdict: super::super::diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -1156,7 +1151,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "versioned_giant".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -1168,7 +1163,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),
@@ -1216,7 +1211,7 @@ mod tests {
             .unwrap();
         let export =
             cfg("table: t\nmode: chunked\nchunk_column: id\nchunk_size: 100000\nparallel: 4\n");
-        let mut diag = super::super::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "big_chunked".into(),
             strategy: "chunked(id, size=100000)".into(),
             mode: "chunked (column: id, size: 100000)".into(),
@@ -1228,7 +1223,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "fast",
             recommended_parallel: (4, "test"),
@@ -1267,7 +1262,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "mongo_coll".into(),
             strategy: "full".into(),
             mode: "full".into(),
@@ -1279,7 +1274,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: false,
-            verdict: super::super::HealthVerdict::Degraded,
+            verdict: super::super::diagnostic::HealthVerdict::Degraded,
             warnings: Vec::new(),
             recommended_profile: "safe",
             recommended_parallel: (1, "test"),
@@ -1325,7 +1320,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let mut diag = super::super::ExportDiagnostic {
+        let mut diag = super::super::diagnostic::ExportDiagnostic {
             export_name: "big_incremental".into(),
             strategy: "incremental".into(),
             mode: "incremental (cursor: updated_at)".into(),
@@ -1337,7 +1332,7 @@ mod tests {
             cursor_max: None,
             scan_type: None,
             uses_index: true,
-            verdict: super::super::HealthVerdict::Efficient,
+            verdict: super::super::diagnostic::HealthVerdict::Efficient,
             warnings: Vec::new(),
             recommended_profile: "balanced",
             recommended_parallel: (1, "test"),

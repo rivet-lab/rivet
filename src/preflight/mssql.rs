@@ -268,8 +268,8 @@ fn split_qualified(qualified_table: &str) -> (&str, &str) {
     }
 }
 
-use super::postgres::table_from_simple_query;
 use crate::sql::strip_select_star_from;
+use crate::sql::table_from_simple_query;
 
 #[cfg(test)]
 mod tests {

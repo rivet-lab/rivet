@@ -173,8 +173,12 @@ fn log_chunk_sparsity_at_run(
     chunks: &[(i64, i64)],
     row_estimate: i64,
 ) {
-    let info =
-        crate::preflight::chunk_sparsity_from_counts(row_estimate, min_val, max_val, chunk_size);
+    let info = crate::plan::analysis::chunk_sparsity_from_counts(
+        row_estimate,
+        min_val,
+        max_val,
+        chunk_size,
+    );
     if info.is_sparse {
         let fill_pct = info.density * 100.0;
         let empty_hint = (1.0 - info.density).clamp(0.0, 1.0) * 100.0;

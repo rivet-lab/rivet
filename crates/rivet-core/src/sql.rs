@@ -526,6 +526,14 @@ pub fn first_relation(query: &str) -> Option<Vec<NamePart>> {
     (!joins_another(rest)).then_some(parts)
 }
 
+/// Extract a `schema.table` (or bare `table`) from a single-relation `SELECT … FROM <name>` query.
+pub fn table_from_simple_query(query: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let parts = first_relation(query)?;
+    let dotted = |part: &NamePart| part.quoted && part.name.contains('.');
+    let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
+    (!parts.iter().any(dotted)).then(|| names.join(".").into())
+}
+
 /// The rows `query` selects, as text to compare: the query without its outermost projection and with `?` for the relation its outermost `FROM` names (the stream holds the name), lower-cased and with whitespace folded outside quotes; the whole query when it has no outermost `SELECT ... FROM`.
 pub fn row_set(query: &str) -> String {
     let q = query.trim_matches(|c: char| c.is_whitespace() || c == ';');

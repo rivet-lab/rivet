@@ -1,7 +1,4 @@
-mod analysis;
-pub(crate) use analysis::overlay_measured_rows;
-#[allow(unused_imports)]
-pub(crate) use postgres::table_from_simple_query;
+use crate::plan::analysis;
 pub(crate) mod cdc_health;
 pub(crate) mod cursor_expr;
 mod doctor;
@@ -18,7 +15,6 @@ pub use rivet_load::facade::type_report::load_type_reports;
 
 pub(crate) use crate::plan::diagnostic::ExportDiagnostic;
 pub use crate::plan::diagnostic::HealthVerdict;
-pub(crate) use analysis::chunk_sparsity_from_counts;
 #[cfg(test)]
 use analysis::{
     build_suggestion, check_connection_limit, check_dense_surrogate_cost,
@@ -733,8 +729,14 @@ mod tests {
             recommended_profile: "safe",
             recommended_parallel: (4, "large indexed dataset"),
             warnings: vec![
-                analysis::Warning::new(analysis::Severity::Medium, "Sparse key range".to_string()),
-                analysis::Warning::new(analysis::Severity::High, "memory risk".to_string()),
+                crate::plan::diagnostic::Warning::new(
+                    crate::plan::diagnostic::Severity::Medium,
+                    "Sparse key range".to_string(),
+                ),
+                crate::plan::diagnostic::Warning::new(
+                    crate::plan::diagnostic::Severity::High,
+                    "memory risk".to_string(),
+                ),
             ],
             suggestion: Some("create an index".to_string()),
             chunk_min: None,

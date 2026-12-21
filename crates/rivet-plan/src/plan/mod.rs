@@ -1,3 +1,4 @@
+pub(crate) mod analysis;
 pub(crate) mod artifact;
 pub(crate) mod campaign;
 pub(crate) mod diagnostic;

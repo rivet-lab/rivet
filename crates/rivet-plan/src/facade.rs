@@ -21,6 +21,17 @@ pub mod plan {
     pub use crate::plan::repair::{RepairAction, RepairOutcome, RepairPlan, RepairReport};
     pub use crate::plan::validate::{DiagnosticLevel, validate_plan};
     pub use rivet_load::facade::{load_settings, rollover};
+    pub mod analysis {
+        pub use crate::plan::analysis::{
+            ChunkSparsityInfo, ProbeFacts, assemble_diagnostic, auto_pk_probe_target,
+            build_suggestion, check_connection_limit, check_dense_surrogate_cost,
+            check_parallel_memory_risk, check_sparse_range, chunk_sparsity_from_counts,
+            collect_warnings, compute_verdict, derive_strategy, index_probe_target,
+            overlay_measured_rows, preflight_base_table, preflight_range_col_resolved,
+            recommend_parallelism, recommend_profile, resolve_preflight_base_query,
+            whole_table_relation,
+        };
+    }
     pub mod build {
         pub use crate::plan::build::{
             build_plan_on, cdc_partition_rollover, chunk_column_not_integer,

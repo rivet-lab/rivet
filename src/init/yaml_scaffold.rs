@@ -1926,7 +1926,7 @@ mod tests {
                 !query.is_empty(),
                 "{engine:?}: init must write a query: block here:\n{block}"
             );
-            let got = crate::preflight::table_from_simple_query(&query).map(|c| c.into_owned());
+            let got = crate::sql::table_from_simple_query(&query).map(|c| c.into_owned());
             let got = got.map(|t| {
                 if want.contains('.') {
                     t
