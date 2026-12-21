@@ -297,6 +297,8 @@ impl ScriptedSource {
 }
 
 impl Source for ScriptedSource {
+    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
     fn source_type(&self) -> Option<SourceType> {
         self.engine
     }

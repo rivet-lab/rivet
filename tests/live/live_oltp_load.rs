@@ -61,6 +61,10 @@ impl CountingSink {
 }
 
 impl BatchSink for CountingSink {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }

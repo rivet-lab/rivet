@@ -1885,3 +1885,22 @@ fn a_bigquery_load_whose_grant_is_refused_stays_invalid_credentials() {
     crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
     assert_eq!(stand.asked("/grant-refused/token"), 1);
 }
+
+/// The current-state view is the statement the shared view builder spells.
+#[test]
+fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
+    let stand = world(&[], |_| Job::Scalar(0));
+    let loader = on(&stand);
+    let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+    loader
+        .create_current_view("orders", &["id"], &order)
+        .unwrap();
+    let want = crate::load::cdc::inc_dedup_view_sql(
+        loader.warehouse(),
+        &loader.fqtn("orders"),
+        &loader.fqtn("orders__changes"),
+        &["id"],
+        "ts",
+    );
+    assert_eq!(statements(&stand), [want]);
+}

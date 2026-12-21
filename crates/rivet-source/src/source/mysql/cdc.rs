@@ -2706,6 +2706,22 @@ impl ChangeStream for MysqlChangeStream {
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         self.next()
     }
+
+    fn retention_warnings(&mut self) -> Vec<String> {
+        vec![]
+    }
+
+    fn ack(&mut self, _position: &Position) -> Result<()> {
+        Ok(())
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
+
+    fn checkpoint_of(&self, position: &Position) -> Position {
+        position.clone()
+    }
 }
 
 #[cfg(test)]

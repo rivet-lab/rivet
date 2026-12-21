@@ -408,6 +408,19 @@ impl TargetLoader for SnowflakeLoader {
         self.run_sql(&sql)?;
         Ok(())
     }
+
+    fn create_current_view(
+        &self,
+        table: &str,
+        pk: &[&str],
+        order: &crate::load::cdc::CompactOrder,
+    ) -> Result<()> {
+        crate::load::create_current_view(self, table, pk, order)
+    }
+
+    fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
+        None
+    }
 }
 
 impl SnowflakeLoader {
@@ -1494,6 +1507,25 @@ mod tests {
             .next()
             .expect("a name")
             .to_string()
+    }
+
+    /// The current-state view is the statement the shared view builder spells, under the run's query tag.
+    #[test]
+    fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
+        let stand = Stand::scripted(&[("VIEW", 0, "[]", "")]);
+        let l = stand.loader();
+        let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+        l.create_current_view("orders", &["id"], &order).unwrap();
+        let want = crate::load::cdc::inc_dedup_view_sql(
+            l.warehouse(),
+            &l.fqtn("orders"),
+            &l.fqtn("orders__changes"),
+            &["id"],
+            "ts",
+        );
+        let sent = stand.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].ends_with(&want), "{sent:?}");
     }
 
     /// A full load lands in a fresh staging table and clones it over the table only after the COPY and the count.

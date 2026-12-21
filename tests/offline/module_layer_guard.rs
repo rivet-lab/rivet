@@ -137,11 +137,6 @@ const CYCLES: &[PinnedCycle] = &[
     },
 ]; // ratchet-pin: end
 
-/// References from a `rivet-core` module to a module outside it, code or test, still open, as (`from -> to`, dated reason). Shrink-only.
-const CORE_OPEN: &[(&str, &str)] = &[
-    // ratchet-pin: core-open-edges (review 2027-02-01) strings
-]; // ratchet-pin: end
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
@@ -1798,50 +1793,25 @@ fn dated(reason: &str) -> bool {
     })
 }
 
-/// Every reason a `core` module references a module outside `core` (code or test) that `open` does not pin, and every stale or malformed pin.
-fn core_verdict(
-    refs: &[Reference],
-    layers: &[&str],
-    core: &[&str],
-    open: &[(&str, &str)],
-) -> Vec<String> {
+/// Every reason a `core` module references a module outside `core` (code or test).
+fn core_verdict(refs: &[Reference], layers: &[&str], core: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     for m in core.iter().filter(|m| !layers.contains(m)) {
         errors.push(format!(
             "rivet-core names `{m}`, which LAYERS does not place"
         ));
     }
-    if open.windows(2).any(|w| w[0].0 >= w[1].0) {
-        errors.push("CORE_OPEN must be sorted and free of duplicates".to_string());
-    }
-    for (edge, reason) in open {
-        if !dated(reason) {
-            errors.push(format!(
-                "CORE_OPEN row `{edge}`: the reason starts with `YYYY-MM-DD: `"
-            ));
-        }
-    }
-    let mut seen = BTreeSet::new();
     for r in refs
         .iter()
         .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
     {
-        let edge = format!("{} -> {}", r.from, r.to);
-        if !open.iter().any(|(e, _)| *e == edge) {
-            errors.push(format!(
-                "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
-                 rivet-core, pass it in from above, or move the test to `{}`",
-                place(r),
-                r.from,
-                r.item,
-                r.to
-            ));
-        }
-        seen.insert(edge);
-    }
-    for (edge, _) in open.iter().filter(|(e, _)| !seen.contains(*e)) {
         errors.push(format!(
-            "stale CORE_OPEN row `{edge}`: rivet-core no longer references that module, delete its row"
+            "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
+             rivet-core, pass it in from above, or move the test to `{}`",
+            place(r),
+            r.from,
+            r.item,
+            r.to
         ));
     }
     errors
@@ -2099,7 +2069,7 @@ fn module_cycles_are_the_pinned_ones() {
 }
 
 #[test]
-fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
+fn rivet_core_references_nothing_outside_it() {
     let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
@@ -2117,7 +2087,7 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
     {
         println!("core-open | {}", place(r));
     }
-    let errors = core_verdict(&refs, &layers, &core, CORE_OPEN);
+    let errors = core_verdict(&refs, &layers, &core);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
@@ -2514,7 +2484,7 @@ fn the_testkit_gate_has_exactly_one_shape() {
 }
 
 #[test]
-fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
+fn a_core_reference_outside_core_is_named() {
     let files = [
         ("lib.rs", "pub mod low;\npub mod high;\n"),
         (
@@ -2526,31 +2496,13 @@ fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
     let (refs, unread) = all_references(&in_memory_files(&files));
     assert_eq!(unread, Vec::<String>::new());
     let layers = ["low", "high", "lib"];
-    let errors = core_verdict(&refs, &layers, &["low"], &[]);
+    let errors = core_verdict(&refs, &layers, &["low"]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
         errors[0].starts_with("low -> high::up at src/low.rs:3 (test): rivet-core module `low`"),
         "{errors:?}"
     );
-    let pinned = [("low -> high", "2026-12-14: pinned")];
-    assert_eq!(
-        core_verdict(&refs, &layers, &["low"], &pinned),
-        Vec::<String>::new()
-    );
-    let stale = [("low -> lib", "2026-12-14: gone")];
-    let errors = core_verdict(&refs, &layers, &["low"], &[pinned[0], stale[0]]);
-    assert_eq!(
-        errors,
-        vec![
-            "stale CORE_OPEN row `low -> lib`: rivet-core no longer references that module, delete its row"
-        ]
-    );
-    let errors = core_verdict(
-        &refs,
-        &layers,
-        &["low", "nowhere"],
-        &[("low -> high", "undated")],
-    );
+    let errors = core_verdict(&refs, &layers, &["low", "nowhere"]);
     assert_eq!(errors.len(), 2, "{errors:?}");
 }
 

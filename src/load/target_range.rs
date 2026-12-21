@@ -279,34 +279,15 @@ mod tests {
     /// The ranges the orchestrator checks are BigQuery's alone; ClickHouse checks its own reads and Snowflake holds every date.
     #[test]
     fn only_a_bigquery_load_is_checked_by_the_orchestrator() {
-        use crate::config::load::LoadTarget;
-        let sf = LoadTarget::Snowflake {
-            account: String::new(),
-            user: String::new(),
-            private_key_path: String::new(),
-            role: None,
-            warehouse: String::new(),
-            database: String::new(),
-            schema: String::new(),
-            storage_integration: String::new(),
+        let ranges = |t: &crate::config::load::LoadTarget| {
+            crate::load::assemble::warehouse_of(t).orchestrated_ranges()
         };
-        let ch = LoadTarget::Clickhouse {
-            url: crate::secret::Secret::new(String::new()),
-            database: String::new(),
-            user: String::new(),
-            password_env: String::new(),
-            named_collection: None,
-            ca_file: None,
-            allow_plaintext: false,
-        };
-        let bq = LoadTarget::Bigquery {
-            project: String::new(),
-            dataset: String::new(),
-        };
-        let ranges = |t: &LoadTarget| crate::load::assemble::warehouse_of(t).orchestrated_ranges();
-        assert_eq!(ranges(&bq).len(), 2);
-        assert!(ranges(&sf).is_empty());
-        assert!(ranges(&ch).is_empty());
+        let checked: Vec<(&str, usize)> = crate::load::assemble::tests::every_target()
+            .iter()
+            .map(|t| (t.name(), ranges(t).len()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(checked, [("bigquery", 2)]);
     }
 
     /// A column is temporal when BigQuery declares it a date or timestamp, or a list of them, and for no other warehouse.
