@@ -9,11 +9,11 @@ use serde::{Deserialize, Deserializer};
 pub const REDACTED: &str = "REDACTED";
 
 /// A credential value: Display and Debug print [`REDACTED`], the text is wiped on drop, nothing serializes it.
-#[derive(Clone, Default, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, Default, PartialEq, Eq, zeroize::ZeroizeOnDrop)]
 pub struct Secret(String);
 
 /// Credential bytes read from a key file or a secret store: the buffer is wiped on drop.
-#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(zeroize::ZeroizeOnDrop)]
 pub struct SecretBytes(Vec<u8>);
 
 impl From<Vec<u8>> for SecretBytes {
@@ -139,6 +139,15 @@ impl JsonSchema for Secret {
 
 #[cfg(test)]
 mod tests {
+    /// Compiles only for a type that wipes its buffer on drop.
+    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+    #[test]
+    fn a_secret_and_its_bytes_are_wiped_on_drop() {
+        wiped_on_drop::<Secret>();
+        wiped_on_drop::<SecretBytes>();
+    }
+
     use super::*;
 
     #[test]
