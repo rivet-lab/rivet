@@ -256,15 +256,19 @@ class Readers(contextlib.ExitStack):
 
 
 def entry(path: Path, readers: Readers) -> dict:
-    """What one file holds, in the form `compare` grades."""
+    """What one file holds, in the form `compare` grades; a Parquet or SQLite file is read from a private copy, so a test that removes its directory meanwhile does not make it unreadable."""
     data = path.read_bytes()
-    try:
-        if data[:4] == PARQUET and data[-4:] == PARQUET:
-            return {"parquet": readers.parquet(path)}
-        if data[:16] == SQLITE:
-            return {"sqlite": readers.sqlite(path)}
-    except Exception as e:
-        return {"unreadable": f"{type(e).__name__}: {e}"}
+    kind = "parquet" if data[:4] == PARQUET and data[-4:] == PARQUET else "sqlite" if data[:16] == SQLITE else None
+    if kind:
+        with tempfile.TemporaryDirectory(prefix="split-parity-") as d:
+            copy = Path(d) / path.name
+            copy.write_bytes(data)
+            with contextlib.suppress(OSError):
+                Path(f"{copy}-wal").write_bytes(Path(f"{path}-wal").read_bytes())
+            try:
+                return {kind: readers.parquet(copy) if kind == "parquet" else readers.sqlite(copy)}
+            except Exception as e:
+                return {"unreadable": f"{type(e).__name__}: {e}"}
     if b"\x00" not in data[:TEXT_CAP] and len(data) <= TEXT_CAP:
         with contextlib.suppress(UnicodeDecodeError):
             return {"text": data.decode()}
@@ -721,7 +725,16 @@ def suite_masks(key: str, old, new, volatile: set[tuple]) -> bool:
 def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
     """same, suspect, differs or unstable for one leaf; a difference only in digit or hex runs, spacing or a cut word is suspect, which the rig oracle's own counts and values back."""
     g = grade_leaf_words(key, old, new, again, volatile)
-    return "suspect" if g == "differs" and form(old) == form(new) else g
+    return "suspect" if g == "differs" and (form(old) == form(new) or cut_alike(form(old), form(new))) else g
+
+
+def cut_alike(a: str, b: str) -> bool:
+    """Whether two forms agree up to the last whole word of the shorter one, when either was cut short by `…`."""
+    if not (a.endswith("…") or b.endswith("…")):
+        return False
+    a, b = sorted((a.rstrip("…").rstrip(), b.rstrip("…").rstrip()), key=len)
+    head = a.rsplit(" ", 1)[0] if " " in a else ""
+    return len(head) >= 16 and b.startswith(head)
 
 
 def grade_leaf_words(key: str, old, new, again, volatile: set[tuple]) -> str:
@@ -811,7 +824,8 @@ def grade_table(old: dict | None, new: dict | None, again: dict | None, key: str
         return "same", [], []
     learned = loose | {c for c in cols if ("column", masked(key), c) in volatile}
     shaped = lambda side: Counter(json.dumps({c: form(r.get(c)) for c in cols}) for r in side["values"])
-    g = "suspect" if cut(old, learned) == cut(new, learned) or shaped(old) == shaped(new) else "differs"
+    measured = bool(learned)
+    g = "suspect" if cut(old, learned) == cut(new, learned) or measured and shaped(old) == shaped(new) else "differs"
     return g, sorted((cut(old, loose) - cut(new, loose)).elements()), sorted((cut(new, loose) - cut(old, loose)).elements())
 
 
@@ -949,7 +963,7 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "suspect": [], "ungraded": []}
     (fo, go, to, uo), (fn, gn, tn, un), (fa, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
     lo, la, ln = realign(fn, fo), realign(fn, fa), strip_counts(fn)
-    racy = "file" in (new.get("streams") or {}).values()
+    racy = "file" in (new.get("streams") or {}).values() or any(str(r.get("exit", "")).startswith("signal") for r in (old, new, again))
     diffs, suspect = [], []
     ungraded = [f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []
     if any("stdout" not in r for r in (old, new, again)):
@@ -1125,6 +1139,9 @@ def self_test() -> int:
     assert grade_leaf("x", "✓ t_6842r0  full  200 rows  7.4…", "✗ t_12567r0 full  200 rows  6.…", "✗ t_12567r0 full  200 rows  6.…", none) == "differs"
     assert masked("a.parquet.123-e8679b0.4.tmp") == masked("a.parquet.123-b3a1ff2.4.tmp") == "a.parquet.#-#.#.tmp"
     assert masked("facade") == "facade" and masked("tbl_4360r0") == "tbl_#r#"
+    cut = ("    - rivet_missing_5553r1: export reads no table. Correct it, or remove the export if the …", "    - rivet_missing_11397r1: export reads no table. Correct it, or remove the export if th…")
+    assert grade_leaf("stderr:21", cut[0], cut[1], cut[1], none) == "suspect"
+    assert grade_leaf("stderr:21", cut[0], cut[1].replace("Correct", "Fix"), cut[1].replace("Correct", "Fix"), none) == "differs"
     assert grade_leaf("x", "run abc_1 ok", "run abc_2 fine", "run abc_3 fine", none) == "differs"
     assert grade_leaf("x", "run 1 ok", "run 2 fine", "run 3 fine and more", none) == "differs"
     assert grade_leaf("x", "a b", "x y z", "x y", none) == "differs"
@@ -1177,6 +1194,9 @@ def self_test() -> int:
     assert grade_table(tab(["x", "a", "t1"]), tab(["y", "a", "t2"]), tab(["y", "a", "t3"]))[0] == "differs"
     assert grade_table(tab(["x", "a", "t1"]), tab(["y", "a", "t2"]), tab(["y", "a", "t3"]), "s.t", {("column", "s.t", "id")})[0] == "suspect"
     assert grade_table({"columns": ["id"], "values": []}, tab(), tab())[0] == "differs"
+    ver = lambda v: {"columns": ["version"], "values": [{"version": v}]}
+    assert grade_table(ver("39"), ver("40"), ver("40"))[0] == "differs"
+    assert grade_table(tab(["1", "a", "t1"]), tab(["2", "a", "t2"]), tab(["2", "a", "t3"]), "s.t")[0] == "suspect"
     cfg = lambda port: {"args": ["run", "-c", "/w/c.yaml"], "config": f"source: {{type: postgres, port: {port}}}\nexports: []\n"}
     k = keyed({"run.0": {**cfg(5432), "tag": "a"}, "run.1": {"args": ["run", "-c", "/w/d.yaml"], "config": "source: {type: mysql}\n", "tag": "b"}}, [])
     k2 = keyed({"run.0": {"args": ["run", "-c", "/w/d.yaml"], "config": "source: {type: mysql}\n", "tag": "b"}, "run.1": {**cfg(5433), "tag": "a"}}, [])
@@ -1263,6 +1283,10 @@ def self_test() -> int:
     big = lambda d: {**base, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": 300, "columns": ["k", "v"], "values": {"k": "k1", "v": d}}}}}}
     assert grade_record(big("vx"), big("vy"), big("vy"), [], none)["verdict"] == "differs"
     assert grade_record(big("v1"), big("v1"), big("v1"), [], none)["verdict"] == "same"
+    killed = {**base, "exit": "signal 9"}
+    tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
+    assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
+    assert grade_record({**base, "files": {"<ROOT0>/a.txt": {"text": "x"}}}, base, base, [], none)["verdict"] == "differs"
     partial = {"test": "x", "args": ["run"], "exit": 0}
     assert grade_record(partial, partial, partial, [], none)["verdict"] == "unstable"
     with tempfile.TemporaryDirectory() as tmp, Readers() as readers:
