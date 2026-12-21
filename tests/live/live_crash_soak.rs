@@ -15,6 +15,7 @@
 //! Run: `docker compose up -d postgres && \
 //!       cargo test --test live_suite -- --ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const N: i64 = 300; // seed_pg_numeric_table → ids 0..299
@@ -97,9 +98,9 @@ fn run_soak_case(fault: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn crash_at_every_fault_point_recovers_complete_destination() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     for fault in FAULTS {
         run_soak_case(fault);
     }

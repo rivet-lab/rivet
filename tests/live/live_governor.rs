@@ -25,6 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use std::sync::Arc;
@@ -139,9 +140,9 @@ impl Drop for PressureWriter {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_activates_and_run_completes() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const N: usize = 1000;
     let table = seed_pg_numeric_table(i64::try_from(N).unwrap());
@@ -193,9 +194,9 @@ fn governor_activates_and_run_completes() {
 /// Spawned under a 120 s watchdog so a regression (e.g. the governor deadlock)
 /// trips a timeout instead of hanging the whole test binary.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -308,9 +309,9 @@ fn governor_backs_off_under_concurrent_write_pressure() {
 /// `NUMERIC(p,s)` now resolves its precision from the base query (catalog-hint
 /// fix) and succeeds — so a numeric column no longer fails any chunk.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_does_not_deadlock_when_chunks_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(500);
     // Point the local destination *under a regular file* so every chunk's
@@ -357,9 +358,9 @@ fn governor_does_not_deadlock_when_chunks_fail() {
 /// worker under rising checkpoint pressure. RED against a build with the keyset
 /// governor wiring removed (batches still adapt, but no "backed off" line).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -752,7 +753,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 #[test]
 #[ignore = "live: requires docker-compose postgres"]
 fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -1665,9 +1666,9 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
 /// survives, and a log line proves the message was formatted while the journal
 /// proves the event was RECORDED — the artifact an operator actually reads back.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;
@@ -1768,9 +1769,9 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
 /// arm, deliver everything, and never walk toward the floor (#229's shape),
 /// judged by the same pure verdict the single-export canaries use.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;

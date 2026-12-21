@@ -1,5 +1,6 @@
 //! The remedy of a value refusal, loaded: a PostgreSQL date, time, timestamp, timestamptz or array column declared `text` lands in each warehouse as the server's own text, read back through that warehouse's own client.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -175,7 +176,7 @@ fn a_text_declared_column_loads_into_bigquery_as_the_server_text() {
     let Some(bq) = BqLive::from_env("vrl_bq") else {
         return;
     };
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = held_table();
     let _cleanup = bq.cleanup(&[&table]);
     let rig = readback_only(Rig::pg_batch(&table))
@@ -203,7 +204,7 @@ fn a_text_declared_column_loads_into_snowflake_as_the_server_text() {
     let Some(sf) = SfLive::from_env("vrl_sf") else {
         return;
     };
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = held_table();
     let _cleanup = sf.cleanup(&[&table]);
     let rig = readback_only(Rig::pg_batch(&table))

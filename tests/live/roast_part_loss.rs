@@ -15,6 +15,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test roast_part_loss -- --ignored`
 
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -55,9 +56,9 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 // part); parts rotated into sink.completed_parts by maybe_split are deleted.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // 2000 rows × ~1KB payload ≈ 2MB of CSV.  chunk_size 1000 → 2 range
     // chunks; batch_size 250 → each batch writes ~250KB, far above the 64KB
@@ -330,9 +331,9 @@ fn rotated_parts_reach_the_destination_whole_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mrot");
     let m = MongoTest::connect(27017, &db);
     m.append_padded("bench", 1..=1000, 1000);

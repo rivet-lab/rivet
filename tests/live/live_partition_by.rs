@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use postgres::NoTls;
@@ -65,9 +66,9 @@ fn partition_rows(root: &Path, segment: &str) -> usize {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_day_splits_into_hive_dirs_with_null_bucket() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("part_day");
     let mut c = pg_connect();
@@ -153,9 +154,9 @@ fn partition_by_day_splits_into_hive_dirs_with_null_bucket() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_month_granularity_buckets_by_month() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("part_mon");
     let mut c = pg_connect();
@@ -192,12 +193,12 @@ fn partition_by_month_granularity_buckets_by_month() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_with_chunked_mode_preserves_row_counts() {
     // `partition_by` is orthogonal to `mode`: chunking runs inside each
     // partition. Chunk fan-out depends on the key range (see docs), but row
     // counts must stay exact — this guards that invariant.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("part_chunk");
     let mut c = pg_connect();
@@ -239,9 +240,9 @@ fn partition_by_with_chunked_mode_preserves_row_counts() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_rejects_missing_token() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("part_notok");
     let mut c = pg_connect();
@@ -274,9 +275,9 @@ fn partition_by_rejects_missing_token() {
 
 /// `partition_by` over a table with a NUMERIC(p,s) column delivers every row, as the unpartitioned export does.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_by_exports_a_declared_numeric_column() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("part_numeric");
     pg_connect()
         .batch_execute(&format!(

@@ -25,7 +25,7 @@ const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families
 // 5227 -> 5199 (2026-12-16): the full-mode --resume cells drop a stale prose assertion and prose comments.
 // 5199 -> 5195 (2026-12-18): prose comments deleted from the live cells the step-3 PR touches.
 // 5195 -> 4850 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, one body per scenario (ADR-0043 H11).
-const COPIED_LINE_CEILING: u64 = 4850; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+const COPIED_LINE_CEILING: u64 = 4539; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -33,7 +33,8 @@ const COPIED_LINE_CEILING: u64 = 4850; // ratchet-pin: harness-copied-lines (rev
 const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
-const PROSE_NA_CEILING: u64 = 687; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 687 -> 683 (2026-12-21): docs/destination-matrix.yaml is generated from the scenario registry; its 4 prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 683; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)

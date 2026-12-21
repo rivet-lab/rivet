@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 /// Rows in the partition fixture.
@@ -158,25 +159,25 @@ fn pg_partition_fixture() -> PgTable {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_partitions_the_fixture_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     assert_run_partitions(&|| Rig::pg_batch(table.name()), "created_at");
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_config_partitions_like_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     assert_apply_partitions(&|| Rig::pg_batch(table.name()), "created_at", &[]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_pool_partitions_like_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     assert_apply_partitions(
         &|| Rig::pg_batch(table.name()),
@@ -186,9 +187,9 @@ fn apply_pool_partitions_like_run_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_child_processes_partitions_like_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     assert_apply_partitions(
         &|| Rig::pg_batch(table.name()),
@@ -200,9 +201,9 @@ fn apply_child_processes_partitions_like_run_postgres() {
 /// Unchanged from before the shared run set: `rivet run --parallel-export-processes` over a
 /// partitioned export runs in-process, says so in the same words, and delivers the tree.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_child_processes_flag_keeps_its_partition_fallback_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     let root = tempfile::tempdir().unwrap();
     let rig = partitioned(Rig::pg_batch(table.name()), "created_at", root.path());
@@ -291,9 +292,10 @@ fn apply_forms_partition_like_run_oracle() {
 
 /// `plan --output` of a `partition_by` export is refused and writes no artifact; the preview `plan` prints is refused by `apply`, and the remedy delivers the partition tree.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = pg_partition_fixture();
     let root = tempfile::tempdir().unwrap();
     let rig = partitioned(
@@ -301,7 +303,7 @@ fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgre
         "created_at",
         root.path(),
     );
-    let env = [("DATABASE_URL", POSTGRES_URL)];
+    let env = [("DATABASE_URL", pg_url.as_str())];
     let sealed = root.path().join("plan.json");
 
     let seal = rig.plan_json_env(&sealed, &[], &env);
@@ -448,9 +450,9 @@ fn stdout_rig(rig: Rig, a: &str, b: &str, cols: &str, format: &'static str) -> R
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (a, b) = (
         seed_pg_numeric_table(STDOUT_ROWS[0]),
         seed_pg_numeric_table(STDOUT_ROWS[1]),
@@ -529,9 +531,9 @@ fn stdout_survives_child_processes_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("run_set_stdout");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -630,9 +632,9 @@ fn validate_verdicts(output: &std::process::Output) -> BTreeMap<String, bool> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::pg_batch(table.name()), "created_at");
 }
@@ -664,9 +666,9 @@ fn validate_reads_every_partition_oracle() {
 
 /// A day between the first and last row holds no rows, yet `run` delivers it a manifest, so `validate` passes it.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_passes_a_partition_day_without_rows_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("run_set_gap");
     pg_connect()
         .batch_execute(&format!(
@@ -692,9 +694,9 @@ fn validate_passes_a_partition_day_without_rows_postgres() {
 
 /// An empty source has no partitions: `validate` exits 0 and says so, as `run` exits 0 with nothing delivered.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_of_a_partitioned_export_over_an_empty_table_exits_zero_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("run_set_empty");
     pg_connect()
         .batch_execute(&format!(
@@ -726,9 +728,9 @@ fn validate_of_a_partitioned_export_over_an_empty_table_exits_zero_postgres() {
 
 /// `--prefix` pins one directory: the literal prefix is verified and the source is not asked for partitions.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_prefix_of_a_partitioned_export_verifies_that_directory_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = pg_partition_fixture();
     let root = tempfile::tempdir().unwrap();
     let rig = partitioned(Rig::pg_batch(table.name()), "created_at", root.path());
