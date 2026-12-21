@@ -30,6 +30,8 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/preflight/cdc_health.rs", 1),
     ("src/preflight/mod.rs", 2),
     ("src/preflight/type_report.rs", 3),
+    // 2026-12-21 0 to 1: the create_source connect site was hidden by a cfg(test) mod declaration cut; no new exposure.
+    ("crates/rivet-source/src/source/mod.rs", 1),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),
     ("crates/rivet-source/src/source/mssql/mod.rs", 1),
     ("crates/rivet-source/src/source/oracle/mod.rs", 1),
@@ -49,18 +51,20 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The `.expose()` and `Secret::expose` sites of `path` outside its test module.
+/// The `.expose()` and `Secret::expose` sites of `path` before its first inline `#[cfg(test)]` module.
 fn expose_sites(path: &Path) -> usize {
     let text = std::fs::read_to_string(path).expect("read source file");
-    let code = [
-        "\n#[cfg(test)]\nmod ",
-        "\n#[cfg(test)]\npub mod ",
-        "\n#[cfg(test)]\npub(crate) mod ",
-    ]
-    .iter()
-    .filter_map(|marker| text.find(marker))
-    .min()
-    .map_or(text.as_str(), |end| &text[..end]);
+    let end = text
+        .match_indices("\n#[cfg(test)]\n")
+        .find(|(at, marker)| {
+            let line = text[at + marker.len()..].lines().next().unwrap_or("");
+            ["mod ", "pub mod ", "pub(crate) mod "]
+                .iter()
+                .any(|head| line.starts_with(head))
+                && line.trim_end().ends_with('{')
+        })
+        .map_or(text.len(), |(at, _)| at);
+    let code = &text[..end];
     code.matches(".expose()").count() + code.matches("Secret::expose").count()
 }
 
