@@ -261,6 +261,56 @@ mod tests {
 
     use super::*;
 
+    /// A destination that is not retry-safe warns about partial artifacts only when retries are configured; a retry-safe one never does.
+    #[test]
+    fn the_partial_artifact_warning_fires_only_for_a_retried_destination_that_is_not_retry_safe() {
+        use crate::config::{DestinationConfig, DestinationType};
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stdout = create_destination(&DestinationConfig {
+            destination_type: DestinationType::Stdout,
+            ..Default::default()
+        })
+        .expect("stdout destination");
+        let local = create_destination(&DestinationConfig {
+            destination_type: DestinationType::Local,
+            path: Some(tmp.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .expect("local destination");
+        log_capabilities(
+            "caps-probe-stdout-retried",
+            stdout.as_ref(),
+            DestinationType::Stdout,
+            1,
+        );
+        log_capabilities(
+            "caps-probe-stdout-once",
+            stdout.as_ref(),
+            DestinationType::Stdout,
+            0,
+        );
+        log_capabilities(
+            "caps-probe-local-retried",
+            local.as_ref(),
+            DestinationType::Local,
+            3,
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-stdout-retried").len(),
+            1
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-stdout-once"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-local-retried"),
+            Vec::<String>::new()
+        );
+    }
+
     /// The not-retry-safe WARN must not fire for a LOCAL destination.
     #[test]
     fn a_local_destination_is_retry_safe_so_the_partial_artifact_warning_cannot_fire() {

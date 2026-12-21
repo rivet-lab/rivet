@@ -13,12 +13,12 @@ pub mod type_report;
 
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::enrich;
-pub(crate) use rivet_core::engine;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::redact;
-pub(crate) use rivet_core::test_hook;
-pub(crate) use rivet_core::types;
-pub(crate) use rivet_core::workers;
+pub(crate) use rivet_core::facade::engine;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::test_hook;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::workers;
 pub(crate) use rivet_delivery::destination;
 pub(crate) use rivet_delivery::format;
 pub(crate) use rivet_delivery::manifest;

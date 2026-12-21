@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
-use rivet::error::{ExitClass, classify_exit, codes};
+use rivet_core::facade::error::{ExitClass, classify_exit, codes};
 use serde_json::{Value, json};
 
 const ADR: &str = "docs/adr/0039-scheduler-contract.md";
