@@ -138,7 +138,7 @@ pub(crate) fn grants_difference(table: &str, before: &[String], now: &[String]) 
 }
 
 /// The first configured table whose readable columns now differ from `resolved`, with what differs.
-pub(crate) fn first_grants_change(
+pub fn first_grants_change(
     configured: &[String],
     resolved: &HashMap<String, ReadableColumns>,
     now: &HashMap<String, ReadableColumns>,

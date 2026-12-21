@@ -234,9 +234,9 @@ seeds:
         switch: keyset-key-by-catalog-order
         cells: ["lib:the_primary_key_comes_first_and_a_column_is_listed_once"]
       mssql:
-        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source/src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source-mssql/src/mssql/mod.rs); the shared seam is covered under mysql/postgres"
       oracle:
-        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source-oracle/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
       mongo:
         na: "no SQL catalog and no keyset key introspection; `_id` is the only key"
   - name: committed-every-event
@@ -2820,13 +2820,13 @@ seeds:
       postgres:
         cells: [a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source-pg/src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
       mssql:
-        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source-pg/src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
       mongo:
         na: "MongoDB has no session-level setting and no external pooler: the driver pools its own connections"
       oracle:
-        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source-pg/src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
       lib:
         cells: ["lib:the_open_sends_no_statement_before_its_first_read"]
 
@@ -4136,11 +4136,11 @@ seeds:
       mysql:
         na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source-mysql/src/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-mssql/src/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
-        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
+        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source-mongo/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-oracle/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"
@@ -6754,7 +6754,7 @@ seeds:
         patch: ca-file-second-trust-anchor/mssql.patch
         cells: [mssql_system_store_is_not_a_second_anchor]
       oracle:
-        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built"
+        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source-oracle/src/source/oracle/mod.rs), so no trust anchor is built"
       mongo:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
@@ -9035,7 +9035,7 @@ seeds:
           - mssql_catalog_hints_are_read_once_however_many_chunks
           - mssql_catalog_hints_are_read_once_however_many_keyset_pages
       postgres:
-        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
+        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (crates/rivet-source-pg/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
@@ -9053,7 +9053,7 @@ seeds:
         cells:
           - mssql_a_failed_catalog_lookup_is_retried_by_every_chunk
       postgres:
-        na: "the PostgreSQL numeric catalog read is not cached across export calls (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
+        na: "the PostgreSQL numeric catalog read is not cached across export calls (crates/rivet-source-pg/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
@@ -9289,7 +9289,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source/src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source-mssql/src/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:

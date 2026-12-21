@@ -4,18 +4,13 @@ pub mod cdc;
 pub mod column_grants;
 pub mod cursor_plan;
 pub mod engine_interface;
-pub(crate) mod interval_iso;
+pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
-pub mod mongo;
-pub mod mssql;
 pub mod mysql_wire;
-#[cfg(feature = "oracle")]
-pub mod oracle;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
-pub mod postgres;
 pub mod query;
 #[cfg(any(test, feature = "testkit"))]
 pub mod statement_truth;
@@ -359,7 +354,6 @@ pub fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
 }
 
 /// The refusal for `source.type: oracle` in a build without the `oracle` feature.
-#[cfg_attr(feature = "oracle", allow(dead_code))]
 pub fn oracle_feature_missing() -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::CONFIG_SOURCE_FEATURE_MISSING,
@@ -438,7 +432,7 @@ pub fn code_a_missing_relation(
 pub use crate::connect::driver_runtime;
 
 /// A key column list, or `None` when the table has no key.
-pub(crate) fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
+pub fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
@@ -903,9 +897,9 @@ mod missing_relation_tests {
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::test_stub::pg_wire::{Answer, answering_server};
         let (url, queries) = answering_server(Answer::Error(sqlstate));
-        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let mut client = crate::config::dial::postgres::connect_client(&url, None).unwrap();
         let err = client
             .query("SELECT 1", &[])
             .expect_err("the server refuses every statement");

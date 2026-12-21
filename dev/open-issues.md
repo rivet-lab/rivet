@@ -63,7 +63,7 @@ every successful run.
 
 ### P7. A CDC `initial: snapshot` on a not-yet-created Mongo collection is refused — since 0.28 (on main)
 The Mongo CDC stream WARNS on a configured collection the database does not hold, on
-purpose (`crates/rivet-source/src/source/mongo/cdc.rs`, "capturing one that does not exist YET is a
+purpose (`crates/rivet-source-mongo/src/source/mongo/cdc.rs`, "capturing one that does not exist YET is a
 legitimate setup — start the stream, then let the app create it. Refusing would break
 that"). But the stream's `initial: snapshot` leg reads through the batch
 `MongoSource::export`, which since 0.28 REFUSES a missing collection

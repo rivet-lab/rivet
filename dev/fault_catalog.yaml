@@ -5,7 +5,7 @@
 # PG-local on purpose: the shared TxnFramer is graded by lib tests for every engine.
 - id: pg-cdc-committed-every-event
   class: "PG CDC marks every event of a transaction `committed` -> sink acks mid-transaction, a crash loses the tail"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                             for ev in group {
                                 self.pending.push_back(ev);
@@ -20,7 +20,7 @@
 
 - id: mssql-cdc-ignores-checkpoint-lsn
   class: "SQL Server CDC open() drops the checkpoint LSN -> every run re-reads the whole retained change table"
-  file: crates/rivet-source/src/source/mssql/cdc.rs
+  file: crates/rivet-source-mssql/src/mssql/cdc.rs
   old: |2-
                 from_lsn: cfg.from_lsn.clone(),
   new: |2-
@@ -59,7 +59,7 @@
 
 - id: pg-cdc-until-current-unbounded
   class: "PG bounded drain ignores its open-time bound -> until_current chases the log under sustained writes"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
         if bound.is_some_and(|b| commit_lsn > b) {
   new: |2-
@@ -170,7 +170,7 @@
 
 - id: mongo-heterogeneous-id-guard-off
   class: "Mongo keyset heterogeneous-_id guard disabled -> $gt seek pages one BSON bracket, silently drops the rest"
-  file: crates/rivet-source/src/source/mongo/mod.rs
+  file: crates/rivet-source-mongo/src/source/mongo/mod.rs
   old: |2-
                 if id_types_collide(lo_id, hi_id) {
   new: |2-
@@ -203,7 +203,7 @@
 # The read transaction opens without its four formats; the offline cell pins the statement, the live ones the text.
 - id: pg-session-formats-unpinned
   class: "PG batch reads no longer pin TimeZone/DateStyle/IntervalStyle/bytea_output -> text renderings follow the session"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
             txn.client
                 .batch_execute(&format!("BEGIN; {TXN_FORMATS}{more}"))?;
@@ -237,7 +237,7 @@
 # DEFAULT resets to the role/db/startup-options zone for the read transaction; the other three formats stay pinned.
 - id: pg-incremental-cursor-tz
   class: "PG incremental cursor boundary parsed in the session zone -> non-UTC session skips/duplicates the offset window"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
     const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
   new: |2-
@@ -293,7 +293,7 @@
 
 - id: pg-cdc-truncate-refusal-off
   class: "PG CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                     .find(|(sc, tb)| truncate_is_ours(sc, tb, &self.configured_tables))
   new: |2-
@@ -319,7 +319,7 @@
 # tests/live/live_oracle.rs (`every_*_runner_hook_loses_nothing_on_oracle`) grade them per runner.
 - id: oracle-session-sort-unpinned
   class: "Oracle session keeps a linguistic NLS_SORT/NLS_COMP -> the keyset seek compares keys unlike ORDER BY and skips rows"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
         "ALTER SESSION SET NLS_SORT = BINARY",
         "ALTER SESSION SET NLS_COMP = BINARY",
@@ -332,7 +332,7 @@
 
 - id: oracle-lob-empty-flag-off
   class: "Oracle zero-length CLOB/BLOB flag dropped -> an empty LOB silently becomes NULL"
-  file: crates/rivet-source/src/source/oracle/kind.rs
+  file: crates/rivet-source-oracle/src/source/oracle/kind.rs
   old: |2-
             matches!(self, Self::Clob | Self::Blob)
   new: |2-
@@ -347,7 +347,7 @@
 
 - id: oracle-sub-microsecond-cursor-refusal-off
   class: "Oracle TIMESTAMP(7..9) incremental cursor accepted -> the saved cursor falls below its row, every run re-exports it"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
             if let Some(why) = sub_micro_cursor_refusal(request.incremental, &cursor_cols) {
   new: |2-
@@ -359,7 +359,7 @@
 
 - id: oracle-date-override-drops-time
   class: "Oracle `date` column override on a DATE with a time of day -> the time is silently truncated"
-  file: crates/rivet-source/src/source/oracle/arrow_convert.rs
+  file: crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs
   old: |2-
             dt.time() == chrono::NaiveTime::MIN,
   new: |2-

@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde

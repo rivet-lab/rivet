@@ -209,7 +209,7 @@ shapes:
       arm passes today because nothing observes the degradation.
     postgres:
       sound: "TRUNCATE — the one that mattered — now bails: truncate_targets +
-        truncate_is_ours + truncate_refusal_message (crates/rivet-source/src/source/postgres/cdc.rs),
+        truncate_is_ours + truncate_refusal_message (crates/rivet-source-pg/src/source/postgres/cdc.rs),
         graded offline by a_truncate_is_recognised_across_a_relation_list_and_refused_only_for_ours
         and live by roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging.
         RED against two mutants on different asserts: the guard removed (back to the
@@ -230,7 +230,7 @@ shapes:
         captured database and partition TRUNCATE/DROP/EXCHANGE (query_refusal), graded by the
         statement-truth replay and the cells of cdc_mysql_no_policy_* in docs/cdc-matrix.yaml."
     mssql:
-      sound: "closed 2026-08-25 (crates/rivet-source/src/source/mssql/cdc.rs::resume_from_checkpoint). A
+      sound: "closed 2026-08-25 (crates/rivet-source-mssql/src/mssql/cdc.rs::resume_from_checkpoint). A
         checkpoint that PARSES but carries no 'lsn' yielded None via `.and_then`, which
         fill_sql turns into fn_cdc_get_min_lsn — the entire retained change table re-read
         and re-delivered under a green exit (MEASURED live: ids [1,2,3,4] where [4] was
@@ -241,7 +241,7 @@ shapes:
         shapes, and live by
         mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everything."
     mongo:
-      sound: "until_current_bound (crates/rivet-source/src/source/mongo/cdc.rs) replaces the `.ok()` that
+      sound: "until_current_bound (crates/rivet-source-mongo/src/source/mongo/cdc.rs) replaces the `.ok()` that
         swallowed every `hello` failure: a bounded run with no cluster-time ceiling now
         REFUSES. Mongo is the engine where this matters — the SQL engines keep a
         catch-up exit and terminate late without their bound, while past_time_bound is
@@ -255,7 +255,7 @@ shapes:
         roast_until_current_terminates_under_sustained_writes_and_keeps_backlog, which
         HANGS at its 30s ceiling when the bound is disabled — the exact state a silent
         None used to reach by accident."
-    oracle: { sound: "two boundaries in crates/rivet-source/src/source/oracle/cdc.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
+    oracle: { sound: "two boundaries in crates/rivet-source-oracle/src/source/oracle/cdc.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
 
   - id: fault_hook_has_a_crash_test
     what: >

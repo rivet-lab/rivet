@@ -1,0 +1,48 @@
+[package]
+name = "rivet-source-mongo"
+version = "0.34.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT"
+repository = "https://github.com/rivet-lab/rivet"
+description = "Rivet's MongoDB source engine: its driver session, document reader, catalog and change-stream reader (ADR-0044)."
+
+[lib]
+name = "rivet_source_mongo"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
+futures-util = "0.3"
+log = "0.4"
+mongodb = "3.9.1"
+rivet-config = { path = "../rivet-config", version = "=0.34.0" }
+rivet-core = { path = "../rivet-core", version = "=0.34.0" }
+rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
+serde_json = "1"
+tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
+
+[dev-dependencies]
+rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
+rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
+rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
+tempfile = "3"
+
+[features]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-source/seeded"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+unreachable_pub = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+as_conversions = "deny"
+wildcard_enum_match_arm = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+undocumented_unsafe_blocks = "deny"

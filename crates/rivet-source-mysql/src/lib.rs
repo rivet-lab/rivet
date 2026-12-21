@@ -12,8 +12,8 @@ pub mod facade;
 
 mod mysql;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]

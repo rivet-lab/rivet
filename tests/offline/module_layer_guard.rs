@@ -66,6 +66,7 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
+    ("mssql", "the SQL Server source engine crate"),
     ("mysql", "the MySQL source engine crate"),
     (
         "engines",
@@ -1882,12 +1883,12 @@ fn adr_placements(adr: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every reason the placement rows do not place each module of `layers` exactly once.
+/// Every reason the placement rows do not place each module of `layers` exactly once; a nested row (`source/oracle/`) places part of a top-level module of `layers` in another crate.
 fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     for (m, _) in placements {
-        if !layers.contains(&m.as_str()) {
+        if !layers.contains(&top_of(m)) {
             errors.push(format!("ADR-0044 places `{m}`, which LAYERS does not name"));
         }
         if !seen.insert(m.as_str()) {
@@ -1907,12 +1908,17 @@ fn core_of(placements: &[(String, String)]) -> Vec<&str> {
     modules_of(placements, "rivet-core")
 }
 
-/// The modules the placement rows put in `krate`, sorted.
+/// The top-level module a placement row names: `source` for `source/oracle`.
+fn top_of(module: &str) -> &str {
+    module.split('/').next().unwrap_or(module)
+}
+
+/// The top-level modules the placement rows put in `krate`, sorted.
 fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a str> {
     let mut modules: Vec<&str> = placements
         .iter()
         .filter(|(_, k)| k == krate)
-        .map(|(m, _)| m.as_str())
+        .map(|(m, _)| top_of(m))
         .collect();
     modules.sort_unstable();
     modules.dedup();
@@ -2121,7 +2127,7 @@ fn rivet_core_references_nothing_outside_it() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
-/// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
+/// The repo-relative `src/` of the crate that holds the shared source code.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
 /// The engine module a library path sits in: `source::<engine>` and below, or an engine crate's top-level `<engine>` and below.
@@ -2312,6 +2318,21 @@ fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_
         errors.extend(testkit_item_verdict(&refs, &krate, &own));
     }
     assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn a_nested_placement_row_places_part_of_a_top_level_module_and_an_unknown_top_fails() {
+    let adr = "| Module | Crate |\n|---|---|\n| `low/` | `rivet-core` | x |\n| `low/leaf/` | `rivet-leaf` | x |\n| `odd/leaf/` | `rivet-odd` | x |\n";
+    let placements = adr_placements(adr);
+    assert_eq!(modules_of(&placements, "rivet-leaf"), vec!["low"]);
+    assert_eq!(
+        placement_verdict(&placements[..2], &["low"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        placement_verdict(&placements, &["low"]),
+        vec!["ADR-0044 places `odd/leaf`, which LAYERS does not name"]
+    );
 }
 
 #[test]

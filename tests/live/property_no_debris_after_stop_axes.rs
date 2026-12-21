@@ -304,7 +304,10 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("crates/rivet-load-snowflake/src/", Family::Load),
         ("src/load/", Family::Load),
         ("src/pipeline/mongo_parallel.rs", Family::Mongo),
-        ("crates/rivet-source/src/source/postgres/", Family::PgSource),
+        (
+            "crates/rivet-source-pg/src/source/postgres/",
+            Family::PgSource,
+        ),
     ];
     TABLE
         .iter()

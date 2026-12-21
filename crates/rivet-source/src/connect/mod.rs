@@ -1,7 +1,5 @@
 //! The dial every connection shares: the TLS gate, the connector and the PostgreSQL client.
 
-pub mod postgres;
-
 pub use crate::config::dial::{
     TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
     require_url_has_host,
@@ -400,8 +398,8 @@ mod connect_error_tests {
     #[test]
     fn host_and_port_are_the_legacy_reading_except_where_a_fragment_ends_the_authority() {
         let (mut same, mut fragment) = (0, 0);
-        for (_, scheme) in crate::url_text::corpus::SOURCES {
-            for url in crate::url_text::corpus::urls(scheme) {
+        for (_, scheme) in rivet_core::facade::url_text::corpus::SOURCES {
+            for url in rivet_core::facade::url_text::corpus::urls(scheme) {
                 let (old, new) = (legacy_url_host_port(&url), url_host_port(&url));
                 if url.contains('#') && old != new {
                     fragment += 1;

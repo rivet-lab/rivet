@@ -118,7 +118,7 @@ pub fn resolve_captured_table(configured: &str, matches: &[CatalogMatch]) -> Res
 }
 
 /// A config `table:` entry cut at its first dot into schema and table, or `None` for a bare name.
-pub(crate) fn split_configured(cfg: &str) -> Option<(&str, &str)> {
+pub fn split_configured(cfg: &str) -> Option<(&str, &str)> {
     cfg.split_once('.')
 }
 

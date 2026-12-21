@@ -22,22 +22,16 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"], opti
 futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
-mongodb = "3.9.1"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-oracledb = { version = "=26.0.0-beta.4", optional = true }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-rand = "0.10"
 rivet-config = { path = "../rivet-config", version = "=0.34.0" }
 rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 simdutf8 = "0.1"
-tiberius = { version = "0.13", default-features = false, features = ["tds73", "chrono", "vendored-openssl"] }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
-tokio-util = { version = "0.7", features = ["compat"] }
 uuid = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
@@ -51,8 +45,6 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 
 [features]
-default = ["oracle"]
-oracle = ["dep:oracledb", "dep:rustls", "rivet-core/oracle"]
 seeded = ["rivet-config/seeded", "rivet-core/seeded"]
 testkit = ["dep:flate2", "rivet-config/testkit", "rivet-core/testkit"]
 

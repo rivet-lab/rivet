@@ -55,7 +55,7 @@ fn the_memory_throttle_stays_out_of_the_runners_the_doc_says_lack_it() {
         "src/pipeline/single.rs",
         "src/pipeline/unit_driver.rs",
         "src/pipeline/keyset.rs",
-        "crates/rivet-source/src/source/mongo/mod.rs",
+        "crates/rivet-source-mongo/src/source/mongo/mod.rs",
     ] {
         assert!(
             !src(f).contains("check_memory("),

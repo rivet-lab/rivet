@@ -58,7 +58,7 @@ fn terms(engine: SourceType) -> Terms {
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
-pub(crate) fn check_tx_buffer_caps(
+pub fn check_tx_buffer_caps(
     engine: SourceType,
     rows: usize,
     bytes: usize,
@@ -118,11 +118,7 @@ impl TxBuffer {
     }
 
     /// An empty buffer at explicit `(row, byte)` caps.
-    pub(crate) fn with_caps(
-        engine: SourceType,
-        spill_dir: Option<PathBuf>,
-        caps: (usize, usize),
-    ) -> Self {
+    pub fn with_caps(engine: SourceType, spill_dir: Option<PathBuf>, caps: (usize, usize)) -> Self {
         Self {
             engine,
             spill_dir,
@@ -200,7 +196,7 @@ impl TxBuffer {
     }
 
     /// Close a buffer of SEVERAL transactions whose rows carry their own commit position.
-    pub(crate) fn close_groups(
+    pub fn close_groups(
         &mut self,
         decode: fn(&[u8]) -> Result<ChangeEvent>,
         at: &dyn Display,

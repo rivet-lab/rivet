@@ -1,0 +1,91 @@
+//! The public surface of rivet-config: every item named outside the crate, by module path.
+
+pub mod config {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::config::sample_export;
+    pub use crate::config::{
+        CdcExportConfig, CdcInitialMode, ChunkKey, ColumnsFrom, CompressionType, Config,
+        ConfigRule, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT, DestinationConfig,
+        DestinationCredential, DestinationType, ExportConfig, ExportMode, FormatType,
+        IncrementalCursorMode, MetaColumns, MongoConfig, MongoJsonMode, MongoReadConcern,
+        NotificationsConfig, NotifyEvent, ParquetConfig, PartitionGranularity, PartitionSynth,
+        QualityConfig, RowGroupStrategy, RowHash, SchemaDriftPolicy, SlackConfig, SourceConfig,
+        SourceEnvironment, SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
+        any_declares_columns, backfill_recipe_for, batch_plan_skip_reason, canonical_source_key,
+        cdc_captured_tables, declared_exports, effective_columns, generate_config_schema_pretty,
+        literal_parts, parallel_fans_out, refuse_backfill_type_conflict, resolve_backfill,
+        resolve_vars, source_state_key, unset_vars,
+    };
+    pub mod capability {
+        pub use crate::config::capability::{Capability, EngineCapabilities};
+    }
+    pub mod capability_cells {
+        pub use crate::config::capability_cells::{
+            CapabilityCell, CellRefusal, capability_cells, cell,
+        };
+    }
+    pub mod credential_file {
+        pub use crate::config::credential_file::google_key;
+    }
+    pub mod destination {
+        pub use crate::config::destination::{Placeholder, anchors, literal_parts};
+    }
+    pub mod dial {
+        pub use crate::config::dial::{
+            TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
+            require_url_has_host,
+        };
+        pub mod postgres {
+            pub use crate::config::dial::postgres::connect_client;
+        }
+    }
+    pub mod load {
+        pub use crate::config::load::{
+            BaseSupport, Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
+            LoadTarget, LoadTargetKind, MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec,
+            effective_load,
+        };
+    }
+    pub mod quantity {
+        pub use crate::config::quantity::{DEFAULT_COUNT, Knob};
+    }
+    pub mod resolve {
+        pub use crate::config::resolve::format_bytes;
+    }
+    pub mod rule {
+        pub use crate::config::rule::RuleForms;
+    }
+    pub mod snowflake_account {
+        pub use crate::config::snowflake_account::Account;
+    }
+    pub mod url {
+        pub use crate::config::url::{
+            host_is_loopback, require_https_bigquery_endpoint, require_https_clickhouse_url,
+            require_https_webhook, url_tls,
+        };
+    }
+}
+pub mod enrich {
+    pub use crate::enrich::{
+        COL_EXPORTED_AT, COL_ROW_HASH, DELETE_FLAG_COLUMN, ROW_HASH_RENDER_ID, RowHashContract,
+        enrich_batch, enrich_schema, row_hash_array, row_hash_columns_of,
+    };
+}
+pub mod journal {
+    pub use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
+}
+pub mod quality {
+    pub use crate::quality::{QualityIssue, QualityTracker, Severity, failure_message};
+}
+pub mod tuning {
+    pub use crate::tuning::{
+        ADAPTIVE_SAMPLE_INTERVAL, BatchMemoryPolicy, BlindSignal, DecisionCause, Governor,
+        PressureSource, SourceTuning, TuningConfig, TuningProfile, estimate_row_bytes,
+        merge_tuning_config, next_adaptive_batch_size, retry_backoff_ms,
+    };
+    pub mod memory {
+        pub use crate::tuning::memory::{
+            DEFAULT_BATCH_TARGET_MB, DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb,
+        };
+    }
+}

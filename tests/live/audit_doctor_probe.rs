@@ -15,15 +15,16 @@
 //! real `rivet` binary against a live, reachable Postgres source so that
 //! `doctor` proceeds to the destination write-probe and exits 0.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // AUDIT-RED doctor-probe-cleanup: `rivet doctor` write-probes the destination with a
 // `.rivet_doctor_probe` object but only deletes the local temp, leaving the probe at
 // the destination prefix. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_doctor_removes_destination_probe_after_local_write_check() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Reachable Postgres source so source auth passes and doctor reaches the
     // destination write-probe loop.

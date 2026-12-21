@@ -25,8 +25,8 @@ impl FirstBatch {
     }
 
     /// A first batch of known measurements, for the tests that grade the rule without building a batch.
-    #[cfg(test)]
-    pub(crate) fn measured(arrow_bytes: usize, rows: usize) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn measured(arrow_bytes: usize, rows: usize) -> Self {
         Self { arrow_bytes, rows }
     }
 }
@@ -34,8 +34,8 @@ impl FirstBatch {
 /// A server-side memory ceiling the engine reports, read at its own estimate of a row's width.
 pub struct ServerLimit {
     pub bytes: usize,
-    pub(crate) width_percent: usize,
-    pub(crate) min_row_bytes: usize,
+    pub width_percent: usize,
+    pub min_row_bytes: usize,
 }
 
 /// The engine's inputs to the memory-cap rule: its floor, its row-width floor, its budget and its server ceiling.
@@ -160,7 +160,7 @@ impl AdaptiveBatchController {
     }
 
     /// Adopt the true configured ceiling once an engine that discovers its row width *mid-stream* can finally compute its memory-driven batch size.
-    pub(crate) fn raise_configured_ceiling(&mut self, new_configured: usize) {
+    pub fn raise_configured_ceiling(&mut self, new_configured: usize) {
         if !self.cap_applied {
             self.configured = self.configured.max(new_configured.max(1));
         }
@@ -189,7 +189,7 @@ impl AdaptiveBatchController {
     }
 
     /// One-shot cap from a schema-derived row estimate, never below the batch size already requested.
-    pub(crate) fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
+    pub fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
         self.apply_memory_cap(estimate.max(self.effective))
     }
 
@@ -378,7 +378,8 @@ mod tests {
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("rivet-source-"))
-            .map(|e| e.path().join(format!("src/{label}/mod.rs")))
+            .flat_map(|e| ["src", "src/source"].map(|top| e.path().join(top)))
+            .map(|top| top.join(label).join("mod.rs"))
             .find(|p| p.is_file())
             .unwrap_or(shared)
     }

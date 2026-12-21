@@ -174,7 +174,7 @@ the cell that proves it uses a shape that resumes nothing (`mode: full`, a crash
 
 A stop that tells the operator what to do is a refusal, and a refusal has a code and exit 5,
 or a scheduler reads it as a transient failure and retries it forever. The Oracle CDC log-gap
-stop (`plan_logs`, crates/rivet-source/src/source/oracle/cdc.rs) printed the data-loss text and the whole
+stop (`plan_logs`, crates/rivet-source-oracle/src/source/oracle/cdc.rs) printed the data-loss text and the whole
 re-baseline recipe through a bare `anyhow::ensure!`: exit 1, no `RIVET_*` code, while the same
 loss on PostgreSQL, MySQL and SQL Server went through `checkpoint_identity::log_gap` (0.31.0 and
 earlier; found 2026-10-14 by the first walk cell that demanded the code, not by the text-only
