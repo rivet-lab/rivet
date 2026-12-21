@@ -9,6 +9,7 @@
 //! keeps no mid-run checkpoint, so the re-run rescans and the orphaned crash
 //! page's rows survive as duplicates, deduped downstream by `_id`).
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const PORT: u16 = 27017;
@@ -97,9 +98,9 @@ fn mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber() {
 
 /// A `resume` crash after page 0's cursor commit, then a re-run, declares every document once.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_resume_crash_after_keyset_page_recovers_manifest_driven() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("crash_res");
     MongoTest::connect(PORT, &db).seed_int_id("t", 5000);
     let rig = Rig::mongo_batch("t")
