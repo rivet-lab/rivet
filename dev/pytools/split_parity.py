@@ -76,6 +76,7 @@ UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 PARQUET = b"PAR1"
 SQLITE = b"SQLite format 3\x00"
 UNATTRIBUTED = "unattributed"
+STATE_FIXTURE = ROOT / "dev/cloud_legs/recordings/bigquery/state_run.sqlite"
 
 
 def binary_key(name: str) -> str:
@@ -1384,7 +1385,7 @@ def self_test() -> int:
     partial = {"test": "x", "args": ["run"], "exit": 0}
     assert grade_record(partial, partial, partial, [], none)["verdict"] == "unstable"
     with tempfile.TemporaryDirectory() as tmp, Readers() as readers:
-        pq, db = Path(tmp) / "o.parquet", Path(tmp) / "s.db"
+        pq = Path(tmp) / "o.parquet"
         try:
             import duckdb
         except ModuleNotFoundError:
@@ -1393,18 +1394,17 @@ def self_test() -> int:
         if pq is not None:
             import sqlite3
 
-            with contextlib.closing(sqlite3.connect(db)) as c:
-                c.executescript("CREATE TABLE t (k TEXT, v INTEGER); INSERT INTO t VALUES ('a', 1), ('b', NULL);")
-                c.commit()
+            with contextlib.closing(sqlite3.connect(f"file:{STATE_FIXTURE}?mode=ro", uri=True)) as c:
+                want = [[str(v) for v in r] for r in c.execute("SELECT * FROM schema_version")]
             with contextlib.closing(duckdb.connect()) as c:
                 c.execute(f"COPY (SELECT 1 AS a, 'x' AS b) TO {literal(str(pq))} (FORMAT parquet)")
             e = entry(pq, readers)
             assert "parquet" in e and e["parquet"]["rows"] == 1 and e["parquet"]["created_by"], e
-            e = entry(db, readers)
+            e = entry(STATE_FIXTURE, readers)
             if "Failed to download extension" in e.get("unreadable", ""):
                 print("split_parity self-test: the SQLite reader is not checked here, DuckDB cannot fetch its sqlite extension")
             else:
-                assert e["sqlite"]["t"] == {"rows": 2, "columns": ["k", "v"], "values": [["a", "1"], ["b", "\x00"]]}, e
+                assert e["sqlite"]["schema_version"]["values"] == want and "run_status" in e["sqlite"], e
     print("split_parity self-test ok")
     return 0
 
