@@ -40,9 +40,9 @@ pub(crate) use rivet_core::rivet_bail;
 pub mod connect;
 pub mod source;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::enrich;
-pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::enrich;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::host_env;
 #[cfg(test)]

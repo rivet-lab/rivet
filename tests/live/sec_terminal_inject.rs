@@ -32,6 +32,7 @@
 //! Both tests assert the SECURE behavior and are expected to FAIL against the
 //! current (vulnerable) code, which emits the raw escape bytes unmodified.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// C0/C1 control bytes that must never reach an operator's terminal raw.
@@ -88,10 +89,10 @@ fn ansi_injection_query(table: &str) -> String {
 /// bytes. Expected to FAIL today (raw ESC/BEL reach the terminal); passes once
 /// `parent_ui` sanitises terminal-bound text.
 #[test]
-#[ignore = "live: docker postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_db_error_escapes_stripped_from_terminal() {
     // SEC-RED V9: ANSI/OSC escape injection via unsanitised DB error -> terminal.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(3);
     let export_name = unique_name("sec_v9_single");
@@ -144,10 +145,10 @@ fn sec_db_error_escapes_stripped_from_terminal() {
 /// FAIL today; passes once the parent UI / child-stderr capture sanitises
 /// terminal-bound text.
 #[test]
-#[ignore = "live: docker postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_parallel_db_error_escapes_stripped() {
     // SEC-RED V9: ANSI/OSC escape injection via unsanitised child/IPC error -> terminal.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(3);
     let export_name = unique_name("sec_v9_parallel");

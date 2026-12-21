@@ -69,7 +69,7 @@ macro_rules! test_ensure {
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
-pub use rivet_config::config;
+pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
@@ -78,11 +78,11 @@ pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
-pub use rivet_config::journal;
+pub use rivet_config::facade::journal;
 pub use rivet_delivery::manifest;
 pub use rivet_load::facade::load;
 pub mod pipeline;
-pub use rivet_config::tuning;
+pub use rivet_config::facade::tuning;
 pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
@@ -155,7 +155,7 @@ pub mod google_auth {
 // Its clap help text indents shell examples, which rustdoc would compile as doctests.
 #[cfg(not(doctest))]
 pub mod cli;
-pub use rivet_config::enrich;
+pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
@@ -188,7 +188,7 @@ pub(crate) use rivet_core::facade::unreachable;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) use rivet_config::quality;
+pub(crate) use rivet_config::facade::quality;
 pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::workers;
