@@ -3169,6 +3169,16 @@ mod error_code_tests {
 }
 
 #[cfg(test)]
+mod refused_port_assertion_tests {
+    /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
+    #[test]
+    #[should_panic(expected = "the open succeeded")]
+    fn the_refused_port_assertion_fails_on_an_open_that_succeeded() {
+        super::assert_names_refused_port(Ok(()), "hint");
+    }
+}
+
+#[cfg(test)]
 mod override_table_tests {
     use crate::config::SourceType;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
