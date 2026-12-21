@@ -7,6 +7,7 @@
 //! on `single`. Parallel-Mongo exports one `document` column, which is never
 //! null or duplicated, so its case trips `row_count_min` instead.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const DUPLICATE: &str = "column 'v': 1 duplicate values out of 20 rows";
@@ -191,9 +192,9 @@ fn quality_gate_fails_a_duplicate_across_parallel_keyset_ranges_ending_empty_ora
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_short_mongo_parallel_export() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mquality");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("bench", 4000);

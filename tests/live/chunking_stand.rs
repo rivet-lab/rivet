@@ -16,7 +16,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -2334,9 +2334,9 @@ fn mongo_seed(n: i64) -> String {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_format_csv_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     let rig = Rig::mongo_batch("c")
         .source_url(&MongoTest::url(MONGO_PORT, &db))
@@ -2361,9 +2361,9 @@ fn stand_format_csv_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_compression_codecs_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     for codec in ["zstd", "snappy", "gzip", "none"] {
         let rig = Rig::mongo_batch("c")
