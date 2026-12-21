@@ -1,4 +1,4 @@
-//! MySQL wire values the MySQL reader and the shared CDC cell fix both read: the flag rule, the spatial type names, the internal geometry bytes and the TIME refusal wording.
+//! MySQL wire values the MySQL reader and the shared CDC cell fix both read: the flag rule, the spatial type names, the internal geometry bytes, the TIME refusal wording and the zero-date NULL wording.
 
 /// The one flag rule: 0 is false, 1 is true, any other number is no flag.
 pub(crate) fn flag_bool(v: i128) -> Option<bool> {
@@ -79,4 +79,18 @@ fn fmt_micros_as_time(us: i64) -> String {
         s % 60,
         a % 1_000_000
     )
+}
+
+/// The per-column counts of zero or partial date cells written as NULL, as `col=n` joined by commas.
+pub fn zero_date_counts(cells: &[(String, u64)]) -> String {
+    cells
+        .iter()
+        .map(|(c, n)| format!("{c}={n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The warning for `n` zero or partial date cells of `column` written as NULL.
+pub fn zero_date_warning(column: &str, n: u64) -> String {
+    format!("column `{column}`: {n} MySQL zero or partial date value(s) written as NULL")
 }

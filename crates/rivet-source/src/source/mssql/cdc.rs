@@ -392,6 +392,61 @@ pub(crate) struct MssqlCdcConfig {
     pub checkpoint_identity: Option<DbIdentity>,
 }
 
+/// The relation every table of `export` reads at its baseline: the source object of `capture_instance`, refused when it names another table.
+pub(crate) fn capture_instance_reads(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    export: &str,
+    tables: &[String],
+    ci: &str,
+) -> Result<std::collections::HashMap<String, String>> {
+    let Some((schema, table)) = source_object_of_capture_instance(url, ci, tls)? else {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "sqlserver cdc: export '{}' names capture instance '{ci}', which \
+             `cdc.change_tables` does not know. Enable CDC on the table \
+             (`sys.sp_cdc_enable_table`) or fix the name — continuing would \
+             snapshot whatever `{}` resolves to in the connection's default \
+             schema and record that as this table's baseline.",
+            export,
+            tables.first().map(String::as_str).unwrap_or("the table"),
+        );
+    };
+    for t in tables {
+        if crate::source::cdc::sink::table_matches(
+            crate::config::SourceType::Mssql,
+            t,
+            &schema,
+            &table,
+        ) {
+            continue;
+        }
+        return Err(capture_instance_mismatch(export, t, ci, &schema, &table));
+    }
+    let read = format!("{schema}.{table}");
+    Ok(tables.iter().map(|t| (t.clone(), read.clone())).collect())
+}
+
+/// The refusal of a `table:` that names another relation than its capture instance emits.
+fn capture_instance_mismatch(
+    export: &str,
+    t: &str,
+    ci: &str,
+    schema: &str,
+    table: &str,
+) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
+        format!(
+            "sqlserver cdc: export '{export}' configures `table: {t}` while capture \
+             instance '{ci}' emits changes for `{schema}.{table}` — the two \
+             name different relations, so the snapshot would back up one and \
+             the drain capture the other. Set `table:` to `{schema}.{table}`, \
+             or point `capture_instance:` at the table you meant."
+        ),
+    )
+}
+
 /// Polls a CDC change table and yields canonical changes.
 pub fn source_object_of_capture_instance(
     url: &str,
@@ -1170,6 +1225,17 @@ fn probe_max_lsn(probe: &crate::source::mssql::MssqlCdcProbe) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
+        let err =
+            super::capture_instance_mismatch("orders", "dbo.orders", "dbo_sales", "dbo", "sales");
+        crate::error::assert_coded(&err, "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1);
+        assert!(
+            format!("{err}").contains("Set `table:` to `dbo.sales`"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn only_a_drained_resumed_cursor_below_the_bound_yields_a_frontier() {
         use super::drained_frontier as f;

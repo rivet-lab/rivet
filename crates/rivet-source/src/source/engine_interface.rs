@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::{
@@ -88,6 +88,82 @@ pub trait EngineInterface: Sync {
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
+
+    /// The relation each captured table's baseline snapshot reads, by table; a table the map leaves out reads its own name.
+    fn cdc_baseline_reads(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        export: &str,
+        tables: &[String],
+        capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>>;
+
+    /// Whether the server-side resume slot `slot` exists; an engine that keeps no slot holds none.
+    fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool>;
+
+    /// Drop the server-side resume slot `slot`; an engine that keeps no slot has nothing to drop.
+    fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
+
+    /// The captured tables of `export` whose change keys this engine guards against mixed key types.
+    fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
+
+    /// The key types the `checkpoint` file records for the `keyed` tables, refused when one already mixes types.
+    fn recorded_cdc_key_types(
+        &self,
+        checkpoint: Option<&Path>,
+        keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>>;
+
+    /// The incarnation the source at the resolved `url` lists now for `collection`; `None` on an engine that records none.
+    fn collection_incarnation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        collection: &str,
+    ) -> Result<Option<String>>;
+
+    /// The key ranges a parallel read of `collection` splits into, pinned to `incarnation`, each opened by its own worker.
+    fn split_key_ranges(
+        &self,
+        url: &str,
+        source: &SourceConfig,
+        collection: &str,
+        incarnation: Option<&str>,
+        parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>>;
+}
+
+/// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
+pub trait RecordedKeyTypes {
+    /// Refuse when the source at the resolved `url` already holds a second key type in a keyed table.
+    fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()>;
+}
+
+/// The recorded key types of an engine that guards none: nothing to refuse.
+pub struct NoKeyTypes;
+
+impl RecordedKeyTypes for NoKeyTypes {
+    fn refuse_mixed_on_source(self: Box<Self>, _url: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// One key range of a parallel read: a worker opens its own reader of it.
+pub trait KeyRange: Send {
+    /// A reader of this range alone, connected to the source at the resolved `url`.
+    fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>>;
+}
+
+/// The refusal of an engine that splits no key ranges for a parallel read.
+pub(crate) fn no_key_ranges(engine: SourceType) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        format!(
+            "{}: parallel key-range reads are a MongoDB read; this source splits none",
+            engine.key_name()
+        ),
+    )
 }
 
 /// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
@@ -160,6 +236,57 @@ impl EngineInterface for ReadsNothing {
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_baseline_reads(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _export: &str,
+        _tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 }

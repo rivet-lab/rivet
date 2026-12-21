@@ -576,7 +576,7 @@ fn check_record_of_run(manifest: &RunManifest, out: &mut ManifestVerification) {
     }
     if let Some(cells) = &manifest.nulled_cells {
         out.failures.push(Failure::CellsWrittenAsNull {
-            detail: crate::source::mysql::zero_date_counts(cells),
+            detail: crate::source::mysql_wire::zero_date_counts(cells),
         });
     }
 }

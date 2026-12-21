@@ -186,7 +186,7 @@ pub fn keyed_tables(
 }
 
 /// The min and max `_id` of `collection` by BSON order, or `None` for an empty one.
-pub fn id_span_on(
+pub(crate) fn id_span_on(
     session: &MongoSession,
     collection: &str,
 ) -> Result<Option<(Document, Document)>> {
@@ -225,7 +225,7 @@ pub(crate) fn admit_change(
 }
 
 /// Refuse when a keyed collection already holds more than one `_id` type, read through `span_of` and from `known`.
-pub fn guard_keyed(
+pub(crate) fn guard_keyed(
     mut known: IdTypes,
     keyed: &[String],
     mut span_of: impl FnMut(&str) -> Result<Option<(Document, Document)>>,

@@ -4,6 +4,7 @@ use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
+use crate::source::engine_interface::{EngineInterface, Engines};
 use crate::state::{ProgressKey, StateStore};
 
 /// How to ask a server whether a slot exists.
@@ -27,26 +28,29 @@ impl SlotProbe for HeldConnection<'_, '_> {
     }
 }
 
-/// The PostgreSQL server of a run's source.
-pub(super) struct PgSlots<'a> {
+/// The server of a run's source, asked through its engine.
+pub(super) struct EngineSlots<'a> {
+    engine: &'static dyn EngineInterface,
     url: crate::secret::Secret,
     tls: Option<&'a crate::config::TlsConfig>,
 }
 
-impl SlotProbe for PgSlots<'_> {
+impl SlotProbe for EngineSlots<'_> {
     fn exists(&self, slot: &str) -> Result<bool> {
-        crate::source::postgres::cdc::slot_exists(self.url.expose(), slot, self.tls)
+        self.engine
+            .cdc_slot_exists(self.url.expose(), slot, self.tls)
     }
 }
 
-impl SlotServer for PgSlots<'_> {
+impl SlotServer for EngineSlots<'_> {
     fn drop_slot(&self, slot: &str) -> Result<()> {
-        crate::source::postgres::cdc::drop_slot(self.url.expose(), slot, self.tls)
+        self.engine.drop_cdc_slot(self.url.expose(), slot, self.tls)
     }
 }
 
 /// A stream's anchors proven absent from the stored record and the server before its first run.
 pub(super) struct FirstRun {
+    engine: &'static dyn EngineInterface,
     slot: Option<String>,
     checkpoint: Option<std::path::PathBuf>,
     key: ProgressKey,
@@ -57,35 +61,39 @@ pub(super) struct FirstRun {
 impl FirstRun {
     /// The proof that `export` has never run: no record, no delivery, no checkpoint file, no slot.
     pub(super) fn of(
+        engines: Engines,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
+        let engine = (engines.of)(config.source.source_type);
         match config.source.source_type {
             SourceType::Postgres => {
                 let held = HeldConnection(std::cell::RefCell::new(meta?));
                 seeded!(
                     "cdc-first-run-probe-opens-its-own-connection",
                     {
-                        let own = PgSlots {
+                        let own = EngineSlots {
+                            engine,
                             url: config.source.resolve_url().ok()?,
                             tls: config.source.tls.as_ref(),
                         };
-                        Self::proven(config, export, state, config_path, Some(&own))
+                        Self::proven(engine, config, export, state, config_path, Some(&own))
                     },
-                    Self::proven(config, export, state, config_path, Some(&held))
+                    Self::proven(engine, config, export, state, config_path, Some(&held))
                 )
             }
             SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-                Self::proven(config, export, state, config_path, None)
+                Self::proven(engine, config, export, state, config_path, None)
             }
         }
     }
 
     /// [`FirstRun::of`] against `server` for the slot.
     fn proven(
+        engine: &'static dyn EngineInterface,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
@@ -131,6 +139,7 @@ impl FirstRun {
             None => None,
         };
         Some(Self {
+            engine,
             slot,
             checkpoint,
             key,
@@ -141,26 +150,13 @@ impl FirstRun {
 
     /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
-        let server = match (&self.slot, config.source.source_type) {
-            (Some(_), SourceType::Postgres) => {
-                config.source.resolve_url().ok().map(|url| PgSlots {
-                    url,
-                    tls: config.source.tls.as_ref(),
-                })
-            }
-            (
-                None,
-                SourceType::Postgres
-                | SourceType::Mysql
-                | SourceType::Mssql
-                | SourceType::Oracle
-                | SourceType::Mongo,
-            )
-            | (
-                Some(_),
-                SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo,
-            ) => None,
-        };
+        let server = self.slot.as_ref().and_then(|_| {
+            config.source.resolve_url().ok().map(|url| EngineSlots {
+                engine: self.engine,
+                url,
+                tls: config.source.tls.as_ref(),
+            })
+        });
         #[expect(clippy::as_conversions)]
         self.release(
             state,
@@ -254,6 +250,7 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::ENGINES;
     use std::cell::RefCell;
 
     struct FakeSlots {
@@ -347,7 +344,15 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&["another"]);
-        let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
+        let first = FirstRun::proven(
+            crate::engines::of(SourceType::Postgres),
+            &config,
+            &export,
+            &state,
+            &path,
+            Some(&slots),
+        )
+        .unwrap();
         assert_eq!(first.slot.as_deref(), Some("s_o"));
         assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
         assert_eq!(first.export, "o");
@@ -362,7 +367,15 @@ mod tests {
             let (path, config, export) = config_in(dir.path());
             let state = StateStore::open_in_memory().unwrap();
             setup(dir.path(), &config, &export, &state);
-            FirstRun::proven(&config, &export, &state, &path, Some(&slots)).is_some()
+            FirstRun::proven(
+                crate::engines::of(SourceType::Postgres),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&slots),
+            )
+            .is_some()
         };
         assert!(prove(&|_, _, _, _| {}));
         assert!(!prove(&|_, c, e, s| {
@@ -396,16 +409,46 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let held = FakeSlots::holding(&["s_o"]);
-        assert!(FirstRun::proven(&config, &export, &state, &path, Some(&held)).is_none());
+        assert!(
+            FirstRun::proven(
+                crate::engines::of(SourceType::Postgres),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&held)
+            )
+            .is_none()
+        );
         let broken = FakeSlots {
             broken: true,
             ..FakeSlots::holding(&[])
         };
-        assert!(FirstRun::proven(&config, &export, &state, &path, Some(&broken)).is_none());
+        assert!(
+            FirstRun::proven(
+                crate::engines::of(SourceType::Postgres),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&broken)
+            )
+            .is_none()
+        );
         std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
         std::fs::write(dir.path().join("cdc/o.ckpt"), "{not json").unwrap();
         let none = FakeSlots::holding(&[]);
-        assert!(FirstRun::proven(&config, &export, &state, &path, Some(&none)).is_none());
+        assert!(
+            FirstRun::proven(
+                crate::engines::of(SourceType::Postgres),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&none)
+            )
+            .is_none()
+        );
     }
 
     /// A stop on a first run drops the slot, deletes the checkpoint and forgets the capture.
@@ -416,7 +459,15 @@ mod tests {
             let (path, config, export) = config_in(dir.path());
             let state = StateStore::open_in_memory().unwrap();
             let slots = FakeSlots::holding(&[]);
-            let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
+            let first = FirstRun::proven(
+                crate::engines::of(SourceType::Postgres),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&slots),
+            )
+            .unwrap();
             slots.held.borrow_mut().push("s_o".into());
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
@@ -438,7 +489,15 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&[]);
-        let first = FirstRun::proven(&config, &export, &state, &path, Some(&slots)).unwrap();
+        let first = FirstRun::proven(
+            crate::engines::of(SourceType::Postgres),
+            &config,
+            &export,
+            &state,
+            &path,
+            Some(&slots),
+        )
+        .unwrap();
         slots.held.borrow_mut().push("s_o".into());
         write_checkpoint(dir.path());
         state
@@ -457,6 +516,7 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun::proven(
+            crate::engines::of(SourceType::Postgres),
             &config,
             &export,
             &state,
@@ -509,12 +569,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
-        let first = FirstRun::of(&config, &export, &state, &path, None).unwrap();
+        let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
         assert_eq!(first.slot, None);
         assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
         assert_eq!(first.export, "o");
         write_checkpoint(dir.path());
-        assert!(FirstRun::of(&config, &export, &state, &path, None).is_none());
+        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, None).is_none());
     }
 
     /// A source holding `slots` that counts how often it is asked about one, and fails when `broken`.
@@ -546,14 +606,17 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let (mut source, asked) = held(&["another"], false);
-        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut source)).unwrap();
+        let first =
+            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
         assert_eq!(first.slot.as_deref(), Some("s_o"));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (mut there, there_asked) = held(&["s_o"], false);
-        assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut there)).is_none());
+        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut there)).is_none());
         assert_eq!(there_asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (mut broken, _) = held(&[], true);
-        assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut broken)).is_none());
+        assert!(
+            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut broken)).is_none()
+        );
     }
 
     /// A stream with a stored delivery asks no connection, and an engine with no slots asks none either.
@@ -566,13 +629,16 @@ mod tests {
             .record_captured_tables(&key_of(&config, &export), &export.destination.state_key())
             .unwrap();
         let (mut source, asked) = held(&[], false);
-        assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut source)).is_none());
+        assert!(
+            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).is_none()
+        );
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         let other = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(other.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let (mut source, asked) = held(&[], false);
-        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut source)).unwrap();
+        let first =
+            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
         assert_eq!(first.slot, None);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
@@ -583,13 +649,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(dir.path(), "o", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
-        assert!(FirstRun::of(&config, &export, &state, &path, None).is_none());
+        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, None).is_none());
     }
 
     /// The server handle reports a server it cannot reach as an error, never as a slot that is there or gone.
     #[test]
     fn an_unreachable_server_is_an_error_for_both_slot_calls() {
-        let server = PgSlots {
+        let server = EngineSlots {
+            engine: crate::engines::of(SourceType::Postgres),
             url: "postgres://u:p@127.0.0.1:1/app".into(),
             tls: None,
         };
@@ -604,7 +671,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
             let state = StateStore::open_in_memory().unwrap();
-            let first = FirstRun::of(&config, &export, &state, &path, None).unwrap();
+            let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
@@ -626,6 +693,7 @@ mod tests {
         let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun {
+            engine: crate::engines::of(SourceType::Postgres),
             slot: Some("s_o".to_string()),
             checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),

@@ -27,22 +27,25 @@ fn with_incarnation(
 }
 
 /// The plan with the collection UUID the database lists now, for a MongoDB plan that continues stored progress.
-pub(crate) fn bound_to_collection(plan: &ResolvedRunPlan) -> Result<Option<ResolvedRunPlan>> {
+pub(crate) fn bound_to_collection(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+) -> Result<Option<ResolvedRunPlan>> {
     let Some(collection) = collection_to_bind(plan) else {
         return Ok(None);
     };
     let url = plan.source.resolve_url()?;
-    let session =
-        crate::source::mongo::MongoSession::connect(url.expose(), plan.source.tls.as_ref())?;
+    let engine = (engines.of)(plan.source.source_type);
     Ok(with_incarnation(
         plan,
-        session.collection_incarnation(collection)?,
+        engine.collection_incarnation(url.expose(), plan.source.tls.as_ref(), collection)?,
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::ENGINES;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, KeysetPlan};
 
@@ -50,11 +53,11 @@ mod tests {
     #[test]
     fn a_plan_with_nothing_to_bind_is_left_as_planned() {
         let sql = test_plan();
-        assert!(bound_to_collection(&sql).unwrap().is_none());
+        assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
         let mut mongo = test_plan();
         mongo.source.source_type = crate::config::SourceType::Mongo;
         mongo.base_query = "SELECT * FROM t".into();
-        assert!(bound_to_collection(&mongo).unwrap().is_none());
+        assert!(bound_to_collection(ENGINES, &mongo).unwrap().is_none());
     }
 
     /// A plan without an incarnation keys its progress exactly as before the incarnation existed.
@@ -119,18 +122,18 @@ mod tests {
         let mut sql = mongo_plan(keyset(true, true));
         sql.source.source_type = crate::config::SourceType::Postgres;
         assert_eq!(collection_to_bind(&sql), None);
-        assert!(bound_to_collection(&sql).unwrap().is_none());
+        assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
         let mut filtered = mongo_plan(keyset(true, true));
         filtered.base_query = "SELECT * FROM t WHERE x = 1".into();
         assert_eq!(collection_to_bind(&filtered), None);
-        assert!(bound_to_collection(&filtered).unwrap().is_none());
+        assert!(bound_to_collection(ENGINES, &filtered).unwrap().is_none());
     }
 
     /// A Mongo plan with progress goes to the database, so an unreachable one is an error and never an unbound plan.
     #[test]
     fn a_mongo_plan_with_progress_asks_the_database() {
-        assert!(bound_to_collection(&mongo_plan(keyset(true, false))).is_err());
-        assert!(bound_to_collection(&mongo_plan(keyset(false, true))).is_err());
+        assert!(bound_to_collection(ENGINES, &mongo_plan(keyset(true, false))).is_err());
+        assert!(bound_to_collection(ENGINES, &mongo_plan(keyset(false, true))).is_err());
     }
 
     /// The incarnation the database lists is the one the plan carries, and none listed leaves no plan.

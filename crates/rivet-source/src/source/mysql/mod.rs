@@ -1,7 +1,6 @@
 //! MySQL `Source` implementation.
 
 mod arrow_convert;
-pub use arrow_convert::{zero_date_counts, zero_date_warning};
 pub mod cdc;
 pub mod column_grants;
 mod interface;

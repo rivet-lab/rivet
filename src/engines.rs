@@ -47,14 +47,17 @@ pub fn connect(
 #[cfg(not(feature = "oracle"))]
 mod without_oracle {
     use std::collections::HashMap;
+    use std::path::Path;
 
-    use crate::config::{MongoConfig, SourceType, TlsConfig};
+    use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
     use crate::error::Result;
     use crate::source::Source;
     use crate::source::cdc::{
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
-    use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+    use crate::source::engine_interface::{
+        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+    };
     use crate::source::oracle_feature_missing;
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
@@ -117,6 +120,61 @@ mod without_oracle {
             _cfg: &CdcConfig,
             _peek: PeekBound,
         ) -> Result<Box<dyn ChangeStream>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn cdc_baseline_reads(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _export: &str,
+            _tables: &[String],
+            _capture_instance: Option<&str>,
+        ) -> Result<HashMap<String, String>> {
+            Ok(HashMap::new())
+        }
+
+        fn cdc_slot_exists(
+            &self,
+            _url: &str,
+            _slot: &str,
+            _tls: Option<&TlsConfig>,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+            Ok(())
+        }
+
+        fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+            Vec::new()
+        }
+        fn recorded_cdc_key_types(
+            &self,
+            _checkpoint: Option<&Path>,
+            _keyed: &[String],
+        ) -> Result<Box<dyn RecordedKeyTypes>> {
+            Ok(Box::new(NoKeyTypes))
+        }
+
+        fn collection_incarnation(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _collection: &str,
+        ) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn split_key_ranges(
+            &self,
+            _url: &str,
+            _source: &SourceConfig,
+            _collection: &str,
+            _incarnation: Option<&str>,
+            _parallel: usize,
+        ) -> Result<Vec<Box<dyn KeyRange>>> {
             Err(oracle_feature_missing())
         }
     }

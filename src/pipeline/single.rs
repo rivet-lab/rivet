@@ -221,7 +221,7 @@ pub(crate) fn run_export(
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::MongoParallel => {
-            return super::mongo_parallel::run_mongo_parallel(plan, summary, state);
+            return super::mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
             return super::keyset::run_keyset_parallel(

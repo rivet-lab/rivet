@@ -11,7 +11,7 @@ pub mod keyset_key;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;
-pub(crate) mod mysql_wire;
+pub mod mysql_wire;
 #[cfg(feature = "oracle")]
 pub mod oracle;
 pub mod partition_bucket;
