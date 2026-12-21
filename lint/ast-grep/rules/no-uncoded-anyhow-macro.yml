@@ -1,0 +1,48 @@
+id: no-uncoded-anyhow-macro
+language: rust
+severity: error
+message: "anyhow's bail!, ensure! or anyhow! in product code, under any path, alias, cfg or macro body: raise a coded error (rivet_bail!, config_bail!)"
+files:
+  - "src/**"
+  - "crates/**"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+rule:
+  kind: identifier
+  regex: '^(?:r#)?(?:bail|ensure|anyhow)$'
+  any:
+    - precedes:
+        regex: '^!$'
+        stopBy:
+          not:
+            matches: trivia
+    - inside:
+        kind: scoped_identifier
+        stopBy: neighbor
+        precedes:
+          regex: '^!$'
+          stopBy:
+            not:
+              matches: trivia
+      not:
+        precedes:
+          regex: '^::$'
+          stopBy:
+            not:
+              matches: trivia
+    - inside:
+        kind: use_declaration
+        stopBy: end
+      any:
+        - regex: '^(?:r#)?(?:bail|ensure)$'
+        - follows:
+            regex: '^::$'
+            stopBy:
+              not:
+                matches: trivia
+        - inside:
+            kind: use_list
+            stopBy: end

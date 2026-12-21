@@ -220,7 +220,7 @@ mod tests {
         );
         let wrapped = server_said(1143).context("while reading the page");
         assert!(denied_by_server(&wrapped).is_some(), "found down the chain");
-        assert!(denied_by_server(&anyhow::anyhow!("ERROR 1143 in the text")).is_none());
+        assert!(denied_by_server(&test_anyhow!("ERROR 1143 in the text")).is_none());
     }
 
     #[test]

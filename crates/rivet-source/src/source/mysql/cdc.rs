@@ -5729,13 +5729,9 @@ mod error_code_tests {
     fn an_unverifiable_anchor_and_a_disabled_binlog_are_refused_by_code() {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("c.ckpt");
-        let err = MysqlChangeStream::write_anchor(
-            &ckpt,
-            "binlog.000001",
-            4,
-            &Err(anyhow::anyhow!("boom")),
-        )
-        .unwrap_err();
+        let err =
+            MysqlChangeStream::write_anchor(&ckpt, "binlog.000001", 4, &Err(test_anyhow!("boom")))
+                .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let inner = crate::error::coded(crate::error::codes::SOURCE_CDC_PREREQUISITE, "x");
         let err =
@@ -5880,7 +5876,7 @@ mod engine_interface_tests {
         assert!(!grants_moved_mid_resolve(
             &[&MysqlEngine],
             true,
-            &anyhow::anyhow!("other")
+            &test_anyhow!("other")
         ));
 
         let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
@@ -5889,7 +5885,7 @@ mod engine_interface_tests {
             Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED)
         );
         assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
-        for (projecting, err) in [(false, denied()), (true, anyhow::anyhow!("other"))] {
+        for (projecting, err) in [(false, denied()), (true, test_anyhow!("other"))] {
             let said = format!("{err:#}");
             let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);
             assert_eq!(crate::error::code_of(&kept), None);

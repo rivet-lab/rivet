@@ -202,8 +202,6 @@ C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 1
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
-     "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
     (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
 )
@@ -1164,6 +1162,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
         ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
@@ -1216,8 +1215,8 @@ def run_text(args: argparse.Namespace) -> int:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
         print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
-              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
-              " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
+              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate byte slice"
+              " carries `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
 
 
@@ -1263,11 +1262,11 @@ def self_test() -> int:
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
     rules = mk(
         ("src/a.rs", [
-            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
-            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let b = &buf[at..at + 4]; // allow-byte-slice",
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
-        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
+        ("tests/t.rs", ["f(|| s[..p.len()]);"]),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
@@ -1349,7 +1348,6 @@ def self_test() -> int:
         f"dev/new.fish: {shell}",
         f"dev/new.csh: {shell}",
         f"dev/new.tcsh: {shell}",
-        "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
     ], got
@@ -1391,6 +1389,21 @@ def self_test() -> int:
     }
     for name, text in refused_src.items():
         assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
+    for name, text in {
+        "macros on a fn": "#[expect(clippy::disallowed_macros)]\nfn f() { anyhow::bail!(\"x\") }\n",
+        "types inner": "#![expect(clippy::disallowed_types)]\n",
+        "methods at the crate root under test": "#![cfg_attr(test, expect(clippy::disallowed_methods))]\n",
+        "types on a mod": "#[expect(clippy::disallowed_types)]\nmod m {}\n",
+        "methods on an impl": "#[expect(clippy::disallowed_methods)]\nimpl S {}\n",
+        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
+        "types on a type alias": "#[expect(clippy::disallowed_types)]\npub type R6 = zeroize::Zeroizing<String>;\n",
+    }.items():
+        assert graded("src/a.rs", text), f"src/ must refuse a disallowed-* expect beyond one item: {name}"
+    for name, text in {
+        "methods on a fn in an impl": "impl S {\n    #[expect(clippy::disallowed_methods)]\n    fn f() {}\n}\n",
+        "methods on a let": "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let x = 1;\n}\n",
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method: {name}"
     for name, text in {
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",

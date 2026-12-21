@@ -1613,7 +1613,7 @@ mod tests {
                 runaway_fuse();
                 match self.events.pop_front() {
                     Some(e) => Some(Ok(e)),
-                    None => Some(Err(anyhow::anyhow!("stream read failed mid-drain"))),
+                    None => Some(Err(test_anyhow!("stream read failed mid-drain"))),
                 }
             }
             fn ack(&mut self, position: &Position) -> Result<()> {
@@ -3332,7 +3332,7 @@ mod tests {
                     .marker_through
                     .swap(true, std::sync::atomic::Ordering::SeqCst);
             if !marker && (name.starts_with("manifest") || name == "_SUCCESS") {
-                anyhow::bail!("injected: terminal write of '{key}' refused");
+                test_bail!("injected: terminal write of '{key}' refused");
             }
             self.inner.write(local, key)
         }
@@ -3402,7 +3402,7 @@ mod tests {
                     .parts_seen
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n >= self.ok_parts {
-                    anyhow::bail!("injected: part write of '{key}' refused");
+                    test_bail!("injected: part write of '{key}' refused");
                 }
             }
             self.inner.write(local, key)
@@ -3603,7 +3603,7 @@ mod tests {
                 let (n, timeout) = arrived
                     .wait_timeout_while(n, std::time::Duration::from_secs(10), |n| *n < self.want)
                     .unwrap();
-                anyhow::ensure!(
+                test_ensure!(
                     !timeout.timed_out(),
                     "only {} part upload(s) in flight at once",
                     *n
@@ -3639,7 +3639,7 @@ mod tests {
                         |landed| !*landed,
                     )
                     .unwrap();
-                anyhow::bail!("injected: part upload of '{key}' refused");
+                test_bail!("injected: part upload of '{key}' refused");
             }
             self.inner.write(local, key)
         }
@@ -3821,7 +3821,7 @@ mod tests {
             if key.ends_with(".parquet")
                 && self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.ok
             {
-                return Err(anyhow::anyhow!("injected: part upload of '{key}' refused"));
+                return Err(test_anyhow!("injected: part upload of '{key}' refused"));
             }
             self.inner.write(local, key)
         }
@@ -4493,7 +4493,7 @@ mod tests {
     struct FailingDestination;
     impl crate::destination::Destination for FailingDestination {
         fn write(&self, _local: &Path, _key: &str) -> Result<crate::destination::WriteOutcome> {
-            Err(anyhow::anyhow!("injected destination write failure"))
+            Err(test_anyhow!("injected destination write failure"))
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             crate::destination::DestinationCapabilities {
@@ -4613,7 +4613,7 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0
                 .next_change()
-                .or_else(|| Some(Err(anyhow::anyhow!("stopped"))))
+                .or_else(|| Some(Err(test_anyhow!("stopped"))))
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.0.ack(position)

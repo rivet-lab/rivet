@@ -7,6 +7,7 @@
 //! live infrastructure and are covered by live_* tests.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
 

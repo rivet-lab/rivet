@@ -1285,7 +1285,7 @@ mod check_plan_report_tests {
     #[test]
     fn a_refused_plan_is_printed_in_text_mode_only_and_refuses_in_both() {
         for json in [false, true] {
-            let plans = vec![("orders".to_string(), Err(anyhow::anyhow!("no table")))];
+            let plans = vec![("orders".to_string(), Err(test_anyhow!("no table")))];
             let (lines, refused) = super::plan_report(plans, json);
             let want: &[&str] = if json {
                 &[]
@@ -1512,12 +1512,7 @@ mod subcommand_error_tests {
             let plans = super::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
             plans.into_iter().next().unwrap()
         };
-        let refusal = || {
-            (
-                "shared".to_string(),
-                Err(anyhow::anyhow!("override refused")),
-            )
-        };
+        let refusal = || ("shared".to_string(), Err(test_anyhow!("override refused")));
         let both = [built("kept"), built("shared"), refusal()];
         let both_reversed = [refusal(), built("shared"), built("kept")];
         for plans in [&both[..], &both_reversed[..]] {

@@ -254,6 +254,10 @@ impl MongoSource {
     }
 
     /// Refuse `collection` when it is gone or listed under another UUID than this source first saw.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the seeded uncoded collection refusal"
+    )]
     pub fn confirm_collection(&mut self, collection: &str) -> Result<()> {
         let listed = list_collection_uuids(&self.session, collection)?;
         let refusal = refuse_a_missing_collection(
@@ -266,11 +270,12 @@ impl MongoSource {
                 self.started_as.get(collection).map(Vec::as_slice)
             ),
         );
-        seeded!(
-            "collection-refusal-uncoded-on-run",
-            refusal.map_err(|e| anyhow::Error::msg(e.to_string())),
+        let refusal = if seeded!("collection-refusal-uncoded-on-run", true, false) {
+            refusal.map_err(|e| anyhow::Error::msg(e.to_string()))
+        } else {
             refusal
-        )?;
+        };
+        refusal?;
         if let Some(uuid) = listed.as_deref().and_then(<[_]>::first) {
             self.started_as
                 .entry(collection.to_string())
