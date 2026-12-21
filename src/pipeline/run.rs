@@ -1585,6 +1585,32 @@ fn per_unit_skip_applies(split: bool, resume: bool) -> bool {
 }
 
 #[cfg(test)]
+mod force_without_resume_tests {
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+
+    /// Only `--force` without `--resume` warns that it overrides nothing but the rerun warning.
+    #[test]
+    fn only_force_without_resume_warns() {
+        install_warn_capture();
+        let count = || captured_warnings_mentioning("--force without --resume").len();
+        for (force, resume, warns) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let before = count();
+            super::warn_force_without_resume(force, resume);
+            assert_eq!(
+                count() - before,
+                usize::from(warns),
+                "force {force}, resume {resume}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod render_guard_tests {
     use super::*;
 

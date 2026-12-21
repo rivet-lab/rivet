@@ -186,15 +186,18 @@ pub(super) fn precomputed_ranges_need_the_drift_gate(ranges: &[(i64, i64)]) -> b
 }
 
 /// Idle source connections shared by one parallel chunked run, and the engine assembly that opens a fresh one.
-pub(super) struct IdleSources(
-    std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>,
-    pub(super) crate::source::engine_interface::Engines,
-);
+pub(super) struct IdleSources {
+    idle: std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>,
+    pub(super) engines: crate::source::engine_interface::Engines,
+}
 
 impl IdleSources {
     /// No idle connection yet; fresh ones open through `engines`.
     pub(super) fn new(engines: crate::source::engine_interface::Engines) -> Self {
-        Self(std::sync::Mutex::default(), engines)
+        Self {
+            idle: std::sync::Mutex::default(),
+            engines,
+        }
     }
 
     /// An idle connection, or a fresh one when none is idle.
@@ -202,16 +205,19 @@ impl IdleSources {
         &self,
         cfg: &crate::config::SourceConfig,
     ) -> Result<Box<dyn crate::source::Source>> {
-        let idle = self.0.lock().unwrap_or_else(|p| p.into_inner()).pop();
+        let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
         match idle {
             Some(src) => Ok(src),
-            None => self.1.create_source(cfg),
+            None => self.engines.create_source(cfg),
         }
     }
 
     /// Return a connection after a chunk that SUCCEEDED; a failed chunk's connection is dropped instead.
     pub(super) fn give(&self, src: Box<dyn crate::source::Source>) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(src);
+        self.idle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(src);
     }
 }
 
