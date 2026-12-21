@@ -277,3 +277,131 @@ mod denial_breadth_tests {
         assert_eq!(super::all().len(), SourceType::ALL.len());
     }
 }
+
+#[cfg(test)]
+mod pipeline_answer_tests {
+    use crate::config::SourceType;
+
+    /// A source of `engine` whose server cannot be reached.
+    fn dead_url(engine: SourceType) -> &'static str {
+        match engine {
+            SourceType::Postgres => "postgresql://u:p@127.0.0.1:1/app",
+            SourceType::Mysql => "mysql://u:p@127.0.0.1:1/app",
+            SourceType::Mssql => "sqlserver://u:p@127.0.0.1:1/app",
+            SourceType::Oracle => "oracle://u:p@127.0.0.1:1/app",
+            SourceType::Mongo => "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+        }
+    }
+
+    /// A `mode: cdc` config of `engine` at its unreachable server, in `dir`, keyed by `_id` where the engine loads a change stream.
+    fn keyed_cdc(dir: &std::path::Path, engine: SourceType) -> crate::config::Config {
+        let load = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, \
+                    user: u, password_env: P, pk: [_id] }\n";
+        let path = dir.join("rivet.yaml");
+        let config = |load: &str| {
+            let yaml = format!(
+                "source:\n  type: {}\n  url: \"{}\"\n{load}\
+                 exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    \
+                 cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n",
+                engine.key_name(),
+                dead_url(engine)
+            );
+            std::fs::write(&path, yaml).unwrap();
+            crate::config::Config::load(&path.display().to_string())
+        };
+        config(load).or_else(|_| config("")).unwrap()
+    }
+
+    /// Whether `engine` keeps a resume slot, records collection incarnations and splits key ranges: only the server can answer for those that do.
+    fn asks_the_server(engine: SourceType) -> (bool, bool) {
+        match engine {
+            SourceType::Postgres => (true, false),
+            SourceType::Mongo => (false, true),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => (false, false),
+        }
+    }
+
+    /// An engine without slots, incarnations or key ranges answers without dialing; one that has them asks its server and fails on a dead one.
+    #[test]
+    fn each_engine_answers_the_pipeline_questions_it_owns() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let (slots, collections) = asks_the_server(engine);
+            let e = super::of(engine);
+            let url = dead_url(engine);
+            assert_eq!(
+                e.cdc_slot_exists(url, "s", None).is_err(),
+                slots,
+                "{engine:?}"
+            );
+            assert_eq!(
+                e.drop_cdc_slot(url, "s", None).is_err(),
+                slots,
+                "{engine:?}"
+            );
+            if !slots {
+                assert!(!e.cdc_slot_exists(url, "s", None).unwrap(), "{engine:?}");
+            }
+            let incarnation = e.collection_incarnation(url, None, "orders");
+            assert_eq!(incarnation.is_err(), collections, "{engine:?}");
+            if !collections {
+                assert_eq!(incarnation.unwrap(), None, "{engine:?}");
+            }
+            let known = e.recorded_cdc_key_types(None, &tables).unwrap();
+            assert_eq!(
+                known.refuse_mixed_on_source(url, None).is_err(),
+                collections,
+                "{engine:?}"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let config = keyed_cdc(dir.path(), engine);
+            assert!(
+                e.split_key_ranges(url, &config.source, "orders", None, 2)
+                    .is_err(),
+                "{engine:?}"
+            );
+            let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
+            assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
+        }
+    }
+
+    /// Only a MySQL source and a SQL Server source that names its capture instance read a baseline relation of their own; the others read the table's name.
+    #[test]
+    fn each_engine_reads_its_baseline_relations() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let e = super::of(engine);
+            let url = dead_url(engine);
+            let plain = e.cdc_baseline_reads(url, None, "o", &tables, None);
+            let named = e.cdc_baseline_reads(url, None, "o", &tables, Some("dbo_orders"));
+            let (plain_dials, named_dials) = match engine {
+                SourceType::Mysql => (true, true),
+                SourceType::Mssql => (false, true),
+                SourceType::Postgres | SourceType::Oracle | SourceType::Mongo => (false, false),
+            };
+            assert_eq!(plain.is_err(), plain_dials, "{engine:?}");
+            assert_eq!(named.is_err(), named_dials, "{engine:?}");
+            for reads in [plain, named].into_iter().flatten() {
+                assert!(reads.is_empty(), "{engine:?}");
+            }
+        }
+    }
+
+    /// A source that splits no key ranges refuses by code, before any read.
+    #[test]
+    fn a_sql_source_refuses_a_key_range_split_by_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = keyed_cdc(dir.path(), SourceType::Postgres);
+        let err = super::of(SourceType::Postgres)
+            .split_key_ranges(
+                dead_url(SourceType::Postgres),
+                &config.source,
+                "orders",
+                None,
+                2,
+            )
+            .err()
+            .expect("a SQL source splits no key ranges");
+        crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+    }
+}

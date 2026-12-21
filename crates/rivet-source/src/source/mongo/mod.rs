@@ -308,7 +308,10 @@ impl MongoSource {
     }
 
     /// Read under the UUIDs another source pinned, so a worker never pins a collection created after its run began.
-    pub(crate) fn with_pinned(mut self, pinned: std::collections::HashMap<String, Vec<u8>>) -> Self {
+    pub(crate) fn with_pinned(
+        mut self,
+        pinned: std::collections::HashMap<String, Vec<u8>>,
+    ) -> Self {
         self.started_as = pinned;
         self
     }
