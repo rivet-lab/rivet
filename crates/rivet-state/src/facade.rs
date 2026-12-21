@@ -13,6 +13,7 @@ pub mod state {
     pub mod copy {
         pub use crate::state::copy::{copy_sqlite_to_postgres, done_note, endpoints};
     }
+    #[doc(hidden)]
     pub mod for_tests {
         pub use crate::state::for_tests::{TABLE_ROLES, TableRole};
     }
