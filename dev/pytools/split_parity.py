@@ -15,12 +15,16 @@ a text file as its lines, a Parquet file as its schema, footer metadata and a di
 column's sorted values, a SQLite state file as each table's columns and sorted values, read by
 the independent reader (`dev/release_oracle/duck.py`); any other file as its sha256.
 
-`compare` pairs the three records by test and invocation. What differs between the two runs of
-the new binary is volatile (time, pid, run id, minted names, metrics) and is masked token by
-token; a value that both new runs agree on and the old run does not is a difference. A test
-whose junit verdict differs between the two new runs, or whose record shape does, is unstable
-and graded by neither side. The report (report.md, report.json) lists every difference and a
-per-source and per-destination table.
+`compare` pairs the three records by test and invocation. A leaf the two runs of the new binary
+disagree on is masked token by token for itself only; a value both new runs agree on and the old
+run does not is `differs`, unless it differs only where the two new runs disagreed on a leaf of the
+same class elsewhere in the suite, which is `suspect`. A leaf the new runs disagree on in form, an
+unobserved exit or an unreadable file makes the test `unstable`; so does a junit verdict that
+differs between the two new runs. Exit 1 on any `differs`, 3 when only `suspect` or `unstable`
+remain, 0 when every test is `same`. Not recorded: a rivet started without `rivet_bin()`, cloud
+destinations, warehouses, a Postgres state DB and source statements, which only the tests' own
+junit verdicts compare. The report (report.md, report.json) lists every row and a per-source and
+per-destination table.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SIDES = ("old", "new", "again")
+VERDICTS = ("differs", "unstable", "suspect", "same")
 DEFAULT_NEXTEST = ("--workspace", "--run-ignored", "all")
 STREAM_CAP = 1 << 20
 TEXT_CAP = 1 << 18
@@ -176,60 +181,69 @@ def roots(args: list[str], cwd: Path, config_text: str | None) -> list[Path]:
     return [p for p in unique if not any(p != o and p.is_relative_to(o) for o in unique)]
 
 
-def oracle_class():
-    """The independent reader's session class, `dev/release_oracle/duck.py`: `Oracle`."""
-    sys.path.insert(0, str(ROOT))
-    from dev.release_oracle.duck import Oracle
+def quoted(name: str) -> str:
+    """`name` as a DuckDB identifier."""
+    return '"' + name.replace('"', '""') + '"'
 
-    return Oracle
+
+def literal(text: str) -> str:
+    """`text` as a DuckDB string literal."""
+    return "'" + text.replace("'", "''") + "'"
 
 
 class Readers(contextlib.ExitStack):
-    """The independent reader for Parquet and SQLite files; the Parquet session opens on first use and closes with this stack."""
+    """The independent reader (`dev/release_oracle/duck.py`) for Parquet and SQLite files; the Parquet session opens on first use and closes with this stack."""
 
     def __init__(self) -> None:
+        """An empty stack; no session is open yet."""
         super().__init__()
         self.oracle = None
 
     def session(self):
         """The shared `duck.Oracle` session for Parquet reads."""
         if self.oracle is None:
-            self.oracle = self.enter_context(oracle_class()())
+            sys.path.insert(0, str(ROOT))
+            from dev.release_oracle.duck import Oracle
+
+            self.oracle = self.enter_context(Oracle())
         return self.oracle
 
     def parquet(self, path: Path) -> dict:
-        """Schema, footer metadata, row count and per-column sorted-value digests of one Parquet file."""
-        q = "'" + str(path).replace("'", "''") + "'"
+        """Schema, footer metadata, row count, a digest of the sorted rows and of each column's sorted values of one Parquet file."""
+        q = literal(str(path))
         o = self.session()
         cols = o.rows(f"SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet({q}))")
         kv = o.rows(f"SELECT CAST(key AS VARCHAR), CAST(value AS VARCHAR) FROM parquet_kv_metadata({q}) ORDER BY 1")
         created = o.rows(f"SELECT DISTINCT created_by FROM parquet_metadata({q})")
         digests = {}
         for name, _ in cols:
-            ident = '"' + name.replace('"', '""') + '"'
-            v = f"coalesce(CAST({ident} AS VARCHAR), chr(0))"
+            v = f"coalesce(CAST({quoted(name)} AS VARCHAR), chr(0))"
             digests[name] = o.scalar(f"SELECT md5(coalesce(string_agg({v}, chr(31) ORDER BY {v}), '')) FROM read_parquet({q})")
+        row = "CAST(t AS VARCHAR)"
+        whole = o.scalar(f"SELECT md5(coalesce(string_agg({row}, chr(30) ORDER BY {row}), '')) FROM read_parquet({q}) t")
         rows = o.scalar(f"SELECT count(*) FROM read_parquet({q})")
         return {"schema": [f"{n} {t}" for n, t in cols], "kv": [f"{k}={v}" for k, v in kv],
-                "created_by": [c for (c,) in created], "rows": rows, "columns": digests}
+                "created_by": [c for (c,) in created], "rows": rows, "row_digest": whole, "columns": digests}
 
     def sqlite(self, path: Path) -> dict:
-        """Each table of one SQLite file: its columns, row count and sorted values per column."""
-        with oracle_class()(state=str(path)) as o:
+        """Each table of one SQLite file: its columns, row count and its rows (a digest of them past SQL_VALUES_CAP)."""
+        sys.path.insert(0, str(ROOT))
+        from dev.release_oracle.duck import Oracle
+
+        with Oracle(state=str(path)) as o:
             tables = [t for (t,) in o.rows("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'st' ORDER BY 1")]
             out = {}
             for t in tables:
                 cols = [c for (c,) in o.rows(
-                    f"SELECT column_name FROM information_schema.columns WHERE table_catalog = 'st' AND table_name = '{t}' ORDER BY ordinal_position")]
-                n = o.scalar(f'SELECT count(*) FROM st."{t}"')
-                values = {}
-                for c in cols:
-                    v = f'coalesce(CAST("{c}" AS VARCHAR), chr(0))'
-                    if n <= SQL_VALUES_CAP:
-                        values[c] = [r for (r,) in o.rows(f'SELECT {v} FROM st."{t}" ORDER BY 1')]
-                    else:
-                        values[c] = o.scalar(f"SELECT md5(string_agg({v}, chr(31) ORDER BY {v})) FROM st.\"{t}\"")
-                out[t] = {"rows": n, "columns": cols, "values": values}
+                    f"SELECT column_name FROM information_schema.columns WHERE table_catalog = 'st' AND table_name = {literal(t)} ORDER BY ordinal_position")]
+                rel = f"st.{quoted(t)}"
+                n = o.scalar(f"SELECT count(*) FROM {rel}")
+                cells = ", ".join(f"coalesce(CAST({quoted(c)} AS VARCHAR), chr(0))" for c in cols) or "''"
+                if n <= SQL_VALUES_CAP:
+                    rows = [list(r) for r in o.rows(f"SELECT {cells} FROM {rel}")]
+                else:
+                    rows = o.scalar(f"SELECT md5(string_agg(r, chr(30) ORDER BY r)) FROM (SELECT CAST(row({cells}) AS VARCHAR) AS r FROM {rel})")
+                out[t] = {"rows": n, "columns": cols, "values": rows}
             return out
 
 
@@ -272,12 +286,14 @@ def snapshot(dirs: list[Path], readers: Readers) -> dict:
 
 
 def tee(src: int, dst: int, keep: bytearray) -> None:
-    """Copy `src` to `dst` as it arrives, keeping the first STREAM_CAP bytes."""
+    """Copy `src` to `dst` as it arrives, keeping the first STREAM_CAP bytes; a reader that went away closes `src`, so the binary meets the broken pipe itself."""
     while chunk := os.read(src, 65536):
         if len(keep) < STREAM_CAP:
             keep.extend(chunk[: STREAM_CAP - len(keep)])
-        with contextlib.suppress(OSError):
+        try:
             os.write(dst, chunk)
+        except BrokenPipeError:
+            break
     os.close(src)
 
 
@@ -393,6 +409,25 @@ def read_handle(fd: int) -> int | None:
         return None
 
 
+def exit_waiter(pid: int):
+    """A function that blocks up to its timeout until `pid` exits: a pidfd on Linux, a kqueue on macOS, else a sleep."""
+    import select
+
+    if hasattr(os, "pidfd_open"):
+        with contextlib.suppress(OSError):
+            fd = os.pidfd_open(pid)
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            return lambda timeout: poller.poll(timeout * 1000)
+    if hasattr(select, "kqueue"):
+        with contextlib.suppress(OSError):
+            kq = select.kqueue()
+            ev = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
+            kq.control([ev], 0, 0)
+            return lambda timeout: kq.control(None, 1, timeout)
+    return time.sleep
+
+
 def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tuple[int, int]], rec: dict, record: Path, keep: dict[int, bytearray]) -> None:
     """In a process outside rivet's tree: tee the piped streams, read the exit status while rivet is unreaped, snapshot, record, then release the test's streams."""
     os.setsid()
@@ -402,12 +437,13 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
     for t in threads:
         t.join()
     status, state = None, ""
+    exited = exit_waiter(rivet)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         state, status = zombie(reader, rivet)
         if status is not None or state == "gone":
             break
-        time.sleep(0.01 if pipes else 0.05)
+        exited(0.05)
     for dst, (handle, start) in files.items():
         keep[dst].extend(os.pread(handle, STREAM_CAP, start) if handle is not None else b"<the file this stream wrote to could not be reopened>")
     cwd = Path(rec["cwd"])
@@ -417,7 +453,8 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
     found = list(dict.fromkeys([Path(d) for d in rec["roots"]] + roots(rec["args"], cwd, rec["config"])))
     dirs = [p for p in found if not any(p != o and p.is_relative_to(o) for o in found)]
     rec.update(exit=decoded(status) if status is not None else f"unobserved ({'reaped by the test first' if state == 'gone' else state})",
-               stdout=keep[1].decode(errors="replace"), stderr=keep[2].decode(errors="replace"),
+               stdout=keep[1].decode(errors="replace"),
+               stderr="<the same file as stdout>" if rec.get("shared_stream_file") else keep[2].decode(errors="replace"),
                roots=[str(d) for d in dirs], streams={str(k): "file" if k in files else "pipe" for k in (1, 2)})
     try:
         with Readers() as readers:
@@ -439,7 +476,11 @@ def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
            "roots": [str(d) for d in roots(args, cwd, config_text)]}
     record.write_text(json.dumps(rec))
     pipes, writers, files = {}, {}, {}
+    shared = is_file(1) and is_file(2) and os.path.samestat(os.fstat(1), os.fstat(2))
+    rec["shared_stream_file"] = shared
     for fd in (1, 2):
+        if shared and fd == 2:
+            continue
         if is_file(fd):
             handle = read_handle(fd)
             files[fd] = (handle, os.lseek(fd, 0, os.SEEK_CUR))
@@ -517,6 +558,14 @@ def run_side(side: str, binary: Path, out: Path, nextest: list[str], reader: str
     return meta
 
 
+def require_reader() -> None:
+    """Stop unless the independent reader (dev/release_oracle/duck.py) opens under this interpreter, which the shim runs under too."""
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from dev.release_oracle.duck import Oracle\nwith Oracle() as o: o.scalar('SELECT 1')"
+    probe = subprocess.run([sys.executable, "-c", code, str(ROOT)], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        sys.exit(f"split_parity: the independent reader does not open under {sys.executable}; Parquet and state files would go unread: {probe.stderr.strip()[-300:]}")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     """Build once, run the three sides, then compare."""
     old, new = Path(args.old).resolve(), Path(args.new).resolve()
@@ -531,6 +580,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     build = subprocess.run(["cargo", "nextest", "run", "--no-run", *nextest], cwd=ROOT, check=False)
     if build.returncode != 0:
         sys.exit(f"split_parity: the test build exited {build.returncode}")
+    require_reader()
     reader = calibrate()
     print(f"split_parity: exit statuses are read through {reader}", flush=True)
     for side, binary in zip(SIDES, (old, new, new)):
@@ -617,35 +667,51 @@ def common_prefixes(a: str, b: str) -> list[str]:
     return [a[: i + 1] for i in range(n) if a[i] == "#"]
 
 
-def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
-    """same, differs or unstable for one leaf, masking each token the two new runs disagree on here or at the same place of a leaf of the same class anywhere."""
+def suite_masks(key: str, old, new, volatile: set[tuple]) -> bool:
+    """Whether a difference between `old` and `new`, which both runs of the new binary agree on here, lies only where the two runs disagreed on a leaf of the same class elsewhere in the suite."""
     cls = shape_of(key, new)
-    if cls[0] == "key" and cls in volatile:
-        return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "differs"
+    mo, mn = VOLATILE.sub("#", str(old)), VOLATILE.sub("#", str(new))
+    if cls[0] == "key":
+        return cls in volatile and mo == mn
+    for p in common_prefixes(mo, mn):
+        if ("prefix", p) in volatile and not any(ch.isspace() for ch in mo[len(p):] + mn[len(p):]):
+            return True
+    if (*cls, None) in volatile:
+        return mo == mn
+    to, tn = TOKEN.findall(str(old)), TOKEN.findall(str(new))
+    return len(to) == len(tn) and all(o == n or (*cls, i) in volatile for i, (o, n) in enumerate(zip(to, tn)))
+
+
+def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
+    """same, suspect, differs or unstable for one leaf: only this leaf's own disagreement between the two new runs masks a difference; a mask learned elsewhere in the suite makes it suspect, never same."""
+    if new == again:
+        if old == new:
+            return "same"
+        return "suspect" if suite_masks(key, old, new, volatile) else "differs"
     if not all(isinstance(v, str) for v in (old, new, again)):
-        if new != again:
-            return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "unstable"
-        return "same" if old == new else "differs"
+        return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "unstable"
     tn, ta, to = TOKEN.findall(new), TOKEN.findall(again), TOKEN.findall(old)
+    if len(tn) == len(ta) == len(to):
+        worst = "same"
+        for i, (o, n, a) in enumerate(zip(to, tn, ta)):
+            if n != a or o == n:
+                continue
+            if (*shape_of(key, new), i) not in volatile:
+                return "differs"
+            worst = "suspect"
+        return worst
     masked = [VOLATILE.sub("#", v) for v in (old, new, again)]
-    if any(("prefix", p) in volatile for p in common_prefixes(masked[0], masked[1])):
+    if masked[0] == masked[1]:
         return "same"
-    if len(tn) != len(ta) or (*cls, None) in volatile:
-        return "same" if masked[0] == masked[1] else "differs" if masked[1] == masked[2] else "unstable"
-    if len(to) != len(tn):
-        return "differs"
-    for i, (o, n, a) in enumerate(zip(to, tn, ta)):
-        if n == a and (*cls, i) not in volatile and o != n:
-            return "differs"
-    return "same"
+    return "suspect" if suite_masks(key, old, new, volatile) else "unstable"
 
 
 def resorted(entry: dict) -> dict:
-    """A file entry with each state column's values sorted again after normalisation, so a temp path's random name decides no order."""
+    """A file entry with each state table's rows sorted after normalisation, by their masked then raw form, so neither a temp path nor a run id decides the order, then keyed by column."""
     for table in (entry.get("sqlite") or {}).values():
-        for col, vals in (table.get("values") or {}).items():
-            if isinstance(vals, list):
-                table["values"][col] = sorted(vals, key=str)
+        if isinstance(table.get("values"), list):
+            rows = sorted(table["values"], key=lambda r: (VOLATILE.sub("#", json.dumps(r)), json.dumps(r)))
+            table["values"] = [dict(zip(table.get("columns") or [], r)) for r in rows]
     return entry
 
 
@@ -727,32 +793,39 @@ def strip_counts(flat_leaves: dict[str, object]) -> dict[str, object]:
     return {k: v for k, v in flat_leaves.items() if not k.endswith("#lines")}
 
 
-def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple[str, str]]) -> dict:
-    """Grade one invocation: its leaf verdicts and the differing leaves."""
+def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple]) -> dict:
+    """Grade one invocation: differs on any hard difference, else unstable on any ungraded leaf, else suspect on any suite-masked one, else same."""
     if new is None or again is None:
-        return {"verdict": "unstable", "why": "the two new runs did not both make this invocation"}
+        return {"verdict": "unstable", "why": "the two new runs did not both make this invocation", "diffs": [], "ungraded": []}
     if old is None:
-        return {"verdict": "differs", "why": "only the new binary was run here", "diffs": []}
+        return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "ungraded": []}
     (lo, uo), (ln, un), (la, ua) = (flat(r, metas) for r in (old, new, again))
     lo, la, ln = realign(ln, lo), realign(ln, la), strip_counts(ln)
     racy = "file" in (new.get("streams") or {}).values()
-    diffs, unstable = [], uo + un + ua
+    diffs, suspect = [], []
+    ungraded = [f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []
     for key in sorted(set(lo) | set(ln) | set(la)):
-        unobserved = key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la))
-        if unobserved or (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
-            unstable += 1
+        if key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la)):
+            ungraded.append(f"exit: {lo.get(key)} / {ln.get(key)} / {la.get(key)}")
+            continue
+        if (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
+            ungraded.append(f"{key}: present in {'/'.join(side for side, d in zip(SIDES, (lo, ln, la)) if key in d)} only")
             continue
         if key not in ln:
             diffs.append({"leaf": key, "old": lo[key], "new": "<absent>"})
             continue
         g = grade_leaf(key, lo.get(key, "<absent>"), ln[key], la[key], volatile)
+        item = {"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]}
         if g == "differs":
-            diffs.append({"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]})
+            diffs.append(item)
+        elif g == "suspect":
+            suspect.append(item)
         elif g == "unstable":
-            unstable += 1
-    for d in diffs:
+            ungraded.append(f"{key}: the two new runs disagree in form")
+    for d in diffs + suspect:
         d["kind"] = "numbers" if VOLATILE.sub("#", str(d["old"])) == VOLATILE.sub("#", str(d["new"])) else "text"
-    return {"verdict": "differs" if diffs else "same", "diffs": diffs, "unstable_leaves": unstable, "leaves": len(ln)}
+    verdict = "differs" if diffs else "unstable" if ungraded else "suspect" if suspect else "same"
+    return {"verdict": verdict, "diffs": diffs, "suspect": suspect, "ungraded": ungraded, "leaves": len(ln)}
 
 
 def labels(recs: dict[str, dict]) -> tuple[set[str], set[str]]:
@@ -775,28 +848,25 @@ def labels(recs: dict[str, dict]) -> tuple[set[str], set[str]]:
     return sources, targets
 
 
-def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, str]], metas: list[dict], volatile: set[tuple[str, str]]) -> dict:
-    """Grade one test over the three sides."""
+def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, str]], metas: list[dict], volatile: set[tuple]) -> dict:
+    """Grade one test over the three sides, by the worst of its junit verdict and its invocations."""
     vo, vn, va = (j.get(name) for j in junits)
     o, n, a = sides
     keys = sorted(set(o) | set(n) | set(a))
     graded = {k: grade_record(o.get(k), n.get(k), a.get(k), metas, volatile) for k in keys}
-    differs = {k: g for k, g in graded.items() if g["verdict"] == "differs"}
+    found = {g["verdict"] for g in graded.values()}
+    if vo != vn and vn == va:
+        found.add("differs")
     if vn != va:
-        verdict = "unstable"
-    elif vo != vn or differs:
-        verdict = "differs"
-    elif any(g["verdict"] == "unstable" for g in graded.values()):
-        verdict = "unstable"
-    else:
-        verdict = "same"
-    kinds = sorted({d["kind"] for g in differs.values() for d in g.get("diffs", [])} | ({"junit"} if vo != vn else set()))
+        found.add("unstable")
+    verdict = next(v for v in VERDICTS if v in found | {"same"})
+    kinds = sorted({d["kind"] for g in graded.values() for d in g["diffs"]} | ({"junit"} if vo != vn and vn == va else set()))
     return {"test": name, "verdict": verdict, "kinds": kinds, "junit": [vo, vn, va], "invocations": [len(o), len(n), len(a)],
             "graded": graded}
 
 
 def compare(out: Path) -> int:
-    """Write report.md and report.json for a run directory; exit 1 on a text or junit difference, 3 when only digit or hex runs differ, else 0."""
+    """Write report.md and report.json for a run directory; exit 1 on any difference, 3 when nothing differs but a test is unstable or suspect, else 0."""
     loaded = [load_side(out, s) for s in SIDES]
     metas = [m for m, _, _ in loaded]
     recs = [r for _, r, _ in loaded]
@@ -817,7 +887,8 @@ def compare(out: Path) -> int:
         for t in tgt or {"(no destination)"}:
             by_target[t][r["verdict"]] += 1
     numbers_only = sum(1 for r in calling if r["verdict"] == "differs" and r.get("kinds") == ["numbers"])
-    report = {"sides": metas, "volatile_classes": len(volatile), "differs_in_numbers_only": numbers_only, "tests": len(results), "tests_calling_rivet": len(calling),
+    unreadable = sum(1 for r in recs for t in r.values() for rec in t.values() for e in (rec.get("files") or {}).values() if "unreadable" in e)
+    report = {"sides": metas, "volatile_classes": len(volatile), "differs_in_numbers_only": numbers_only, "unreadable_files": unreadable, "tests": len(results), "tests_calling_rivet": len(calling),
               "verdicts": dict(counts), "verdicts_without_rivet": dict(quiet),
               "invocations": [sum(len(v) for v in r.values()) for r in recs],
               "by_source": {k: dict(v) for k, v in by_source.items()},
@@ -826,17 +897,17 @@ def compare(out: Path) -> int:
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
     (out / "report.md").write_text(markdown(report))
     print((out / "report.md").read_text())
-    if quiet["differs"] or counts["differs"] > numbers_only:
+    total = counts + quiet
+    if total["differs"]:
         return 1
-    return 3 if numbers_only else 0
+    return 3 if total["unstable"] or total["suspect"] else 0
 
 
 def table(title: str, rows: dict[str, dict]) -> list[str]:
     """A markdown table of verdict counts per label."""
-    lines = [f"| {title} | same | differs | unstable |", "|---|---|---|---|"]
+    lines = [f"| {title} | " + " | ".join(VERDICTS) + " |", "|---|" + "---|" * len(VERDICTS)]
     for k in sorted(rows):
-        c = rows[k]
-        lines.append(f"| {k} | {c.get('same', 0)} | {c.get('differs', 0)} | {c.get('unstable', 0)} |")
+        lines.append(f"| {k} | " + " | ".join(str(rows[k].get(v, 0)) for v in VERDICTS) + " |")
     return lines
 
 
@@ -854,12 +925,14 @@ def markdown(rep: dict) -> str:
         lines.append(f"| {m.get('side')} | `{m.get('binary')}` | {m.get('version')} | `{str(m.get('sha256'))[:12]}` | {m.get('nextest_exit')} | {m.get('seconds')} | {m.get('exit_reader')} |")
     argv = rep["sides"][0].get("argv")
     lines += ["", f"Command per side: `RIVET_BIN_OVERRIDE=<shim> {shlex.join(argv) if argv else '?'}`", "",
-              f"Of the differing tests, {rep['differs_in_numbers_only']} differ only in digit or hex runs (a count, a size, a time: read each).",
+              "What is recorded: every rivet a test starts through `rivet_bin()` (tests/common/runner.rs); its argv, config, exit, stdout, stderr and the local files under the paths its argv and config name. A cloud destination, a warehouse, a Postgres state DB and source statements are compared only through each test's own junit verdict.",
+              "Verdicts: differs (a value both new runs agree on and old does not), unstable (a leaf the two new runs disagree on in form, an unobserved exit, an unreadable file), suspect (differs only where the two new runs disagreed on a leaf of the same class elsewhere: read it), same.",
+              f"Of the differing tests, {rep['differs_in_numbers_only']} differ only in digit or hex runs (a count, a size, a time: read each). Files the reader could not open: {rep['unreadable_files']}.",
               f"Leaf classes masked because the two runs of the new binary disagreed on them: {rep['volatile_classes']}.",
               f"Tests: {rep['tests']}, of which {rep['tests_calling_rivet']} start rivet. Invocations recorded (old, new, again): {rep['invocations']}.",
               f"Verdicts of the tests that start rivet: {rep['verdicts']}. Junit-only verdicts of the rest: {rep['verdicts_without_rivet']}.", ""]
     lines += table("source", rep["by_source"]) + [""] + table("destination / load target", rep["by_target"]) + [""]
-    for verdict in ("differs", "unstable"):
+    for verdict in VERDICTS[:-1]:
         rows = [r for r in rep["results"] if r["verdict"] == verdict]
         lines += [f"## {verdict} ({len(rows)})", ""]
         for r in rows:
@@ -868,10 +941,13 @@ def markdown(rep: dict) -> str:
                 if g["verdict"] == "same":
                     continue
                 lines.append(f"- `{key}`: {g['verdict']}" + (f" ({g['why']})" if g.get("why") else ""))
-                for d in g.get("diffs", [])[:SHOWN_DIFFS]:
-                    lines.append(f"  - `{d['leaf']}` ({d['kind']}) old {shown(d['old'])} new {shown(d['new'])}")
-                if len(g.get("diffs", [])) > SHOWN_DIFFS:
-                    lines.append(f"  - and {len(g['diffs']) - SHOWN_DIFFS} more leaves (report.json)")
+                for label, items in (("differs", g.get("diffs", [])), ("suspect", g.get("suspect", []))):
+                    for d in items[:SHOWN_DIFFS]:
+                        lines.append(f"  - {label} `{d['leaf']}` ({d['kind']}) old {shown(d['old'])} new {shown(d['new'])}")
+                    if len(items) > SHOWN_DIFFS:
+                        lines.append(f"  - and {len(items) - SHOWN_DIFFS} more {label} leaves (report.json)")
+                for u in g.get("ungraded", [])[:SHOWN_DIFFS]:
+                    lines.append(f"  - ungraded {shown(u)}")
             lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -895,14 +971,16 @@ def self_test() -> int:
     assert realign(a, b) == {"stderr:1": "x 2", "stderr:+1": "WARN new", "stderr:2": "y", "stderr:3": ""}, realign(a, b)
     assert learned == {("line", shape_of("stderr:1", stamp[0])[1], i) for i in (7, 9)}, learned
     assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
-    assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "same"
+    assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "suspect"
+    assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[0].replace("16:10:26", "16:13:01"), learned) == "same"
     assert grade_leaf("stderr:4", stamp[2], stamp[1], stamp[1], learned) == "differs"
     dur = ("  duration:       714ms", "  duration:       1.2s", "  duration:       880ms")
     learned_dur = learn({"t": {"r": {"stderr": f"{dur[1]}\n"}}}, {"t": {"r": {"stderr": f"{dur[2]}\n"}}}, [])
     assert ("prefix", "  duration:       #") in learned_dur, learned_dur
-    assert grade_leaf("stderr:9", dur[0], dur[1], dur[1], learned_dur) == "same"
+    assert grade_leaf("stderr:9", dur[0], dur[1], dur[1], learned_dur) == "suspect"
+    assert grade_leaf("stderr:9", "  duration:       3 parts, completed", "  duration:       3 parts, FAILED", "  duration:       3 parts, FAILED", learned_dur) == "differs"
     assert grade_leaf("stderr:9", "  rows:           9", "  rows:           10", "  rows:           10", learned_dur) == "differs"
-    assert grade_leaf("t.values.started_at[0]", "16:10", "16:11", "16:11", {("key", "t.values.started_at[#]")}) == "same"
+    assert grade_leaf("t.values.started_at[0]", "16:10", "16:11", "16:11", {("key", "t.values.started_at[#]")}) == "suspect"
     assert grade_leaf("t.values.rows[0]", "9", "10", "10", {("key", "t.values.started_at[#]")}) == "differs"
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
@@ -977,7 +1055,13 @@ def self_test() -> int:
         assert rep["by_source"] == {"mysql": {"differs": 1, "same": 1}} and rep["by_target"] == {"s3": {"differs": 1, "same": 1}}, rep
         diff = rep["results"][0]["graded"]["run.0"]["diffs"]
         assert [d["leaf"] for d in diff] == ["stdout:1"], diff
-        assert "| mysql | 1 | 1 | 0 |" in (out / "report.md").read_text()
+        assert "| mysql | 1 | 0 | 0 | 1 |" in (out / "report.md").read_text()
+    base = {"test": "x", "args": ["run"], "exit": 0, "stdout": "", "files": {}}
+    assert grade_record(base, {**base, "exit": "unobserved (reaped by the test first)"}, base, [], none)["verdict"] == "unstable"
+    unread = {**base, "files": {"<ROOT0>/p.parquet": {"unreadable": "ModuleNotFoundError: duckdb"}}}
+    assert grade_record(unread, unread, unread, [], none)["verdict"] == "unstable"
+    state = lambda rows: {**base, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": 2, "columns": ["k", "v"], "values": rows}}}}}
+    assert grade_record(state([["a", "5"], ["b", "9"]]), state([["b", "5"], ["a", "9"]]), state([["a", "9"], ["b", "5"]]), [], none)["verdict"] == "differs"
     print("split_parity self-test ok")
     return 0
 
@@ -991,12 +1075,6 @@ def ancestors_of_children(pid: int) -> list[tuple[int, str]]:
         if len(parts) == 3 and parts[1] == str(pid):
             out.append((int(parts[0]), parts[2]))
     return out
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` is a live process that is not a zombie."""
-    p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
-    return p.returncode == 0 and bool(p.stdout.strip()) and not p.stdout.strip().startswith("Z")
 
 
 def main(argv: list[str]) -> int:
@@ -1014,7 +1092,7 @@ def main(argv: list[str]) -> int:
     c.add_argument("out")
     args = parser.parse_args(argv)
     if args.cmd == "run":
-        args.nextest = [a for a in args.nextest if a != "--"]
+        args.nextest = args.nextest[1:] if args.nextest[:1] == ["--"] else args.nextest
         return cmd_run(args)
     return compare(Path(args.out).resolve())
 
