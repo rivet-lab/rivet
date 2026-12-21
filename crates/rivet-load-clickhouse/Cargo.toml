@@ -24,7 +24,6 @@ rivet-core = { path = "../rivet-core", version = "=0.34.0" }
 rivet-load = { path = "../rivet-load", version = "=0.34.0" }
 rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
 tempfile = "3"
-url = "2"
 
 [dev-dependencies]
 rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }

@@ -16,7 +16,6 @@ anyhow = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
-csv = "1"
 log = "0.4"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 rivet-config = { path = "../rivet-config", version = "=0.34.0" }

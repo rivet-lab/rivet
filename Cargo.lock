@@ -4038,7 +4038,6 @@ dependencies = [
  "arrow",
  "bytes",
  "chrono",
- "csv",
  "log",
  "parquet",
  "rivet-config",
@@ -4058,7 +4057,6 @@ version = "0.34.0"
 dependencies = [
  "anyhow",
  "chrono",
- "http",
  "log",
  "reqwest",
  "rivet-config",
@@ -4067,8 +4065,6 @@ dependencies = [
  "rivet-source",
  "serde_json",
  "serde_yaml_ng",
- "tempfile",
- "url",
  "xxhash-rust",
 ]
 
@@ -4089,7 +4085,6 @@ dependencies = [
  "rivet-source",
  "serde_yaml_ng",
  "tempfile",
- "url",
 ]
 
 [[package]]
@@ -4099,7 +4094,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "jsonwebtoken",
- "log",
  "rand 0.10.3",
  "reqwest",
  "rivet-config",
@@ -4109,7 +4103,6 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha2 0.10.9",
  "tempfile",
 ]

@@ -15,7 +15,6 @@ path = "src/lib.rs"
 anyhow = "1"
 base64 = "0.22"
 jsonwebtoken = "9"
-log = "0.4"
 rand = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rivet-config = { path = "../rivet-config", version = "=0.34.0" }
@@ -33,7 +32,6 @@ rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["tes
 rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
 rivet-load = { path = "../rivet-load", version = "=0.34.0", features = ["testkit"] }
 rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-serde_yaml_ng = "0.10"
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-load/seeded", "rivet-source/seeded"]
