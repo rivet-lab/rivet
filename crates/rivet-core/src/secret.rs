@@ -139,16 +139,21 @@ impl JsonSchema for Secret {
 
 #[cfg(test)]
 mod tests {
-    /// Compiles only for a type that wipes its buffer on drop.
-    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    use super::*;
+
+    /// The name of `T`, which compiles only for a type that wipes its buffer on drop.
+    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() -> &'static str {
+        std::any::type_name::<T>()
+    }
 
     #[test]
     fn a_secret_and_its_bytes_are_wiped_on_drop() {
-        wiped_on_drop::<Secret>();
-        wiped_on_drop::<SecretBytes>();
+        assert_eq!(wiped_on_drop::<Secret>(), "rivet_core::secret::Secret");
+        assert_eq!(
+            wiped_on_drop::<SecretBytes>(),
+            "rivet_core::secret::SecretBytes"
+        );
     }
-
-    use super::*;
 
     #[test]
     fn every_formatting_of_a_secret_prints_the_marker() {
