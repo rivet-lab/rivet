@@ -3920,6 +3920,7 @@ dependencies = [
  "rivet-source",
  "rivet-source-mssql",
  "rivet-source-oracle",
+ "rivet-source-pg",
  "rivet-state",
  "rusqlite",
  "rustix",
@@ -4136,7 +4137,6 @@ dependencies = [
  "postgres",
  "postgres-types",
  "proptest",
- "rand 0.10.3",
  "reqwest",
  "rivet-config",
  "rivet-core",
@@ -4187,6 +4187,28 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+]
+
+[[package]]
+name = "rivet-source-pg"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "postgres",
+ "postgres-types",
+ "proptest",
+ "rand 0.10.3",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

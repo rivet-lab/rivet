@@ -395,11 +395,7 @@ mod tests {
                 .split_whitespace()
                 .collect();
             let call = format!("CapRule::for_engine(SqlEngine::{engine:?},");
-            assert!(
-                text.contains(&call),
-                "{} must contain {call}",
-                path.display()
-            );
+            assert!(text.contains(&call), "{path} must contain {call}");
         }
     }
 

@@ -55,9 +55,9 @@ pub use rivet_core::facade::types;
 pub mod source {
     pub use rivet_source::source::*;
     pub use rivet_source_mssql::facade::mssql;
-    pub use rivet_source_pg::facade::source::postgres;
     #[cfg(feature = "oracle")]
     pub use rivet_source_oracle::facade::source::oracle;
+    pub use rivet_source_pg::facade::source::postgres;
 }
 pub use rivet_state::state;
 
