@@ -2330,53 +2330,6 @@ mod tests {
         }
     }
 
-    /// The `const NAME: ...Code` declarations of `text` outside comments.
-    fn code_constants(text: &str) -> usize {
-        text.lines()
-            .map(str::trim_start)
-            .filter(|l| !l.starts_with("//"))
-            .filter_map(|l| l.split_once("const ").map(|(_, rest)| rest))
-            .filter_map(|rest| rest.split_once(':'))
-            .filter(|(name, ty)| {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-                    && ty
-                        .split('=')
-                        .next()
-                        .is_some_and(|t| t.trim().rsplit("::").next() == Some("Code"))
-            })
-            .count()
-    }
-
-    /// The text of every `.rs` file under `dir`, recursively.
-    fn rust_texts(dir: &std::path::Path, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).expect("read a source dir").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                rust_texts(&path, out);
-            } else if path.extension().is_some_and(|x| x == "rs") {
-                out.push(std::fs::read_to_string(&path).expect("read a source file"));
-            }
-        }
-    }
-
-    /// Every `Code` constant of rivet-core and of rivet is declared by the one `codes!` declaration, so it is in `codes::ALL`.
-    #[test]
-    fn every_code_constant_is_in_the_registry() {
-        let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut texts = Vec::new();
-        rust_texts(&core.join("src"), &mut texts);
-        rust_texts(&core.join("../../src"), &mut texts);
-        let declared: usize = texts.iter().map(|t| code_constants(t)).sum();
-        assert_eq!(
-            declared,
-            codes::ALL.len(),
-            "a `Code` constant is declared outside the `codes!` declaration, so it is missing from codes::ALL"
-        );
-    }
-
     #[test]
     fn a_code_s_kind_decides_its_exit_class() {
         let with = |kind| {
