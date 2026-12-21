@@ -121,15 +121,15 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--azure-account",
-        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:516",
+        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:525",
     ),
     (
         "--azure-container",
-        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:514",
+        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:523",
     ),
     (
         "--azure-endpoint",
-        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:518",
+        "init destination scaffold; cell `an_azure_scaffold_runs_as_written_into_azurite` at tests/live/live_init_extended.rs:527",
     ),
     (
         "--bigquery-dataset",
@@ -181,11 +181,11 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--gcs-bucket",
-        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:265",
+        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:271",
     ),
     (
         "--gcs-credentials-file",
-        "init destination credentials, run only as refused without --gcs-bucket; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:285",
+        "init destination credentials, run only as refused without --gcs-bucket; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:291",
     ),
     (
         "--include",
@@ -193,7 +193,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--json",
-        "run or apply summary rendering to stdout; cell `run_json_flag_prints_aggregate_summary_to_stdout` at tests/live/live_cli_flags.rs:148",
+        "run or apply summary rendering to stdout; cell `run_json_flag_prints_aggregate_summary_to_stdout` at tests/live/live_cli_flags.rs:149",
     ),
     (
         "--output",
@@ -225,11 +225,11 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--s3-bucket",
-        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:243",
+        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:249",
     ),
     (
         "--s3-region",
-        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:245",
+        "init destination scaffold; cell `init_cloud_destination_flags_scaffold_and_exclude_each_other` at tests/live/live_init_extended.rs:251",
     ),
     (
         "--schema",
@@ -269,23 +269,23 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--source",
-        "source URL; cell `init_discover_flag_emits_json_artifact` at tests/live/live_init_extended.rs:133",
+        "source URL; cell `init_discover_flag_emits_json_artifact` at tests/live/live_init_extended.rs:138",
     ),
     (
         "--source-env",
-        "source URL from env; cell `init_source_env_reads_url_from_env_var` at tests/live/live_init_extended.rs:24",
+        "source URL from env; cell `init_source_env_reads_url_from_env_var` at tests/live/live_init_extended.rs:26",
     ),
     (
         "--source-file",
-        "source URL from a file; cell `init_source_file_reads_url_from_file` at tests/live/live_init_extended.rs:65",
+        "source URL from a file; cell `init_source_file_reads_url_from_file` at tests/live/live_init_extended.rs:68",
     ),
     (
         "--strict",
-        "type-mapping refusal; cell `check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one` at tests/live/live_type_policy.rs:214",
+        "type-mapping refusal; cell `check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one` at tests/live/live_type_policy.rs:215",
     ),
     (
         "--summary-output",
-        "run or apply summary file; cell `run_summary_output_writes_json_to_file` at tests/live/live_cli_flags.rs:197",
+        "run or apply summary file; cell `run_summary_output_writes_json_to_file` at tests/live/live_cli_flags.rs:198",
     ),
     (
         "--table",
@@ -301,7 +301,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--validate",
-        "post-write manifest check; cell `full_export_with_validate_flag_matches_exported_row_count` at tests/live/live_parquet_roundtrip.rs:192",
+        "post-write manifest check; cell `full_export_with_validate_flag_matches_exported_row_count` at tests/live/live_parquet_roundtrip.rs:193",
     ),
 ];
 

@@ -14,6 +14,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test live_suite -- --ignored`.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use std::collections::BTreeSet;
@@ -83,7 +84,7 @@ fn read_uid_set(dir: &std::path::Path) -> (usize, BTreeSet<String>) {
 /// validate` re-reads the parts and PASSES — proving the recorded XOR-combined
 /// checksums actually match the parquet, not just that the array is populated.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_export_records_form_b_checksums_and_validate_passes() {
     // chunk_size 1000 over 2000 rows, NOT 500: each part must span MORE THAN ONE
     // read batch (PROBE_BATCH_SIZE = 500). At one batch per part the write-side
@@ -92,7 +93,7 @@ fn keyset_export_records_form_b_checksums_and_validate_passes() {
     // 500 and all of them stayed green through a fold change that broke the
     // write/read agreement for every export past 500 rows — measured: 500 rows
     // exit 0, 501 exit 3.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("keyset_formb");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -158,12 +159,12 @@ fn keyset_export_records_form_b_checksums_and_validate_passes() {
 /// "fails-for-another-reason" shape this session found in three other places.
 /// Both of those are asserted before the verdict is read.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_corrupted_part_fails_validate_on_the_value_checksum() {
     use arrow::array::{Int64Array, RecordBatch};
     use parquet::arrow::ArrowWriter;
 
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(500);
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(table.name())
@@ -334,9 +335,9 @@ fn a_corrupted_part_fails_validate_on_the_value_checksum() {
 /// cursor_max (both loop exits), server_context_json (source limits), the enriched
 /// key_descriptor_json (strategy + key + db_type), and schema-at-open.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_export_persists_v18_forensics_columns() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("keyset_forensics");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -424,9 +425,9 @@ fn keyset_export_persists_v18_forensics_columns() {
 /// guard_manifest_mode; this proves the keyset column of the runner-coverage
 /// matrix, the sibling of the checkpoint gap the graph surfaced.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_export_refuses_to_clobber_a_cdc_manifest() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("keyset_guard");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -470,9 +471,9 @@ fn keyset_export_refuses_to_clobber_a_cdc_manifest() {
 /// harvest as keyset, but a different runner (exec.rs, sequential + parallel).
 /// An integer chunk_column routes to range chunking, not keyset.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_export_records_form_b_checksums_and_validate_passes() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("chunked_formb");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -523,9 +524,9 @@ fn chunked_export_records_form_b_checksums_and_validate_passes() {
 /// distinct 300+-line function that the first Form B pass (exec.rs only) MISSED.
 /// The resumable path must record Form B too.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_checkpoint_export_records_form_b_checksums_and_validate_passes() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("ckpt_formb");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -756,9 +757,9 @@ fn keyset_parallel_reads_every_row_once_across_workers() {
 /// ≥2 `pk_w{id}` workers AND round-trips every uuid — RED before the query_scalar
 /// uuid arm (1 worker → 1 part-family).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const N: usize = 4000;
     let table = unique_name("pg_par_uuid");
     struct PgDropTable(String);
@@ -1628,9 +1629,9 @@ fn keyset_incremental_crash_before_finalize_rehydrates_not_orphans_the_manifest(
 /// - the export round-trips every UUID byte-for-byte through
 ///   `FixedSizeBinary(16)` → canonical UUID string decode.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn snapshot_pg_uuid_pk_roundtrips_full_uuid_set() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const N: usize = 3000;
     let table = unique_name("pg_snap_uuid_rt");
@@ -1780,9 +1781,9 @@ fn keyset_mysql_uuid_pk_roundtrips_full_keyset_across_pages() {
 /// too, via explicit `chunk_by_key` (PG does not auto-keyset). Same discriminator:
 /// the running row TOTAL is 800 → 800 → 1200, never 2000.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_resume_pg_second_run_captures_only_new_keys() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("pg_keyset_ckpt");
     struct PgDropTable(String);
@@ -1967,9 +1968,9 @@ fn keyset_checkpoint_resume_mssql_second_run_captures_only_new_keys() {
 /// failed at page 0 with "unsupported type" — this test pins the fix and
 /// closes layer 2 of the gap documented in ADR-0020.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_pg_uuid_pk_via_explicit_chunk_by_key_roundtrips_full_set() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const N: usize = 3000;
     let table = unique_name("pg_keyset_uuid_explicit");
@@ -2152,8 +2153,9 @@ fn read_uuid_set_fixed(dir: &std::path::Path, col: &str) -> (usize, BTreeSet<Str
 #[test]
 #[ignore = "live: requires docker compose up -d postgres with the golden seed"]
 fn array_columns_reach_the_value_checksum() {
-    require_alive(LiveService::Postgres);
-    if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
+    if let Ok(mut c) = postgres::Client::connect(pg_url.as_str(), postgres::NoTls) {
         let present: bool = c
             .query_one("SELECT to_regclass('public.array_matrix') IS NOT NULL", &[])
             .map(|r| r.get(0))
@@ -2222,9 +2224,9 @@ fn array_columns_reach_the_value_checksum() {
 /// a part whose bytes were altered while every lighter level still passes — the
 /// difference between the depths is the whole point of naming one in a hint.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_depth_full_rereads_the_parts_the_lighter_depths_never_open() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(300);
     let rig = Rig::pg_batch(table.name())
         .mode("chunked")
@@ -2307,9 +2309,9 @@ fn validate_depth_full_rereads_the_parts_the_lighter_depths_never_open() {
 /// pk_w path, keyset.rs:605) whose part basenames must carry the export name
 /// exactly ONCE. RED before run_scoped_tag stripped the redundant prefix.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_part_names_do_not_double_the_export_name() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(2000);
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(table.name())

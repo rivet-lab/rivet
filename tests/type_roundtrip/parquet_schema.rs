@@ -36,6 +36,7 @@ use std::path::Path;
 use parquet::basic::{LogicalType, Type as PhysicalType};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -81,9 +82,9 @@ fn assert_col(
 // ─── PostgreSQL matrix ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parquet_schema_pins_postgres_matrix_logical_types() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("psch_pg");
     let enum_type = setup_pg_matrix_table(&table_name);

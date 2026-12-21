@@ -8,12 +8,13 @@
 //!
 //! Requires `docker compose up -d` (Postgres).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_min_max_count_do_not_materialise_wrapped_subquery() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Wide-row fixture (~600-char payload × 30k rows ≈ 18 MB heap). Before the
     // fast-path patch, three `SELECT <agg> FROM (SELECT * FROM <tbl>) AS _rivet`
