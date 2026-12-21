@@ -16,6 +16,7 @@
 //! - Batch below cap: export succeeds silently with no oversized-batch warning.
 //! - `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of the engine, measured over the probe's rows (ADR-0042 D6).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -30,9 +31,9 @@ fn cfg(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_below_cap_succeeds_silently() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(50); // tiny — will never exceed 1 MB
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_below_cap");
@@ -66,9 +67,9 @@ fn batch_below_cap_succeeds_silently() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn warn_policy_succeeds_and_emits_warning() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_warn");
@@ -109,9 +110,9 @@ fn warn_policy_succeeds_and_emits_warning() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_fail");
@@ -142,11 +143,11 @@ fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_parquet_output_is_complete_and_readable() {
     // auto_shrink splits oversized batches recursively and writes sub-batches.
     // Definition of done: export succeeds, parquet file is non-empty.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
@@ -194,9 +195,9 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_csv_output_is_complete_and_valid() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
@@ -276,13 +277,13 @@ fn auto_shrink_csv_output_is_complete_and_valid() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn auto_shrink_incremental_cursor_is_correct() {
     // Contract: when auto_shrink splits batches, the cursor value written to
     // state must be the last value from the ORIGINAL batch, not from a sub-batch.
     // Verification: two runs on an unchanged source — second run must produce
     // no new files (cursor was set correctly after run #1).
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("bmp_inc");
     let mut c = pg_connect();
@@ -402,9 +403,9 @@ fn assert_cap_line(line: &str, engine: &str, probe_rows: Option<usize>) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(1200);
     let export = unique_name("bmp_cap_pg");
     let rig = Rig::pg_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
