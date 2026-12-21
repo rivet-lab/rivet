@@ -4128,7 +4128,6 @@ dependencies = [
  "byteorder",
  "chrono",
  "flate2",
- "futures-util",
  "libc",
  "log",
  "mysql",
@@ -4145,7 +4144,6 @@ dependencies = [
  "serde_yaml_ng",
  "simdutf8",
  "tempfile",
- "tokio",
  "uuid",
  "xxhash-rust",
 ]

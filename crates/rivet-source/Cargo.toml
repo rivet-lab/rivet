@@ -18,7 +18,6 @@ arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 bigdecimal = "0.4"
 byteorder = "1"
 chrono = { version = "0.4", features = ["serde"] }
-futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"], optional = true }
@@ -31,7 +30,6 @@ rivet-core = { path = "../rivet-core", version = "=0.34.0" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 simdutf8 = "0.1"
-tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 uuid = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
