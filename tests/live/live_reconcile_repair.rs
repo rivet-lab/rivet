@@ -13,6 +13,7 @@
 //! | RR5 | `repair --execute` — no mismatches | RR1 — execute with 0 repairs, exit 0 |
 //! | RR6 | `repair --format json` dry-run | RR1 — JSON plan output |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
@@ -45,9 +46,9 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (PgTable, Rig) {
 // ─── RR1: reconcile pretty — all partitions match ─────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_all_match_exits_zero_with_pretty_output() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -82,9 +83,9 @@ fn reconcile_all_match_exits_zero_with_pretty_output() {
 // ─── RR2: reconcile --format json ─────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_format_json_emits_valid_json_report() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -129,9 +130,9 @@ fn reconcile_format_json_emits_valid_json_report() {
 // ─── RR3: reconcile --format json --output FILE ───────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_format_json_output_flag_writes_report_to_file() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -169,9 +170,9 @@ fn reconcile_format_json_output_flag_writes_report_to_file() {
 // ─── RR4b: repair --report uses precomputed reconcile JSON ────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_report_flag_uses_precomputed_reconcile_json() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -224,9 +225,9 @@ fn repair_report_flag_uses_precomputed_reconcile_json() {
 // ─── RR4: repair dry-run — no mismatches ──────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_dryrun_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -249,9 +250,9 @@ fn repair_dryrun_exits_zero_when_nothing_to_repair() {
 // ─── RR5: repair --execute — no mismatches ────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_execute_flag_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -267,9 +268,9 @@ fn repair_execute_flag_exits_zero_when_nothing_to_repair() {
 // ─── RR6: repair --format json dry-run ────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_format_json_emits_valid_json_plan() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -296,9 +297,9 @@ fn repair_format_json_emits_valid_json_plan() {
 // Regression: `reconcile` printed `N mismatch` but returned Ok → exit 0, so
 // `rivet reconcile && <next>` proceeded on disagreeing data. The audit must gate.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn reconcile_exits_nonzero_on_mismatch() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_and_run_chunked(100, 50);
 
     // Drift the source under chunk 0 [1..50]: delete 20 rows → source 30 vs exported 50.
@@ -327,9 +328,9 @@ fn reconcile_exits_nonzero_on_mismatch() {
 // recovery + ADR-0009 RR5: the re-exported chunk lands as a NEW file alongside
 // the original (collision-proof naming), and the original is never overwritten.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_execute_reexports_mismatch_and_preserves_original_file() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_and_run_chunked(100, 50);
 
     let chunk0 = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {

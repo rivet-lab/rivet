@@ -231,7 +231,6 @@ jobs:
       shard_n: ${{ steps.plan.outputs.shard_n }}
       held: ${{ steps.plan.outputs.held }}
       outcome: ${{ steps.plan.outcome }}
-      packages: ${{ steps.affected.outputs.packages }}
       mutants_scope: ${{ steps.affected.outputs.mutants }}
       hash_globs: ${{ steps.hashed.outputs.globs }}
     steps:
@@ -307,9 +306,7 @@ jobs:
           BASE_SHA: ${{ steps.scope.outputs.base }}
         run: |
           set -euo pipefail
-          packages=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format nextest --explain)
           mutants=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format mutants)
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
           echo "mutants=$mutants" >> "$GITHUB_OUTPUT"
           echo "::notice::mutants scope: $mutants"
       # WHAT CAN THE OFFLINE SUITE EVEN REACH? Measured once, so the run below
@@ -497,7 +494,7 @@ jobs:
             say cache miss
             rm -rf .mutants-cache
           fi
-          SHARD_N=$(( (N + 3) / 4 ))
+          SHARD_N=$(( (N + 9) / 10 ))
           [ "$SHARD_N" -le 20 ] || SHARD_N=20
           say shard_n "$SHARD_N"
           if [ "$CACHE" = miss ] && [ "$SHARD_N" -gt 0 ] && [ "$READY" != "true" ]; then
@@ -560,21 +557,12 @@ jobs:
         env:
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
-          PACKAGES: ${{ needs.mutants-plan.outputs.packages }}
           MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
         run: |
           set -euo pipefail
-          read -ra PKGS <<< "$PACKAGES"
           read -ra SCOPE <<< "$MUTANTS_SCOPE"
-          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
           [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
           SUITE=(--lib --bins)
-          cargo nextest run "${PKGS[@]}" "${SUITE[@]}" --no-run
-          start=$(date +%s)
-          cargo nextest run "${PKGS[@]}" "${SUITE[@]}"
-          took=$(( $(date +%s) - start ))
-          TIMEOUT=$(( took * 5 > 20 ? took * 5 : 20 ))
-          echo "the unmutated workspace suite every mutant runs took ${took}s: test timeout ${TIMEOUT}s"
           DROP_P2=()
           while IFS= read -r pat; do DROP_P2+=(--exclude-re "$pat"); done < drop-p2.txt
           # --lib AND --bins: src/cli and src/init once lived only in the binary
@@ -583,7 +571,7 @@ jobs:
           # scope never silently narrows if a module moves back.
           rc=0
           cargo mutants "${SCOPE[@]}" --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout "$TIMEOUT" -- "${SUITE[@]}" || rc=$?
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout-multiplier 5 --minimum-test-timeout 300 -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"

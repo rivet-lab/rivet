@@ -65,6 +65,7 @@
 //! |-----|------|
 //! | `bash` | `completions_bash_outputs_nonempty_script` |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -137,9 +138,9 @@ fn incremental_rig(table: &str, out_dir: &std::path::Path) -> Rig {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_json_flag_prints_aggregate_summary_to_stdout() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
@@ -180,9 +181,9 @@ fn run_json_flag_prints_aggregate_summary_to_stdout() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_summary_output_writes_json_to_file() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -226,9 +227,9 @@ fn run_summary_output_writes_json_to_file() {
 
 /// A single-export run writes `--summary-output` into a directory that does not exist yet, like a multi-export run does.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_summary_output_creates_a_missing_parent_directory() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(3);
     let out = tempfile::tempdir().unwrap();
@@ -255,9 +256,9 @@ fn run_summary_output_creates_a_missing_parent_directory() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_param_flag_substitutes_in_query() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Seed 50 rows; query will filter to id <= ${max_id} (30).
     let table = seed_pg_numeric_table(50);
@@ -303,9 +304,9 @@ fn run_param_flag_substitutes_in_query() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_multi_param_substitutes_multiple_variables() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Seed 50 rows (ids 0–49); filter id >= ${min_id} AND id <= ${max_id}.
     let table = seed_pg_numeric_table(50);
@@ -353,9 +354,9 @@ fn run_multi_param_substitutes_multiple_variables() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_reconcile_flag_exits_zero_when_counts_match() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(25);
     let out = tempfile::tempdir().unwrap();
@@ -422,9 +423,9 @@ fn run_reconcile_flag_exits_zero_when_counts_match() {
 /// INDEPENDENT source number, which would make `load::reconcile`'s source→file
 /// leg compare rivet to itself while reading as a real check.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_without_reconcile_records_no_source_row_count() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(25);
     let out = tempfile::tempdir().unwrap();
@@ -455,9 +456,9 @@ fn a_run_without_reconcile_records_no_source_row_count() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(200);
     let out = tempfile::tempdir().unwrap();
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -532,7 +533,7 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_reconcile_implies_validate_produces_manifest_verdict() {
     // ADR-0013: `--reconcile` *subsumes* `--validate` — a reconcile run must also
     // produce the manifest validation verdict (M5/M6) without the operator
@@ -540,7 +541,7 @@ fn run_reconcile_implies_validate_produces_manifest_verdict() {
     // were independent, so a reconcile-only run skipped validation entirely and
     // had no `validated` verdict. A plain `rivet run` shows no `validated:` line;
     // a `--reconcile` run must.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(25);
     let out = tempfile::tempdir().unwrap();
     let rig = simple_rig(table.name(), out.path());
@@ -572,9 +573,9 @@ fn run_reconcile_implies_validate_produces_manifest_verdict() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_parallel_exports_flag_runs_both_exports() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let t1 = seed_pg_numeric_table(10);
     let t2 = seed_pg_numeric_table(10);
@@ -622,9 +623,9 @@ fn run_parallel_exports_flag_runs_both_exports() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_parallel_export_processes_flag_runs_both_exports() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let t1 = seed_pg_numeric_table(10);
     let t2 = seed_pg_numeric_table(10);
@@ -674,9 +675,9 @@ fn run_parallel_export_processes_flag_runs_both_exports() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_type_report_shows_column_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -714,9 +715,9 @@ fn check_type_report_shows_column_table() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_strict_exits_zero_for_safe_types() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Our seeded table has id (BIGINT) and name (TEXT) — both have exact fidelity.
     let table = seed_pg_numeric_table(5);
@@ -742,9 +743,9 @@ fn check_strict_exits_zero_for_safe_types() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_strict_exits_nonzero_for_unsafe_type() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let name = unique_name("rivet_strict_tbl");
     let mut c = pg_connect();
@@ -809,9 +810,9 @@ fn check_strict_exits_nonzero_for_unsafe_type() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_json_flag_outputs_type_report_as_json() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -869,9 +870,9 @@ fn check_json_flag_outputs_type_report_as_json() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_target_flag_accepts_bigquery_target() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -895,9 +896,9 @@ fn check_target_flag_accepts_bigquery_target() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_param_flag_substitutes_in_query() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -960,9 +961,9 @@ fn check_param_flag_substitutes_in_query() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_exits_zero_when_source_reachable() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -990,9 +991,9 @@ fn doctor_exits_zero_when_source_reachable() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_show_displays_cursor_after_incremental_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Use incremental mode so state show has a cursor value to display.
     // Full-mode exports leave LAST CURSOR = "-".
@@ -1042,9 +1043,9 @@ fn state_show_displays_cursor_after_incremental_export() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_files_shows_manifest_row() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1072,9 +1073,9 @@ fn state_files_shows_manifest_row() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_files_last_flag_limits_file_count() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1114,9 +1115,9 @@ fn state_files_last_flag_limits_file_count() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_reset_clears_export_state() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1155,9 +1156,9 @@ fn state_reset_clears_export_state() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_chunks_shows_checkpoint_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(100);
     let out = tempfile::tempdir().unwrap();
@@ -1216,9 +1217,9 @@ fn state_chunks_shows_checkpoint_table() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_reset_chunks_clears_checkpoint() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(100);
     let out = tempfile::tempdir().unwrap();
@@ -1260,11 +1261,11 @@ fn state_reset_chunks_clears_checkpoint() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_reset_chunks_stuck_flag_is_idempotent() {
     // --stuck-checkpoints resets in-progress chunk runs for all exports.
     // With no stuck runs, it must still exit 0 gracefully.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1287,13 +1288,13 @@ fn state_reset_chunks_stuck_flag_is_idempotent() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_reset_chunks_stuck_flag_resets_in_progress_runs() {
     // Use RIVET_TEST_PANIC_AT=after_chunk_file:0 to crash the export after
     // writing chunk 0's file but before marking the chunk_run completed.
     // That leaves chunk_run.status = 'in_progress'.
     // --stuck-checkpoints must detect and clear it.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(100);
     let out = tempfile::tempdir().unwrap();
@@ -1365,9 +1366,9 @@ fn state_reset_chunks_stuck_flag_resets_in_progress_runs() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn state_progression_shows_committed_boundary() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(100);
     let out = tempfile::tempdir().unwrap();
@@ -1406,9 +1407,9 @@ fn state_progression_shows_committed_boundary() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn metrics_shows_run_history() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1435,9 +1436,9 @@ fn metrics_shows_run_history() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn metrics_last_flag_limits_output() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1482,9 +1483,9 @@ fn metrics_last_flag_limits_output() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn journal_shows_run_summary() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1511,9 +1512,9 @@ fn journal_shows_run_summary() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn journal_last_flag_limits_output() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1554,9 +1555,9 @@ fn journal_last_flag_limits_output() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn journal_run_id_shows_specific_run() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -1657,7 +1658,7 @@ fn check_mysql_basic_exits_zero() {
 fn completions_bash_outputs_nonempty_script() {
     // completions doesn't need a live DB but the ignore gate ensures the stack
     // is up (so the test binary is in "live mode" context).
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let result = std::process::Command::new(RIVET_BIN)
         .args(["completions", "bash"])
@@ -1692,9 +1693,9 @@ fn completions_bash_outputs_nonempty_script() {
 // footerless/partial Parquet to the destination (I1 + NamedTempFile).
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_processes_one_child_failure_isolated_from_siblings() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let good = seed_pg_numeric_table(10);
     let bad_name = unique_name("rivet_missing");
@@ -1743,9 +1744,9 @@ fn parallel_processes_one_child_failure_isolated_from_siblings() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_processes_hard_crash_writes_no_partial_file() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let t1 = seed_pg_numeric_table(50);
     let t2 = seed_pg_numeric_table(50);
@@ -1884,7 +1885,7 @@ fn parallel_processes_sigterm_reaps_children_no_orphans() {
     // scheduler `kill <pid>` produces — terminal Ctrl-C, which hits the whole
     // group, does not) must reap the export children. Without the reaper they
     // orphan and keep holding source connections.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let t1 = seed_pg_numeric_table(5);
     let t2 = seed_pg_numeric_table(5);
     let out1 = tempfile::tempdir().unwrap();
@@ -1965,7 +1966,7 @@ fn sigkill_in_commit_window_leaves_no_committed_file() {
     // run — must leave NO file at the final key (only the abandoned temp); a
     // clean re-run then recovers. Proves temp+rename, not `Drop`, carries the
     // no-corrupt-output property when destructors never run.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let t = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(t.name())
@@ -2039,9 +2040,9 @@ fn sigkill_in_commit_window_leaves_no_committed_file() {
 
 /// An `int[]` column is delivered as JSON array text under CSV and natively under Parquet: `check --strict` is green and the run delivers it under both.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_strict_and_run_agree_on_an_int_array_column_under_csv_and_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("rivet_csvarr");
     let mut c = pg_connect();
     c.batch_execute(&format!(
