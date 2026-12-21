@@ -277,9 +277,7 @@ pair (`--no-capture`) for that.
 crate from the ADR-0044 placement table, which must place every module of `LAYERS`
 exactly once. A reference from a `rivet-core` module to a module outside it fails,
 from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
-name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
-reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
-fails until it is deleted. A module outside a crate (`rivet-core` and every crate above it)
+name a crate above it. A module outside a crate (`rivet-core` and every crate above it)
 that names a test-gated item or module of it fails unless that item is gated
 `#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
 list pins it. The names read are the item's own path, the path a `pub use` (named or

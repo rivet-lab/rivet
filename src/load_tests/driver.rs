@@ -330,6 +330,29 @@ impl TargetLoader for FakeLoader {
         self.views.borrow_mut().push(table.into());
         Ok(())
     }
+    fn compact(
+        &self,
+        table: &str,
+        _specs: &[TargetColumnSpec],
+        _pk: &[String],
+        _order: cdc::CompactOrder,
+    ) -> Result<CompactReport> {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "`rivet compact` reached `{}`, which {:?} never compacts",
+            self.fqtn(table),
+            self.warehouse()
+        )
+    }
+
+    fn create_current_view(
+        &self,
+        table: &str,
+        pk: &[&str],
+        order: &cdc::CompactOrder,
+    ) -> Result<()> {
+        crate::load::create_current_view(self, table, pk, order)
+    }
 }
 
 fn full_load_left(rows: u64) -> FakeLoader {
@@ -848,62 +871,35 @@ fn a_table_beside_an_existing_changelog_is_refused_untouched() {
     }
 }
 
-/// A warehouse that never compacts has no base to flag rows in: the default refuses as a bug.
+/// A warehouse that never compacts has no base to merge into or flag rows in: its loader refuses both as a bug.
 #[test]
-fn a_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_internal_stop() {
-    struct Plain(FakeLoader);
-    impl TargetLoader for Plain {
-        fn fqtn(&self, t: &str) -> String {
-            self.0.fqtn(t)
-        }
-        fn changes_has_prior_changes(&self, t: &str) -> Result<bool> {
-            self.0.changes_has_prior_changes(t)
-        }
-        fn object_kind(&self, t: &str) -> Result<ObjectKind> {
-            self.0.object_kind(t)
-        }
-        fn column_overlap(&self, t: &str, n: &[&str]) -> Result<(u64, u64)> {
-            self.0.column_overlap(t, n)
-        }
-        fn row_count(&self, t: &str) -> Result<u64> {
-            self.0.row_count(t)
-        }
-        fn adopt_as_changelog(&self, t: &str) -> Result<()> {
-            self.0.adopt_as_changelog(t)
-        }
-        fn materialize(
-            &self,
-            t: &str,
-            s: &[TargetColumnSpec],
-            u: &[String],
-            e: Option<u64>,
-        ) -> Result<u64> {
-            self.0.materialize(t, s, u, e)
-        }
-        fn append_changelog(
-            &self,
-            t: &str,
-            s: &[TargetColumnSpec],
-            u: &[String],
-            p: &[String],
-        ) -> Result<u64> {
-            self.0.append_changelog(t, s, u, p)
-        }
-        fn warehouse(&self) -> &'static dyn target::Warehouse {
-            &crate::clickhouse::ClickHouse
-        }
-        fn create_view(&self, t: &str, sql: &str) -> Result<()> {
-            self.0.create_view(t, sql)
+fn a_compact_or_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_internal_stop() {
+    let mut plan = crate::load_tests::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
+    let never: Vec<_> = crate::targets::tests::every_target()
+        .into_iter()
+        .filter(|t| !t.compacts())
+        .collect();
+    assert!(!never.is_empty(), "a warehouse that never compacts");
+    for target in never {
+        plan.load.target = target;
+        let loader = crate::targets::build_loader(&plan, "run", &Default::default());
+        let pk = ["id".to_string()];
+        let order = cdc::CompactOrder::Cursor("ts".into());
+        for err in [
+            loader.compact("t", &spec_ok(), &pk, order).map(|_| ()),
+            loader
+                .flag_absent_from_buffer("t", &spec_ok(), &pk)
+                .map(|_| ()),
+        ]
+        .map(Result::unwrap_err)
+        {
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some("RIVET_INTERNAL_LOAD_INVARIANT"),
+                "{err:#}"
+            );
         }
     }
-    let err = Plain(fake_loader(0))
-        .flag_absent_from_buffer("t", &spec_ok(), &["id".to_string()])
-        .unwrap_err();
-    assert_eq!(
-        crate::error::error_code(&err),
-        Some("RIVET_INTERNAL_LOAD_INVARIANT"),
-        "{err:#}"
-    );
 }
 
 #[test]
@@ -951,6 +947,48 @@ fn a_rename_that_loses_rows_is_reported() {
         }
         fn create_view(&self, t: &str, v: &str) -> Result<()> {
             self.0.create_view(t, v)
+        }
+
+        fn compact(
+            &self,
+            table: &str,
+            _specs: &[TargetColumnSpec],
+            _pk: &[String],
+            _order: cdc::CompactOrder,
+        ) -> Result<CompactReport> {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "`rivet compact` reached `{}`, which {:?} never compacts",
+                self.fqtn(table),
+                self.warehouse()
+            )
+        }
+
+        fn flag_absent_from_buffer(
+            &self,
+            table: &str,
+            _specs: &[TargetColumnSpec],
+            _pk: &[String],
+        ) -> Result<u64> {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "a base-and-buffer re-baseline reached `{}`, which {:?} never compacts",
+                self.fqtn(table),
+                self.warehouse()
+            )
+        }
+
+        fn create_current_view(
+            &self,
+            table: &str,
+            pk: &[&str],
+            order: &cdc::CompactOrder,
+        ) -> Result<()> {
+            crate::load::create_current_view(self, table, pk, order)
+        }
+
+        fn shape(&self) -> Option<&dyn ShapeControl> {
+            None
         }
     }
     let f = ShortCopy(full_load_left(5));

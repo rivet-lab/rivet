@@ -419,39 +419,25 @@ pub trait ChangeStream {
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
 
     /// What the capture can supply for `tables`, asked on this stream's own connection.
-    fn row_image(&mut self, _tables: &[String]) -> RowImage {
-        RowImage::Whole
-    }
+    fn row_image(&mut self, _tables: &[String]) -> RowImage;
 
     /// Log this source retains on the reader's behalf, worth saying before the run; only a PostgreSQL slot pins log.
-    fn retention_warnings(&mut self) -> Vec<String> {
-        Vec::new()
-    }
+    fn retention_warnings(&mut self) -> Vec<String>;
 
     /// Acknowledge that every change up to and including `position` is **durably persisted** at the destination.
-    fn ack(&mut self, _position: &Position) -> Result<()> {
-        Ok(())
-    }
+    fn ack(&mut self, _position: &Position) -> Result<()>;
 
     /// The relation this stream's events will actually name, when the engine knows it from a CATALOG rather than from the configured string.
-    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
-        None
-    }
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)>;
 
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
-    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-        None
-    }
+    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
     /// After a clean drain, a position past everything read that nothing captured can precede.
-    fn drained_frontier(&self) -> Option<Position> {
-        None
-    }
+    fn drained_frontier(&self) -> Option<Position>;
 
     /// The checkpoint to persist for `position`; an engine adds what verifies a later resume.
-    fn checkpoint_of(&self, position: &Position) -> Position {
-        position.clone()
-    }
+    fn checkpoint_of(&self, position: &Position) -> Position;
 
     /// Which engine this stream speaks — required, never defaulted.
     fn engine(&self) -> SourceType;
@@ -1680,11 +1666,36 @@ mod mod_decisions {
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 None
             }
+
             fn ack(&mut self, _position: &Position) -> Result<()> {
                 Ok(())
             }
             fn engine(&self) -> SourceType {
                 SourceType::Mongo
+            }
+
+            fn row_image(&mut self, _tables: &[String]) -> RowImage {
+                RowImage::Whole
+            }
+
+            fn retention_warnings(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+                None
+            }
+
+            fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+                None
+            }
+
+            fn drained_frontier(&self) -> Option<Position> {
+                None
+            }
+
+            fn checkpoint_of(&self, position: &Position) -> Position {
+                position.clone()
             }
         }
         assert_eq!(
@@ -2128,6 +2139,34 @@ mod tests {
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 self.0.pop_front().map(Ok)
             }
+
+            fn row_image(&mut self, _tables: &[String]) -> RowImage {
+                RowImage::Whole
+            }
+
+            fn retention_warnings(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn ack(&mut self, _position: &Position) -> Result<()> {
+                Ok(())
+            }
+
+            fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+                None
+            }
+
+            fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+                None
+            }
+
+            fn drained_frontier(&self) -> Option<Position> {
+                None
+            }
+
+            fn checkpoint_of(&self, position: &Position) -> Position {
+                position.clone()
+            }
         }
         let ev = |id: i64, committed: bool| ChangeEvent {
             op: ChangeOp::Insert,
@@ -2391,6 +2430,34 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.take().map(Ok)
         }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     fn poison_event(table: &str) -> super::ChangeEvent {
@@ -2435,10 +2502,35 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
         }
+
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.1
                 .push(position.json()["lsn"].as_str().unwrap().to_string());
             Ok(())
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 
@@ -2520,11 +2612,36 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
         }
+
         fn row_image(&mut self, _tables: &[String]) -> super::RowImage {
             self.1.clone()
         }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 
@@ -2864,6 +2981,34 @@ mod tests {
 
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 

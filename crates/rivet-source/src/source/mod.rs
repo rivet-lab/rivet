@@ -187,9 +187,9 @@ pub trait BatchSink {
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()>;
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()>;
     /// A source whose key type is richer than its output column can express reports its own keyset high-water mark here, as a lossless, engine-decodable token.
-    fn set_source_cursor(&mut self, _token: String) {}
+    fn set_source_cursor(&mut self, token: String);
     /// Reports `n` cells of `column` the source wrote as NULL because the target type cannot hold them.
-    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+    fn note_nulled(&mut self, column: &str, n: u64);
 }
 
 /// Read-only inputs for a single export call.
@@ -315,7 +315,7 @@ pub trait Source: Send {
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
 
     /// Read `collection` only as the incarnation a stored cursor was written against.
-    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+    fn pin_incarnation(&mut self, collection: &str, incarnation: &str);
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
 
@@ -323,39 +323,23 @@ pub trait Source: Send {
     fn query_scalar_within(
         &mut self,
         sql: &str,
-        _statement_timeout_s: u64,
-    ) -> Result<Option<String>> {
-        self.query_scalar(sql)
-    }
+        statement_timeout_s: u64,
+    ) -> Result<Option<String>>;
 
     /// Whether the logical replication slot `slot` exists on the server this connection reads; only PostgreSQL has slots.
-    fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "replication slots are not supported for this source"
-        )
-    }
+    fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
 
     /// The chunk planner's catalog probe of `qualified_table`, on this connection.
-    fn introspect_for_chunking(&mut self, _qualified_table: &str) -> Result<TableIntrospection> {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "chunked mode is not supported for this source"
-        )
-    }
+    fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection>;
 
-    /// Refuse a table this source's change stream cannot capture whole; the default captures every table.
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
-        Ok(())
-    }
+    /// Refuse a table this source's change stream cannot capture whole; an engine that captures every table answers `Ok(())`.
+    fn refuse_unstreamable(&mut self, table: &str) -> Result<()>;
 
     /// The catalog this source answers check, plan and run from.
     fn catalog(&mut self) -> &mut dyn catalog::Catalog;
 
     /// Sample the monotonic FOREIGN-pressure counter for the OPT-2 concurrency governor.
-    fn sample_governor_pressure(&mut self) -> Option<u64> {
-        None
-    }
+    fn sample_governor_pressure(&mut self) -> Option<u64>;
 
     /// The Tier-2 source-harm counter snapshot (locks, rows read, buffer misses, temp spills) the pipeline deltas around a run window and stores in `export_harm`.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>>;
@@ -459,13 +443,6 @@ pub(crate) fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
-/// The production bridge — LIVE-ONLY BY CONSTRUCTION, and deliberately not unit-tested.
-impl crate::tuning::PressureSource for Box<dyn Source> {
-    fn sample(&mut self) -> Option<u64> {
-        Source::sample_governor_pressure(self.as_mut())
-    }
-}
-
 /// A reader of the source `config` names, its URL resolved, connected through `engine`.
 pub fn create_source(
     engine: &dyn engine_interface::EngineInterface,
@@ -492,6 +469,10 @@ impl std::error::Error for ProbeDone {}
 struct FirstBatchProbe;
 
 impl BatchSink for FirstBatchProbe {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
         Ok(())
     }

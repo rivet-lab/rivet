@@ -684,6 +684,39 @@ impl TargetLoader for ClickhouseLoader {
         ))
         .map(|_| ())
     }
+
+    fn compact(
+        &self,
+        table: &str,
+        _specs: &[TargetColumnSpec],
+        _pk: &[String],
+        _order: cdc::CompactOrder,
+    ) -> Result<crate::load::CompactReport> {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "`rivet compact` reached `{}`, which {:?} never compacts",
+            self.fqtn(table),
+            self.warehouse()
+        )
+    }
+
+    fn flag_absent_from_buffer(
+        &self,
+        table: &str,
+        _specs: &[TargetColumnSpec],
+        _pk: &[String],
+    ) -> Result<u64> {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            "a base-and-buffer re-baseline reached `{}`, which {:?} never compacts",
+            self.fqtn(table),
+            self.warehouse()
+        )
+    }
+
+    fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
+        None
+    }
 }
 
 /// Whether ClickHouse can read `bucket/key` through a table function as written.

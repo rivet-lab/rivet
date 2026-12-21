@@ -727,6 +727,15 @@ impl TargetLoader for BigQueryLoader {
         self.run_sql(view_sql, "load", table)?;
         Ok(())
     }
+
+    fn create_current_view(
+        &self,
+        table: &str,
+        pk: &[&str],
+        order: &crate::load::cdc::CompactOrder,
+    ) -> Result<()> {
+        crate::load::create_current_view(self, table, pk, order)
+    }
 }
 
 impl BigQueryLoader {

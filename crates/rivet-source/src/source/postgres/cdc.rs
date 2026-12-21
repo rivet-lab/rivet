@@ -1427,6 +1427,14 @@ impl ChangeStream for PgChangeStream {
         self.owed_through = owed_after_ack(self.owed_through, parse_lsn(&lsn));
         Ok(())
     }
+
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+        None
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
 }
 
 /// The relations a `test_decoding` TRUNCATE line names; empty if the line is not a TRUNCATE.
@@ -4375,6 +4383,17 @@ mod tests {
         let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
         let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
         assert_eq!(stream.retention_warnings(), [own]);
+    }
+
+    /// A Postgres stream names no resolved identity and no drained frontier.
+    #[test]
+    fn a_pg_stream_answers_no_resolved_identity_or_drained_frontier() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        use crate::source::cdc::ChangeStream;
+        let (url, _queries) = recording_server();
+        let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        assert_eq!(stream.resolved_identity("t"), None);
+        assert_eq!(stream.drained_frontier(), None);
     }
 
     #[test]

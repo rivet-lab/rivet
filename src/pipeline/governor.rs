@@ -99,6 +99,15 @@ impl Drop for WorkerFinished<'_> {
     }
 }
 
+/// The governor's pressure reader over a monitoring source connection.
+struct MonitorPressure(Box<dyn Source>);
+
+impl crate::tuning::PressureSource for MonitorPressure {
+    fn sample(&mut self) -> Option<u64> {
+        self.0.sample_governor_pressure()
+    }
+}
+
 /// Does this plan get a governor?
 fn should_arm(adaptive: bool, parallel: usize) -> bool {
     adaptive && parallel > 1
@@ -158,14 +167,15 @@ impl GovernorHarness {
         total: usize,
         export_name: &'s str,
     ) {
-        let Some(mut monitor) = recover(&self.monitor).take() else {
+        let Some(monitor) = recover(&self.monitor).take() else {
             return;
         };
         let (floor, ceiling) = (self.floor, self.ceiling);
         let log = &self.log;
         scope.spawn(move || {
             let mut gov = Governor::new(ceiling, floor, ceiling);
-            let probe = crate::source::Source::sample_governor_pressure(monitor.as_mut());
+            let mut monitor = MonitorPressure(monitor);
+            let probe = monitor.0.sample_governor_pressure();
             if let Some(msg) = arm_probe(&mut gov, probe, export_name, ceiling) {
                 log::warn!("{msg}");
             }
@@ -211,6 +221,18 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
+
+    /// The monitor reader answers the pressure its source samples.
+    #[test]
+    fn the_monitor_pressure_is_the_sample_of_its_source() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::tuning::PressureSource as _;
+        let source = ScriptedSource::over(ScriptedCatalog::default())
+            .exports_nothing()
+            .pressure_with(|| Some(7));
+        let mut monitor = MonitorPressure(Box::new(source));
+        assert_eq!(monitor.sample(), Some(7));
+    }
 
     /// Can `n` permits be taken from `sem` within `budget`?
     fn acquires_within(sem: &Arc<Semaphore>, n: usize, budget: Duration) -> bool {

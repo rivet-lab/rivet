@@ -10,9 +10,9 @@ pub mod load {
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
         JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership, Refused,
         ShapeControl, TargetLoader, adopt_full_load_table, adoptable, before_write,
-        check_loaded_rows, column_list, ensure_safe_load_uris, ensure_target_own,
-        is_safe_load_ident, no_attempt_made, open_store, probe_load_target, probe_with,
-        refuse_stale_buffer, refused, run_load, run_load_buffer, run_load_cdc,
+        check_loaded_rows, column_list, create_current_view, ensure_safe_load_uris,
+        ensure_target_own, is_safe_load_ident, no_attempt_made, open_store, probe_load_target,
+        probe_with, refuse_stale_buffer, refused, run_load, run_load_buffer, run_load_cdc,
         run_load_incremental, scheme_of, split_object_uri, truncate, validate_specs,
         warehouse_http_code, warehouse_http_error,
     };
