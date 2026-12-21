@@ -3,14 +3,13 @@
 //! builds. Falls back to `RIVET_GIT_SHA` (a Docker build has no `.git`) and then
 //! to `unknown`, never failing the build.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a build script reads the environment cargo gives it"
-)]
-
 use std::process::Command;
 
 fn main() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a build script reads the environment cargo gives it"
+    )]
     let sha = std::env::var("RIVET_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
