@@ -29,6 +29,7 @@
 //!   SNOWFLAKE_TEST_DATABASE     — optional, overrides the connection default
 //!   SNOWFLAKE_TEST_SCHEMA       — optional, overrides the connection default
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
@@ -171,7 +172,7 @@ fn infer_type<'a>(rows: &'a serde_json::Value, col: &str) -> &'a str {
 #[test]
 #[ignore = "live: requires SNOWFLAKE_TEST_CONNECTION env + snow CLI"]
 fn snowflake_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = sf_config() else {
         skip_live("SNOWFLAKE_TEST_CONNECTION not set");
         return;

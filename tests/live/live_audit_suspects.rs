@@ -2,6 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -169,7 +170,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (en_US collation)"]
 fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_higher() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("aud_txtkey");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -808,9 +809,9 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
 /// Parallel keyset incremental over a `timestamptz` key for a role whose session zone is
 /// not UTC: the sampled bounds and the anchor must name the same instants in every session.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tokyo_session() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("aud_tzkey");
     let role = unique_name("rivet_tokyo");
     let mut c = pg_connect();
