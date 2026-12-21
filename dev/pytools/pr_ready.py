@@ -88,7 +88,6 @@ if not Path(CARGO).exists():
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
-SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
 MARK = re.compile(review_dates.MARKER + r"(?:\s+(sum|strings|lines|count|rows))?(?:\s+(min))?")
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
@@ -118,9 +117,12 @@ SEAMS = (
     ("crates/rivet-config/src/config/", "a config field"),
     ("crates/rivet-source/src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
-    ("src/destination/", "a destination or an output sink"),
-    ("src/format/", "an output sink"),
-    ("src/load/", "a write leg"),
+    ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
+    ("crates/rivet-delivery/src/format/", "an output sink"),
+    ("crates/rivet-load/src/", "a write leg"),
+    ("crates/rivet-load-bigquery/src/", "a write leg"),
+    ("crates/rivet-load-clickhouse/src/", "a write leg"),
+    ("crates/rivet-load-snowflake/src/", "a write leg"),
 )
 
 
@@ -203,11 +205,8 @@ C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 1
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
-     "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
     (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
-    (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
 
 
@@ -492,7 +491,7 @@ def staged_violations(cwd: Path | str | None = None) -> list[str]:
     """The refusals for the staged change: its added lines and manifests, and during a merge only those that hold against every parent."""
     parents = merge_parents(cwd)
     bad = added_line_violations(
-        git(*DIFF, "--cached", cwd=cwd), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
+        graded_diff("--cached", lambda *a: git(*a, cwd=cwd)), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
         tuple(git(*DIFF, "--cached", sha, cwd=cwd) for sha in parents),
     )
     staged = cargo_manifests(None, cwd)
@@ -1147,6 +1146,15 @@ def named_cells_verdict() -> tuple[str, str]:
     return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
 
 
+def lint_ast() -> tuple[str, str]:
+    """(verdict, line) of `make lint-ast` with the pinned ast-grep; NOT RUN when it is absent or not the pin."""
+    exe, why = lint_tools.verified("ast-grep")
+    if exe is None:
+        return "NOT RUN", f"{why} ({lint_tools.INSTALL})"
+    rc = subprocess.run(["make", "-s", "lint-ast", f"AST_GREP={exe}"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1157,6 +1165,8 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
+        ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -1208,8 +1218,8 @@ def run_text(args: argparse.Namespace) -> int:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
         print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
-              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
-              " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
+              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate byte slice"
+              " carries `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
 
 
@@ -1255,12 +1265,11 @@ def self_test() -> int:
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
     rules = mk(
         ("src/a.rs", [
-            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
-            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let b = &buf[at..at + 4]; // allow-byte-slice",
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
-        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
-        ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
+        ("tests/t.rs", ["f(|| s[..p.len()]);"]),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
@@ -1342,10 +1351,8 @@ def self_test() -> int:
         f"dev/new.fish: {shell}",
         f"dev/new.csh: {shell}",
         f"dev/new.tcsh: {shell}",
-        "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
-        "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
     ], got
 
     def changed(old_first: str, new_first: str, path: str = "dev/old.py") -> list[str]:
@@ -1385,6 +1392,21 @@ def self_test() -> int:
     }
     for name, text in refused_src.items():
         assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
+    for name, text in {
+        "macros on a fn": "#[expect(clippy::disallowed_macros)]\nfn f() { anyhow::bail!(\"x\") }\n",
+        "types inner": "#![expect(clippy::disallowed_types)]\n",
+        "methods at the crate root under test": "#![cfg_attr(test, expect(clippy::disallowed_methods))]\n",
+        "types on a mod": "#[expect(clippy::disallowed_types)]\nmod m {}\n",
+        "methods on an impl": "#[expect(clippy::disallowed_methods)]\nimpl S {}\n",
+        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
+        "types on a type alias": "#[expect(clippy::disallowed_types)]\npub type R6 = zeroize::Zeroizing<String>;\n",
+    }.items():
+        assert graded("src/a.rs", text), f"src/ must refuse a disallowed-* expect beyond one item: {name}"
+    for name, text in {
+        "methods on a fn in an impl": "impl S {\n    #[expect(clippy::disallowed_methods)]\n    fn f() {}\n}\n",
+        "methods on a let": "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let x = 1;\n}\n",
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method: {name}"
     for name, text in {
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
@@ -1433,17 +1455,6 @@ def self_test() -> int:
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {"src/a.rs": old_attr}.get)
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {}.get) == ["src/a.rs: cannot read the file to grade its attributes"]
 
-    for name, text in {
-        "meta forwarded": "macro_rules! q {\n    ($a:meta, $i:item) => { #[$a] $i };\n}\n",
-        "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
-        "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
-        "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
-        "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
-        "lint level as a name-value head": "macro_rules! q { ($x:literal) => { #[allow = $x] fn f() {} }; }\n",
-        "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
-        "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
-    }.items():
-        assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
         "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
@@ -1609,6 +1620,32 @@ def self_test() -> int:
     assert merge_parents(repo) == [] and [v.split(": ")[0] for v in staged_violations(repo)] == ["src/more.rs:1"], "a normal commit grades every added line"
     shutil.rmtree(repo)
 
+    def staged_move(extra: str) -> str:
+        """A temp repo with `src/core.rs` moved to `crates/c/src/core.rs` in the index, `extra` appended to it, nothing committed."""
+        repo = merging(lambda repo, git_in: None)
+        git("merge", "--abort", cwd=repo)
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git("mv", "src/core.rs", "crates/c/src/core.rs", cwd=repo)
+        if extra:
+            q = Path(repo, "crates/c/src/core.rs")
+            q.write_text(q.read_text() + extra)
+        git("add", "-A", cwd=repo)
+        return repo
+
+    repo = staged_move("")
+    assert added_line_violations(git(*DIFF, "--cached", cwd=repo), denied, lambda p: git("show", f":{p}", check=False, cwd=repo)), \
+        "against the plain staged diff a pure move shows its attribute as added"
+    assert not staged_violations(repo), f"a pure move of a file holding an attribute is no violation: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move(attr)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/core.rs:23"], f"a move that adds an attribute is refused at that line: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move("")
+    Path(repo, "crates/c/src/new.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/new.rs:1"], f"a new file with an attribute is refused: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+
     def linked(repo: str, git_in) -> None:
         os.symlink("../gen/x.in", Path(repo, "src/link.rs"))
 
@@ -1647,12 +1684,16 @@ def self_test() -> int:
     found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/crlf.rs": "fn a() {}\r\n" + allow_fn.replace("\n", "\r\n")})
     assert any(v.startswith("src/crlf.rs:2:") for v in found) and not notes, "CRLF source keeps its line numbers"
 
-    pointers = {
+    for name, text in {
         "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
         "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
         "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
         "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
-        "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+        "raw string path": '#[path = r"../gen/m.txt"]\nmod m;\n',
+        "inner path": 'mod m {\n    #![path = "../gen/m.txt"]\n}\n',
+    }.items():
+        assert graded("tests/t.rs", text) and graded("tests/t.in", text) and not graded("tests/t.rs", text, on=False), f"test code must refuse a pointer no graded root holds: {name}"
+    pointers = {
         "include outside": 'include!("../gen/x.in");\n',
         "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
         "include escaped": 'include!("a\\x2fb.rs");\n',
@@ -1693,10 +1734,6 @@ def self_test() -> int:
         assert not graded("tests/t.rs", text) and not graded("src/a.rs", text), f"must pass: {name}"
     assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst _: () = unsafe { call() };\n"), "an unsafe const initializer that defines no item is one site"
     for name, text in {
-        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
-        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
-        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
-        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
         "include renamed": "use core::include as x;\nx!(\"a.rs\");\n",
         "include renamed in a group": "use core::{include as x};\n",
         "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",

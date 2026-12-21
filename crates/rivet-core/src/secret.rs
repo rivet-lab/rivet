@@ -4,14 +4,31 @@ use std::fmt;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer};
-use zeroize::Zeroizing;
 
 /// What every formatting of a [`Secret`] prints.
 pub const REDACTED: &str = "REDACTED";
 
 /// A credential value: Display and Debug print [`REDACTED`], the text is wiped on drop, nothing serializes it.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(Zeroizing<String>);
+#[derive(Clone, Default, PartialEq, Eq, zeroize::ZeroizeOnDrop)]
+pub struct Secret(String);
+
+/// Credential bytes read from a key file or a secret store: the buffer is wiped on drop.
+#[derive(zeroize::ZeroizeOnDrop)]
+pub struct SecretBytes(Vec<u8>);
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl std::ops::Deref for SecretBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 impl Secret {
     /// Register this value so the shared redactor masks it wherever it appears in output text.
@@ -21,11 +38,11 @@ impl Secret {
 
     /// A secret holding `value`, registered with the shared redactor so it is masked wherever it reaches output (ADR-0040 I1: by construction, not per call site).
     pub fn new(value: impl Into<String>) -> Self {
-        Self::registered(Zeroizing::new(value.into()))
+        Self::registered(value.into())
     }
 
     /// `value` as a secret, registered for masking unless it holds `://` or `=` with a space or `;`: the URL and keyword scanners mask the password inside a connection string, and a service-account JSON read as one value is not masked as a whole; the password of a URL's userinfo is registered as the text a client sends, written and percent-decoded.
-    fn registered(value: Zeroizing<String>) -> Self {
+    fn registered(value: String) -> Self {
         let secret = Self(value);
         if seeded!(
             "secret-value-not-registered",
@@ -98,12 +115,6 @@ impl std::str::FromStr for Secret {
     }
 }
 
-impl From<Zeroizing<String>> for Secret {
-    fn from(value: Zeroizing<String>) -> Self {
-        Self::registered(value)
-    }
-}
-
 impl<'de> Deserialize<'de> for Secret {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(Self::new)
@@ -129,6 +140,20 @@ impl JsonSchema for Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name of `T`, which compiles only for a type that wipes its buffer on drop.
+    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() -> &'static str {
+        std::any::type_name::<T>()
+    }
+
+    #[test]
+    fn a_secret_and_its_bytes_are_wiped_on_drop() {
+        assert_eq!(wiped_on_drop::<Secret>(), "rivet_core::secret::Secret");
+        assert_eq!(
+            wiped_on_drop::<SecretBytes>(),
+            "rivet_core::secret::SecretBytes"
+        );
+    }
 
     #[test]
     fn every_formatting_of_a_secret_prints_the_marker() {
@@ -164,16 +189,10 @@ mod tests {
     fn a_secret_is_masked_in_output_by_construction() {
         let token = concat!("ya29.", "secret-is-masked-by-construction-0123456789");
         let _held = Secret::new(token);
-        let echoed = anyhow::anyhow!("HTTP 401: Invalid credentials: Bearer {token}");
+        let echoed = test_anyhow!("HTTP 401: Invalid credentials: Bearer {token}");
         let shown = crate::redact::redact_error(&echoed);
         assert!(!shown.contains(token), "{shown}");
         assert!(shown.contains("Invalid credentials: Bearer ***"), "{shown}");
-        let _from_zeroizing: Secret =
-            Zeroizing::new("zeroized-token-0123456789".to_string()).into();
-        assert!(
-            !crate::redact::redact_secrets("got zeroized-token-0123456789")
-                .contains("zeroized-token-0123456789")
-        );
         let padded = "dG9rZW4tYnktY29uc3RydWN0aW9uLWJhc2U2NA==";
         let _padded = Secret::new(padded);
         assert!(

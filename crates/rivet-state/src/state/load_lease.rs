@@ -887,7 +887,7 @@ mod tests {
     /// The refusal of a lease with no keeper carries its code, the cause and what frees a connection.
     #[test]
     fn a_lease_without_a_keeper_is_refused_by_code() {
-        let e = keeper_unavailable("p.d.orders", &anyhow::anyhow!("too many clients"));
+        let e = keeper_unavailable("p.d.orders", &test_anyhow!("too many clients"));
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_STATE_LEASE_KEEPER_UNAVAILABLE")

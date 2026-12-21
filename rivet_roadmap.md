@@ -450,8 +450,8 @@ Add a narrow, compatibility-aware path from extracted files into selected wareho
 - ✅ **native Parquet logical types (v0.7.8)** — UUID → `FixedSizeBinary(16) + LogicalType::Uuid` via `arrow.uuid` extension; JSON → `LogicalType::Json` via `arrow.json` extension. Downstream engines (DuckDB, ClickHouse 25.x+, pyarrow) recognise UUID/JSON natively without a cast; BigQuery autoload promotes UUID→BYTES exact (one documented gap: BQ does not lift `LogicalType::Json` to native `JSON` without an explicit `--schema=attrs:JSON`)
 - ✅ **MySQL driver fidelity fixes (v0.7.8)** — PG arrays preserve NULL elements; MySQL `ENUM`/`SET` flag detection so `rivet.logical_type=enum` survives; `native_type` distinguishes UNSIGNED, `TINYINT(1)`, `BIT(1)`, CHAR vs VARCHAR, BINARY vs VARBINARY
 - ✅ **direct load path** — `rivet load` (BigQuery free `LOAD DATA` + Snowflake `COPY`), config-driven from the top-level `load:` block; partition/cluster honored; source cleanup; per-job cost-attribution labels (`src/load/{bigquery,snowflake}.rs`)
-- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`src/load/cdc.rs`)
-- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`src/load/reconcile.rs`)
+- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`crates/rivet-load/src/load/cdc.rs`)
+- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`crates/rivet-load/src/load/reconcile.rs`)
 
 ### Why this matters
 Useful, but this opens a new product layer and should follow extraction trust.
@@ -1228,7 +1228,7 @@ with verify-layer work as bandwidth allows.
 **P2 — friction, not bugs** (tackle before v0.7.9 release if time permits):
 
 - ✅ **`check` verdict pessimism vs actual run — FIXED.** `compute_verdict` now feeds the catalog `avg_row_bytes` + `parallel` into the bench-validated peak-RSS model (`tuning::memory::estimate_peak_rss_mb`, single-sourced with the scaffold) and downgrades UNSAFE→DEGRADED for an unindexed large scan whose predicted peak fits the 2 GB budget; it stays UNSAFE only when the width is unknown (e.g. MySQL) or the prediction breaches the budget. The 117 MB / 10 M-row case is now DEGRADED, not UNSAFE.
-- ✅ **`destination is not retry-safe` WARN does NOT fire for local — DONE.** `src/destination/local.rs:119` reports `retry_safe: true` (temp-then-rename leaves nothing at the final key on failure), so the gate `!retry_safe && max_retries > 0` (`destination/mod.rs:214`) is false for `local` *and* `cloud`. The WARN fires only for `stdout` (`retry_safe: false`), whose stream genuinely can't be reverted — which is correct, not spam.
+- ✅ **`destination is not retry-safe` WARN does NOT fire for local — DONE.** `crates/rivet-delivery/src/destination/local.rs:119` reports `retry_safe: true` (temp-then-rename leaves nothing at the final key on failure), so the gate `!retry_safe && max_retries > 0` (`destination/mod.rs:214`) is false for `local` *and* `cloud`. The WARN fires only for `stdout` (`retry_safe: false`), whose stream genuinely can't be reverted — which is correct, not spam.
 - ✅ **TLS warning now surfaces in `doctor`/`check`** (v0.7.8) — preflight calls `warn_if_tls_disabled` ([src/preflight/doctor.rs](src/preflight/doctor.rs), [src/preflight/mod.rs](src/preflight/mod.rs)), so the missing-`tls:` warning fires before a real extract, not only in `run`.
 - ✅ **`rivet init --schema X` test-table filtering — DONE.** Repeatable `--include` / `--exclude '<glob>'` flags (`*`/`?` globs; `--exclude` wins over `--include`) — `TableFilter` + an in-tree `glob_match` (`src/init/mod.rs`), wired in `src/cli/dispatch.rs:474`, 4 passing unit tests (`table_filter_*`). Whole-schema init now drops `bench_*` / `tmp_*` / `*_temp` on demand.
 
@@ -1288,7 +1288,7 @@ OPT-2 is the most differentiating new capability.
 The audit also confirmed what is *already sound* and should not be re-litigated:
 the I1–I8 invariant model + failure-point map (ADR-0001), SQLite `WAL` +
 `busy_timeout` (`src/state/mod.rs:537-549`), the single-held-runtime async bridge
-for OpenDAL destinations (`src/destination/gcs.rs:51-76`, no `block_on`-per-call),
+for OpenDAL destinations (`crates/rivet-delivery/src/destination/gcs.rs:51-76`, no `block_on`-per-call),
 and the two-engine separation with explicit revisit triggers (ADR-0010).
 
 ## 10.1 Findings summary

@@ -1835,7 +1835,7 @@ fn assert_scalar_within_obeys_its_budget(
         .query_scalar_within(slow_count, 1)
         .expect_err("a read that takes seconds is cancelled at 1 s");
     assert_eq!(
-        rivet::error::error_code(&err),
+        rivet_core::facade::error::error_code(&err),
         Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "{err:#}"
     );

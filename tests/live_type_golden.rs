@@ -14,6 +14,7 @@
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
 

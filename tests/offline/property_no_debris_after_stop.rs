@@ -287,7 +287,7 @@ fn the_scanner_reads_literals_formats_and_calls_across_lines() {
         "fn f(){ crate::test_hook::maybe_panic_at(&format!(\"after_page:{pages}\"));\n  crate::test_hook::maybe_panic_at_chunk(\n  \"after_x\",\n  i);\n  my_maybe_panic_at(\"not_a_call\"); }",
     );
     w(
-        "src/load/clickhouse.rs",
+        "crates/rivet-load-clickhouse/src/clickhouse.rs",
         "fn g(){ maybe_panic_at(point); let _ = Some(\"named_by_variable\"); maybe_block_at(\"b\"); }",
     );
     let found = hooks(dir.path());
@@ -441,11 +441,11 @@ fn the_warehouse_axis_is_the_load_target_enum() {
         "Warehouse must be the LoadTarget variants"
     );
     assert_eq!(
-        Warehouse::serving("src/load/clickhouse.rs"),
+        Warehouse::serving("crates/rivet-load-clickhouse/src/clickhouse.rs"),
         vec![Warehouse::Clickhouse]
     );
     assert_eq!(
-        Warehouse::serving("src/load/mod.rs"),
+        Warehouse::serving("crates/rivet-load/src/load/mod.rs"),
         Warehouse::ALL.to_vec()
     );
 }

@@ -5,7 +5,7 @@
 //! *class* instead of grepping stderr. Before this, `main` exited `1` for every
 //! error, forcing operators to regex the error text to decide retry-vs-stop.
 
-pub mod retry;
+pub(crate) mod retry;
 mod source_verdict;
 
 pub use source_verdict::{categorize_source_error, source_error_hint};
@@ -513,6 +513,7 @@ pub struct CodedError {
     code: Code,
     message: String,
     cause: Option<retry::RetryClass>,
+    rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl CodedError {
@@ -522,7 +523,19 @@ impl CodedError {
             code,
             message: message.into(),
             cause: None,
+            rule: None,
         }
+    }
+
+    /// This stop as the refusal of `rule`, a variant of a refusal-rule enum such as `ConfigRule`.
+    pub fn ruled<R: std::any::Any + Send + Sync>(mut self, rule: R) -> Self {
+        self.rule = Some(Box::new(rule));
+        self
+    }
+
+    /// The rule of type `R` this stop is the refusal of, when it carries one.
+    pub fn rule<R: std::any::Any + Copy>(&self) -> Option<R> {
+        self.rule.as_ref()?.downcast_ref::<R>().copied()
     }
 
     /// This stop over a cause whose typed verdict is `cause`.
@@ -592,6 +605,11 @@ pub fn coded_flat(code: Code, err: anyhow::Error) -> anyhow::Error {
 /// `message` built around `inner`, carrying `inner`'s code when it has one, else `fallback`; the exit follows `inner`'s verdict.
 pub fn recoded(inner: &anyhow::Error, fallback: Code, message: impl Into<String>) -> anyhow::Error {
     coded_over(code_of(inner).unwrap_or(fallback), message, inner)
+}
+
+/// The rule of type `R` whose refusal `err` is, read from its [`CodedError`].
+pub fn rule_of<R: std::any::Any + Copy>(err: &anyhow::Error) -> Option<R> {
+    coded_error(stop_cause(err))?.rule()
 }
 
 /// The stable `RIVET_*` error code for a failure, if one was tagged via
@@ -741,13 +759,13 @@ pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
 /// of the human wording, which is free to change. Every code shares the
 /// `RIVET_CONFIG_` or `RIVET_SOURCE_` prefix; the `codes_*` guard tests assert
 /// distinctness + the prefix, mirroring the verify-layer `RIVET_VERIFY_*` guard.
-pub mod codes {
+pub(crate) mod codes {
     use super::{Code, ErrorKind, Retry};
 
     /// Declares each code constant and `ALL`, the one list every consumer reads, from one list of entries.
     macro_rules! codes {
-        ($($(#[doc = $doc:literal])* pub const $name:ident: Code = $code:expr;)+) => {
-            $($(#[doc = $doc])* pub const $name: Code = $code;)+
+        ($($(#[doc = $doc:literal])* $vis:vis const $name:ident: Code = $code:expr;)+) => {
+            $($(#[doc = $doc])* $vis const $name: Code = $code;)+
 
             /// Every registered code: the docs page and the guard tests read this one list.
             pub const ALL: &[Code] = &[$($name),+];
@@ -868,12 +886,12 @@ pub mod codes {
             "key the keyset on another unique column, or use `mode: full` for this table",
         );
         /// `cursor_column` matches a result-set column only when case is ignored, so the cursor never advances.
-        pub const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
+        pub(crate) const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
             "RIVET_CONFIG_CURSOR_COLUMN_CASE",
             "spell `cursor_column` exactly as the result set names the column",
         );
         /// A `columns:` override key matches a result-set column only when case is ignored, so it would not apply.
-        pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
+        pub(crate) const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
@@ -977,7 +995,7 @@ pub mod codes {
         );
         /// A statement that ran past the configured duration cap, carried by the existing
         /// `source::StatementDurationTimeout` marker (recognised in [`super::error_code`]).
-        pub const SOURCE_STATEMENT_TIMEOUT: Code = environment(
+        pub(crate) const SOURCE_STATEMENT_TIMEOUT: Code = environment(
             "RIVET_SOURCE_STATEMENT_TIMEOUT",
             Retry::Never,
             "raise `tuning.statement_timeout_s`, or narrow the chunk",
@@ -1839,7 +1857,7 @@ pub mod codes {
             "name columns the export projects under `quality:`, or add them to the query",
         );
         /// A `columns:` override type rivet does not parse, or a decimal precision or scale out of range.
-        pub const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
+        pub(crate) const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
             "give the `columns:` override one of the type names the message lists, with `decimal(precision,scale)` in range",
         );
@@ -1992,7 +2010,7 @@ pub mod codes {
 macro_rules! rivet_bail {
     ($code:expr, $($arg:tt)*) => {
         return ::core::result::Result::Err(::anyhow::Error::new(
-            $crate::error::CodedError::new($code, format!($($arg)*))))
+            $crate::facade::error::CodedError::new($code, format!($($arg)*))))
     };
 }
 
@@ -2001,7 +2019,7 @@ macro_rules! rivet_bail {
 macro_rules! config_bail {
     ($code:expr, $($arg:tt)*) => {
         return ::core::result::Result::Err(::anyhow::Error::new(
-            $crate::error::CodedError::new($code, format!($($arg)*))))
+            $crate::facade::error::CodedError::new($code, format!($($arg)*))))
     };
 }
 
@@ -2226,7 +2244,7 @@ mod tests {
     #[test]
     fn transient_error_classifies_to_2_syntax_error_to_1() {
         // Transient (string fallback in retry::classify_error) → retryable.
-        let transient = anyhow::anyhow!("connection reset by peer");
+        let transient = test_anyhow!("connection reset by peer");
         assert_eq!(
             classify_exit(&transient),
             2,
@@ -2234,7 +2252,7 @@ mod tests {
         );
 
         // Permanent / generic → 1.
-        let syntax = anyhow::anyhow!("syntax error at or near \"SELET\"");
+        let syntax = test_anyhow!("syntax error at or near \"SELET\"");
         assert_eq!(classify_exit(&syntax), 1, "a syntax error is not retryable");
     }
 
@@ -2272,7 +2290,7 @@ mod tests {
         // Deliberate behavior change: classification is type-driven only. A bare
         // string that merely *reads* like a quality-gate failure (no marker) is
         // Generic — a visible signal a marker was dropped, not a silent rescue.
-        let bare = anyhow::anyhow!("export 'orders': 1 quality check(s) failed: row_count low");
+        let bare = test_anyhow!("export 'orders': 1 quality check(s) failed: row_count low");
         assert_eq!(
             classify_exit(&bare),
             1,
@@ -2532,9 +2550,9 @@ mod representative_failure_tests {
         // Data-integrity sits LAST so a naive "first failure" or a flipped
         // min/max selector would pick the generic error instead.
         let failures = vec![
-            anyhow::anyhow!("generic boom"),
+            test_anyhow!("generic boom"),
             SchemaDriftError::new("shape changed").into(),
-            anyhow::anyhow!("another generic"),
+            test_anyhow!("another generic"),
             DataIntegrityError::new("reconcile mismatch").into(),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
@@ -2549,7 +2567,7 @@ mod representative_failure_tests {
     fn schema_drift_outranks_retryable_and_generic() {
         // No data-integrity present → schema-drift (exit 4) is the scariest.
         let failures = vec![
-            anyhow::anyhow!("generic"),
+            test_anyhow!("generic"),
             SchemaDriftError::new("drift").into(),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
@@ -2565,11 +2583,11 @@ mod representative_failure_tests {
             )
             .into()
         };
-        let failures = vec![refused(), anyhow::anyhow!("connection reset by peer")];
+        let failures = vec![refused(), test_anyhow!("connection reset by peer")];
         assert_eq!(classify_exit(&failures[1]), ExitClass::Retryable.code());
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
-        let failures = vec![refused(), anyhow::anyhow!("generic")];
+        let failures = vec![refused(), test_anyhow!("generic")];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
     }
@@ -2578,7 +2596,7 @@ mod representative_failure_tests {
     #[test]
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
         use super::{PreclassifiedExit, worst_typed_failure_idx};
-        let transient = || anyhow::anyhow!("connection reset by peer");
+        let transient = || test_anyhow!("connection reset by peer");
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
             || crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, "permanent"),
@@ -2673,7 +2691,7 @@ mod stop_marker_tests {
             format!("{out}"),
             "export 'o': the probe needs the URL: DB_URL is not set"
         );
-        let plain = anyhow::anyhow!("database is locked");
+        let plain = test_anyhow!("database is locked");
         let out = recoded(
             &plain,
             codes::STATE_NOT_WRITABLE,
@@ -2719,7 +2737,7 @@ mod stop_marker_tests {
 
     #[test]
     fn an_opendal_error_without_a_nested_code_stays_as_it_was() {
-        let temporary = opendal_carrying(Some(anyhow::anyhow!("a reset")), true);
+        let temporary = opendal_carrying(Some(test_anyhow!("a reset")), true);
         assert_eq!(
             (error_code(&temporary), classify_exit(&temporary)),
             (None, 2)

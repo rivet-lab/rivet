@@ -92,7 +92,7 @@ static MY_SCHEMA_QUAL: LazyLock<String> =
 /// The PostgreSQL soak lane's slot, minted once per process so the stand sweep can judge its owner.
 fn soak_slot() -> String {
     static SLOT: LazyLock<String> =
-        LazyLock::new(|| rivet_core::object_name::unique_name("rivet_matrix_soak"));
+        LazyLock::new(|| rivet_core::facade::object_name::unique_name("rivet_matrix_soak"));
     SLOT.clone()
 }
 

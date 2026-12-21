@@ -2,7 +2,7 @@ diff --git a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs b/crates/
 index fa327f50..31063390 100644
 --- a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
 +++ b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-@@ -4,15 +4,9 @@
+@@ -3,15 +3,9 @@
  use crate::error::Result;
  
  /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
@@ -20,4 +20,4 @@ index fa327f50..31063390 100644
 +     between in neither.";
  
  /// A refusal of `code` whose text is `why`.
- fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
+ #[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]

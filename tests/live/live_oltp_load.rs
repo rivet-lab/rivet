@@ -21,12 +21,12 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
-use rivet::error::Result;
 use rivet::source::mysql::MysqlSource;
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::{ColumnOverrides, RivetType};
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::{ColumnOverrides, RivetType};
 
 /// Column overrides matching the `seed_pg_numeric_table` schema: `amount`
 /// is `NUMERIC(12,2)` but `SELECT *` wrapped in a subquery loses precision
@@ -62,6 +62,10 @@ impl CountingSink {
 }
 
 impl BatchSink for CountingSink {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }

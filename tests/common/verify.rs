@@ -1466,7 +1466,7 @@ fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, S
         mine.columns.clear();
         let recipes = rivet::config::effective_columns(&mine, &exports);
         out.extend(
-            rivet::types::overrides_for_unit(&recipes, Some(table))
+            rivet_core::facade::types::overrides_for_unit(&recipes, Some(table))
                 .into_iter()
                 .map(|(k, v)| (k, Some(v))),
         );
@@ -1903,7 +1903,7 @@ fn success_manifests(dir: &Path) -> BTreeSet<String> {
 
 /// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
-    if url == super::env::ORACLE_CDC_URL {
+    if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
     [

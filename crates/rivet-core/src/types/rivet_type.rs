@@ -56,7 +56,7 @@ impl TimeUnit {
     }
 }
 
-crate::engine::enum_with_variant_names! {
+crate::enum_with_variant_names! {
     /// Canonical Rivet type: every source column maps into exactly one variant before any `arrow::DataType` is read.
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]

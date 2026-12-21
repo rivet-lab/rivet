@@ -1,0 +1,277 @@
+//! The public surface of rivet-core: every item named outside the crate, by module path.
+
+pub mod seeded {
+    #[cfg(feature = "seeded")]
+    pub use crate::seeded::{money_through_f64, on, through_shared_probe};
+}
+pub mod engine {
+    pub use crate::engine::SourceType;
+    pub use crate::{enum_with_all, enum_with_variant_names};
+}
+pub mod error {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::error::assert_coded;
+    pub use crate::error::{
+        Code, CodedError, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
+        ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
+        StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
+        categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
+        coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
+        source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
+    };
+    pub mod codes {
+        pub use crate::error::codes::{
+            ALL, CLI_CHECK_REPORTED_ERRORS, CLI_EXECUTABLE_UNRESOLVED, CLI_EXPORT_UNKNOWN,
+            CLI_INPUT_UNREADABLE, CLI_OPTION_UNSUPPORTED, CLI_OUTPUT_UNWRITABLE,
+            CLI_PREFLIGHT_FAILED, CLI_PREFLIGHT_UNVERIFIED, CLI_REPORT_INVALID,
+            CLI_RUN_ID_EXPORT_MISMATCH, CLI_RUN_ID_UNKNOWN, CLI_TABLE_UNKNOWN,
+            CLI_TEST_FAULT_INJECTED, CLI_VALUE_INVALID, CONFIG_BATCH_MEMORY_EXCEEDED,
+            CONFIG_CANON_TYPE_UNSUPPORTED, CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
+            CONFIG_CDC_CONTINUOUS_UNSUPPORTED, CONFIG_CDC_RESOURCE_CONFLICT,
+            CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID, CONFIG_CHUNK_BY_DAYS_INVALID,
+            CONFIG_CHUNK_COLUMN_NOT_INTEGER, CONFIG_CHUNK_COUNT_INVALID,
+            CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
+            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_DESTINATION_AUTH_INVALID,
+            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
+            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
+            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
+            CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
+            CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
+            CONFIG_QUALITY_COLUMN_UNKNOWN, CONFIG_REMOTE_PLAINTEXT, CONFIG_ROW_HASH_INVALID,
+            CONFIG_SECRET_UNSET, CONFIG_SETTLE_COLUMN_NOT_TEMPORAL,
+            CONFIG_SOURCE_CONNECTION_INVALID, CONFIG_SOURCE_FEATURE_MISSING,
+            CONFIG_SOURCE_MODE_UNSUPPORTED, CONFIG_SOURCE_OPTION_UNSUPPORTED,
+            CONFIG_SOURCE_URL_INVALID, CONFIG_SOURCE_URL_SCHEME_MISMATCH,
+            CONFIG_SPLIT_PREFIX_UNSTABLE, CONFIG_TARGET_UNKNOWN, CONFIG_TLS_CA_INVALID,
+            CONFIG_TLS_VERIFICATION_DOWNGRADE, CONFIG_VALUE_OUT_OF_RANGE,
+            CONFIG_VERIFY_CONTENT_UNAVAILABLE, CONFIG_YAML_INVALID, DEST_ALREADY_COMPLETE,
+            DEST_COMMITTED_PART_GONE, DEST_CONTAINER_NOT_FOUND, DEST_CONTROL_ARTIFACT_INVALID,
+            DEST_CREDENTIALS_INVALID, DEST_DEAD_RUN_PART_UNREMOVABLE, DEST_IO_RUNTIME_UNAVAILABLE,
+            DEST_MANIFEST_MISSING, DEST_MANIFEST_NOT_WRITTEN, DEST_OBJECT_NOT_FOUND,
+            DEST_PART_ROWS_MISMATCH, DEST_PREFIX_FOREIGN_EXPORT, DEST_PREFIX_MODE_MISMATCH,
+            DEST_PREFIX_UNLISTABLE, DEST_RELATIVE_PATH_MOVED, DEST_TOKEN_ENDPOINT_UNAVAILABLE,
+            DEST_UPLOAD_CORRUPTED, INIT_CDC_NAME_TAKEN, INIT_CONFIG_EXISTS, INIT_NO_TABLES,
+            INIT_NOTHING_EXPORTABLE, INIT_TABLE_NOT_FOUND, INIT_TABLE_UNREADABLE,
+            INTERNAL_DEST_INVARIANT, INTERNAL_LOAD_INVARIANT, INTERNAL_RUN_INVARIANT,
+            INTERNAL_SOURCE_INVARIANT, INTERNAL_SPILL, INTERNAL_STATE_INVARIANT,
+            INTERNAL_TYPE_BUILDER, INTERNAL_VALUE_CONVERTER, LOAD_ADOPTION_COLUMN_MISMATCH,
+            LOAD_BLOCK_MISSING, LOAD_BUFFER_NOT_COMPACTED, LOAD_CDC_POSITION_UNORDERABLE,
+            LOAD_CHANGELOG_PARTITION_CHANGED, LOAD_COLUMN_RESPELLED, LOAD_COLUMN_TYPE_UNSUPPORTED,
+            LOAD_COLUMN_UNIT_CHANGED, LOAD_COMPACT_BASE_MISSING, LOAD_COPY_COUNT_MISMATCH,
+            LOAD_COUNT_MISMATCH, LOAD_DESTINATION_TYPE_UNSUPPORTED, LOAD_EMPTY_RUN_UNSUPPORTED,
+            LOAD_FILE_LIMIT_EXCEEDED, LOAD_IDENTIFIER_UNSAFE, LOAD_KEY_COLUMN_INVALID,
+            LOAD_KEY_COLUMN_LANDS_INEXACT, LOAD_LEASE_LOST_DURING_WRITE, LOAD_LEDGER_UNREADABLE,
+            LOAD_LOOKALIKE_COLUMN, LOAD_MANIFEST_INCONSISTENT, LOAD_PARTITION_BUDGET_EXCEEDED,
+            LOAD_PRIMARY_KEY_MISSING, LOAD_REBASELINE_OVER_CHANGES, LOAD_RESERVED_COLUMN,
+            LOAD_RUN_LANDED_DURING_LOAD, LOAD_RUN_NOT_LOADABLE, LOAD_SOURCE_FILE_MISMATCH,
+            LOAD_SOURCES_SHARED, LOAD_SPEC_MISSING, LOAD_SPEC_SOURCE_UNRESOLVED,
+            LOAD_SPLIT_GENERATIONS_MIXED, LOAD_STAGING_OBJECT_UNSAFE, LOAD_STAGING_PREFIX_INVALID,
+            LOAD_TABLE_BUSY, LOAD_TARGET_COLLISION, LOAD_TARGET_NOT_RIVETS,
+            LOAD_TARGET_OBJECT_CONFLICT, LOAD_TLS_CA_INVALID, LOAD_VALUE_OUT_OF_TARGET_RANGE,
+            LOAD_WAREHOUSE_ACCESS_DENIED, LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+            LOAD_WAREHOUSE_AUTH_FAILED, LOAD_WAREHOUSE_OBJECT_NOT_FOUND, LOAD_WAREHOUSE_REJECTED,
+            LOAD_WAREHOUSE_UNAVAILABLE, MCP_REQUEST_INVALID, PLAN_ARTIFACT_INVALID,
+            PLAN_ARTIFACT_NO_CREDENTIALS, PLAN_ARTIFACT_STALE, PLAN_CHUNK_KEY_NULL,
+            PLAN_CHUNK_KEY_SPARSE, PLAN_CHUNK_KEY_UNUSABLE, PLAN_CURSOR_NULLABLE,
+            PLAN_CURSOR_TYPE_UNSUPPORTED, PLAN_NOTHING_TO_PLAN, PLAN_PARTITION_TOKEN_UNEXPANDED,
+            PLAN_REJECTED, PLAN_SOURCE_UNREADABLE, RUN_RECONCILE_UNVERIFIED, RUN_UNITS_FAILED,
+            SOURCE_CDC_ANCHOR_NOT_RELEASED, SOURCE_CDC_CELL_UNSUPPORTED,
+            SOURCE_CDC_CHECKPOINT_INVALID, SOURCE_CDC_CHECKPOINT_SHARED,
+            SOURCE_CDC_FOREIGN_CHECKPOINT, SOURCE_CDC_GRANTS_CHANGED, SOURCE_CDC_LOG_GAP,
+            SOURCE_CDC_PREREQUISITE, SOURCE_CDC_SPILL_UNLOCKABLE, SOURCE_CDC_SPILL_UNWRITABLE,
+            SOURCE_CDC_TABLE_UNRESOLVED, SOURCE_CDC_TABLE_UNSUPPORTED,
+            SOURCE_CDC_TRANSACTION_TOO_LARGE, SOURCE_CDC_TRUNCATED, SOURCE_CDC_UNDECODABLE,
+            SOURCE_COLLECTION_NOT_FOUND, SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            SOURCE_COLUMNS_UNREADABLE, SOURCE_CONNECT_FAILED, SOURCE_CURSOR_FINER_THAN_MICROSECOND,
+            SOURCE_ID_TYPES_MIXED, SOURCE_KEYSET_KEY_COARSE, SOURCE_KEYSET_KEY_UNORDERED,
+            SOURCE_OVERRIDE_WIRE_MISMATCH, SOURCE_PROBE_UNREADABLE,
+            SOURCE_QUERY_COLUMN_UNREFERENCEABLE, SOURCE_QUERY_FAILED, SOURCE_RUNTIME_UNAVAILABLE,
+            SOURCE_SESSION_TIME_ZONE_NOT_APPLIED, SOURCE_TABLE_NOT_FOUND, SOURCE_VALUE_TOO_LARGE,
+            SOURCE_VALUE_UNREPRESENTABLE, STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED,
+            STATE_BACKUP_FAILED, STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE,
+            STATE_CHUNK_PLAN_CHANGED, STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN,
+            STATE_CHUNK_RUN_SUPERSEDED, STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN,
+            STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING,
+            STATE_COPY_TARGET_NOT_EMPTY, STATE_CURSOR_DESTINATION_MISMATCH,
+            STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED, STATE_CURSOR_OWNER_MISMATCH,
+            STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_SOURCE_RESPELLED,
+            STATE_CURSOR_STREAM_MISMATCH, STATE_FILE_CORRUPT, STATE_INTERRUPTED_RUN_OWNER_MISMATCH,
+            STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED, STATE_LEASE_KEEPER_UNAVAILABLE,
+            STATE_LEASE_LOST, STATE_LOCK_TIMEOUT, STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE,
+            STATE_RUN_IN_PROGRESS, STATE_RUN_LEASE_LOST, STATE_RUN_SHAPE_CHANGED,
+            STATE_SCHEMA_NEWER, STATE_UPGRADE_BESIDE_LIVE_RUN, STATE_URL_LEAVES_STATE_BEHIND,
+            STATE_URL_SCHEME_UNSUPPORTED, STATE_URL_TLS_REQUIRED, TYPE_UNSAFE_MAPPING,
+            VALIDATE_FAILED, VALIDATE_UNVERIFIED,
+        };
+    }
+    pub mod retry {
+        #[cfg(feature = "oracle")]
+        pub use crate::error::retry::oracle_number_class;
+        pub use crate::error::retry::{
+            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, TRANSIENT_RECONNECT,
+            classify_error, is_transient, is_transient_status, is_value_conversion, opendal_error,
+            should_back_off, should_retry, spent, wait_before,
+        };
+    }
+}
+pub mod gcp_auth {
+    pub use crate::gcp_auth::{
+        AdcCredentials, AdcUserTokenLoader, BlockingAdcTokenSource, load_adc_credentials,
+        parse_adc_file, shared_blocking_source, try_authorized_user_loader,
+    };
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
+}
+pub mod host_env {
+    pub use super::super::host_env::var;
+    #[cfg(any(test, feature = "testkit"))]
+    pub use super::super::host_env::{remove, set};
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod object_name {
+    pub use crate::object_name::unique_name;
+}
+pub mod redact {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::redact::routed_logger_for_test;
+    pub use crate::redact::{
+        LogRoute, error_object, errors_logged, has_keyword_password, install_logger,
+        mask_value_in_output, redact_artifact_url, redact_error, redact_keyword_passwords,
+        redact_secrets, redact_url_passwords, redacted_log_line, sanitize_terminal,
+    };
+}
+pub mod resource {
+    pub use crate::resource::{RssPeakSampler, Semaphore, check_memory, get_rss_mb};
+}
+pub mod scalar {
+    pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
+}
+pub mod secret {
+    pub use crate::secret::{REDACTED, Secret, SecretBytes};
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod skip_log {
+    pub use crate::skip_log::skip_live;
+}
+pub mod sql {
+    #[cfg(feature = "oracle")]
+    pub use crate::sql::oracle_range_int_pred;
+    pub use crate::sql::{
+        NamePart, aggregate_sql, alias, bare_column_source, bind_marker, bounded_count_sql,
+        count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
+        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
+        row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
+        strip_simple_projection_from,
+    };
+    pub mod dialect {
+        pub use crate::sql::dialect::{
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, quote_for_source,
+        };
+    }
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_arrow {
+    pub use crate::test_arrow::array_ref;
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_budget {
+    pub use crate::test_budget::{SCALE, SMALL, ceiling, linear_cost, rss_bytes};
+}
+pub mod test_hook {
+    pub use crate::test_hook::{
+        maybe_block_at, maybe_error_at_index, maybe_exit_at_index, maybe_fail_at, maybe_panic_at,
+        maybe_panic_at_chunk, maybe_pause_at, maybe_transient_once,
+    };
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_num {
+    pub use crate::test_num::f64_of;
+}
+#[cfg(any(test, feature = "testkit"))]
+pub mod test_stub {
+    pub use crate::test_stub::{Listener, bind};
+    pub mod http {
+        pub use crate::test_stub::http::{
+            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+        };
+    }
+    pub mod warn_log {
+        pub use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+    }
+}
+pub mod types {
+    pub use crate::types::{
+        ColumnOverrides, CursorState, Delivery, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE,
+        NanosSource, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
+        TypeMapping, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes, is_time_of_day,
+        is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration, mysql_datetime_text,
+        oracle_fields_text, oracle_timestamp_text, overrides_for_table, overrides_for_unit,
+        parse_column_overrides, parse_type_str, plan_columns, refuse_cursor_case_miss,
+        refuse_override_case_miss, resolve_column, rivet_type_to_arrow, text_remedy,
+        time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+    };
+    #[cfg(any(test, feature = "testkit"))]
+    pub mod characterization {
+        pub use crate::types::characterization::{Case, case, table_message, wrong_rows};
+    }
+    pub mod decimal {
+        pub use crate::types::decimal::{
+            DecimalAsF64, F64_DECIMAL_DIGITS, decimal_str_to_scaled_i128,
+            decimal_str_to_scaled_i256, decimal_text_to_f64_exact, decimal_text_to_float,
+            exact_f64_of_text, scale_int_to_i256, scaled_i128_to_decimal_str,
+            scaled_i256_to_decimal_str, whole_int_text,
+        };
+    }
+    pub mod ident {
+        pub use crate::types::ident::{
+            is_creation_stamp, is_safe_load_ident, latin_fold, stamp_key,
+        };
+    }
+    pub mod kind {
+        pub use crate::types::kind::CommonKind;
+        #[cfg(any(test, feature = "testkit"))]
+        pub use crate::types::kind::assert_engine_only_rows_are_declared;
+    }
+    pub mod narrowing {
+        pub use crate::types::narrowing::{downgrade_narrowing_overrides, override_narrows};
+    }
+    pub mod override_table {
+        pub use crate::types::override_table::{
+            CdcLeg, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, declares_text, is_never_json_mapping,
+            override_is_read, refuse_cdc_text_declaration, resolve_column, server_text_declared,
+            text_remedy,
+        };
+    }
+    pub mod policy {
+        pub use crate::types::policy::{PolicyAction, PolicyViolation, TypePolicy, refuse_fatal};
+    }
+    pub mod target {
+        pub use crate::types::target::{
+            BIGQUERY_TEMPORAL_RANGES, BqType, CLICKHOUSE_TEMPORAL_RANGES,
+            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, SfType, TargetColumnSpec, TargetInput,
+            TargetStatus, TargetType, TemporalKind, ValueRange,
+        };
+    }
+}
+pub mod unreachable {
+    pub use crate::unreachable::{
+        Surface, describe_http_error, describe_unreachable, is_tls_handshake_failure,
+        tls_handshake_failed, url_host_port,
+    };
+}
+pub mod url_text {
+    pub use crate::url_text::{
+        Mask, USERINFO, authority, credential_span, host_port_span, is_host_list, pct_decode,
+        server_and_path, split_host_port,
+    };
+    #[cfg(any(test, feature = "testkit"))]
+    pub mod corpus {
+        pub use crate::url_text::corpus::{
+            SOURCES, at_after_authority, legacy_after_userinfo, urls,
+        };
+    }
+}
+pub mod workers {
+    pub use crate::workers::{MAX_POOL, effective_pool, run_each, run_workers};
+}

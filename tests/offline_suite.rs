@@ -9,6 +9,7 @@
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 #[path = "offline/attestation_matrix_guard.rs"]
 mod attestation_matrix_guard;
@@ -54,6 +55,8 @@ mod property_no_debris_after_stop;
 mod property_no_silent_null_cloud_legs;
 #[path = "offline/renderer_locality_guard.rs"]
 mod renderer_locality_guard;
+#[path = "offline/rule_matrix_guard.rs"]
+mod rule_matrix_guard;
 #[path = "offline/seek_order_matrix.rs"]
 mod seek_order_matrix;
 #[path = "common/skip.rs"]
@@ -193,8 +196,6 @@ mod compose_image_pins_guard;
 mod doc_symbol_guard;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
-#[path = "offline/error_code_ratchet.rs"]
-mod error_code_ratchet;
 #[path = "offline/invariant_ratchets.rs"]
 mod invariant_ratchets;
 #[path = "offline/known_red_guard.rs"]

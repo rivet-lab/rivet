@@ -7,7 +7,7 @@
 //! - [`AdcUserTokenLoader`] — async, plugged into opendal's
 //!   `customized_token_loader` for the GCS destination.
 //! - [`BlockingAdcTokenSource`] — blocking, for the synchronous BigQuery REST
-//!   loader (`src/load/bq_rest.rs`).
+//!   loader (`crates/rivet-load-bigquery/src/bq_rest.rs`).
 //!
 //! Both read the file through [`load_adc_credentials`], send the body
 //! [`AdcCredentials::grant_body`] builds, POST it to
@@ -624,6 +624,10 @@ fn send_failed(e: reqwest::Error) -> GrantFailure {
 }
 
 /// `Ok` for a success status; a transient status or a refused grant otherwise. The body is never surfaced: Google's OAuth errors can echo the submitted `client_secret`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a transient token-endpoint status has no Code"
+)]
 fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
     if status.is_success() {
         return Ok(());
@@ -2075,7 +2079,7 @@ mod token_endpoint_tests {
         let day = Duration::from_secs(24 * 3600);
         let shared = SharedToken::default();
         assert!(shared.replay_stop(t0).is_none());
-        shared.remember_stop(&anyhow::anyhow!("a reset"), t0);
+        shared.remember_stop(&test_anyhow!("a reset"), t0);
         assert!(
             shared.replay_stop(t0).is_none(),
             "an uncoded error is no verdict"
@@ -2177,7 +2181,7 @@ mod token_endpoint_tests {
             let next = after_failed_attempt(
                 attempt,
                 ENDPOINT,
-                GrantFailure::Transient(anyhow::anyhow!("HTTP 503")),
+                GrantFailure::Transient(test_anyhow!("HTTP 503")),
             )
             .expect("a retry is left");
             assert_eq!(next, attempt + 1);
@@ -2190,7 +2194,7 @@ mod token_endpoint_tests {
             let err = after_failed_attempt(
                 attempt,
                 ENDPOINT,
-                GrantFailure::Transient(anyhow::anyhow!("HTTP 503")),
+                GrantFailure::Transient(test_anyhow!("HTTP 503")),
             )
             .expect_err("the retries are spent");
             crate::error::assert_coded(&err, UNAVAILABLE, 2);

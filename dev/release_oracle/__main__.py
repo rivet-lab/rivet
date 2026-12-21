@@ -1558,7 +1558,7 @@ def _self_test() -> int:
         for skipped, want in (("other::t — X unset", Status.FAIL),
                               ("state::row::tests::pg_accessor_reads_every_integer_width_and_refuses_other_types"
                                " — RIVET_TEST_STATE_URL unset", Status.PASS),
-                              ("load::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again"
+                              ("load_tests::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again"
                                " — RIVET_TEST_STATE_URL unset", Status.PASS)):
             def _skipping_run(argv, env=None, _line=skipped, **_k):
                 if "llvm-cov" in argv:
@@ -1598,8 +1598,8 @@ def _self_test() -> int:
         "`make release-oracle-full` must depend on sweep-test-db: the gate starts on a swept stand"
     print("self-test ok: the full gate sweeps the stand's leftovers before it starts")
     from . import state_lib as _sl
-    assert set(_sl.filters()) >= {"state::row::", "load::orchestrate::"}, _sl.filters()
-    assert _sl.selected("load::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again")
+    assert set(_sl.filters()) >= {"state::row::", "load_tests::orchestrate::"}, _sl.filters()
+    assert _sl.selected("load_tests::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again")
     assert _sl.selected("pipeline::cli::tests::a_reset_on_a_postgres_state"), "a module reading the URL through postgres_for_test is selected"
     assert not _sl.selected("pipeline::chunked::tests::x"), "the selection is the modules that read the state URL, not the lib"
     assert _sl.vacuous("running 0 tests\ntest result: ok. 0 passed; 0 failed", {}), "a zero-match filter graded nothing"

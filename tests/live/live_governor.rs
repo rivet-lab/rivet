@@ -453,7 +453,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// spiller is legal there without introspection.
 ///
 /// RED against the old shared-signal bridge: re-point
-/// `impl PressureSource for Box<dyn Source>` back at `sample_pressure` and
+/// `impl PressureSource for MonitorPressure` (src/pipeline/governor.rs) back at `sample_pressure` and
 /// this fails on the `backed off` assertion.
 #[test]
 #[ignore = "live: requires docker-compose mysql"]

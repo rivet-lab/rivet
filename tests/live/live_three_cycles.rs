@@ -7,7 +7,7 @@
 
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
-use rivet::types::target::ExportTarget;
+use rivet_core::facade::types::target::ExportTarget;
 
 /// Rows at the source before the first cycle.
 const FIRST: i64 = 20;

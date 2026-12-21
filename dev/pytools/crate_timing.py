@@ -25,7 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EDIT = "src/load/mod.rs"
+EDIT = "crates/rivet-load/src/load/mod.rs"
 RUNS = 5
 COMMANDS = (("cargo", "check"), ("cargo", "test", "--no-run"))
 PROBE = "fn __crate_timing_probe_"

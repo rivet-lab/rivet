@@ -584,10 +584,11 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
             let defect = type_legs::leg_defect(
                 "oracle",
                 &native,
-                rivet::types::target::ExportTarget::BigQuery,
+                rivet_core::facade::types::target::ExportTarget::BigQuery,
             );
             let derived =
-                type_legs::row_leg(r, rivet::types::target::ExportTarget::BigQuery).map(|(_, t)| t);
+                type_legs::row_leg(r, rivet_core::facade::types::target::ExportTarget::BigQuery)
+                    .map(|(_, t)| t);
             OracleLeg {
                 native,
                 sample: r["sample"]
@@ -598,10 +599,11 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
                     .collect(),
                 want: match defect {
                     Some(_) => derived,
-                    None => {
-                        type_legs::row_leg_today(r, rivet::types::target::ExportTarget::BigQuery)
-                            .or(derived)
-                    }
+                    None => type_legs::row_leg_today(
+                        r,
+                        rivet_core::facade::types::target::ExportTarget::BigQuery,
+                    )
+                    .or(derived),
                 }
                 .expect("a delivering Oracle row derives its bigquery type"),
                 declared_timestamp: r["refuses"].is_string(),
