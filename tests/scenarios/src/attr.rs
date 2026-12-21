@@ -2538,4 +2538,84 @@ define_scenarios! {
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
+    FullExportRoundTripsGcsMysql => {
+        matrix: Destination,
+        id: "full_export_round_trips_and_reads_back_gcs_mysql",
+        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the GCS emulator over mysql, read back via the store's own list/get, an independent oracle.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_dest_gcs_mysql",
+        }),
+    };
+    FullExportRoundTripsS3Mysql => {
+        matrix: Destination,
+        id: "full_export_round_trips_and_reads_back_s3_mysql",
+        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the S3 emulator over mysql, read back via the store's own list/get, an independent oracle.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_dest_s3_mysql",
+        }),
+    };
+    FullExportRoundTripsAzureMysql => {
+        matrix: Destination,
+        id: "full_export_round_trips_and_reads_back_azure_mysql",
+        what: "an export LANDS at the destination and reads back COMPLETE on the Azure emulator over mysql: the account/key/endpoint config shape, the blob naming, and a read-back that downloads every blob and sums rows (the same reader as live_azure_multipart.rs). Twin on postgres: stand_dest_azure_postgres.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_dest_azure_mysql",
+        }),
+    };
+    NamedCredentialGcsFileIsNoKey => {
+        matrix: Destination,
+        id: "named_credential_never_falls_back_to_an_ambient_identity_gcs_file_is_no_key",
+        what: "a GCS `credentials_file` the config NAMES that is no usable key (a directory, an empty or malformed file, a JSON that is no service-account, impersonated or external-account key) is `RIVET_DEST_CREDENTIALS_INVALID`, a missing file `RIVET_CONFIG_SECRET_UNSET`, both raised before any operator or network request exists, never an ambient identity. Twin config cells in crates/rivet-config/src/config/tests/credential_file.rs pin the beside-the-config anchoring.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/destination/gcs.rs",
+            test: "a_named_credentials_file_that_is_no_key_is_refused_before_any_identity_is_built",
+        }),
+    };
+    NamedCredentialS3AmbientProfile => {
+        matrix: Destination,
+        id: "named_credential_never_falls_back_to_an_ambient_identity_s3_ambient_profile",
+        what: "a named S3 `aws_profile` that is missing, overridden by another ambient AWS_PROFILE, or holds no static keys or web-identity role is `RIVET_DEST_CREDENTIALS_INVALID` before any request; siblings in tests/s3_named_profile.rs; a named access_key_env / secret_key_env that is unset is refused by read_credential_env.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/s3_named_profile.rs",
+            test: "an_ambient_aws_profile_that_differs_is_refused_before_any_request",
+        }),
+    };
+    NamedCredentialAzureMissingKeyEnv => {
+        matrix: Destination,
+        id: "named_credential_never_falls_back_to_an_ambient_identity_azure_missing_key_env",
+        what: "an Azure destination whose named `account_key_env` variable is unset is refused with an error, never an ambient identity.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/destination/azure.rs",
+            test: "azure_destination_account_key_env_missing_var_errors",
+        }),
+    };
+    OneNamedCredentialBigqueryLoad => {
+        matrix: Destination,
+        id: "one_named_credential_signs_every_leg_bigquery_load",
+        what: "a destination that names one credential signs every leg of the run with it: the GCS files leg and the BigQuery load use the same `credentials_file` key. Twin a_named_key_beside_a_static_bigquery_token_is_refused_by_code; neighbour a_destination_with_no_named_key_loads_as_the_ambient_identity_or_the_static_token pins the unnamed destination.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/bigquery.rs",
+            test: "a_bigquery_load_signs_with_the_destinations_named_key",
+        }),
+    };
+    OneNamedCredentialS3ProfileBesideKeys => {
+        matrix: Destination,
+        id: "one_named_credential_signs_every_leg_s3_profile_beside_keys",
+        what: "a named S3 `aws_profile` beside access_key_env and secret_key_env is refused by RIVET_CONFIG_DESTINATION_AUTH_INVALID before any request instead of one identity silently winning; neighbour an_s3_profile_alone_signs_with_the_profile.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_credential.rs",
+            test: "an_s3_profile_beside_env_keys_is_refused",
+        }),
+    };
 }
