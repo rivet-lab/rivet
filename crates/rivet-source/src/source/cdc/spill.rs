@@ -1136,7 +1136,7 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
 }
 
 /// Encode one event for the spill — lossless, and type-decision-free.
-pub(crate) fn encode_event(ev: &ChangeEvent) -> Vec<u8> {
+pub fn encode_event(ev: &ChangeEvent) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     out.push(match ev.op {
         ChangeOp::Insert => 0,

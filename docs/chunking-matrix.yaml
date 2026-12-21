@@ -402,6 +402,6 @@ scenarios:
     what: "a planner probe (range bound, keyset boundary or ceiling) whose non-NULL value the adapter cannot read is refused naming the type, never taken for an empty table"
     postgres: { test: a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres }
     mysql:    { na: "query_scalar reads the text protocol: every non-NULL scalar arrives as bytes whatever its type, so no per-type reader can miss (crates/rivet-source/src/source/mysql/mod.rs)" }
-    mssql:    { na: "scalar_to_string has an arm per ColumnData kind and renders any other kind through Debug; no arm returns None for a value (crates/rivet-source/src/source/mssql/mod.rs)" }
+    mssql:    { na: "scalar_to_string has an arm per ColumnData kind and renders any other kind through Debug; no arm returns None for a value (crates/rivet-source-mssql/src/mssql/mod.rs)" }
     mongo:    { na: "query_scalar answers only the reconcile COUNT; Mongo has no SQL probes" }
     oracle:   { na: "cell_text dispatches on the column kind and propagates decode errors; it has no fall-through that returns None for a value (crates/rivet-source-oracle/src/source/oracle/mod.rs)" }

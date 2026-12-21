@@ -15,30 +15,25 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The concatenated non-test Rust source of `crates/*/src/source/<engine>` (dir) or `crates/*/src/source/<engine>.rs`.
+/// The concatenated non-test Rust source of `<parent>/<engine>` (dir) or `<parent>/<engine>.rs`, for every engine module parent.
 fn engine_source(engine: &str) -> String {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates");
-    let mut roots: Vec<_> = std::fs::read_dir(&crates)
-        .unwrap()
-        .flatten()
-        .map(|c| c.path().join("src/source"))
-        .filter(|r| r.is_dir())
-        .collect();
-    roots.sort();
     let mut out = String::new();
-    for root in &roots {
-        engine_source_under(root, engine, &mut out);
+    for parent in crate::nonvacuity::engine_module_parents() {
+        out.push_str(&engine_source_under(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(parent),
+            engine,
+        ));
     }
     assert!(
         !out.is_empty(),
-        "no source found for engine `{engine}` under {}/*/src/source",
-        crates.display()
+        "no source found for engine `{engine}` under any engine module parent"
     );
     out
 }
 
-/// Appends the Rust source of `<root>/<engine>.rs` and of `<root>/<engine>/*.rs` to `out`.
-fn engine_source_under(root: &Path, engine: &str, out: &mut String) {
+/// The concatenated Rust source of `root/<engine>` (dir) or `root/<engine>.rs`.
+fn engine_source_under(root: &Path, engine: &str) -> String {
+    let mut out = String::new();
     let file = root.join(format!("{engine}.rs"));
     if file.is_file() {
         out.push_str(&std::fs::read_to_string(&file).unwrap());
@@ -56,6 +51,7 @@ fn engine_source_under(root: &Path, engine: &str, out: &mut String) {
             out.push_str(&std::fs::read_to_string(&f).unwrap());
         }
     }
+    out
 }
 
 /// Whether `src` implements a `CellSource` AND feeds it to `source_checksums` and `verify`.

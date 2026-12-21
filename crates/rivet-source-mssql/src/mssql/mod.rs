@@ -1,8 +1,8 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -22,10 +22,10 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, TypeMapping};
@@ -169,7 +169,7 @@ pub(crate) fn tiberius_config(
 }
 
 /// Open TCP to `config`'s address and log in; a refused or unresolvable address names `at`.
-pub async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
+pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
         crate::source::describe_connect_error(
             at,
@@ -712,7 +712,7 @@ impl Source for MssqlSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mssql)?;
+        let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mssql)?;
         let sql = built.sql.clone();
         let overrides = request.column_overrides.clone();
         let mut ctl =
@@ -1177,7 +1177,7 @@ fn cap_first_batch(
 ) -> Option<usize> {
     ctl.cap_from_first_batch(
         first?,
-        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None),
+        &CapRule::for_engine(SqlEngine::Mssql, budget_mb, None::<ServerLimit>),
     )
 }
 

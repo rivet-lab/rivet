@@ -9,7 +9,6 @@ pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
 pub mod mongo;
-pub mod mssql;
 pub mod mysql;
 pub(crate) mod mysql_wire;
 pub mod partition_bucket;
@@ -347,7 +346,7 @@ pub trait Source: Send {
 }
 
 /// Split a catalog's unit-separator-joined key list; an empty list is no key.
-pub(crate) fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
+pub fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
     non_empty_keys(
         joined?
             .split('\u{1f}')
@@ -824,7 +823,7 @@ mod tls_nudge_tests {
 }
 
 /// Batch positional-mapping guard: every engine's batch decoder indexes wire rows by the RESOLVE-time column order (`SELECT *` is positional at the protocol level), so a DDL slipping between chunk reads (parallel-worker idle gaps, a chunk retry on a fresh connection) would misalign values silently.
-pub(crate) fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<()> {
+pub fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<()> {
     if expected.len() != wire.len()
         || expected
             .iter()

@@ -25,8 +25,8 @@ impl FirstBatch {
     }
 
     /// A first batch of known measurements, for the tests that grade the rule without building a batch.
-    #[cfg(test)]
-    pub(crate) fn measured(arrow_bytes: usize, rows: usize) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn measured(arrow_bytes: usize, rows: usize) -> Self {
         Self { arrow_bytes, rows }
     }
 }
@@ -367,20 +367,29 @@ mod tests {
         }
     }
 
+    /// The `mod.rs` of the `label` engine module: in this crate, or in the engine crate beside it.
+    fn engine_mod_rs(label: &str) -> std::path::PathBuf {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let shared = here.join(format!("src/source/{label}/mod.rs"));
+        if shared.is_file() {
+            return shared;
+        }
+        std::fs::read_dir(here.join(".."))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("rivet-source-"))
+            .map(|e| e.path().join(format!("src/{label}/mod.rs")))
+            .find(|p| p.is_file())
+            .unwrap_or(shared)
+    }
+
     #[test]
     fn each_engine_module_builds_its_rule_for_its_own_engine() {
         for engine in SqlEngine::ALL {
             let label = engine.source_type().label();
-            let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-            let path = std::fs::read_dir(&crates)
-                .unwrap()
-                .flatten()
-                .map(|c| c.path().join(format!("src/source/{label}/mod.rs")))
-                .find(|p| p.is_file())
-                .unwrap_or_else(|| panic!("no crates/*/src/source/{label}/mod.rs"))
-                .display()
-                .to_string();
-            let text: String = std::fs::read_to_string(&path)
+            let path = engine_mod_rs(label);
+            let path = path.display();
+            let text: String = std::fs::read_to_string(path.to_string())
                 .unwrap()
                 .split_whitespace()
                 .collect();

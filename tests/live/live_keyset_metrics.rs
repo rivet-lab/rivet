@@ -4,12 +4,13 @@
 //! had `parallel` NULL on every keyset run (4 worker ranges demonstrably ran)
 //! and cursor bounds NULL on 0 of 51: the runner-bypass class, in metrics.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_run_records_parallel_cursor_bounds_and_bytes_read() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("km_pg");
     let mut c = pg_connect();
     c.batch_execute(&format!(

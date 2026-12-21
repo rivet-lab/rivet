@@ -66,6 +66,7 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
+    ("mssql", "the SQL Server source engine crate"),
     (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",
@@ -2128,25 +2129,23 @@ fn rivet_core_references_nothing_outside_it() {
 /// The repo-relative `src/` of the crate that holds the shared source code.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
-/// Whether repo-relative `file` is source-layer code: the shared crate or an engine crate's `src/source/`.
-fn in_source_layer(file: &str) -> bool {
-    file.starts_with(SOURCE_CRATE_SRC)
-        || (file.starts_with("crates/") && file.contains("/src/source/"))
-}
-
-/// The engine module a library path sits in: `source::<engine>` and below.
+/// The engine module a library path sits in: `source::<engine>` and below, or an engine crate's top-level `<engine>` and below.
 fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
     match path {
         [top, engine, ..] if top == "source" && engines.contains(engine) => Some(engine.as_str()),
+        [engine, ..] if engines.contains(engine) => Some(engine.as_str()),
         _ => None,
     }
 }
 
-/// Every path a file of the source crate names, code or test, that reaches an engine module from shared source code or from another engine.
+/// The repo-relative `src/` prefix every engine crate's files share.
+const ENGINE_CRATE_SRC: &str = "crates/rivet-source-";
+
+/// Every path a file of the source crate or of an engine crate names, code or test, that reaches an engine module from shared source code or from another engine.
 fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
     edges
         .iter()
-        .filter(|e| in_source_layer(&e.file))
+        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC) || e.file.starts_with(ENGINE_CRATE_SRC))
         .filter_map(|e| {
             let to = engine_of(&e.target, engines)?;
             let from = engine_of(&e.from, engines);
@@ -2333,10 +2332,6 @@ fn a_nested_placement_row_places_part_of_a_top_level_module_and_an_unknown_top_f
         placement_verdict(&placements, &["low"]),
         vec!["ADR-0044 places `odd/leaf`, which LAYERS does not name"]
     );
-    assert!(in_source_layer(
-        "crates/rivet-source-leaf/src/source/leaf/mod.rs"
-    ));
-    assert!(!in_source_layer("crates/rivet-load/src/load/mod.rs"));
 }
 
 #[test]

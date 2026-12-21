@@ -944,19 +944,25 @@ fn read_engine_sites(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<S
     r.sites
 }
 
-/// The per-engine source module directories, read from the variants of the dispatch enum: `src/source/<engine>/` of any crate under `crates/`.
+/// The directories of the per-engine source modules, read from the variants of the dispatch enum: each under the engine module parent that holds it, the shared crate's when none does.
 fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
+    let parents = super::nonvacuity::engine_module_parents();
+    let root = super::nonvacuity::repo_root();
     enums
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("/src/source/{}/", v.to_lowercase()))
+        .map(|v| {
+            let dirs: Vec<String> = parents
+                .iter()
+                .map(|p| format!("{p}/{}/", v.to_lowercase()))
+                .collect();
+            dirs.iter()
+                .find(|d| root.join(d).is_dir())
+                .unwrap_or(&dirs[0])
+                .clone()
+        })
         .collect()
-}
-
-/// Whether repo-relative `file` sits in one of the per-engine directories `dirs` of a crate under `crates/`.
-fn in_engine_dir(file: &str, dirs: &[String]) -> bool {
-    file.starts_with("crates/") && dirs.iter().any(|d| file.contains(d.as_str()))
 }
 
 /// Every engine branch of shared product code, numbered.
@@ -966,7 +972,8 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
         files
             .iter()
             .filter(|(f, _)| {
-                !ENGINE_INTERFACE_HOMES.contains(&f.as_str()) && !in_engine_dir(f, &dirs)
+                !ENGINE_INTERFACE_HOMES.contains(&f.as_str())
+                    && !dirs.iter().any(|d| f.starts_with(d))
             })
             .flat_map(|(f, ast)| read_engine_sites(f, ast, enums))
             .collect(),
@@ -1265,7 +1272,7 @@ fn engine_branches_are_each_listed() {
     let enums = engine_enums_of(&sources);
     let dirs = engine_dirs(&enums);
     let shared = parse_where(&sources, |f| {
-        !ENGINE_INTERFACE_HOMES.contains(&f) && !in_engine_dir(f, &dirs)
+        !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
     hold(
         "engine-branches",
@@ -1287,11 +1294,7 @@ fn every_per_engine_directory_exists_and_holds_product_files() {
     let sources = product_sources();
     let missing: Vec<String> = engine_dirs(&engine_enums_of(&sources))
         .into_iter()
-        .filter(|dir| {
-            !sources
-                .iter()
-                .any(|(f, _)| in_engine_dir(f, std::slice::from_ref(dir)))
-        })
+        .filter(|dir| !sources.iter().any(|(f, _)| f.starts_with(dir)))
         .collect();
     assert_eq!(
         missing,

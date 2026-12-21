@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Idempotent setup: register the proxy and wipe any previous toxics.
@@ -201,13 +202,13 @@ fn export_recovers_after_mid_stream_connection_reset_with_retries() {
 // ─── Task 4.1: retry counter & classification at runtime ───────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn permanent_sql_error_fails_fast_without_exhausting_retries() {
     // An invalid SQL query (syntax error) is classified as permanent.
     // Even with max_retries=5 the runtime must NOT retry — it should bail
     // after the first attempt with an actionable error.  Observable: the
     // process exit time is short (< 2s) even with a high retry_backoff_ms.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let export_name = unique_name("qa43_permerr");
     let out = tempfile::tempdir().unwrap();
