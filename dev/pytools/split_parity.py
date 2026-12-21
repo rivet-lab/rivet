@@ -51,6 +51,7 @@ TEXT_CAP = 1 << 18
 TREE_CAP = 4000
 SQL_VALUES_CAP = 200
 SHOWN_DIFFS = 12
+LINE_LEAF = re.compile(r":\d+$")
 TOKEN = re.compile(r"[^\W_]+|\S")
 DIGITS = re.compile(r"\d+")
 VOLATILE = re.compile(r"(?<!<ROOT)(?:[0-9a-f]{8,}|\d+)")
@@ -156,7 +157,7 @@ def parse_yaml(text: str):
 
 
 def roots(args: list[str], cwd: Path, config_text: str | None) -> list[Path]:
-    """The directories one invocation may write: the parents of the files its argv names and the paths its config names."""
+    """The directories one invocation may write, in order of first mention: the parents of the files its argv names and the paths its config names."""
     found: list[Path] = []
     candidates = [a.split("=", 1)[-1] for a in args] + path_strings(parse_yaml(config_text) if config_text else None)
     for c in candidates:
@@ -170,11 +171,8 @@ def roots(args: list[str], cwd: Path, config_text: str | None) -> list[Path]:
         if p in (Path("/"), Path.home(), Path(tempfile.gettempdir()).resolve()) or p == ROOT or ROOT.is_relative_to(p):
             continue
         found.append(p)
-    outer = []
-    for p in sorted(set(found), key=lambda q: len(q.parts)):
-        if not any(p.is_relative_to(o) for o in outer):
-            outer.append(p)
-    return outer
+    unique = list(dict.fromkeys(found))
+    return [p for p in unique if not any(p != o and p.is_relative_to(o) for o in unique)]
 
 
 def oracle_class():
@@ -243,7 +241,7 @@ def entry(path: Path, readers: Readers) -> dict:
         if data[:16] == SQLITE:
             return {"sqlite": readers.sqlite(path)}
     except Exception as e:
-        return {"unreadable": f"{type(e).__name__}: {e}", "sha256": hashlib.sha256(data).hexdigest()}
+        return {"unreadable": f"{type(e).__name__}: {e}"}
     if b"\x00" not in data[:TEXT_CAP] and len(data) <= TEXT_CAP:
         with contextlib.suppress(UnicodeDecodeError):
             return {"text": data.decode()}
@@ -508,7 +506,7 @@ def run_side(side: str, binary: Path, out: Path, nextest: list[str], reader: str
         shutil.copy(junit, side_dir / "junit.xml")
     meta = {"side": side, "binary": str(binary), "version": version(binary),
             "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "argv": argv,
-            "nextest_exit": p.returncode, "seconds": round(took)}
+            "nextest_exit": p.returncode, "seconds": round(took), "exit_reader": reader}
     (side_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     print(f"split_parity: {side}: nextest exited {p.returncode} after {took:.0f}s", flush=True)
     return meta
@@ -591,21 +589,64 @@ def leaves(obj, path: str = "") -> dict[str, object]:
     return {path: obj}
 
 
-def grade_leaf(old, new, again) -> str:
-    """same, differs or unstable for one leaf, masking the tokens the two new runs disagree on."""
-    if new == again:
-        return "same" if old == new else "differs"
+def shape_of(key: str, value) -> tuple[str, str]:
+    """The volatility class of a leaf: a text line by its value, any other leaf by its key, with digit and hex runs masked."""
+    if LINE_LEAF.search(key):
+        return "line", VOLATILE.sub("#", str(value))
+    return "key", VOLATILE.sub("#", key)
+
+
+def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
+    """same, differs or unstable for one leaf, masking each token the two new runs disagree on here or at the same place of a leaf of the same class anywhere."""
+    cls = shape_of(key, new)
+    if cls[0] == "key" and cls in volatile:
+        return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "differs"
     if not all(isinstance(v, str) for v in (old, new, again)):
-        return "unstable"
+        if new != again:
+            return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "unstable"
+        return "same" if old == new else "differs"
     tn, ta, to = TOKEN.findall(new), TOKEN.findall(again), TOKEN.findall(old)
-    if len(tn) == len(ta):
-        if len(to) != len(tn):
+    if len(tn) != len(ta) or (*cls, None) in volatile:
+        masked = [VOLATILE.sub("#", v) for v in (old, new, again)]
+        return "same" if masked[0] == masked[1] else "differs" if masked[1] == masked[2] else "unstable"
+    if len(to) != len(tn):
+        return "differs"
+    for i, (o, n, a) in enumerate(zip(to, tn, ta)):
+        if n == a and (*cls, i) not in volatile and o != n:
             return "differs"
-        return "differs" if any(a == b and o != a for o, a, b in zip(to, tn, ta)) else "same"
-    loose = [DIGITS.sub("#", v) for v in (old, new, again)]
-    if loose[1] == loose[2]:
-        return "same" if loose[0] == loose[1] else "differs"
-    return "unstable"
+    return "same"
+
+
+def flat(rec: dict, metas: list[dict]) -> tuple[dict[str, object], int]:
+    """One record's leaves after normalisation and file pairing, and how many of its files the reader could not open."""
+    n = normalise({k: v for k, v in rec.items() if k not in ("roots", "cwd", "test", "streams")}, substitutions(rec, metas))
+    files = n.get("files") or {}
+    n["files"] = aligned({k: v for k, v in files.items() if "unreadable" not in v})
+    return leaves(n), sum(1 for v in files.values() if "unreadable" in v)
+
+
+def learn(new: dict[str, dict[str, dict]], again: dict[str, dict[str, dict]], metas: list[dict]) -> set[tuple]:
+    """The leaf classes, and the token places of text lines, the two runs of the new binary disagree on anywhere in the suite."""
+    volatile: set[tuple] = set()
+    for test, recs in new.items():
+        for key, rec in recs.items():
+            if key not in again.get(test, {}):
+                continue
+            ln, _ = flat(rec, metas)
+            la, _ = flat(again[test][key], metas)
+            for leaf in ln.keys() & la.keys():
+                if ln[leaf] == la[leaf]:
+                    continue
+                cls = shape_of(leaf, ln[leaf])
+                if cls[0] == "key":
+                    volatile.add(cls)
+                    continue
+                tn, ta = TOKEN.findall(str(ln[leaf])), TOKEN.findall(str(la[leaf]))
+                if len(tn) != len(ta):
+                    volatile.add((*cls, None))
+                    continue
+                volatile.update((*cls, i) for i, (x, y) in enumerate(zip(tn, ta)) if x != y)
+    return volatile
 
 
 def aligned(files: dict) -> dict:
@@ -621,27 +662,23 @@ def aligned(files: dict) -> dict:
     return out
 
 
-def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict]) -> dict:
+def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple[str, str]]) -> dict:
     """Grade one invocation: its leaf verdicts and the differing leaves."""
     if new is None or again is None:
         return {"verdict": "unstable", "why": "the two new runs did not both make this invocation"}
     if old is None:
         return {"verdict": "differs", "why": "only the new binary was run here", "diffs": []}
-    flat = []
-    for r in (old, new, again):
-        n = normalise({k: v for k, v in r.items() if k not in ("roots", "cwd", "test", "streams")}, substitutions(r, metas))
-        n["files"] = aligned(n.get("files") or {})
-        flat.append(leaves(n))
-    lo, ln, la = flat
-    diffs, unstable = [], 0
+    (lo, uo), (ln, un), (la, ua) = (flat(r, metas) for r in (old, new, again))
+    racy = "file" in (new.get("streams") or {}).values()
+    diffs, unstable = [], uo + un + ua
     for key in sorted(set(lo) | set(ln) | set(la)):
-        if (key in ln) != (key in la):
+        if (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
             unstable += 1
             continue
         if key not in ln:
             diffs.append({"leaf": key, "old": lo[key], "new": "<absent>"})
             continue
-        g = grade_leaf(lo.get(key, "<absent>"), ln[key], la[key])
+        g = grade_leaf(key, lo.get(key, "<absent>"), ln[key], la[key], volatile)
         if g == "differs":
             diffs.append({"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]})
         elif g == "unstable":
@@ -669,12 +706,12 @@ def labels(recs: dict[str, dict]) -> tuple[set[str], set[str]]:
     return sources, targets
 
 
-def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, str]], metas: list[dict]) -> dict:
+def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, str]], metas: list[dict], volatile: set[tuple[str, str]]) -> dict:
     """Grade one test over the three sides."""
     vo, vn, va = (j.get(name) for j in junits)
     o, n, a = sides
     keys = sorted(set(o) | set(n) | set(a))
-    graded = {k: grade_record(o.get(k), n.get(k), a.get(k), metas) for k in keys}
+    graded = {k: grade_record(o.get(k), n.get(k), a.get(k), metas, volatile) for k in keys}
     differs = {k: g for k, g in graded.items() if g["verdict"] == "differs"}
     if vn != va:
         verdict = "unstable"
@@ -697,7 +734,8 @@ def compare(out: Path) -> int:
     if not any(recs):
         sys.exit(f"split_parity: no side under {out} recorded a single rivet invocation; nothing was compared")
     names = sorted(set().union(*recs) | set().union(*junits))
-    results = [grade_test(t, [r.get(t, {}) for r in recs], junits, metas) for t in names]
+    volatile = learn(recs[1], recs[2], metas)
+    results = [grade_test(t, [r.get(t, {}) for r in recs], junits, metas, volatile) for t in names]
     calling = [r for r in results if any(r["invocations"])]
     counts = Counter(r["verdict"] for r in calling)
     quiet = Counter(r["verdict"] for r in results if not any(r["invocations"]))
@@ -708,7 +746,7 @@ def compare(out: Path) -> int:
             by_source[s][r["verdict"]] += 1
         for t in tgt or {"(no destination)"}:
             by_target[t][r["verdict"]] += 1
-    report = {"sides": metas, "tests": len(results), "tests_calling_rivet": len(calling),
+    report = {"sides": metas, "volatile_classes": len(volatile), "tests": len(results), "tests_calling_rivet": len(calling),
               "verdicts": dict(counts), "verdicts_without_rivet": dict(quiet),
               "invocations": [sum(len(v) for v in r.values()) for r in recs],
               "by_source": {k: dict(v) for k, v in by_source.items()},
@@ -738,11 +776,12 @@ def shown(v) -> str:
 
 def markdown(rep: dict) -> str:
     """The human report."""
-    lines = ["# Old-versus-new behaviour report (dev/pytools/split_parity.py)", "", "| side | binary | version | sha256 | nextest exit | seconds |", "|---|---|---|---|---|---|"]
+    lines = ["# Old-versus-new behaviour report (dev/pytools/split_parity.py)", "", "| side | binary | version | sha256 | nextest exit | seconds | exit status reader |", "|---|---|---|---|---|---|---|"]
     for m in rep["sides"]:
-        lines.append(f"| {m.get('side')} | `{m.get('binary')}` | {m.get('version')} | `{str(m.get('sha256'))[:12]}` | {m.get('nextest_exit')} | {m.get('seconds')} |")
+        lines.append(f"| {m.get('side')} | `{m.get('binary')}` | {m.get('version')} | `{str(m.get('sha256'))[:12]}` | {m.get('nextest_exit')} | {m.get('seconds')} | {m.get('exit_reader')} |")
     argv = rep["sides"][0].get("argv")
     lines += ["", f"Command per side: `RIVET_BIN_OVERRIDE=<shim> {shlex.join(argv) if argv else '?'}`", "",
+              f"Leaf classes masked because the two runs of the new binary disagreed on them: {rep['volatile_classes']}.",
               f"Tests: {rep['tests']}, of which {rep['tests_calling_rivet']} start rivet. Invocations recorded (old, new, again): {rep['invocations']}.",
               f"Verdicts of the tests that start rivet: {rep['verdicts']}. Junit-only verdicts of the rest: {rep['verdicts_without_rivet']}.", ""]
     lines += table("source", rep["by_source"]) + [""] + table("destination / load target", rep["by_target"]) + [""]
@@ -769,11 +808,20 @@ def self_test() -> int:
     assert test_id([(9, "cargo nextest run")]) == UNATTRIBUTED
     assert binary_key("rivet-core") == binary_key("rivet_core-0123456789abcdef") == "rivet_core"
     assert binary_key("rivet::bin/rivet") == "rivet"
-    assert grade_leaf("took 3s at 10:01", "took 5s at 10:02", "took 7s at 10:03") == "same"
-    assert grade_leaf("exported 9 rows", "exported 10 rows", "exported 10 rows") == "differs"
-    assert grade_leaf("run abc_1 ok", "run abc_2 fine", "run abc_3 fine") == "differs"
-    assert grade_leaf("a b", "x y z", "x y") == "unstable"
-    assert grade_leaf(1, 2, 3) == "unstable"
+    none: set[tuple[str, str]] = set()
+    assert grade_leaf("x", "took 3s at 10:01", "took 5s at 10:02", "took 7s at 10:03", none) == "same"
+    assert grade_leaf("x", "exported 9 rows", "exported 10 rows", "exported 10 rows", none) == "differs"
+    assert grade_leaf("x", "run abc_1 ok", "run abc_2 fine", "run abc_3 fine", none) == "differs"
+    assert grade_leaf("x", "a b", "x y z", "x y", none) == "unstable"
+    assert grade_leaf("x", 1, 2, 3, none) == "same"
+    stamp = ("[2026-12-21T16:10:26Z WARN x] 9 rows", "[2026-12-21T16:11:12Z WARN x] 9 rows", "[2026-12-21T16:12:12Z WARN x] 10 rows")
+    learned = learn({"t": {"run.0": {"stderr": f"{stamp[0]}\nb 2\n"}}}, {"t": {"run.0": {"stderr": f"{stamp[1]}\nb 2\n"}}}, [])
+    assert learned == {("line", shape_of("stderr:1", stamp[0])[1], i) for i in (7, 9)}, learned
+    assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
+    assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "same"
+    assert grade_leaf("stderr:4", stamp[2], stamp[1], stamp[1], learned) == "differs"
+    assert grade_leaf("t.values.started_at[0]", "16:10", "16:11", "16:11", {("key", "t.values.started_at[#]")}) == "same"
+    assert grade_leaf("t.values.rows[0]", "9", "10", "10", {("key", "t.values.started_at[#]")}) == "differs"
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         side, work = t / "side", t / "work"
