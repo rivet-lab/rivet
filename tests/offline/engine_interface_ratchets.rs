@@ -944,27 +944,23 @@ fn read_engine_sites(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<S
     r.sites
 }
 
-/// The directories of the per-engine source modules, read from the variants of the dispatch enum: in `rivet-source` or in the engine crate (`rivet-source-<engine>`) that holds it.
+/// The directories of the per-engine source modules, read from the variants of the dispatch enum: each under the engine module parent that holds it, the shared crate's when none does.
 fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
-    let repo = super::nonvacuity::repo_root();
-    let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
-        .expect("read crates/")
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|c| c == "rivet-source" || c.starts_with("rivet-source-"))
-        .collect();
-    crates.sort();
+    let parents = super::nonvacuity::engine_module_parents();
+    let root = super::nonvacuity::repo_root();
     enums
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
         .map(|v| {
-            let dir = |c: &String| format!("crates/{c}/src/source/{}/", v.to_lowercase());
-            crates
+            let dirs: Vec<String> = parents
                 .iter()
-                .map(dir)
-                .find(|d| repo.join(d).is_dir())
-                .unwrap_or_else(|| dir(&"rivet-source".to_string()))
+                .map(|p| format!("{p}/{}/", v.to_lowercase()))
+                .collect();
+            dirs.iter()
+                .find(|d| root.join(d).is_dir())
+                .unwrap_or(&dirs[0])
+                .clone()
         })
         .collect()
 }

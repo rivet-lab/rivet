@@ -1,5 +1,8 @@
 //! Rivet's PostgreSQL source engine (ADR-0044): its reader, decoders, CDC reader, catalog SQL text and the pinned PostgreSQL reads.
 
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
@@ -19,8 +22,8 @@ mod source {
     pub(crate) use rivet_source::source::*;
 }
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::object_name;

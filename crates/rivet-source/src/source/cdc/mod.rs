@@ -60,7 +60,7 @@ pub fn partial_image_refusal(schema: &str, table: &str, n: usize, names: usize) 
 }
 
 /// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
-pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
@@ -90,7 +90,7 @@ pub fn open_partial_image_refusal(engine: SourceType, why: &str) -> anyhow::Erro
 }
 
 /// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
-pub(crate) fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
+pub fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
     match image {
         RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
         RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
@@ -284,7 +284,7 @@ pub struct TxnFramer;
 
 impl TxnFramer {
     /// Frame one committed source transaction: `position = commit` on all, `committed = true` on the last event only.
-    pub(crate) fn close_group(events: &mut [ChangeEvent], commit: &Position) {
+    pub fn close_group(events: &mut [ChangeEvent], commit: &Position) {
         Self::close_head_of_group(events, commit, 0);
     }
 
@@ -681,7 +681,7 @@ impl DrainMode {
 }
 
 /// Memory backstop shared by every log/poll adapter.
-pub(crate) fn max_tx_rows() -> usize {
+pub fn max_tx_rows() -> usize {
     use std::sync::OnceLock;
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
@@ -693,7 +693,7 @@ pub(crate) fn max_tx_rows() -> usize {
 }
 
 /// Byte sibling of [`max_tx_rows`] (round-2 audit #9).
-pub(crate) fn max_tx_bytes() -> usize {
+pub fn max_tx_bytes() -> usize {
     use std::sync::OnceLock;
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
@@ -869,8 +869,8 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 /// Setup/permission hints appended to a CDC start-up error.
 pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
-pub(crate) const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
-pub(crate) const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
+pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
+pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
@@ -926,7 +926,7 @@ pub fn create_change_stream(
 #[cfg(any(test, feature = "testkit"))]
 pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
     let Err(e) = open else {
-        panic!("nothing listens on 127.0.0.1:1");
+        panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
     };
     let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
     assert!(
@@ -3161,6 +3161,16 @@ mod error_code_tests {
         let err = super::raise_deferred(&Some("column(s) [c] hold a value".into())).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
         assert!(super::raise_deferred(&None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod refused_port_assertion_tests {
+    /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
+    #[test]
+    #[should_panic(expected = "the open succeeded")]
+    fn the_refused_port_assertion_fails_on_an_open_that_succeeded() {
+        super::assert_names_refused_port(Ok(()), "hint");
     }
 }
 

@@ -159,12 +159,12 @@ fn is_null_body(body: &str) -> bool {
         || s.strip_suffix("::default()").is_some_and(path)
 }
 
-/// Every wildcard arm answering NULL or a default in the product code under the `src/source/` of `rivet-source` and of every engine crate.
+/// Every wildcard arm answering NULL or a default in the product code under every engine module parent.
 fn wildcard_null_arms() -> Vec<String> {
     number(
-        crate::module_layer_guard::source_dirs()
+        crate::nonvacuity::engine_module_parents()
             .iter()
-            .flat_map(|d| product_sources(d))
+            .flat_map(|parent| product_sources(parent))
             .flat_map(|(file, code)| {
                 match_arms(&code)
                     .into_iter()

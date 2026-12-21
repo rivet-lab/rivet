@@ -1,4 +1,4 @@
-//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source*/src/source/<engine>/cdc.rs`.
+//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source/src/source/<engine>/cdc.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -9,12 +9,12 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The CDC engine set, derived: every `crates/rivet-source*/src/source/<engine>/cdc.rs` in the tree.
+/// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for entry in crate::module_layer_guard::source_dirs()
-        .into_iter()
-        .flat_map(|d| std::fs::read_dir(repo_root().join(&d)).expect("read a source dir"))
+    for entry in super::nonvacuity::engine_module_parents()
+        .iter()
+        .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read an engine parent"))
     {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
@@ -25,7 +25,7 @@ fn cdc_engines() -> BTreeSet<String> {
     }
     assert!(
         out.len() >= 4,
-        "derived only {out:?} CDC engines from crates/rivet-source*/src/source/*/cdc.rs — the derivation is \
+        "derived only {out:?} CDC engines from crates/rivet-source/src/source/*/cdc.rs — the derivation is \
          broken, and a broken derivation grades nothing while looking green"
     );
     out

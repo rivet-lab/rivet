@@ -32,6 +32,8 @@ rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0"
 rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
 rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0" }
 rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
+rivet-source-mssql = { path = "crates/rivet-source-mssql", version = "=0.34.0" }
+rivet-source-oracle = { path = "crates/rivet-source-oracle", version = "=0.34.0", optional = true }
 rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0" }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
@@ -108,8 +110,8 @@ console = "0.16"
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-source-pg", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-source-pg", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-state", "tests/scenarios"]
 
 [dev-dependencies]
 oracledb = "=26.0.0-beta.4"
@@ -172,9 +174,9 @@ harness = false
 default = ["jemalloc", "oracle"]
 jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
-oracle = ["dep:rustls", "rivet-core/oracle", "rivet-source/oracle"]
+oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-source/seeded", "rivet-source-pg/seeded", "rivet-state/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

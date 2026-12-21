@@ -26,6 +26,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use chrono::NaiveDateTime;
+use common::need::{Postgres, needs};
 use common::*;
 use mysql::prelude::*;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -96,9 +97,10 @@ fn matrix_naive_wall_micros(naive: &str) -> i64 {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn golden_decimal_payments_exact_sums_and_decimal128_types() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("golden_pay");
     let mut c = pg_connect();
@@ -125,7 +127,7 @@ fn golden_decimal_payments_exact_sums_and_decimal128_types() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT id, amount, fee FROM {table_name} ORDER BY id"
@@ -203,9 +205,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let naive1 =
         NaiveDateTime::parse_from_str("2035-08-07 09:08:07.987654", "%Y-%m-%d %H:%M:%S%.f")
@@ -244,7 +247,7 @@ fn golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT id, created_at, created_at_tz FROM {table_name} ORDER BY id"
@@ -297,9 +300,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn golden_bytea_exact_binary_roundtrip() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let payload: Vec<u8> = vec![0x00, 0xff, 0x01, 0x23, 0x45];
 
@@ -323,7 +327,7 @@ fn golden_bytea_exact_binary_roundtrip() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT blob FROM {table_name} ORDER BY id"
@@ -364,7 +368,7 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn golden_uuid_fixed_size_binary_roundtrip_canonical_bytes() {
     // Renamed from `golden_uuid_utf8_roundtrip_expected_canonical_lower` —
     // v0.7.8 switched the Arrow representation of `RivetType::Uuid` from
@@ -374,7 +378,8 @@ fn golden_uuid_fixed_size_binary_roundtrip_canonical_bytes() {
     // (DuckDB / ClickHouse 25.x / pyarrow / BigQuery autodetect) recover
     // the UUID type without a cast. Test now reads the 16 raw bytes and
     // re-renders them as the canonical hyphenated form before comparing.
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("golden_uid");
     let mut c = pg_connect();
@@ -392,7 +397,7 @@ fn golden_uuid_fixed_size_binary_roundtrip_canonical_bytes() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT uid FROM {table_name} ORDER BY id"
@@ -834,9 +839,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn golden_type_matrix_full_export_parquet_roundtrip() {
-    require_alive(LiveService::Postgres);
+    let pg_held = needs::<Postgres>();
+    let pg_url = pg_held.url();
 
     let r1_naive_micros = matrix_naive_wall_micros("2035-08-07 09:08:07.987654");
     let r2_naive_wall = matrix_naive_wall_micros("2019-02-03 03:07:06.554433");
@@ -896,7 +902,7 @@ fn golden_type_matrix_full_export_parquet_roundtrip() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -1213,9 +1219,10 @@ exports:
 /// DataType in Parquet: BOOL, INT2, INT4, REAL, DATE, TIME, INTERVAL, ENUM,
 /// TEXT[], INT[].  Row-level anchors confirm the boolean and int2 round-trips.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_golden_full_type_matrix_schema_coverage() {
-    require_alive(LiveService::Postgres);
+    let pg_held = needs::<Postgres>();
+    let pg_url = pg_held.url();
 
     let enum_type = unique_name("rivet_status");
     let table_name = unique_name("golden_full_pg");
@@ -1262,7 +1269,7 @@ fn pg_golden_full_type_matrix_schema_coverage() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT * FROM {table_name} ORDER BY id"

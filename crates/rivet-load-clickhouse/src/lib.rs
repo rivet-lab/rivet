@@ -11,8 +11,8 @@ pub mod facade;
 
 mod clickhouse;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::host_env;
 pub(crate) use rivet_core::facade::redact;

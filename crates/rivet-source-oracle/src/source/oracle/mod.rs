@@ -1,8 +1,8 @@
 //! Oracle Database source (19c+) over Oracle's pure-Rust thin driver `oracledb`.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::OracleEngine;
 mod kind;
@@ -16,10 +16,10 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::dialect::SqlEngine;
 use crate::types::{ColumnOverrides, RivetType, TypeMapping};
@@ -201,7 +201,7 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 }
 
 /// Open and pin a connection.
-pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
+pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -642,7 +642,8 @@ impl OracleSource {
             query: &projection.sql,
             ..*request
         };
-        let built = build_export_query(&reprojected, crate::sql::dialect::SqlEngine::Oracle)?;
+        let built: BuiltQuery =
+            build_export_query(&reprojected, crate::sql::dialect::SqlEngine::Oracle)?;
         let mut ctl =
             AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         let stmt_timeout = (request.tuning.statement_timeout_s > 0)
@@ -730,7 +731,11 @@ impl OracleSource {
             sink.on_batch(&batch)?;
             ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(SqlEngine::Oracle, request.tuning.batch_size_memory_mb, None),
+                &CapRule::for_engine(
+                    SqlEngine::Oracle,
+                    request.tuning.batch_size_memory_mb,
+                    None::<ServerLimit>,
+                ),
             );
             ctl.after_batch(|| None);
             ctl.throttle(n);

@@ -20,7 +20,7 @@
 
 - id: mssql-cdc-ignores-checkpoint-lsn
   class: "SQL Server CDC open() drops the checkpoint LSN -> every run re-reads the whole retained change table"
-  file: crates/rivet-source/src/source/mssql/cdc.rs
+  file: crates/rivet-source-mssql/src/mssql/cdc.rs
   old: |2-
                 from_lsn: cfg.from_lsn.clone(),
   new: |2-
@@ -319,7 +319,7 @@
 # tests/live/live_oracle.rs (`every_*_runner_hook_loses_nothing_on_oracle`) grade them per runner.
 - id: oracle-session-sort-unpinned
   class: "Oracle session keeps a linguistic NLS_SORT/NLS_COMP -> the keyset seek compares keys unlike ORDER BY and skips rows"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
         "ALTER SESSION SET NLS_SORT = BINARY",
         "ALTER SESSION SET NLS_COMP = BINARY",
@@ -332,7 +332,7 @@
 
 - id: oracle-lob-empty-flag-off
   class: "Oracle zero-length CLOB/BLOB flag dropped -> an empty LOB silently becomes NULL"
-  file: crates/rivet-source/src/source/oracle/kind.rs
+  file: crates/rivet-source-oracle/src/source/oracle/kind.rs
   old: |2-
             matches!(self, Self::Clob | Self::Blob)
   new: |2-
@@ -347,7 +347,7 @@
 
 - id: oracle-sub-microsecond-cursor-refusal-off
   class: "Oracle TIMESTAMP(7..9) incremental cursor accepted -> the saved cursor falls below its row, every run re-exports it"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
             if let Some(why) = sub_micro_cursor_refusal(request.incremental, &cursor_cols) {
   new: |2-
@@ -359,7 +359,7 @@
 
 - id: oracle-date-override-drops-time
   class: "Oracle `date` column override on a DATE with a time of day -> the time is silently truncated"
-  file: crates/rivet-source/src/source/oracle/arrow_convert.rs
+  file: crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs
   old: |2-
             dt.time() == chrono::NaiveTime::MIN,
   new: |2-

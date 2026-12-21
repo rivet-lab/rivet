@@ -68,7 +68,6 @@ crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arm SourceType::Mysql	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arm SourceType::Oracle	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arm SourceType::Postgres	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
-crates/rivet-load/src/load/orchestrate.rs::refuse_mixed_mongo_ids: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/plan.rs::source_rename_action: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/plan.rs::source_rename_action: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/plan.rs::source_rename_action: arm SourceType::Mssql #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

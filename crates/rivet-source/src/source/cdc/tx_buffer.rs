@@ -58,7 +58,7 @@ fn terms(engine: SourceType) -> Terms {
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
-pub(crate) fn check_tx_buffer_caps(
+pub fn check_tx_buffer_caps(
     engine: SourceType,
     rows: usize,
     bytes: usize,
@@ -101,10 +101,10 @@ pub struct TxBuffer {
 }
 
 /// A closed transaction's tail on disk, replayed after its head by [`replay`].
-pub struct SpooledTail(Tail);
+pub struct SpooledTail(Spooled);
 
 /// The shape of a spooled tail.
-enum Tail {
+enum Spooled {
     /// One transaction: the tail's last row closes it.
     One(SpooledTx),
     /// Several transactions (SQL Server): each row's successor decides whether it closes one.
@@ -192,11 +192,11 @@ impl TxBuffer {
             split_line(self.engine, at, head.len(), sp.len(), sp.bytes())
         );
         let tail = SpooledTx::new(sp.into_reader()?, commit.clone());
-        Ok((head, Some(SpooledTail(Tail::One(tail)))))
+        Ok((head, Some(SpooledTail(Spooled::One(tail)))))
     }
 
     /// Close a buffer of SEVERAL transactions whose rows carry their own commit position.
-    pub(crate) fn close_groups(
+    pub fn close_groups(
         &mut self,
         decode: fn(&[u8]) -> Result<ChangeEvent>,
         at: &dyn Display,
@@ -217,7 +217,10 @@ impl TxBuffer {
             &mut head,
             tail.as_ref().and_then(SpooledGroups::first_position),
         );
-        Ok((head, tail.map(|g| SpooledTail(Tail::Groups(Box::new(g))))))
+        Ok((
+            head,
+            tail.map(|g| SpooledTail(Spooled::Groups(Box::new(g)))),
+        ))
     }
 }
 
@@ -286,16 +289,16 @@ impl SpooledTail {
         decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Option<ChangeEvent>> {
         match &mut self.0 {
-            Tail::One(t) => t.next_event(decode),
-            Tail::Groups(g) => g.next_event(decode),
+            Spooled::One(t) => t.next_event(decode),
+            Spooled::Groups(g) => g.next_event(decode),
         }
     }
 
     /// Rows not yet handed out.
     fn remaining(&self) -> usize {
         match &self.0 {
-            Tail::One(t) => t.remaining(),
-            Tail::Groups(g) => g.remaining(),
+            Spooled::One(t) => t.remaining(),
+            Spooled::Groups(g) => g.remaining(),
         }
     }
 }

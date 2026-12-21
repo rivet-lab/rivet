@@ -711,7 +711,7 @@ pub fn catalog_column(r: &[Option<String>]) -> CatalogColumn {
 }
 
 /// The grants a `columns_from: grants` run resolved before its anchor, by configured table.
-pub type Grants = Arc<HashMap<String, ReadableColumns>>;
+pub(crate) type Grants = Arc<HashMap<String, ReadableColumns>>;
 
 /// The columns of `configured` the run may deliver: the catalog's, narrowed to the resolved grants when there are any.
 pub(crate) fn under_grants(
@@ -1766,7 +1766,7 @@ fn vetted_tables(
 }
 
 /// The open's refusals (container, table vetting, supplemental logging), asked before any anchor or snapshot part is written.
-pub fn refuse_unmet_prerequisites(
+pub(crate) fn refuse_unmet_prerequisites(
     url: &str,
     tls: Option<&TlsConfig>,
     tables: &[String],
@@ -1791,7 +1791,6 @@ pub(crate) fn pin_checkpoint_at_current(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
         Captured {
             owner: owner.into(),
@@ -2811,7 +2810,6 @@ mod engine_interface_tests {
     use crate::source::oracle::OracleEngine;
 
     /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
-    #[cfg(feature = "oracle")]
     #[test]
     fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
         let driver = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
@@ -2830,7 +2828,6 @@ mod engine_interface_tests {
         );
     }
 
-    #[cfg(feature = "oracle")]
     #[test]
     fn the_oracle_stream_refuses_only_the_continuous_drain() {
         let d = tempfile::tempdir().unwrap();

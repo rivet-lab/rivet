@@ -89,9 +89,9 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         .collect();
     let derived_engines: BTreeSet<String> = {
         let mut out = BTreeSet::new();
-        for entry in crate::module_layer_guard::source_dirs()
-            .into_iter()
-            .flat_map(|d| std::fs::read_dir(repo_root().join(&d)).expect("read a source dir"))
+        for entry in super::nonvacuity::engine_module_parents()
+            .iter()
+            .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read an engine parent"))
         {
             let path = entry.expect("dir entry").path();
             if path.join("cdc.rs").is_file()
@@ -106,7 +106,7 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         engines.iter().cloned().collect::<BTreeSet<_>>(),
         derived_engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         crates/rivet-source*/src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
+         crates/rivet-source/src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
          a new engine"
     );
     for r in rows(&m) {

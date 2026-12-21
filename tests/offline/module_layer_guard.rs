@@ -66,6 +66,7 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
+    ("mssql", "the SQL Server source engine crate"),
     (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",
@@ -1881,13 +1882,12 @@ fn adr_placements(adr: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every reason the placement rows do not place each module of `layers` exactly once.
+/// Every reason the placement rows do not place each module of `layers` exactly once; a nested row (`source/oracle/`) places part of a top-level module of `layers` in another crate.
 fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     for (m, _) in placements {
-        let top = m.split('/').next().unwrap_or_default();
-        if !layers.contains(&top) {
+        if !layers.contains(&top_of(m)) {
             errors.push(format!("ADR-0044 places `{m}`, which LAYERS does not name"));
         }
         if !seen.insert(m.as_str()) {
@@ -1907,64 +1907,21 @@ fn core_of(placements: &[(String, String)]) -> Vec<&str> {
     modules_of(placements, "rivet-core")
 }
 
-/// The modules the placement rows put in `krate`, sorted.
+/// The top-level module a placement row names: `source` for `source/oracle`.
+fn top_of(module: &str) -> &str {
+    module.split('/').next().unwrap_or(module)
+}
+
+/// The top-level modules the placement rows put in `krate`, sorted.
 fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a str> {
     let mut modules: Vec<&str> = placements
         .iter()
         .filter(|(_, k)| k == krate)
-        .map(|(m, _)| m.as_str())
+        .map(|(m, _)| top_of(m))
         .collect();
     modules.sort_unstable();
     modules.dedup();
     modules
-}
-
-/// The placement row a module path sits in: the longest sub-module row (`top/sub`) that holds it, else its top-level module.
-fn placement_unit(path: &[String], placements: &[(String, String)]) -> String {
-    placements
-        .iter()
-        .map(|(m, _)| m)
-        .filter(|m| m.contains('/'))
-        .filter(|m| {
-            let segs: Vec<&str> = m.split('/').collect();
-            path.len() >= segs.len() && path.iter().zip(&segs).all(|(a, b)| a == b)
-        })
-        .max_by_key(|m| m.len())
-        .cloned()
-        .unwrap_or_else(|| path.first().cloned().unwrap_or_default())
-}
-
-/// The module path of a repo-relative source file: `source/postgres/mod.rs` is `source::postgres`, a crate root is empty.
-fn module_path_of(rel: &str) -> Vec<String> {
-    let inner = module_rel(rel);
-    let mut path: Vec<String> = inner
-        .trim_end_matches(".rs")
-        .split('/')
-        .map(str::to_string)
-        .collect();
-    if path.last().is_some_and(|p| p == "mod") || inner == "lib.rs" {
-        path.pop();
-    }
-    path
-}
-
-/// `refs` with each end named by its placement row, so a sub-module placed in a crate of its own is graded as that crate's.
-fn placed(refs: &[Reference], placements: &[(String, String)]) -> Vec<Reference> {
-    refs.iter()
-        .map(|r| {
-            let from = module_path_of(&r.file);
-            let to: Vec<String> = r.item.split("::").map(str::to_string).collect();
-            Reference {
-                from: if from.is_empty() {
-                    r.from.clone()
-                } else {
-                    placement_unit(&from, placements)
-                },
-                to: placement_unit(&to, placements),
-                ..r.clone()
-            }
-        })
-        .collect()
 }
 
 /// Every extracted crate under `crates/`, by package directory.
@@ -2019,17 +1976,6 @@ pub(crate) fn src_roots() -> Vec<String> {
     crates.sort();
     roots.extend(crates);
     roots
-}
-
-/// The repo-relative `src/source` directories of `rivet-source` and of every engine crate (`rivet-source-<engine>`).
-pub(crate) fn source_dirs() -> Vec<String> {
-    let repo = super::nonvacuity::repo_root();
-    src_roots()
-        .iter()
-        .filter(|r| in_a_source_crate(&format!("{r}/")))
-        .map(|r| format!("{r}/source"))
-        .filter(|d| repo.join(d).is_dir())
-        .collect()
 }
 
 /// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
@@ -2180,29 +2126,26 @@ fn rivet_core_references_nothing_outside_it() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
-/// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
+/// The repo-relative `src/` of the crate that holds the shared source code.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
-/// Whether a repo-relative file sits in `rivet-source` or in an engine crate (`rivet-source-<engine>`).
-fn in_a_source_crate(file: &str) -> bool {
-    file.strip_prefix("crates/")
-        .and_then(|r| r.split_once("/src/"))
-        .is_some_and(|(c, _)| c == "rivet-source" || c.starts_with("rivet-source-"))
-}
-
-/// The engine module a library path sits in: `source::<engine>` and below.
+/// The engine module a library path sits in: `source::<engine>` and below, or an engine crate's top-level `<engine>` and below.
 fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
     match path {
         [top, engine, ..] if top == "source" && engines.contains(engine) => Some(engine.as_str()),
+        [engine, ..] if engines.contains(engine) => Some(engine.as_str()),
         _ => None,
     }
 }
 
-/// Every path a file of the source crate names, code or test, that reaches an engine module from shared source code or from another engine.
+/// The repo-relative `src/` prefix every engine crate's files share.
+const ENGINE_CRATE_SRC: &str = "crates/rivet-source-";
+
+/// Every path a file of the source crate or of an engine crate names, code or test, that reaches an engine module from shared source code or from another engine.
 fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
     edges
         .iter()
-        .filter(|e| in_a_source_crate(&e.file))
+        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC) || e.file.starts_with(ENGINE_CRATE_SRC))
         .filter_map(|e| {
             let to = engine_of(&e.target, engines)?;
             let from = engine_of(&e.from, engines);
@@ -2298,19 +2241,14 @@ fn a_shared_or_cross_engine_path_into_an_engine_module_is_named_and_its_own_engi
     );
 }
 
-/// The placement rows whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
-fn top_modules_under(
-    files: &[(String, String)],
-    root: &str,
-    placements: &[(String, String)],
-) -> BTreeSet<String> {
+/// The top-level modules whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
+fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<&'a str> {
     files
         .iter()
-        .filter(|(rel, _)| rel.strip_prefix(root).is_some_and(|r| r.starts_with('/')))
-        .map(|(rel, _)| module_path_of(rel))
-        .filter(|path| !path.is_empty())
-        .filter(|path| !matches!(path[0].as_str(), "lib" | "main" | "bin"))
-        .map(|path| placement_unit(&path, placements))
+        .filter_map(|(rel, _)| rel.strip_prefix(root)?.strip_prefix('/'))
+        .filter_map(|inner| inner.split('/').next())
+        .map(|top| top.trim_end_matches(".rs"))
+        .filter(|top| !matches!(*top, "lib" | "main" | "bin"))
         .collect()
 }
 
@@ -2327,23 +2265,20 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     );
     let mut every = 0;
     for krate in &crates {
-        let rows: BTreeSet<String> = modules_of(&placements, krate)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"), &placements);
+        let rows: BTreeSet<&str> = modules_of(&placements, krate).into_iter().collect();
+        let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"));
         every += in_crate.len();
         assert_eq!(
             in_crate, rows,
             "crates/{krate}/src holds a module the placement table does not put in {krate}, or misses one it does"
         );
-        let left: Vec<String> = top_modules_under(&files, "src", &placements)
+        let left: Vec<&str> = top_modules_under(&files, "src")
             .intersection(&rows)
-            .cloned()
+            .copied()
             .collect();
         assert_eq!(
             left,
-            Vec::<String>::new(),
+            Vec::<&str>::new(),
             "a {krate} module is still under src/"
         );
     }
@@ -2376,13 +2311,27 @@ fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_
     let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
-    let refs = placed(&refs, &placements);
     let mut errors = Vec::new();
     for krate in extracted_crates() {
         let own = modules_of(&placements, &krate);
         errors.extend(testkit_item_verdict(&refs, &krate, &own));
     }
     assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn a_nested_placement_row_places_part_of_a_top_level_module_and_an_unknown_top_fails() {
+    let adr = "| Module | Crate |\n|---|---|\n| `low/` | `rivet-core` | x |\n| `low/leaf/` | `rivet-leaf` | x |\n| `odd/leaf/` | `rivet-odd` | x |\n";
+    let placements = adr_placements(adr);
+    assert_eq!(modules_of(&placements, "rivet-leaf"), vec!["low"]);
+    assert_eq!(
+        placement_verdict(&placements[..2], &["low"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        placement_verdict(&placements, &["low"]),
+        vec!["ADR-0044 places `odd/leaf`, which LAYERS does not name"]
+    );
 }
 
 #[test]

@@ -124,7 +124,7 @@ fn refuse_unreadable_key(
 }
 
 /// The readable columns of every configured table, keyed by its configured name; each table's key must be readable.
-pub fn resolve_grants(
+pub(crate) fn resolve_grants(
     url: &str,
     tls: Option<&TlsConfig>,
     configured: &[String],

@@ -25,7 +25,7 @@ ignores:
   - "crates/rivet-source/src/source/cdc/checkpoint_identity.rs"
   - "crates/rivet-source/src/source/cdc/spill.rs"
   - "crates/rivet-source/src/source/mongo/mod.rs"
-  - "crates/rivet-source/src/source/oracle/cdc.rs"
+  - "crates/rivet-source-oracle/src/source/oracle/cdc.rs"
   - "crates/rivet-state/src/state/row.rs"
   - "src/load_tests/orchestrate.rs"
   - "src/pipeline/chunked/mod.rs"
