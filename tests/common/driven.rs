@@ -1,6 +1,7 @@
 //! The engine a generated cell drives, recorded where the harness opens one and checked when the cell ends.
 
 use rivet::config::SourceType;
+use rivet::config::capability::EngineCapabilities as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 struct Run {

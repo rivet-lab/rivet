@@ -51,6 +51,14 @@ pub struct Refusal {
     pub why: String,
 }
 
+/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, and the port a URL that names none means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UrlForm {
+    pub(crate) scheme: &'static str,
+    pub(crate) aliases: &'static [&'static str],
+    pub(crate) default_port: u16,
+}
+
 /// What an engine answers for one capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -120,6 +128,37 @@ impl Capability {
     }
 }
 
+/// How `engine`'s connection URL is spelled.
+pub(crate) fn url_form(engine: SourceType) -> UrlForm {
+    match engine {
+        SourceType::Postgres => UrlForm {
+            scheme: "postgresql",
+            aliases: &["postgres"],
+            default_port: 5432,
+        },
+        SourceType::Mysql => UrlForm {
+            scheme: "mysql",
+            aliases: &[],
+            default_port: 3306,
+        },
+        SourceType::Mssql => UrlForm {
+            scheme: "sqlserver",
+            aliases: &["mssql"],
+            default_port: 1433,
+        },
+        SourceType::Oracle => UrlForm {
+            scheme: "oracle",
+            aliases: &[],
+            default_port: 1521,
+        },
+        SourceType::Mongo => UrlForm {
+            scheme: "mongodb",
+            aliases: &["mongodb+srv"],
+            default_port: 27017,
+        },
+    }
+}
+
 /// The answers an engine gives to each capability.
 pub trait EngineCapabilities {
     /// This engine's answer for `capability`.
@@ -154,6 +193,11 @@ pub trait EngineCapabilities {
 
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
+
+    /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
+    fn from_url_scheme(url: &str) -> Option<Self>
+    where
+        Self: Sized;
 }
 
 impl EngineCapabilities for SourceType {
@@ -298,6 +342,15 @@ impl EngineCapabilities for SourceType {
             )),
         }
     }
+
+    fn from_url_scheme(url: &str) -> Option<SourceType> {
+        let (scheme, _) = url.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        SourceType::ALL.into_iter().find(|e| {
+            let form = url_form(*e);
+            form.scheme == scheme || form.aliases.contains(&scheme.as_str())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +469,19 @@ mod tests {
         );
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
+        }
+    }
+
+    #[test]
+    fn every_scheme_an_engine_spells_reads_back_as_that_engine() {
+        for engine in SourceType::ALL {
+            let form = url_form(engine);
+            for scheme in std::iter::once(form.scheme).chain(form.aliases.iter().copied()) {
+                for spelled in [scheme.to_string(), scheme.to_ascii_uppercase()] {
+                    let url = format!("{spelled}://h/db");
+                    assert_eq!(SourceType::from_url_scheme(&url), Some(engine), "{url}");
+                }
+            }
         }
     }
 }

@@ -90,19 +90,6 @@ impl SourceType {
     pub fn from_key_name(name: &str) -> Option<SourceType> {
         Self::ALL.into_iter().find(|e| e.key_name() == name)
     }
-
-    /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
-    pub fn from_url_scheme(url: &str) -> Option<SourceType> {
-        let (scheme, _) = url.split_once("://")?;
-        match scheme.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => Some(SourceType::Postgres),
-            "mysql" => Some(SourceType::Mysql),
-            "sqlserver" | "mssql" => Some(SourceType::Mssql),
-            "mongodb" | "mongodb+srv" => Some(SourceType::Mongo),
-            "oracle" => Some(SourceType::Oracle),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]

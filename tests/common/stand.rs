@@ -1,6 +1,7 @@
 //! The stand registry (ADR-0043 S1): one reader of the compose files; addresses come from compose variables, meaning from the `x-stand` mapping, joined to the product enums.
 
 use regex::Regex;
+use rivet::config::capability::EngineCapabilities as _;
 use rivet::config::load::LoadTarget;
 use rivet::config::{DestinationType, SourceType};
 use serde::Deserialize;
