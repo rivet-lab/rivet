@@ -62,7 +62,7 @@ fn try_lock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
 /// Release the lock explicitly, so a descriptor inherited by a child cannot keep it.
 fn unlock(file: &std::fs::File) {
     if let Err(e) = file.unlock() {
-        log::warn!("could not release a staging file lock: {e}");
+        log::warn!(target: "rivet::destination::local", "could not release a staging file lock: {e}");
     }
 }
 
@@ -71,7 +71,7 @@ fn remove_staging(path: &Path) {
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        log::warn!("could not remove the staging file {}: {e}", path.display());
+        log::warn!(target: "rivet::destination::local", "could not remove the staging file {}: {e}", path.display());
     }
 }
 
@@ -172,13 +172,15 @@ fn sweep_dead_staging(dir: &Path) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
-                log::warn!("could not test the staging file {name} for a live writer: {e}");
+                log::warn!(target: "rivet::destination::local", "could not test the staging file {name} for a live writer: {e}");
                 continue;
             }
         }
         match std::fs::remove_file(&path) {
-            Ok(()) => log::info!("removed the staging file {name} a stopped run left behind"),
-            Err(e) => log::warn!(
+            Ok(()) => {
+                log::info!(target: "rivet::destination::local", "removed the staging file {name} a stopped run left behind")
+            }
+            Err(e) => log::warn!(target: "rivet::destination::local",
                 "could not remove the staging file {name} a stopped run left behind: {e}"
             ),
         }
@@ -267,7 +269,7 @@ impl super::Destination for LocalDestination {
             remove_staging(&tmp);
             return Err(e.into());
         }
-        log::info!("wrote {}", target.display());
+        log::info!(target: "rivet::destination::local", "wrote {}", target.display());
         Ok(super::WriteOutcome::opaque())
     }
 

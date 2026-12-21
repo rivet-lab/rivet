@@ -40,7 +40,7 @@ const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
 pub(crate) fn retry_layer(
     max_times: usize,
     wait: &dyn Fn(Duration) -> Duration,
-) -> RetryLayer<RivetRetryNotify> {
+) -> RetryLayer<impl opendal::layers::RetryInterceptor> {
     RetryLayer::new()
         .with_max_times(max_times)
         .with_min_delay(wait(OBJECT_RETRY_MIN_DELAY))
@@ -56,13 +56,13 @@ impl opendal::layers::RetryInterceptor for RivetRetryNotify {
     fn intercept(&self, err: &opendal::Error, dur: Duration) {
         let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
         if n == 0 {
-            log::warn!(
+            log::warn!(target: "rivet::destination::cloud",
                 "destination: transient error, retrying in {:.1}s (further retries log at \
                  DEBUG; the run summary reports the total): {err}",
                 dur.as_secs_f64(),
             );
         } else {
-            log::debug!(
+            log::debug!(target: "rivet::destination::cloud",
                 "destination: transient error, retrying in {:.1}s: {err}",
                 dur.as_secs_f64(),
             );
@@ -201,12 +201,12 @@ fn io_runtime_unavailable(e: std::io::Error) -> anyhow::Error {
 }
 
 impl<B: CloudBackend> CloudDestination<B> {
-    pub fn new(config: &DestinationConfig) -> Result<Self> {
+    pub(crate) fn new(config: &DestinationConfig) -> Result<Self> {
         Self::new_with_retries(config, DEFAULT_MAX_RETRIES)
     }
 
     /// Build the destination with an explicit OpenDAL retry budget.
-    pub fn new_with_retries(config: &DestinationConfig, max_times: usize) -> Result<Self> {
+    pub(crate) fn new_with_retries(config: &DestinationConfig, max_times: usize) -> Result<Self> {
         let runtime = io_runtime()?;
         let _guard = runtime.enter();
 
@@ -250,7 +250,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             )
             .and_then(|mut entries| entries.next().transpose());
         if let Some(e) = first_page.as_ref().err() {
-            log::debug!("{}://{}: container probe: {e}", B::SCHEME, self.container);
+            log::debug!(target: "rivet::destination::cloud", "{}://{}: container probe: {e}", B::SCHEME, self.container);
         }
         if listing_says_container_absent::<B>(first_page.as_ref().err().map(opendal::Error::kind)) {
             crate::rivet_bail!(
@@ -300,7 +300,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             dst.close()?;
             super::WriteOutcome::opaque()
         };
-        log::info!("uploaded {}://{} ({size} bytes)", B::SCHEME, key);
+        log::info!(target: "rivet::destination::cloud", "uploaded {}://{} ({size} bytes)", B::SCHEME, key);
         Ok(outcome)
     }
 }
@@ -415,6 +415,35 @@ mod tests {
         AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
         take_from,
     };
+    /// Only the first transient retry of the process warns; every later one is DEBUG, so a retry storm cannot flood the log.
+    #[test]
+    fn a_transient_retry_after_the_first_does_not_warn() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        use opendal::layers::RetryInterceptor as _;
+        install_warn_capture();
+        let first = "intercept-probe-first-7f3a";
+        let later = "intercept-probe-later-7f3a";
+        let wait = std::time::Duration::from_millis(400);
+        super::RivetRetryNotify.intercept(
+            &opendal::Error::new(opendal::ErrorKind::Unexpected, first),
+            wait,
+        );
+        super::RivetRetryNotify.intercept(
+            &opendal::Error::new(opendal::ErrorKind::Unexpected, later),
+            wait,
+        );
+        assert!(
+            captured_warnings_mentioning(first).len() <= 1,
+            "{:?}",
+            captured_warnings_mentioning(first)
+        );
+        assert_eq!(
+            captured_warnings_mentioning(later),
+            Vec::<String>::new(),
+            "a retry after the process's first is logged at DEBUG, not WARN"
+        );
+    }
+
     /// The delays the retry layer is built with, as it passes them: the first and the longest wait, and the retries a load store takes.
     #[test]
     fn the_production_object_store_retry_schedule_is_these_delays() {

@@ -2,7 +2,9 @@
 
 use crate::destination::gcs::GcsStore;
 use crate::manifest::MANIFEST_MAX_BYTES;
-use crate::manifest::census::{ManifestCensus, dedupe_by_run_id, ensure_single_generation};
+use crate::manifest::census::{
+    CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation,
+};
 use crate::manifest::{MANIFEST_FILENAME, ManifestStatus, PartStatus, RunManifest};
 use anyhow::{Context, Result};
 
@@ -222,7 +224,9 @@ fn latest_single_generation(
     keyed: Vec<(String, RunManifest)>,
 ) -> Result<Vec<(String, RunManifest)>> {
     let sel = latest_full(keyed);
-    ensure_single_generation(&ManifestCensus::new(&sel).runs().iter().collect::<Vec<_>>())?;
+    let census = ManifestCensus::new(&sel);
+    let runs: Vec<&CensusRun<'_>> = census.runs().iter().collect();
+    ensure_single_generation(&runs)?;
     Ok(sel)
 }
 

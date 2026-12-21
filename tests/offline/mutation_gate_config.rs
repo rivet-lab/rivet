@@ -258,12 +258,12 @@ fn exclude_patterns_are_not_over_broad() {
         // Other operator shapes: a bare `replace && with `, `replace < with <=`
         // or `replace || with &&` fragment matches these.
         "src/plan/waves.rs:109:38: replace && with || in pack",
-        "src/manifest.rs:119:52: replace && with || in identity_family",
+        "crates/rivet-delivery/src/manifest.rs:119:52: replace && with || in identity_family",
         "src/pipeline/run.rs:651:33: replace || with && in run_waves",
         "crates/rivet-config/src/tuning/adaptive.rs:251:31: replace < with <= in GovernorState::observe",
         "src/plan/waves.rs:112:21: replace += with *= in pack",
         // Delete-expression and delete-match-arm shapes.
-        "src/manifest.rs:114:8: delete ! in identity_family",
+        "crates/rivet-delivery/src/manifest.rs:114:8: delete ! in identity_family",
         "src/plan/waves.rs:109:20: delete ! in pack",
         "src/bin/tool/insert.rs:693:9: delete match arm \"page_view\" in gen_event_payload",
         // Function-stub shapes.

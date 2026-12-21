@@ -117,8 +117,8 @@ SEAMS = (
     ("crates/rivet-config/src/config/", "a config field"),
     ("crates/rivet-source/src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
-    ("src/destination/", "a destination or an output sink"),
-    ("src/format/", "an output sink"),
+    ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
+    ("crates/rivet-delivery/src/format/", "an output sink"),
     ("src/load/", "a write leg"),
 )
 
@@ -490,7 +490,7 @@ def staged_violations(cwd: Path | str | None = None) -> list[str]:
     """The refusals for the staged change: its added lines and manifests, and during a merge only those that hold against every parent."""
     parents = merge_parents(cwd)
     bad = added_line_violations(
-        git(*DIFF, "--cached", cwd=cwd), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
+        graded_diff("--cached", lambda *a: git(*a, cwd=cwd)), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
         tuple(git(*DIFF, "--cached", sha, cwd=cwd) for sha in parents),
     )
     staged = cargo_manifests(None, cwd)
@@ -1602,6 +1602,32 @@ def self_test() -> int:
     Path(repo, "src/more.rs").write_text(attr)
     git("add", "-A", cwd=repo)
     assert merge_parents(repo) == [] and [v.split(": ")[0] for v in staged_violations(repo)] == ["src/more.rs:1"], "a normal commit grades every added line"
+    shutil.rmtree(repo)
+
+    def staged_move(extra: str) -> str:
+        """A temp repo with `src/core.rs` moved to `crates/c/src/core.rs` in the index, `extra` appended to it, nothing committed."""
+        repo = merging(lambda repo, git_in: None)
+        git("merge", "--abort", cwd=repo)
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git("mv", "src/core.rs", "crates/c/src/core.rs", cwd=repo)
+        if extra:
+            q = Path(repo, "crates/c/src/core.rs")
+            q.write_text(q.read_text() + extra)
+        git("add", "-A", cwd=repo)
+        return repo
+
+    repo = staged_move("")
+    assert added_line_violations(git(*DIFF, "--cached", cwd=repo), denied, lambda p: git("show", f":{p}", check=False, cwd=repo)), \
+        "against the plain staged diff a pure move shows its attribute as added"
+    assert not staged_violations(repo), f"a pure move of a file holding an attribute is no violation: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move(attr)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/core.rs:23"], f"a move that adds an attribute is refused at that line: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move("")
+    Path(repo, "crates/c/src/new.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/new.rs:1"], f"a new file with an attribute is refused: {staged_violations(repo)}"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:
