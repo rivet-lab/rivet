@@ -12,6 +12,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Wall-time budget below which the test is considered healthy.  Above this,
@@ -73,9 +74,9 @@ fn seed_wide_table(row_count: i64) -> (String, WideTableCleanup) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn task_9_1_moderate_dataset_exports_within_time_budget() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // 5_000 rows × 200B payload ≈ 1 MiB of source data.  Large enough to
     // exercise multiple internal batches but small enough to stay under
@@ -124,12 +125,12 @@ fn task_9_1_moderate_dataset_exports_within_time_budget() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn task_9_1_split_by_size_produces_multiple_files_and_no_row_loss() {
     // Forcing a small max_file_size splits the single dataset into several
     // parquet files.  Every chunk must go somewhere; the total row count
     // across all parts must equal the source.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 3_000;
     let (table, _guard) = seed_wide_table(ROWS);
@@ -178,12 +179,12 @@ fn task_9_1_split_by_size_produces_multiple_files_and_no_row_loss() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
     // Parallel chunked export with 4 workers against an auto-split plan.
     // Assertions: total row count equals source; every source id appears
     // exactly once in the concatenation of output parquets.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 200;
     let (table, _guard) = seed_wide_table(ROWS);

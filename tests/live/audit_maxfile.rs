@@ -33,6 +33,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test audit_maxfile -- --ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Self-seed a wide content table (`id, title, body, raw_html, metadata jsonb`)
@@ -73,9 +74,9 @@ fn seed_wide_content(rows: i64) -> (String, PgTable) {
 // one oversized file with no warning.
 // Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_maxfilesize_parquet_warns_when_inert() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Self-seed a wide content fixture (text + jsonb) so the test is independent
     // of the seed-binary `content_items` table — that one is NOT provisioned in
@@ -157,9 +158,9 @@ fn audit_maxfilesize_parquet_warns_when_inert() {
 // `--require-manifest` flag). Asserts CORRECT behavior; expected to FAIL until
 // fixed (no such seam exists today, so this exit stays 0).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_validate_absent_prefix_can_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // A minimal config with a local destination. We never run `rivet run`, so
     // no manifest is ever written at the prefix below.
