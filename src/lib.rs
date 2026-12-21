@@ -89,7 +89,7 @@ pub use rivet_core::facade::types;
 pub mod source {
     pub use rivet_source::source::*;
     #[cfg(feature = "oracle")]
-    pub use rivet_source_oracle::facade::oracle;
+    pub use rivet_source_oracle::facade::source::oracle;
 }
 pub use rivet_state::state;
 
