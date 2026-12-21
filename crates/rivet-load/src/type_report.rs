@@ -328,11 +328,10 @@ fn col_width(rows: &[TypeReportRow], f: impl Fn(&TypeReportRow) -> usize) -> usi
 }
 
 fn fidelity_marker(f: TypeFidelity) -> &'static str {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match f {
         TypeFidelity::Lossy | TypeFidelity::Unsupported => " ✗",
         TypeFidelity::LogicalString => " ~",
-        _ => "",
+        TypeFidelity::Exact | TypeFidelity::Compatible => "",
     }
 }
 

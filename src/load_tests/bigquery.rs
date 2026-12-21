@@ -3,8 +3,8 @@
 #[cfg(test)]
 use crate::load::*;
 use anyhow::Result;
-use rivet_load_bigquery::bigquery::*;
-use rivet_load_bigquery::bq_rest::stand::{Stand, StandApi as _, json};
+use rivet_load_bigquery::facade::bigquery::*;
+use rivet_load_bigquery::facade::bq_rest::stand::{Stand, StandApi as _, json};
 
 /// A re-baseline buffers one tombstone per live base row its buffer does not hold, over the source columns only, and reports the rows the buffer gained.
 #[test]
@@ -298,7 +298,7 @@ fn on(stand: &Stand) -> BigQueryLoader {
 
 /// Every statement the stand was sent, in order.
 fn statements(stand: &Stand) -> Vec<String> {
-    let sql = |r: &rivet_load_bigquery::bq_rest::stand::Seen| {
+    let sql = |r: &rivet_load_bigquery::facade::bq_rest::stand::Seen| {
         r.body["configuration"]["query"]["query"]
             .as_str()
             .map(String::from)

@@ -6,21 +6,21 @@ use anyhow::{Context, Result};
 use staging::{Cleanup, maybe_cleanup};
 use std::sync::Arc;
 
-pub mod cdc;
-pub mod compact;
-pub mod ledger;
-pub mod orchestrate;
-pub mod part_lists;
-pub mod part_pos;
-pub mod partition_budget;
-pub mod pin;
-pub mod plan;
+pub(crate) mod cdc;
+pub(crate) mod compact;
+pub(crate) mod ledger;
+pub(crate) mod orchestrate;
+pub(crate) mod part_lists;
+pub(crate) mod part_pos;
+pub(crate) mod partition_budget;
+pub(crate) mod pin;
+pub(crate) mod plan;
 pub(crate) mod pool;
-pub mod reconcile;
-pub mod result;
-pub mod staging;
-pub mod target;
-pub mod target_range;
+pub(crate) mod reconcile;
+pub(crate) mod result;
+pub(crate) mod staging;
+pub(crate) mod target;
+pub(crate) mod target_range;
 
 pub use crate::load_settings::LoadMode;
 
@@ -677,7 +677,8 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     }
 }
 
-pub use crate::types::ident::{is_safe_load_ident, latin_fold};
+pub use crate::types::ident::is_safe_load_ident;
+pub(crate) use crate::types::ident::latin_fold;
 
 /// Refuse any Parquet URI that can't be splice-safely single-quoted into the warehouse load statement.
 pub fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {

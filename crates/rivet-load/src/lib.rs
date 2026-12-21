@@ -5,11 +5,13 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod key_admission;
-pub mod load;
-pub mod load_settings;
-pub mod rollover;
-pub mod type_report;
+pub mod facade;
+
+mod key_admission;
+mod load;
+mod load_settings;
+mod rollover;
+mod type_report;
 
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::enrich;

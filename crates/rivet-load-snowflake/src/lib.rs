@@ -5,8 +5,10 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod snowflake;
-pub(crate) mod snowflake_rest;
+pub mod facade;
+
+mod snowflake;
+mod snowflake_rest;
 
 pub(crate) use rivet_config::config;
 #[cfg(test)]
@@ -20,5 +22,5 @@ pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
-pub(crate) use rivet_load::load;
+pub(crate) use rivet_load::facade::load;
 pub(crate) use rivet_source::source;

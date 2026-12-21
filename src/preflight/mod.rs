@@ -5,7 +5,7 @@ pub(crate) use postgres::table_from_simple_query;
 pub(crate) mod cdc_health;
 pub(crate) mod cursor_expr;
 mod doctor;
-pub use rivet_load::key_admission;
+pub use rivet_load::facade::key_admission;
 mod mongo;
 mod mssql;
 mod mysql;
@@ -14,7 +14,7 @@ mod oracle;
 mod postgres;
 mod schema_error;
 pub mod type_report;
-pub use rivet_load::type_report::load_type_reports;
+pub use rivet_load::facade::type_report::load_type_reports;
 
 pub(crate) use crate::plan::diagnostic::ExportDiagnostic;
 pub use crate::plan::diagnostic::HealthVerdict;

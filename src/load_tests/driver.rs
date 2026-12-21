@@ -7,7 +7,7 @@ use crate::error::Refused;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use crate::{bigquery, snowflake};
 use anyhow::Result;
-use rivet_load::load::*;
+use rivet_load::facade::load::*;
 use staging::Cleanup;
 use std::sync::Arc;
 

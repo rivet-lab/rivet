@@ -4,19 +4,19 @@
 fn build_plans(
     cfg: &crate::config::Config,
     load: &crate::config::load::LoadSection,
-    reports: Vec<rivet_load::type_report::ExportTypeReport>,
+    reports: Vec<rivet_load::facade::type_report::ExportTypeReport>,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::build_plans(cfg, load, reports, &crate::targets::targets())
+    rivet_load::facade::load::plan::build_plans(cfg, load, reports, &crate::targets::targets())
 }
 
 fn build_plans_keyed(
     cfg: &crate::config::Config,
     load: &crate::config::load::LoadSection,
-    reports: Vec<rivet_load::type_report::ExportTypeReport>,
-    keys: &rivet_load::load_settings::RecordedKeys,
-    fit: rivet_load::load::plan::SpecFit,
+    reports: Vec<rivet_load::facade::type_report::ExportTypeReport>,
+    keys: &rivet_load::facade::load_settings::RecordedKeys,
+    fit: rivet_load::facade::load::plan::SpecFit,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::build_plans_keyed(
+    rivet_load::facade::load::plan::build_plans_keyed(
         cfg,
         load,
         reports,
@@ -31,9 +31,9 @@ fn resolve_keys(
     load: &crate::config::load::LoadSection,
     recorded: Option<&[String]>,
     specs: &[crate::types::target::TargetColumnSpec],
-    fit: rivet_load::load::plan::SpecFit,
+    fit: rivet_load::facade::load::plan::SpecFit,
 ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    rivet_load::load::plan::resolve_keys(
+    rivet_load::facade::load::plan::resolve_keys(
         export,
         load,
         recorded,
@@ -46,11 +46,11 @@ fn resolve_keys(
 fn resolve_partition(
     export: &str,
     load: &crate::config::load::LoadSection,
-    mode: rivet_load::load_settings::LoadMode,
+    mode: rivet_load::facade::load_settings::LoadMode,
     specs: &[crate::types::target::TargetColumnSpec],
-    fit: rivet_load::load::plan::SpecFit,
-) -> anyhow::Result<Option<rivet_load::load::plan::TablePartition>> {
-    rivet_load::load::plan::resolve_partition(
+    fit: rivet_load::facade::load::plan::SpecFit,
+) -> anyhow::Result<Option<rivet_load::facade::load::plan::TablePartition>> {
+    rivet_load::facade::load::plan::resolve_partition(
         export,
         load,
         mode,
@@ -64,15 +64,15 @@ fn plan_loads(
     config_path: &str,
     selection: &crate::load::plan::Selection,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::plan_loads(config_path, selection, &crate::targets::targets())
+    rivet_load::facade::load::plan::plan_loads(config_path, selection, &crate::targets::targets())
 }
 
 use crate::config::load::HOURLY_LIFETIME_DAYS;
 use crate::config::load::{Granularity, LoadSection, LoadTarget};
 use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::Result;
-use rivet_load::load::plan::*;
-use rivet_load::load_settings::{LoadMode, RecordedKeys, resolved_deleted_flag};
+use rivet_load::facade::load::plan::*;
+use rivet_load::facade::load_settings::{LoadMode, RecordedKeys, resolved_deleted_flag};
 
 mod tests {
     use super::resolved_deleted_flag;
@@ -219,7 +219,7 @@ mod tests {
 
     use crate::types::TypeFidelity;
     use crate::types::target::{BqType, ChType, ExportTarget, SfType, TargetInput};
-    use rivet_load::type_report::{ExportTypeReport, TypeReportRow};
+    use rivet_load::facade::type_report::{ExportTypeReport, TypeReportRow};
 
     /// A report row as `type_report::collect_report` builds one.
     fn row_from_spec(spec: &TargetColumnSpec) -> TypeReportRow {

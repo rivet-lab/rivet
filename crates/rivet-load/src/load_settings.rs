@@ -81,7 +81,7 @@ pub(crate) fn overlay(
     section.overlay(export, table)
 }
 
-pub use crate::config::load::effective_load;
+use crate::config::load::effective_load;
 
 /// Whether THIS export's base carries the delete flag, from the config alone.
 pub fn resolved_deleted_flag(

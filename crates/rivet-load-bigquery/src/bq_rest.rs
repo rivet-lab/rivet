@@ -2289,7 +2289,7 @@ mod tests {
 
 /// The BigQuery client a [`Stand`] answers, over the shared scripted HTTP stand.
 #[cfg(any(test, feature = "testkit"))]
-pub mod stand {
+pub(crate) mod stand {
     use super::{Auth, BigQueryApi};
     use crate::secret::Secret;
     pub use crate::test_stub::http::{Seen, Stand, json};

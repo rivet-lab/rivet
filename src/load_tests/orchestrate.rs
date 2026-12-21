@@ -11,7 +11,7 @@ use crate::load::staging::{
     bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing,
 };
 use crate::state::{LoadRecord, StateStore};
-use rivet_load::load::orchestrate::*;
+use rivet_load::facade::load::orchestrate::*;
 
 mod load_ledger_tests {
     use super::*;

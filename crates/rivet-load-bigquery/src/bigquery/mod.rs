@@ -94,7 +94,7 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
 mod cdc_tests;
-pub mod compaction;
+pub(crate) mod compaction;
 mod ddl;
 mod shape;
 #[cfg(test)]

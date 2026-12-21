@@ -9,9 +9,9 @@ use crate::config::load::MAX_TABLE_PARTITIONS;
 pub use crate::config::load::{
     Granularity, KeyColumns, LoadSection, LoadTarget, PartitionForm, PartitionSpec,
 };
+pub(crate) use crate::load_settings::RecordedKeys;
 pub use crate::load_settings::{
-    CdcLayout, LoadMode, RecordedKeys, effective_load, load_mode_of, resolved_deleted_flag,
-    resolved_layout, resolved_partition,
+    CdcLayout, LoadMode, load_mode_of, resolved_deleted_flag, resolved_layout, resolved_partition,
 };
 pub(crate) use crate::load_settings::{cdc_layout, overlay};
 
@@ -695,10 +695,9 @@ pub fn build_plans_keyed(
                 .err()
                 .map(|e| format!("{e:#}"))
         });
-        #[expect(clippy::wildcard_enum_match_arm)]
         let clustering = match eff_load.cluster_by {
             KeyColumns::Auto => Clustering::Auto(cluster_by),
-            _ => Clustering::Written(cluster_by),
+            KeyColumns::None | KeyColumns::Columns(_) => Clustering::Written(cluster_by),
         };
         plans.push(LoadPlan {
             export_name: export.name.clone(),
@@ -1055,13 +1054,12 @@ pub fn resolve_keys(
     if fit == SpecFit::Strict
         && let Some(missing) = pk.iter().find(|c| type_of(c).is_none())
     {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let fix = match &load.pk {
             KeyColumns::Auto => {
                 "`rivet run` recorded it as the source table's key; name the export's own key \
                  columns under `pk:` in its `load:` block"
             }
-            _ => "fix `pk` in the export's `load:` block",
+            KeyColumns::None | KeyColumns::Columns(_) => "fix `pk` in the export's `load:` block",
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_KEY_COLUMN_INVALID,
@@ -1286,7 +1284,7 @@ pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> 
 }
 
 /// Resolve the config's source engine into the CDC [`SourceEngine`] the dedup view's `__pos` parse is keyed on.
-pub fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
+pub(crate) fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
     let yaml = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;

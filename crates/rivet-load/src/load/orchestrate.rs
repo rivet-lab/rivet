@@ -80,23 +80,21 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
             let outcome = (|| -> Result<TableDone> {
                 let pinned = pin_plan_to_its_run(plan, state.as_ref(), &cfg, "load")?;
                 let plan = &pinned;
+                let run = TableRun {
+                    plan,
+                    run_id: &run_id,
+                    allow_source_drift: drift,
+                    rebuild_changelog: args.rebuild_changelog,
+                    state: state.as_ref(),
+                    load_id: &load_id,
+                    journal,
+                };
                 match plan.mode {
                     load::plan::LoadMode::Cdc => {
                         let pk = require_pk(plan, "cdc")?;
                         refuse_mixed_mongo_ids(&cfg, plan, &args.config)?;
-                        #[expect(clippy::expect_used)]
-                        match load_one_cdc(
-                            plan,
-                            &run_id,
-                            engine.expect("engine resolved above for a cdc plan"),
-                            pk,
-                            drift,
-                            args.rebuild_changelog,
-                            state.as_ref(),
-                            ledger_errored,
-                            &load_id,
-                            journal,
-                        )? {
+                        let engine = cdc_engine(engine, plan)?;
+                        match load_one_cdc(run, pk, engine, ledger_errored)? {
                             Some(report) => {
                                 say(format!(
                                     "CDC LOAD OK [{}]: {}",
@@ -113,17 +111,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
                     }
                     load::plan::LoadMode::Incremental => {
                         let pk = require_pk(plan, "incremental")?;
-                        match load_one_incremental(
-                            plan,
-                            &run_id,
-                            pk,
-                            drift,
-                            args.rebuild_changelog,
-                            state.as_ref(),
-                            &load_id,
-                            &args.config,
-                            journal,
-                        )? {
+                        match load_one_incremental(run, pk, &args.config)? {
                             Some(report) => {
                                 say(format!(
                                     "INCREMENTAL LOAD OK [{}]: {}",
@@ -1572,19 +1560,49 @@ fn rebaseline_refusal_text(quoted_changes: &str) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn load_one_cdc(
+/// The source engine a CDC plan loads under, or the coded invariant error when none was resolved.
+fn cdc_engine(
+    engine: Option<load::cdc::SourceEngine>,
     plan: &load::plan::LoadPlan,
-    run_id: &str,
-    engine: load::cdc::SourceEngine,
-    pk: &[String],
+) -> Result<load::cdc::SourceEngine> {
+    engine.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!(
+                "`{}`: a cdc plan reached its load with no source engine resolved",
+                plan.table
+            ),
+        )
+    })
+}
+
+/// What one table's load takes from the run: its plan, ids, switches and ledger.
+struct TableRun<'a> {
+    plan: &'a load::plan::LoadPlan,
+    run_id: &'a str,
     allow_source_drift: bool,
     rebuild_changelog: bool,
-    state: Option<&StateStore>,
+    state: Option<&'a StateStore>,
+    load_id: &'a str,
+    journal: &'a load::result::JobJournal,
+}
+
+/// Load a single export's CDC runs.
+fn load_one_cdc(
+    run: TableRun<'_>,
+    pk: &[String],
+    engine: load::cdc::SourceEngine,
     ledger_errored: bool,
-    load_id: &str,
-    journal: &load::result::JobJournal,
 ) -> Result<Option<load::CdcLoadReport>> {
+    let TableRun {
+        plan,
+        run_id,
+        allow_source_drift,
+        rebuild_changelog,
+        state,
+        load_id,
+        journal,
+    } = run;
     let job = LoadJob {
         plan,
         state,
@@ -1777,7 +1795,6 @@ pub fn whole_pass_into_buffer_note(fqtn: &str, run_id: &str) -> String {
 
 /// Why a whole-table run is appended to the change log instead of landing as `<table>`.
 pub fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         load::ObjectKind::View => format!(
             "  note: `{fqtn}` is already the current-state view over its change log — run \
@@ -1789,7 +1806,7 @@ pub fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) ->
              that turned the table into that log stopped before building the view — so run \
              {run_id}'s whole pass is appended to the log and the view is built"
         ),
-        _ => format!(
+        load::ObjectKind::Table | load::ObjectKind::Other => format!(
             "  note: `{fqtn}` already holds rows from an earlier load, and an incremental load \
              never overwrites a table that exists — it becomes the change log `{fqtn}__changes` \
              and run {run_id}'s whole pass is appended to it (at least once; the view keeps the \
@@ -1847,18 +1864,20 @@ fn overwritten_delta_warning(
 }
 
 /// Load a single export's INCREMENTAL runs.
-#[allow(clippy::too_many_arguments)]
 fn load_one_incremental(
-    plan: &load::plan::LoadPlan,
-    run_id: &str,
+    run: TableRun<'_>,
     pk: &[String],
-    allow_source_drift: bool,
-    rebuild_changelog: bool,
-    state: Option<&StateStore>,
-    load_id: &str,
     config: &str,
-    journal: &load::result::JobJournal,
 ) -> Result<Option<IncrementalReport>> {
+    let TableRun {
+        plan,
+        run_id,
+        allow_source_drift,
+        rebuild_changelog,
+        state,
+        load_id,
+        journal,
+    } = run;
     let cursor = plan.cursor_column.clone().ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,

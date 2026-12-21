@@ -35,7 +35,7 @@ pub(crate) use rivet_source::connect;
 pub mod fuzz;
 pub use rivet_config::journal;
 pub use rivet_delivery::manifest;
-pub use rivet_load::load;
+pub use rivet_load::facade::load;
 pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::facade::resource;
@@ -146,6 +146,6 @@ pub(crate) use rivet_core::facade::workers;
 #[cfg(test)]
 mod load_tests;
 pub(crate) mod targets;
-pub(crate) use rivet_load_bigquery::{bigquery, bq_rest};
-pub(crate) use rivet_load_clickhouse::clickhouse;
-pub(crate) use rivet_load_snowflake::snowflake;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;

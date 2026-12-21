@@ -16,5 +16,5 @@ pub(crate) fn test_plan(
     mode: crate::load::plan::LoadMode,
     gcs_prefix: &str,
 ) -> crate::load::plan::LoadPlan {
-    rivet_load::load::plan::test_plan(mode, gcs_prefix, crate::targets::targets())
+    rivet_load::facade::load::plan::test_plan(mode, gcs_prefix, crate::targets::targets())
 }

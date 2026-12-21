@@ -5,7 +5,7 @@ use crate::config::load::BaseSupport;
 use crate::load;
 use crate::load::ledger::ledger_status;
 use crate::load::{ObjectKind, Ownership};
-use rivet_load::load::compact::*;
+use rivet_load::facade::load::compact::*;
 
 mod tests {
     use super::*;

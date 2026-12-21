@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::destination::gcs::GcsStore;
 use parquet::file::metadata::ParquetMetaData;
-use rivet_load::load::target_range::*;
+use rivet_load::facade::load::target_range::*;
 
 mod tests {
     use super::*;

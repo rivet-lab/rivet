@@ -41,7 +41,7 @@ testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-load/testkit", "
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
-unreachable_pub = "warn"
+unreachable_pub = "deny"
 unsafe_code = "deny"
 
 [lints.clippy]

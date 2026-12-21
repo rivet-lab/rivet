@@ -1,6 +1,6 @@
 //! `rivet check --type-report` — tabular and JSON output.
 
-pub use rivet_load::type_report::{
+pub use rivet_load::facade::type_report::{
     ExportTypeReport, TypeReportRow, print_table, report_from_mappings,
 };
 

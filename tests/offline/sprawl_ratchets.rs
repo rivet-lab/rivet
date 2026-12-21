@@ -74,10 +74,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         154,
     ),
     (
-        "crates/rivet-load/src/load/orchestrate.rs::run_loads#1",
-        159,
-    ),
-    (
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
         162,
     ),

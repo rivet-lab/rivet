@@ -17,7 +17,7 @@ use super::contract::{
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
 pub use crate::types::parse_column_overrides as parse_column_overrides_pub;
 use crate::types::parse_column_overrides;
-pub(crate) use rivet_load::load_settings::{continued_key, keyset_continued_key};
+pub(crate) use rivet_load::facade::load_settings::{continued_key, keyset_continued_key};
 
 /// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
 const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \

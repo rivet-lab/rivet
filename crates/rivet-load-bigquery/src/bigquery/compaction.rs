@@ -204,11 +204,26 @@ pub(crate) fn day_windows(
 /// A `date` as a literal of the partition column's BigQuery type.
 pub(crate) fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String {
     let d = date.format("%Y-%m-%d");
-    #[expect(clippy::wildcard_enum_match_arm)]
     match target_type {
         TargetType::BigQuery(BqType::Date) => format!("DATE '{d}'"),
         TargetType::BigQuery(BqType::DateTime) => format!("DATETIME '{d}T00:00:00'"),
-        _ => format!("TIMESTAMP '{d} 00:00:00+00'"),
+        TargetType::BigQuery(
+            BqType::Bool
+            | BqType::Int64
+            | BqType::Float64
+            | BqType::Numeric
+            | BqType::BigNumeric
+            | BqType::Time
+            | BqType::Timestamp
+            | BqType::String
+            | BqType::Bytes
+            | BqType::Json
+            | BqType::Array(_),
+        )
+        | TargetType::Snowflake(_)
+        | TargetType::ClickHouse(_)
+        | TargetType::DuckDb(_)
+        | TargetType::Unmapped => format!("TIMESTAMP '{d} 00:00:00+00'"),
     }
 }
 

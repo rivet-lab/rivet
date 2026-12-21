@@ -15,7 +15,7 @@ pub struct ColumnLanding {
 }
 
 /// The landing of every row of a type report.
-pub fn landings(rows: &[TypeReportRow]) -> Vec<ColumnLanding> {
+pub(crate) fn landings(rows: &[TypeReportRow]) -> Vec<ColumnLanding> {
     rows.iter()
         .map(|r| ColumnLanding {
             column: r.column.clone(),

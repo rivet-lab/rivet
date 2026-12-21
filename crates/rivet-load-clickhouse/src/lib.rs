@@ -5,7 +5,9 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod clickhouse;
+pub mod facade;
+
+mod clickhouse;
 
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::tuning;
@@ -20,5 +22,5 @@ pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;
-pub(crate) use rivet_load::load;
+pub(crate) use rivet_load::facade::load;
 pub(crate) use rivet_source::source;
