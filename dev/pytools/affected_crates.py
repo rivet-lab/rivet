@@ -304,13 +304,17 @@ def fixture_workspace(tmp: Path, crates: dict[str, list[str]]) -> None:
 
 
 KNOWN_RED = "dev/release_oracle/known_red.py"
-SOURCE_DIR = "crates/rivet-source/src/source"
 
 
 def per_engine(template: str, *, existing: bool) -> tuple[str, ...]:
     """`template` filled with each engine key the product names, only the paths that exist when `existing`."""
     paths = tuple(template.format(k) for k in source_keys())
     return tuple(x for x in paths if (ROOT / x).is_file()) if existing else paths
+
+
+def engine_files(name: str) -> tuple[str, ...]:
+    """Every engine's own `name`, whichever source crate and layout holds it."""
+    return tuple(p.relative_to(ROOT).as_posix() for k in source_keys() for p in sorted(ROOT.glob(f"crates/rivet-source*/src/**/{k}/{name}")))
 
 
 VERIFIER_ALL = (
@@ -334,7 +338,7 @@ CORE_SITE = "crates/rivet-core/src/test_stub.rs"
 TREE_SITE = "tests/offline/no_rust_seeder_guard.rs"
 PIPE_SITE = "src/pipeline/{}.rs"
 EVERY = ()
-PGOUTPUT_SITES = per_engine(SOURCE_DIR + "/{}/pgoutput.rs", existing=True)
+PGOUTPUT_SITES = engine_files("pgoutput.rs")
 CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (
     ((CORE_SITE,), ("crates/rivet-state/src/state/mod.rs", "crates/rivet-source/src/source/mod.rs", "crates/rivet-config/src/config/mod.rs", "crates/rivet-newcrate/src/lib.rs", "src/load/mod.rs"), False),
     ((TREE_SITE,), ("CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md", "deny.toml", "Dockerfile", "sgconfig.yml", "lint/ast-grep/notes.md", "newdir/sub/notes.md", "scripts/mutants.py", "pyproject.toml", "uv.lock", ".python-version", "LICENSE", "rivet_roadmap.md", "fuzz/seeds/sql_query_text/new", "docs/new-guide.md", "dev/pytools/newtool.py", ".github/workflows/nightly-live.yml", "clippy.toml", "fuzz/fuzz_targets/new_target.rs", ".githooks/pre-commit", "examples/new.yaml", "README.md", "build.rs"), False),
@@ -344,12 +348,12 @@ CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (
     ((PIPE_SITE.format("keyset"),), ("proptest-regressions/pipeline/keyset.txt",), False),
     ((PIPE_SITE.format("run"),), ("proptest-regressions/pipeline/run.txt",), False),
     (("crates/rivet-core/src/types/kind_doc.rs",), ("docs/type-mapping.md", "docs/reference/cli.md", KNOWN_RED, "crates/rivet-core/README.md"), False),
-    (PGOUTPUT_SITES, ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md") + per_engine(SOURCE_DIR + "/{}/mod.rs", existing=True), False),
+    (PGOUTPUT_SITES, ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md"), False),
     (("crates/rivet-source/src/source/statement_truth.rs",), per_engine("dev/fixtures/statement_truth/{}/new.sql", existing=False), False),
     (("crates/rivet-config/src/config/load.rs",), ("crates/rivet-config/src/config/tests/source_state_key_corpus.tsv", "docs/recipes/idempotent-warehouse-load.md"), False),
     (("crates/rivet-state/src/state/migrations/golden.rs",), ("crates/rivet-state/src/state/migrations/golden.txt",), False),
     (("tests/scenarios/src/lib.rs", TREE_SITE), ("tests/scenarios/src/lib.rs",), False),
-    *(((CORE_SITE, t), (KNOWN_RED,), True) for t in per_engine(SOURCE_DIR + "/{}/arrow_convert/type_table.rs", existing=True)),
+    *(((CORE_SITE, t), (KNOWN_RED,), True) for t in engine_files("arrow_convert/type_table.rs")),
     (PGOUTPUT_SITES, ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md"), True),
     (("crates/rivet-core/src/types/kind_doc.rs",), ("docs/reference/cli.md",), True),
     (EVERY, ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "changelog.d/x.md", "tests/scenarios/Cargo.toml"), False),
