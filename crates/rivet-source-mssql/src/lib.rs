@@ -1,5 +1,8 @@
 //! Rivet's SQL Server source engine (ADR-0044): its driver, row loop, decoders, CDC reader and catalog SQL text.
 
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
@@ -9,9 +12,9 @@ pub mod facade;
 
 mod mssql;
 
-pub(crate) use rivet_config::config;
+pub(crate) use rivet_config::facade::config;
 #[cfg(test)]
-pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
