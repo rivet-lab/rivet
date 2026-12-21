@@ -201,7 +201,7 @@ fn one_pass_note(
 
 /// Whether the plan `check` ran already admitted this batch export, its `columns:` first-row probe included.
 fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bool {
-    !type_report::is_stream(export)
+    !crate::plan::type_probe::is_stream(export)
         && seeded!(
             "check-reprobes-an-admitted-override",
             false,

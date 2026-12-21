@@ -54,7 +54,7 @@ fn refuse_uncapturable_cdc_tables(
 fn cdc_tables_of(exports: &[&ExportConfig]) -> Vec<String> {
     exports
         .iter()
-        .filter(|e| super::type_report::is_stream(e))
+        .filter(|e| crate::plan::type_probe::is_stream(e))
         .flat_map(|e| crate::config::cdc_captured_tables(e))
         .collect()
 }

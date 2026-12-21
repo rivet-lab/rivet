@@ -68,6 +68,12 @@ pub mod plan {
     pub mod test_support {
         pub use crate::plan::test_support::test_plan;
     }
+    pub mod type_probe {
+        pub use crate::plan::type_probe::{
+            finer_than_microsecond_of, is_stream, probe_mappings, refuse_override_wire_mismatch_on,
+            report_units, unit_overrides,
+        };
+    }
     pub mod validate {
         pub use crate::plan::validate::{Diagnostic, DiagnosticLevel, validate_plan};
     }

@@ -307,7 +307,7 @@ fn admitted_config(
                 path,
                 || {
                     let mut src = crate::engines::create_source(&plan.source)?;
-                    crate::preflight::type_report::probe_mappings(
+                    crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
                         false,
                         &plan.base_query,

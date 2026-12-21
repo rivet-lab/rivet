@@ -116,7 +116,7 @@ fn capture_open_forensics(
         return;
     };
     summary.server_context_json = src.server_context();
-    match crate::preflight::type_report::probe_mappings(
+    match crate::plan::type_probe::probe_mappings(
         src,
         false,
         &plan.base_query,
@@ -132,7 +132,7 @@ fn capture_open_forensics(
                     );
                 }
                 summary.open_finer_than_microsecond =
-                    crate::preflight::type_report::finer_than_microsecond_of(
+                    crate::plan::type_probe::finer_than_microsecond_of(
                         src,
                         plan.source_table.as_deref(),
                         &plan.base_query,

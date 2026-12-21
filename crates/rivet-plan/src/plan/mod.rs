@@ -12,6 +12,7 @@ pub(crate) mod recommend;
 pub(crate) mod reconcile;
 pub(crate) mod repair;
 pub(crate) use rivet_load::facade::rollover;
+pub(crate) mod type_probe;
 pub(crate) mod validate;
 pub(crate) mod waves;
 

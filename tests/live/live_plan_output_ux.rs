@@ -130,7 +130,7 @@ fn plan_pretty_with_output_is_not_a_silent_noop() {
 /// arithmetic is unreachable offline (the function opens a real source before
 /// computing anything), and nothing live ever read the value — `grep -rn
 /// row_estimate tests/` found only the PREFLIGHT estimate, which is a different
-/// code path (`src/preflight/analysis.rs`), and three frozen legacy fixtures
+/// code path (`crates/rivet-plan/src/plan/analysis.rs`), and three frozen legacy fixtures
 /// that are compared against themselves. So a planner that reported a garbage
 /// row count — or none at all — shipped green through every gate.
 ///
