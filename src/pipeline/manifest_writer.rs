@@ -870,7 +870,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = build_manifest(ManifestStatus::Success);
         let held = write_manifest_as(&local_dest(dir.path()), &m, Commit::HoldMarker).unwrap();
-        let (released, read_back) = held.release_marker(true, || Err(anyhow::anyhow!("no route")));
+        let (released, read_back) = held.release_marker(true, || Err(test_anyhow!("no route")));
         let why = released.not_delivered().unwrap_or_default();
         assert!(
             why.starts_with("--validate passed but _SUCCESS could not be written")

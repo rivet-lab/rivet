@@ -686,6 +686,19 @@ impl MssqlSource {
 }
 
 impl Source for MssqlSource {
+    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            "replication slots are not supported for this source"
+        )
+    }
+
+    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Mssql)
     }

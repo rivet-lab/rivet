@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < engines < format < destination < manifest < plan < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -277,9 +277,7 @@ pair (`--no-capture`) for that.
 crate from the ADR-0044 placement table, which must place every module of `LAYERS`
 exactly once. A reference from a `rivet-core` module to a module outside it fails,
 from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
-name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
-reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
-fails until it is deleted. A module outside a crate (`rivet-core` and every crate above it)
+name a crate above it. A module outside a crate (`rivet-core` and every crate above it)
 that names a test-gated item or module of it fails unless that item is gated
 `#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
 list pins it. The names read are the item's own path, the path a `pub use` (named or

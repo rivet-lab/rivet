@@ -39,7 +39,7 @@ sha2 = { version = "0.10", features = ["oid"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "chrono", "vendored-openssl"] }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
-zeroize = "1"
+zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.6"

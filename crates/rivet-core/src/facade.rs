@@ -148,7 +148,7 @@ pub mod scalar {
     pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 }
 pub mod secret {
-    pub use crate::secret::{REDACTED, Secret};
+    pub use crate::secret::{REDACTED, Secret, SecretBytes};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod skip_log {
@@ -224,7 +224,9 @@ pub mod types {
         };
     }
     pub mod ident {
-        pub use crate::types::ident::{is_safe_load_ident, latin_fold};
+        pub use crate::types::ident::{
+            is_creation_stamp, is_safe_load_ident, latin_fold, stamp_key,
+        };
     }
     pub mod kind {
         pub use crate::types::kind::CommonKind;

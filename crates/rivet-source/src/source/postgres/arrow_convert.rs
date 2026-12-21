@@ -1829,7 +1829,7 @@ mod temporal_refusal_tests {
         use super::side_a;
         assert_eq!(side_a(Ok(Some(7i16))), Some(7));
         assert_eq!(side_a::<i16>(Ok(None)), None);
-        assert_eq!(side_a::<i16>(Err(anyhow::anyhow!("x"))), None);
+        assert_eq!(side_a::<i16>(Err(test_anyhow!("x"))), None);
     }
 
     /// No cell is read with the panicking `Row::get`; the only `.get(` calls are on non-Row receivers.

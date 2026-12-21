@@ -359,7 +359,7 @@ def verify_gc_survival(led: Ledger, *, bucket: str, pfx: str, cfg_text: str,
     dangerous case is a concurrent extract whose committed parts have no manifest
     yet — indistinguishable from crash debris except by a liveness signal.
 
-    The contract (src/load/reconcile.rs) is three-way, and all three arms are
+    The contract (crates/rivet-load/src/load/reconcile.rs) is three-way, and all three arms are
     asserted here:
 
     * a part in a `success` manifest → KEEP, always;

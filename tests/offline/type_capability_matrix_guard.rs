@@ -325,11 +325,6 @@ fn every_mongo_row_delivers_the_json_document_blob_alike_on_the_change_stream() 
     );
 }
 
-/// The rows and dated leg defects the parity driver expects to miss their ADR target, as `engine:native` (` (target)` for a leg defect); a fix deletes its line, a new defect is fixed, not added.
-const KNOWN_DEFECTS: &[&str] = &[
-    // ratchet-pin: type-known-defects (review 2027-02-01) strings
-]; // ratchet-pin: end
-
 /// The fields a ledger row may carry.
 const ROW_KEYS: [&str; 16] = [
     "native_type",
@@ -952,7 +947,7 @@ fn leg_defect_fixture() -> LegDefect {
     }
 }
 
-/// Every marked row of `doc` as `KNOWN_DEFECTS` spells it, and every dated leg defect as `engine:native (target)`.
+/// Every marked row of `doc` as `engine:native`, and every dated leg defect as `engine:native (target)`.
 fn marked(doc: &Value) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for e in keys(doc, "engines") {
@@ -968,41 +963,10 @@ fn marked(doc: &Value) -> BTreeSet<String> {
     out
 }
 
-/// Every marker of `doc` that `named` does not name, and every name with no marker left.
-fn known_defects_against(doc: &Value, named: &[&str]) -> Vec<String> {
-    let named: BTreeSet<String> = named.iter().map(|s| s.to_string()).collect();
-    let marked = marked(doc);
-    marked
-        .symmetric_difference(&named)
-        .map(|m| {
-            if marked.contains(m) {
-                format!("{m}: a new known defect, blessed into the ledger instead of fixed")
-            } else {
-                format!("{m}: fixed, its marker is gone — delete its KNOWN_DEFECTS line")
-            }
-        })
-        .collect()
-}
-
-/// Every marker of `doc` that `KNOWN_DEFECTS` does not name, and every name with no marker left.
-fn known_defect_violations(doc: &Value) -> Vec<String> {
-    known_defects_against(doc, KNOWN_DEFECTS)
-}
-
-#[test]
-fn known_defect_rows_only_shrink() {
-    let bad = known_defect_violations(&ledger());
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
 #[test]
 fn the_ledger_marks_no_known_defect() {
-    assert_eq!(KNOWN_DEFECTS.len(), 0);
     assert_eq!(marked(&ledger()), BTreeSet::new());
 }
-
-/// The rows `ledger_with_marked_inet` marks, as `KNOWN_DEFECTS` would spell them.
-const MARKED_FIXTURE: &[&str] = &["postgres:INET", "postgres:CIDR"];
 
 /// The mapping of `engine`'s row `native`, for a test to edit.
 fn row_mut<'a>(doc: &'a mut Value, engine: &str, native: &str) -> &'a mut serde_yaml_ng::Mapping {
@@ -1028,35 +992,6 @@ fn ledger_with_marked_inet() -> Value {
         );
     }
     doc
-}
-
-#[test]
-fn a_known_defect_moved_to_another_row_is_refused() {
-    let mut doc = ledger_with_marked_inet();
-    let marker = row_mut(&mut doc, "postgres", "INET")
-        .remove("known_defect")
-        .unwrap();
-    row_mut(&mut doc, "mysql", "DATETIME(6)").insert("known_defect".into(), marker);
-    assert_eq!(
-        known_defects_against(&doc, MARKED_FIXTURE),
-        [
-            "mysql:DATETIME(6): a new known defect, blessed into the ledger instead of fixed",
-            "postgres:INET: fixed, its marker is gone — delete its KNOWN_DEFECTS line"
-        ],
-        "a marker moved to another row kept the count and went unnoticed"
-    );
-}
-
-#[test]
-fn a_fixed_defect_left_in_known_defects_is_refused() {
-    let mut doc = ledger_with_marked_inet();
-    row_mut(&mut doc, "postgres", "INET")
-        .remove("known_defect")
-        .unwrap();
-    assert_eq!(
-        known_defects_against(&doc, MARKED_FIXTURE),
-        ["postgres:INET: fixed, its marker is gone — delete its KNOWN_DEFECTS line"]
-    );
 }
 
 #[test]

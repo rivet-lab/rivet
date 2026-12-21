@@ -719,7 +719,7 @@ pub(crate) mod tests {
             key: &str,
         ) -> Result<crate::destination::WriteOutcome> {
             if self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.ok {
-                return Err(anyhow::anyhow!("injected: write of '{key}' refused"));
+                return Err(test_anyhow!("injected: write of '{key}' refused"));
             }
             Ok(crate::destination::WriteOutcome { content_md5: None })
         }
@@ -730,6 +730,46 @@ pub(crate) mod tests {
                 retry_safe: true,
                 partial_write_risk: false,
             }
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -748,6 +788,46 @@ pub(crate) mod tests {
                 retry_safe: true,
                 partial_write_risk: false,
             }
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 

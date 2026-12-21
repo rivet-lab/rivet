@@ -1,5 +1,11 @@
 //! Rivet's config layer (ADR-0044): the config model and its parsing, tuning profiles, enrichment, quality checks and the journal.
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+
 #[macro_use]
 extern crate rivet_core;
 

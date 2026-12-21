@@ -1,0 +1,43 @@
+id: no-disallowed-lint-escape
+valid:
+  - '#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]'
+  - '#![deny(clippy::disallowed_methods)]'
+  - '#[expect(clippy::disallowed_methods, reason = "r")] fn f() { let e = anyhow::Error::msg("x"); }'
+  - "#[cfg(test)]\n#[expect(clippy::disallowed_methods, reason = \"r\")]\n#[test]\nfn t() { let c = || 1; }"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let r = std::panic::catch_unwind(body);\n}"
+  - '#[allow(clippy::unwrap_used)] fn f() {}'
+  - '#[expect(clippy::wildcard_enum_match_arm)] fn f() {}'
+  - '#[allow(dead_code)] fn all() {}'
+  - '#[doc = "allow(clippy::disallowed_methods)"] fn f() {}'
+  - 'fn f() { let style = clippy::all; }'
+invalid:
+  - '#[allow(clippy::disallowed_methods)] fn f() {}'
+  - '#[warn(clippy::disallowed_methods)] fn f() {}'
+  - '#[allow(clippy::disallowed_macros)] fn f() {}'
+  - '#[expect(clippy::disallowed_macros)] fn f() {}'
+  - '#[expect(clippy::disallowed_types)] type T = zeroize::Zeroizing<String>;'
+  - '#[allow(clippy::disallowed_method)] fn f() {}'
+  - '#![allow(clippy::disallowed_methods)]'
+  - '#![expect(clippy::disallowed_methods)]'
+  - "mod m {\n    #![expect(clippy::disallowed_methods)]\n}"
+  - '#[cfg_attr(test, expect(clippy::disallowed_methods))] fn f() {}'
+  - '#[cfg_attr(unix, cfg_attr(test, allow(clippy::disallowed_macros)))] fn f() {}'
+  - '#[expect(clippy::disallowed_methods)] fn f() { mod m { fn g() {} } }'
+  - '#[expect(clippy::disallowed_methods)] fn f() { fn g() {} }'
+  - '#[expect(clippy::disallowed_methods)] fn f() { const _: () = (); }'
+  - '#[expect(clippy::disallowed_methods)] mod m { fn g() {} }'
+  - '#[expect(clippy::disallowed_methods)] impl S { fn g() {} }'
+  - "#[expect(clippy::disallowed_methods)]\n#[test]\nfn t() { impl S {} }"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let r = { fn g() {} g() };\n}"
+  - '#[allow(warnings)] fn f() {}'
+  - '#[allow(clippy::all)] fn f() {}'
+  - '#[expect(clippy::style)] fn f() {}'
+  - '#[allow(clippy)] fn f() {}'
+  - '#[allow(clippy /* c */ :: /* c */ disallowed_methods)] fn f() {}'
+  - '#[allow /* c */ (clippy::disallowed_methods)] fn f() {}'
+  - '#[r#allow(clippy::r#disallowed_methods)] fn f() {}'
+  - 'macro_rules! m { () => { #[allow(clippy::disallowed_methods)] fn g() {} } }'
+  - 'macro_rules! m { () => { #[expect(clippy::disallowed_methods)] fn g() {} } }'
+  - 'macro_rules! m { ($i:item) => { #[cfg_attr(test, expect(clippy::disallowed_macros))] $i } }'
+  - 'm! { #[allow(clippy::disallowed_types)] type T = u8; }'
+  - '#[allow(unused, clippy::disallowed_types)] fn f() {}'

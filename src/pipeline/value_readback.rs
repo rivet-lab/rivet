@@ -170,11 +170,11 @@ pub(crate) fn split_unit_manifests(
 pub(crate) fn latest_split_generation(
     units: Vec<crate::manifest::RunManifest>,
 ) -> Result<Vec<crate::manifest::RunManifest>> {
-    use crate::manifest::census::{ManifestCensus, ensure_single_generation};
+    use crate::manifest::census::{CensusRun, ManifestCensus, ensure_single_generation};
     let keyed: Vec<(String, crate::manifest::RunManifest)> =
         units.into_iter().map(|m| (m.run_id.clone(), m)).collect();
     let census = ManifestCensus::new(&keyed);
-    let latest = census.latest_generation();
+    let latest: Vec<&CensusRun<'_>> = census.latest_generation();
     ensure_single_generation(&latest)?;
     Ok(latest.iter().map(|r| r.manifest.clone()).collect())
 }

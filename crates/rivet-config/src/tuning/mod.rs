@@ -16,9 +16,7 @@ mod adaptive;
 pub mod memory;
 mod profile;
 
-/// The governor's sampling seam. Production wiring reaches it through
-/// `impl PressureSource for Box<dyn Source>`, which lives beside `Source`; a fake sampler is
-/// how the runner-side blind-signal wiring is driven without a live database.
+/// The governor's sampling seam: production samples through `MonitorPressure` (src/pipeline/governor.rs), a test through a fake sampler.
 pub use adaptive::PressureSource;
 pub use adaptive::{
     ADAPTIVE_SAMPLE_INTERVAL, BlindSignal, DecisionCause, Governor, next_adaptive_batch_size,

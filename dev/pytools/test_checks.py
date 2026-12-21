@@ -60,21 +60,21 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-config/src/config/tests/validation.rs::qualified_override_matching_the_export_table_validates": "must not error",
     "crates/rivet-config/src/config/tests/validation.rs::query_file_relative_path_accepted_at_load": "must not error",
     "crates/rivet-config/src/config/dial/mod.rs::hostless_socket_url_with_explicit_tls_disable_is_allowed": "must not error",
-    "src/destination/cloud.rs::new_with_retries_zero_builds_no_retry_probe_destination": "must not error",
+    "crates/rivet-delivery/src/destination/cloud.rs::new_with_retries_zero_builds_no_retry_probe_destination": "must not error",
     "crates/rivet-core/src/gcp_auth.rs::roast_gcs_adc_loader_plugs_into_opendal_refresh_hook_not_static_token": "compile-time",
-    "src/format/mod.rs::create_format_parquet_uncompressed_finish_ok": "must not error",
-    "src/format/parquet.rs::create_writer_gzip_succeeds": "must not error",
-    "src/format/parquet.rs::create_writer_lz4_succeeds": "must not error",
-    "src/format/parquet.rs::create_writer_snappy_succeeds": "must not error",
-    "src/format/parquet.rs::create_writer_uncompressed_succeeds": "must not error",
-    "src/format/parquet.rs::create_writer_zstd_default_level_succeeds": "must not error",
-    "src/format/parquet.rs::create_writer_zstd_explicit_level_succeeds": "must not error",
-    "src/format/parquet.rs::finish_without_write_produces_valid_empty_parquet": "must not error",
-    "src/format/parquet.rs::row_group_rows_none_uses_library_default": "must not error",
-    "src/format/parquet.rs::row_group_rows_some_succeeds": "must not error",
-    "src/format/parquet.rs::write_batch_and_finish_returns_ok": "must not error",
+    "crates/rivet-delivery/src/format/mod.rs::create_format_parquet_uncompressed_finish_ok": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_gzip_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_lz4_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_snappy_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_uncompressed_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_zstd_default_level_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::create_writer_zstd_explicit_level_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::finish_without_write_produces_valid_empty_parquet": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::row_group_rows_none_uses_library_default": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::row_group_rows_some_succeeds": "must not error",
+    "crates/rivet-delivery/src/format/parquet.rs::write_batch_and_finish_returns_ok": "must not error",
     "src/init/mod.rs::validate_accepts_neither_or_one_bucket": "must not error",
-    "src/load/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
+    "src/load_tests/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
     "src/notify.rs::degraded_triggers_degraded_event": "unchecked",
     "src/notify.rs::error_message_included_in_stub": "unchecked",
     "src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
@@ -115,7 +115,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 180  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 177  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min

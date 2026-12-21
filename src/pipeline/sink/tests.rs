@@ -1130,7 +1130,7 @@ impl crate::format::FormatWriter for FailingWriter {
     fn write_batch(&mut self, _batch: &RecordBatch) -> crate::error::Result<()> {
         self.calls += 1;
         if self.calls > self.fail_after {
-            anyhow::bail!("gremlin: injected write failure at call {}", self.calls);
+            test_bail!("gremlin: injected write failure at call {}", self.calls);
         }
         Ok(())
     }
@@ -1140,6 +1140,8 @@ impl crate::format::FormatWriter for FailingWriter {
     fn bytes_written(&self) -> u64 {
         0
     }
+
+    fn note(&mut self, _key: &str, _value: &str) {}
 }
 
 /// A writer that always reports enormous bytes_written, forcing `maybe_split` to trigger after every batch, while never actually failing.
@@ -1157,6 +1159,8 @@ impl crate::format::FormatWriter for SplitTriggerWriter {
     fn bytes_written(&self) -> u64 {
         999_999_999
     }
+
+    fn note(&mut self, _key: &str, _value: &str) {}
 }
 
 #[test]
