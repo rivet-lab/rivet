@@ -1,0 +1,52 @@
+//! Rivet's bigquery load target (ADR-0044): its loader, SQL dialect and type and partition rules.
+
+#![deny(clippy::disallowed_methods)]
+
+#[macro_use]
+extern crate rivet_core;
+
+/// An uncoded error built from `args` the way `anyhow!` builds it.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(test)]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::test_error(format_args!($($arg)+))
+    };
+}
+
+pub(crate) use rivet_core::rivet_bail;
+
+pub mod facade;
+
+mod bigquery;
+mod bq_rest;
+
+pub(crate) use rivet_config::config;
+pub(crate) use rivet_config::enrich;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::host_env;
+pub(crate) use rivet_core::facade::secret;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::skip_log;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_load::facade::load;
+pub(crate) use rivet_source::source;

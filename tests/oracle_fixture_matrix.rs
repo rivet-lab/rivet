@@ -6,6 +6,7 @@
 //! ratchet guard asserts every mapped id exists and declares a real oracle.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 mod harness;
 

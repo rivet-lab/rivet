@@ -117,6 +117,24 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
             let coll = command.get_str("find").unwrap_or("t").to_string();
             doc! { "cursor": { "id": 0i64, "ns": format!("{db}.{coll}"), "firstBatch": rows }, "ok": 1.0 }
         }
+        "aggregate" => {
+            let watch = command
+                .get_array("pipeline")
+                .ok()
+                .and_then(|stages| stages.first())
+                .and_then(Bson::as_document)
+                .is_some_and(|stage| stage.contains_key("$changeStream"));
+            let ns = format!(
+                "{db}.{}",
+                command.get_str("aggregate").unwrap_or("$cmd.aggregate")
+            );
+            if watch {
+                doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
+            } else {
+                let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
+                doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }
+            }
+        }
         _ => doc! { "ok": 1.0 },
     }
 }

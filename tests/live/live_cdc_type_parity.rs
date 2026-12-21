@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rivet::types::target::ExportTarget;
+use rivet_core::facade::types::target::ExportTarget;
 
 use crate::common::*;
 
@@ -2283,8 +2283,8 @@ fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
 #[test]
 #[ignore = "resolver-only, no stand"]
 fn a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
-    use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
-    use rivet::types::{RivetType, derive_fidelity};
+    use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
+    use rivet_core::facade::types::{RivetType, derive_fidelity};
     let rivet_type = RivetType::Decimal {
         precision: 38,
         scale: 38,

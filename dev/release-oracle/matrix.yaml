@@ -77,8 +77,6 @@ engines:
       - { tag: "23-free", image: "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093", port: 55023 }
 
 # ── Object-store backends (local fakes) ─────────────────────────────────────
-# One CloudDestination impl (src/destination/cloud.rs) serves all three; the gate
-# proves each wire protocol end-to-end against its emulator.
 stores:
   s3:      { emulator: minio,    endpoint: "http://127.0.0.1:9000",  bucket: rivet-oracle }
   gcs:     { emulator: fake-gcs, endpoint: "http://127.0.0.1:4443",  bucket: rivet-oracle }

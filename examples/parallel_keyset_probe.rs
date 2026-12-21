@@ -13,6 +13,7 @@
 //!     "mysql://rivet:rivet@127.0.0.1:3310/bench" big id 4 10000
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 use mysql::Pool;
 use mysql::prelude::*;

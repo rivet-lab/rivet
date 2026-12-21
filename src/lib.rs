@@ -12,6 +12,12 @@
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
 // against a second copy whose types are unrelated — the error is confusing and
@@ -21,26 +27,64 @@ pub use arrow;
 #[macro_use]
 extern crate rivet_core;
 
+/// An uncoded error built from `args` the way `anyhow!` builds it.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(test)]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::test_error(format_args!($($arg)+))
+    };
+}
+
+/// Return an uncoded error, as `bail!` does.
+#[cfg(test)]
+macro_rules! test_bail {
+    ($($arg:tt)+) => {
+        return Err(test_anyhow!($($arg)+))
+    };
+}
+
+/// Return an uncoded error unless `cond` holds, as `ensure!` does.
+#[cfg(test)]
+macro_rules! test_ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !($cond) {
+            test_bail!($($arg)+);
+        }
+    };
+}
+
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::engine;
-pub use rivet_core::error;
-pub(crate) use rivet_source::connect;
+pub use rivet_core::facade::error;
 pub mod engines;
-pub mod format;
-pub(crate) use rivet_core::gcp_auth;
+pub(crate) use rivet_core::facade::gcp_auth;
+pub use rivet_delivery::format;
+pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::journal;
-pub mod load;
-pub mod manifest;
+pub use rivet_delivery::manifest;
+pub use rivet_load::facade::load;
 pub mod pipeline;
 pub use rivet_config::tuning;
-pub use rivet_core::resource;
-pub use rivet_core::types;
+pub use rivet_core::facade::resource;
+pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::source::*;
@@ -53,7 +97,7 @@ pub use rivet_state::state;
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) mod destination;
+pub(crate) use rivet_delivery::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///
@@ -115,23 +159,24 @@ pub use rivet_config::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
-pub(crate) use rivet_core::host_env;
-pub use rivet_core::redact;
-pub use rivet_core::secret;
+pub(crate) use rivet_core::facade::host_env;
+pub use rivet_core::facade::redact;
+pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
-pub(crate) use rivet_core::skip_log;
+pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
-pub(crate) use rivet_core::test_arrow;
+pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
-pub(crate) use rivet_core::test_hook;
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
-pub(crate) use rivet_core::test_num;
+pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::unreachable;
+pub(crate) use rivet_core::facade::test_stub;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
@@ -144,6 +189,12 @@ pub(crate) use rivet_core::unreachable;
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
 pub(crate) use rivet_config::quality;
-pub(crate) use rivet_core::scalar;
-pub(crate) use rivet_core::sql;
-pub(crate) use rivet_core::workers;
+pub(crate) use rivet_core::facade::scalar;
+pub(crate) use rivet_core::facade::sql;
+pub(crate) use rivet_core::facade::workers;
+#[cfg(test)]
+mod load_tests;
+pub(crate) mod targets;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;

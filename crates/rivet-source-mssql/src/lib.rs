@@ -10,15 +10,15 @@ pub mod mssql;
 pub(crate) use rivet_config::config;
 #[cfg(test)]
 pub(crate) use rivet_config::tuning;
-pub(crate) use rivet_core::error;
+pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
-pub(crate) use rivet_core::redact;
-pub(crate) use rivet_core::secret;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
-pub(crate) use rivet_core::sql;
+pub(crate) use rivet_core::facade::seeded;
+pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
-pub(crate) use rivet_core::test_num;
-pub(crate) use rivet_core::types;
-pub(crate) use rivet_core::url_text;
+pub(crate) use rivet_core::facade::test_num;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::url_text;
 pub(crate) use rivet_source::source;

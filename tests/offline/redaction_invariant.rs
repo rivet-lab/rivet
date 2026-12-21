@@ -15,7 +15,9 @@
 //!   `redact_error` at a downstream site can never corrupt an
 //!   upstream-redacted message.
 
-use rivet::redact::{redact_error, redact_secrets, redact_url_passwords, redacted_log_line};
+use rivet_core::facade::redact::{
+    redact_error, redact_secrets, redact_url_passwords, redacted_log_line,
+};
 
 /// Magic marker stand-in for a real password.  Any test that finds this
 /// string in a redacted artifact is a leak.
@@ -150,7 +152,7 @@ mod run_summary_redaction {
         // that exact contract by passing the message through the
         // public redactor here — the assertion below then proves the
         // produced summary JSON never contains the marker.
-        s = s.with_error(rivet::redact::redact_secrets(&msg));
+        s = s.with_error(rivet_core::facade::redact::redact_secrets(&msg));
         s.with_status("failed")
     }
 

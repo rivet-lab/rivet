@@ -2040,9 +2040,41 @@ pub(crate) mod tests {
                     .unwrap()
                     .push((from.to_string(), to.to_string()));
                 if self.fail {
-                    anyhow::bail!("simulated move failure")
+                    test_bail!("simulated move failure")
                 }
                 Ok(())
+            }
+
+            fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+                let _ = prefix;
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_DEST_INVARIANT,
+                    "list_prefix is not supported by this destination backend"
+                )
+            }
+
+            fn read(&self, key: &str) -> Result<Vec<u8>> {
+                let _ = key;
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_DEST_INVARIANT,
+                    "read is not supported by this destination backend"
+                )
+            }
+
+            fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+                let _ = key;
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_DEST_INVARIANT,
+                    "head is not supported by this destination backend"
+                )
+            }
+
+            fn remove(&self, key: &str) -> Result<()> {
+                let _ = key;
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_DEST_INVARIANT,
+                    "remove is not supported by this destination backend"
+                )
             }
         }
 

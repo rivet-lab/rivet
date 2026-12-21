@@ -486,7 +486,7 @@ mod tests {
             crate::error::code_of(&coded).map(|c| c.id),
             Some("RIVET_SOURCE_TABLE_NOT_FOUND")
         );
-        let other = missing_relation_of(&export)(anyhow::anyhow!("connection reset by peer"));
+        let other = missing_relation_of(&export)(test_anyhow!("connection reset by peer"));
         assert_eq!(crate::error::code_of(&other), None);
     }
 
@@ -761,7 +761,7 @@ mod tests {
 
     /// A connector that always fails with a password-bearing URL in its message.
     fn unreachable(_: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
-        anyhow::bail!("connect refused at postgres://u:connect_pw@127.0.0.1:1/db")
+        test_bail!("connect refused at postgres://u:connect_pw@127.0.0.1:1/db")
     }
 
     /// A baseline leg whose source cannot be reached is not refused by the text guard and draws one warning naming the export, the step, the masked cause and that the check did not run, without claiming admission.
@@ -982,7 +982,7 @@ mod tests {
                     Ok(Box::new(probing(vec![mapping])))
                 })
             } else {
-                Box::new(move |_| anyhow::bail!("connect refused for {name}"))
+                Box::new(move |_| test_bail!("connect refused for {name}"))
             };
             assert!(run(config, &export, &plan, connect).is_ok(), "{name}");
             let said = crate::test_stub::warn_log::captured_warnings_mentioning(name);
@@ -1025,7 +1025,7 @@ mod tests {
         );
         assert!(
             run(&pg, &stream_leg(&pg), &declared_text_plan("d"), |_| {
-                anyhow::bail!("unreachable")
+                test_bail!("unreachable")
             })
             .is_ok(),
             "an unreachable source"

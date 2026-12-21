@@ -42,7 +42,7 @@ SCRUB = re.compile(
 SITE = re.compile(r"\b(\w*bail|ensure|anyhow)!\s*\(|\b(CodedError::new)\(|\b(return\s+Err)\(")
 TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 #: A never-executed site here decides a write or a resume.
-WRITE_OR_RESUME = re.compile(r"^(src/load|crates/rivet-state/src/state)/|manifest|checkpoint|journal|run_store|commit|resume|ledger|cdc/sink")
+WRITE_OR_RESUME = re.compile(r"^(src/load|crates/rivet-load[\w-]*/src|crates/rivet-state/src/state)/|manifest|checkpoint|journal|run_store|commit|resume|ledger|cdc/sink")
 STATUSES = ("live", "offline-only", "never", "unmeasured")
 
 
