@@ -5,12 +5,6 @@
 # emulators AND (for the prefix + round-trip) real GCS via the DuckDB independent
 # oracle — the same discipline as source_parity_sweep, extended to the cloud leg.
 #
-# `engines:` is the guard's generic column axis — here the destination backends.
-# S3/GCS/Azure share ONE CloudDestination impl (src/destination/cloud.rs), so a
-# scenario proven by a shared-seam UNIT test (e.g. the prefix normalization) is
-# the SAME test in all three cloud columns; `local` is a separate impl (fs joins,
-# no OpenDAL) and is `na` where the scenario is a cloud-object-key concern.
-#
 # Cell = { test: <fn> } | { na: "<why n/a for this backend>" } | { gap: "<why,
 # ratcheted>" }. Same drift-guard as the sibling ledgers
 # (tests/offline/chunking_matrix_guard.rs).

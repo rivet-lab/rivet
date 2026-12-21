@@ -9,6 +9,7 @@
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 #[path = "offline/attestation_matrix_guard.rs"]
 mod attestation_matrix_guard;
@@ -197,8 +198,6 @@ mod compose_image_pins_guard;
 mod doc_symbol_guard;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
-#[path = "offline/error_code_ratchet.rs"]
-mod error_code_ratchet;
 #[path = "offline/invariant_ratchets.rs"]
 mod invariant_ratchets;
 #[path = "offline/known_red_guard.rs"]

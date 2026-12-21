@@ -801,8 +801,7 @@ mod tests {
             "error connecting to server: failed to lookup address information: Temporary failure in name resolution",
             "error connecting to server: failed to lookup address information: Name or service not known",
         ] {
-            let source =
-                crate::config::dial::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{driver}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{driver}");
@@ -824,8 +823,7 @@ mod tests {
             "db error: FATAL: password authentication failed for user \"u\"",
             "db error: FATAL: database \"d\" does not exist",
         ] {
-            let source =
-                crate::config::dial::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let source = crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             let state = state_connect_failed(url, &source);
             assert_eq!(
                 crate::error::classify_exit(&state),

@@ -1586,12 +1586,17 @@ mod render_guard_tests {
 
     #[test]
     fn a_panic_under_the_card_ui_clears_the_sender_and_restores_the_flags() {
-        let unwound = std::panic::catch_unwind(|| {
+        let card_ui_panics = || {
             let _flags = RenderFlags::set(true, Some(true));
             let _ui = CardUi::start(0, 0);
             assert!(ipc::IN_PROCESS_TX.lock().unwrap().is_some());
             panic!("a worker panicked");
-        });
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let unwound = std::panic::catch_unwind(card_ui_panics);
         assert!(unwound.is_err());
         assert!(
             ipc::IN_PROCESS_TX
@@ -1629,7 +1634,7 @@ mod run_concurrency_tests {
                     ..Default::default()
                 };
                 if export.name == "b" {
-                    (Err(anyhow::anyhow!("b refused")), summary)
+                    (Err(test_anyhow!("b refused")), summary)
                 } else {
                     (Ok(()), summary)
                 }
@@ -2324,7 +2329,7 @@ pub(crate) mod run_tail_tests {
             integrity_at in proptest::option::of(0usize..4),
         ) {
             let mut failures: Vec<anyhow::Error> =
-                (0..plain).map(|i| anyhow::anyhow!("plain failure {i}")).collect();
+                (0..plain).map(|i| test_anyhow!("plain failure {i}")).collect();
             if let Some(at) = integrity_at {
                 let at = at.min(failures.len());
                 failures.insert(
@@ -2368,7 +2373,7 @@ pub(crate) mod run_tail_tests {
 
         let many = fold_failures(
             vec![
-                anyhow::anyhow!("plain boom"),
+                test_anyhow!("plain boom"),
                 DataIntegrityError::new("rows differ").into(),
             ],
             " in the pool",
@@ -2399,12 +2404,12 @@ pub(crate) mod run_tail_tests {
                 codes::CONFIG_NO_EXPORTS,
                 "export 'session_timeouts' has a dns_records column",
             )),
-            anyhow::anyhow!("unsupported column type"),
+            test_anyhow!("unsupported column type"),
         ];
         assert_eq!(classify_exit(&fold_failures(permanent, "").unwrap_err()), 1);
         let retryable = vec![
-            anyhow::anyhow!("connection reset by peer"),
-            anyhow::anyhow!("permission denied on table x"),
+            test_anyhow!("connection reset by peer"),
+            test_anyhow!("permission denied on table x"),
         ];
         assert_eq!(classify_exit(&fold_failures(retryable, "").unwrap_err()), 2);
     }

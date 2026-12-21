@@ -9,6 +9,7 @@
 //!   `make test-types-live`   — full matrix with docker
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
 

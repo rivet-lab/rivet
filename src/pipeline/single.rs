@@ -396,7 +396,7 @@ mod tests {
             if n > 0 {
                 let ids: Vec<i64> = (0..n).collect();
                 let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(ids))])
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    .map_err(|e| test_anyhow!("{e}"))?;
                 sink.on_batch(&batch)?;
             }
             Ok(())
@@ -536,17 +536,17 @@ mod tests {
     }
 
     fn transient_err() -> anyhow::Error {
-        anyhow::anyhow!("connection reset by peer")
+        test_anyhow!("connection reset by peer")
     }
 
     fn permanent_err() -> anyhow::Error {
-        anyhow::anyhow!("permission denied for table users")
+        test_anyhow!("permission denied for table users")
     }
 
     /// The CONNECT decisions, which `is_port_closed`'s own test does not reach.
     #[test]
     fn a_dead_endpoint_bails_on_the_first_attempt_and_a_blip_still_retries() {
-        let dead = anyhow::anyhow!("connection refused");
+        let dead = test_anyhow!("connection refused");
 
         assert!(
             should_fail_fast_on_connect(0, &dead),
@@ -649,31 +649,31 @@ mod tests {
 
     #[test]
     fn is_port_closed_fast_bails_dead_endpoints_not_transient_blips() {
-        assert!(is_port_closed(&anyhow::anyhow!(
+        assert!(is_port_closed(&test_anyhow!(
             "error connecting to server: Connection refused (os error 61)"
         )));
-        assert!(is_port_closed(&anyhow::anyhow!(
+        assert!(is_port_closed(&test_anyhow!(
             "No route to host (os error 65)"
         )));
         let unresolved = crate::unreachable::describe_unreachable(
             "postgresql://rivet-no-such-host.invalid:5432/db",
             crate::unreachable::Surface::Source,
-            anyhow::anyhow!(
+            test_anyhow!(
                 "dns error: failed to lookup address information: Name or service not known"
             ),
         );
         assert!(is_port_closed(&unresolved), "{unresolved:#}");
         assert!(
-            !is_port_closed(&anyhow::anyhow!(
+            !is_port_closed(&test_anyhow!(
                 "dns error: failed to lookup address information: Name or service not known"
             )),
             "the seam's marker, not the words of an error, says the host did not resolve"
         );
-        assert!(!is_port_closed(&anyhow::anyhow!(
+        assert!(!is_port_closed(&test_anyhow!(
             "connection reset by peer (os error 54)"
         )));
-        assert!(!is_port_closed(&anyhow::anyhow!("broken pipe")));
-        assert!(!is_port_closed(&anyhow::anyhow!(
+        assert!(!is_port_closed(&test_anyhow!("broken pipe")));
+        assert!(!is_port_closed(&test_anyhow!(
             "db error: FATAL: the database system is starting up"
         )));
     }

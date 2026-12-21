@@ -1320,6 +1320,33 @@ mod tests {
             self.acked.push(position.clone());
             Ok(())
         }
+
+        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+            crate::source::cdc::RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(
+            &self,
+            _configured: &str,
+        ) -> Option<crate::source::cdc::ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     /// A `FakeStream` that also reports a drained frontier.
@@ -1337,6 +1364,29 @@ mod tests {
         }
         fn drained_frontier(&self) -> Option<Position> {
             Some(self.1.clone())
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+            crate::source::cdc::RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(
+            &self,
+            _configured: &str,
+        ) -> Option<crate::source::cdc::ReadableColumns> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 
@@ -1567,6 +1617,33 @@ mod tests {
             );
             Ok(())
         }
+
+        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+            crate::source::cdc::RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(
+            &self,
+            _configured: &str,
+        ) -> Option<crate::source::cdc::ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     #[test]
@@ -1613,12 +1690,39 @@ mod tests {
                 runaway_fuse();
                 match self.events.pop_front() {
                     Some(e) => Some(Ok(e)),
-                    None => Some(Err(anyhow::anyhow!("stream read failed mid-drain"))),
+                    None => Some(Err(test_anyhow!("stream read failed mid-drain"))),
                 }
             }
             fn ack(&mut self, position: &Position) -> Result<()> {
                 self.acked.push(position.clone());
                 Ok(())
+            }
+
+            fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+                crate::source::cdc::RowImage::Whole
+            }
+
+            fn retention_warnings(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+                None
+            }
+
+            fn readable_columns(
+                &self,
+                _configured: &str,
+            ) -> Option<crate::source::cdc::ReadableColumns> {
+                None
+            }
+
+            fn drained_frontier(&self) -> Option<Position> {
+                None
+            }
+
+            fn checkpoint_of(&self, position: &Position) -> Position {
+                position.clone()
             }
         }
 
@@ -3332,12 +3436,52 @@ mod tests {
                     .marker_through
                     .swap(true, std::sync::atomic::Ordering::SeqCst);
             if !marker && (name.starts_with("manifest") || name == "_SUCCESS") {
-                anyhow::bail!("injected: terminal write of '{key}' refused");
+                test_bail!("injected: terminal write of '{key}' refused");
             }
             self.inner.write(local, key)
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3357,6 +3501,46 @@ mod tests {
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3402,7 +3586,7 @@ mod tests {
                     .parts_seen
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n >= self.ok_parts {
-                    anyhow::bail!("injected: part write of '{key}' refused");
+                    test_bail!("injected: part write of '{key}' refused");
                 }
             }
             self.inner.write(local, key)
@@ -3413,6 +3597,38 @@ mod tests {
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3603,7 +3819,7 @@ mod tests {
                 let (n, timeout) = arrived
                     .wait_timeout_while(n, std::time::Duration::from_secs(10), |n| *n < self.want)
                     .unwrap();
-                anyhow::ensure!(
+                test_ensure!(
                     !timeout.timed_out(),
                     "only {} part upload(s) in flight at once",
                     *n
@@ -3613,6 +3829,46 @@ mod tests {
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3639,7 +3895,7 @@ mod tests {
                         |landed| !*landed,
                     )
                     .unwrap();
-                anyhow::bail!("injected: part upload of '{key}' refused");
+                test_bail!("injected: part upload of '{key}' refused");
             }
             self.inner.write(local, key)
         }
@@ -3648,6 +3904,38 @@ mod tests {
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3671,6 +3959,46 @@ mod tests {
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -3821,12 +4149,52 @@ mod tests {
             if key.ends_with(".parquet")
                 && self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.ok
             {
-                return Err(anyhow::anyhow!("injected: part upload of '{key}' refused"));
+                return Err(test_anyhow!("injected: part upload of '{key}' refused"));
             }
             self.inner.write(local, key)
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             self.inner.capabilities()
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -4493,7 +4861,7 @@ mod tests {
     struct FailingDestination;
     impl crate::destination::Destination for FailingDestination {
         fn write(&self, _local: &Path, _key: &str) -> Result<crate::destination::WriteOutcome> {
-            Err(anyhow::anyhow!("injected destination write failure"))
+            Err(test_anyhow!("injected destination write failure"))
         }
         fn capabilities(&self) -> crate::destination::DestinationCapabilities {
             crate::destination::DestinationCapabilities {
@@ -4502,6 +4870,46 @@ mod tests {
                 retry_safe: true,
                 partial_write_risk: false,
             }
+        }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -4613,10 +5021,37 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0
                 .next_change()
-                .or_else(|| Some(Err(anyhow::anyhow!("stopped"))))
+                .or_else(|| Some(Err(test_anyhow!("stopped"))))
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.0.ack(position)
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+            crate::source::cdc::RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(
+            &self,
+            _configured: &str,
+        ) -> Option<crate::source::cdc::ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 

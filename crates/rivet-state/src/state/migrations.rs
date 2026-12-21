@@ -3158,7 +3158,7 @@ mod tests {
         );
         assert_eq!(asked, 3, "asked at 0 s, 1 s and 1.2 s");
         let e = wait_while_a_lease_is_held(std::time::Duration::from_secs(30), || {
-            Err(anyhow::anyhow!("unreadable"))
+            Err(test_anyhow!("unreadable"))
         })
         .unwrap_err();
         assert_eq!(e.to_string(), "unreadable");

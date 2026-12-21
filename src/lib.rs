@@ -11,7 +11,12 @@
 //!
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
-#![deny(clippy::disallowed_methods)]
+
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
@@ -22,22 +27,60 @@ pub use arrow;
 #[macro_use]
 extern crate rivet_core;
 
+/// An uncoded error built from `args` the way `anyhow!` builds it.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(test)]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::test_error(format_args!($($arg)+))
+    };
+}
+
+/// Return an uncoded error, as `bail!` does.
+#[cfg(test)]
+macro_rules! test_bail {
+    ($($arg:tt)+) => {
+        return Err(test_anyhow!($($arg)+))
+    };
+}
+
+/// Return an uncoded error unless `cond` holds, as `ensure!` does.
+#[cfg(test)]
+macro_rules! test_ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !($cond) {
+            test_bail!($($arg)+);
+        }
+    };
+}
+
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::facade::engine;
 pub use rivet_core::facade::error;
-pub(crate) use rivet_source::connect;
 pub mod engines;
-pub mod format;
 pub(crate) use rivet_core::facade::gcp_auth;
+pub use rivet_delivery::format;
+pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::journal;
-pub mod load;
-pub mod manifest;
+pub use rivet_delivery::manifest;
+pub use rivet_load::facade::load;
 pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::facade::resource;
@@ -50,7 +93,7 @@ pub use rivet_state::state;
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) mod destination;
+pub(crate) use rivet_delivery::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///
@@ -127,6 +170,7 @@ pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
+#[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_env::facade::host_env;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
@@ -144,3 +188,9 @@ pub(crate) use rivet_config::quality;
 pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::workers;
+#[cfg(test)]
+mod load_tests;
+pub(crate) mod targets;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;

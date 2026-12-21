@@ -14,6 +14,7 @@ pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpo
      export does not re-baseline the stream.";
 
 /// A refusal of `code` whose text is `why`.
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     if seeded!("cdc-refusal-without-a-code", true, false) {
         return anyhow::Error::msg(why.into());

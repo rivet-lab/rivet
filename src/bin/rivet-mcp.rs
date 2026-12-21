@@ -24,7 +24,11 @@
 //! ```bash
 //! claude mcp add rivet -- rivet-mcp --stdio
 //! ```
-#![deny(clippy::disallowed_methods)]
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
 
 use clap::Parser;
 use rivet_env::facade::host_env;

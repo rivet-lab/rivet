@@ -138,7 +138,7 @@
 
 - id: gc-orphans-ignores-active-run
   class: "gc_orphans ignores the active-run signal -> deletes a live extract's unmanifested in-flight parts"
-  file: src/load/reconcile.rs
+  file: crates/rivet-load/src/load/reconcile.rs
   old: |2-
             if active && !terminal.contains(&key) {
   new: |2-
@@ -374,7 +374,7 @@
 
 - id: clickhouse-pull-skips-range-guard
   class: "ClickHouse load pulled through a named collection skips the DateTime64 range check -> 9999-12-31 stored clamped to 2299-12-31, silently"
-  file: src/load/clickhouse.rs
+  file: crates/rivet-load-clickhouse/src/clickhouse.rs
   old: |2-
             refuse_unholdable_temporals(&meta, uri)?;
   new: |2-
@@ -388,7 +388,7 @@
 
 - id: clickhouse-swap-insert-resent
   class: "ClickHouse full load resends a swap-table INSERT whose answer was lost -> the landed copy and the resent one both served, rows doubled"
-  file: src/load/clickhouse.rs
+  file: crates/rivet-load-clickhouse/src/clickhouse.rs
   old: |2-
             let rows = self.insert_uris(&swap, uris, Repeat::Undelivered)?;
   new: |2-
@@ -400,7 +400,7 @@
 
 - id: clickhouse-swap-table-kept-across-a-crash
   class: "ClickHouse full load reuses a swap table a crashed load left filled -> the re-run appends to it and swaps in duplicated rows"
-  file: src/load/clickhouse.rs
+  file: crates/rivet-load-clickhouse/src/clickhouse.rs
   old: |2-
                 "CREATE OR REPLACE TABLE",
   new: |2-

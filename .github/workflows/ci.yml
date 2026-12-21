@@ -153,8 +153,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
-      - name: The seeded-recall build compiles (every seed switch, as the nightly recall builds it)
-        run: cargo check --workspace --all-targets --features seeded
+      - name: Clippy on the seeded-recall build (every seed switch, as the nightly recall builds it)
+        run: cargo clippy --workspace --all-targets --features seeded -- -D warnings
       - name: The ast-grep rules with the pinned ast-grep (make lint-ast)
         run: |
           python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep

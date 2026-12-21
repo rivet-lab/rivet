@@ -170,7 +170,7 @@ mod connect_error_tests {
             let seen = describe_unreachable(
                 "https://127.0.0.1:8443",
                 surface,
-                anyhow::anyhow!(UNTRUSTED_CERT),
+                test_anyhow!("{UNTRUSTED_CERT}"),
             );
             assert_eq!(crate::error::error_code(&seen), Some(code), "{seen:#}");
             assert_eq!(crate::error::classify_exit(&seen), 1, "{seen:#}");
@@ -185,7 +185,7 @@ mod connect_error_tests {
             said(&describe_unreachable(
                 url,
                 surface,
-                anyhow::anyhow!(UNTRUSTED_CERT),
+                test_anyhow!("{UNTRUSTED_CERT}"),
             ))
         };
         let clickhouse = said_by(Surface::ClickhouseLoad);
@@ -229,7 +229,7 @@ mod connect_error_tests {
     }
 
     fn described(url: &str, driver: &str) -> String {
-        said(&describe_connect_error(url, anyhow::anyhow!("{driver}")))
+        said(&describe_connect_error(url, test_anyhow!("{driver}")))
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod connect_error_tests {
     fn a_mongo_tls_handshake_failure_is_permanent_and_says_tls_first() {
         let e = describe_connect_error(
             "mongodb://127.0.0.1:27017/rivet",
-            anyhow::anyhow!("{MONGO_TLS_EOF}"),
+            test_anyhow!("{MONGO_TLS_EOF}"),
         );
         assert_eq!(
             crate::error::retry::classify_error(&e),
@@ -291,7 +291,7 @@ mod connect_error_tests {
     fn an_unreachable_mongo_host_stays_transient() {
         let e = describe_connect_error(
             "mongodb://10.0.0.9:27017/rivet",
-            anyhow::anyhow!("{MONGO_UNREACHABLE}"),
+            test_anyhow!("{MONGO_UNREACHABLE}"),
         );
         assert!(crate::error::retry::classify_error(&e).is_transient());
         assert!(said(&e).starts_with("no answer from 10.0.0.9:27017"));
@@ -321,7 +321,7 @@ mod connect_error_tests {
     fn other_errors_keep_their_words_under_the_connect_code() {
         let auth = "MySqlError { ERROR 1045 (28000): Access denied for user 'u'@'%' }";
         assert_eq!(described("mysql://u:p@db.example:3306/db", auth), auth);
-        let e = describe_connect_error("mysql://u:p@db.example:3306/db", anyhow::anyhow!("{auth}"));
+        let e = describe_connect_error("mysql://u:p@db.example:3306/db", test_anyhow!("{auth}"));
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_SOURCE_CONNECT_FAILED")
@@ -338,11 +338,15 @@ mod connect_error_tests {
         );
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test builds an uncoded error around a typed payload"
+    )]
     #[test]
     fn the_connect_code_keeps_the_retry_class_and_the_typed_marker() {
         let refused = describe_connect_error(
             "postgresql://u:p@127.0.0.1:1/db",
-            anyhow::anyhow!("error connecting to server: Connection refused (os error 61)"),
+            test_anyhow!("error connecting to server: Connection refused (os error 61)"),
         );
         assert_eq!(
             crate::error::error_code(&refused),
@@ -435,14 +439,14 @@ mod connect_error_tests {
             "Kind: An error occurred during DNS resolution: no record found",
             "could not translate host name \"db.invalid\" to address",
         ] {
-            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
         }
         for driver in ["connection refused (os error 111)", "connection timed out"] {
-            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(
                 classify_error(&connect),
-                classify_error(&anyhow::anyhow!("{driver}")),
+                classify_error(&test_anyhow!("{driver}")),
                 "{driver}"
             );
         }

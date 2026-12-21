@@ -1,4 +1,6 @@
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(clippy::disallowed_methods)]
+
 #[cfg(feature = "jemalloc")]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
