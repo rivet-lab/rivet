@@ -40,7 +40,7 @@ define_matrix! {
     };
     PoolSplit => {
         slug: "pool-split",
-        header: "# Pool-split coverage matrix: `apply --pool --split` cuts the giant export's key span into range sub-exports (#167); each unit runs through the chunked or keyset runner.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A live row `needs:` range_split and has a cell per engine the capability seam does not refuse, read back from the run-unique manifests;\n# a row that runs once reads manifests, config or state, never a source engine. Incremental and CDC exports are never split.\n# Scope: the range rows grow the source between crash and resume, so a re-sample in place of the persisted partition fails them; the keyset rows do not isolate that\n# reconstruct mutant (the single keyset runner has only panic hooks, so no completed unit survives to misalign), which rests on the `reconstruct_*` rows.\n\n"
+        header: "# Pool-split coverage matrix: `apply --pool --split` cuts the giant export's key span into range sub-exports (#167); each unit runs through the chunked or keyset runner.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A live row `needs:` range_split and has a cell per engine the capability seam does not refuse, read back from the run-unique manifests;\n# a row that runs once grades the split seams offline and reads no live source. Incremental and CDC exports are never split.\n# Scope: the range rows grow the source between crash and resume, so a re-sample in place of the persisted partition fails them; the keyset rows do not isolate that\n# reconstruct mutant (the single keyset runner has only panic hooks, so no completed unit survives to misalign), which rests on the `reconstruct_*` rows.\n\n"
     };
     Destination => {
         slug: "destination",
@@ -2881,6 +2881,16 @@ define_scenarios! {
             test: "split_unit_manifests_folds_every_same_family_split_sibling",
         }),
     };
+    ValidateValueChecksumCoversEverySplitUnitSplitUnitManifestsLeavesAPlainExportsHistoryAlone => {
+        matrix: PoolSplit,
+        id: "validate_value_checksum_covers_every_split_unit__split_unit_manifests_leaves_a_plain_exports_history_alone",
+        what: "A plain export's older copy of the same family is not a split unit and is not folded into the re-read.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/value_readback.rs",
+            test: "split_unit_manifests_leaves_a_plain_exports_history_alone",
+        }),
+    };
     ValidateIgnoresACollectedFailedUnit => {
         matrix: PoolSplit,
         id: "validate_ignores_a_collected_failed_unit",
@@ -2959,6 +2969,16 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-load/src/load/reconcile.rs",
             test: "select_runs_full_accepts_one_coherent_split_generation",
+        }),
+    };
+    LoadFullRefusesAMixedGenerationPrefixAPlainSnapshotOrASecondTopWindowIsRefusedAsASecondGeneration => {
+        matrix: PoolSplit,
+        id: "load_full_refuses_a_mixed_generation_prefix__a_plain_snapshot_or_a_second_top_window_is_refused_as_a_second_generation",
+        what: "A split toggled on or off: a plain snapshot beside a complete split generation, or a second top window, is refused as a second generation.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/manifest/census.rs",
+            test: "a_plain_snapshot_or_a_second_top_window_is_refused_as_a_second_generation",
         }),
     };
     SplitRefusesAnUnsplittableExportLoudly => {
