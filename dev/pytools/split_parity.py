@@ -982,6 +982,22 @@ def realign(base: dict[str, object], other: dict[str, object]) -> dict[str, obje
     return out
 
 
+def reorder(base: dict[str, object], other: dict[str, object]) -> tuple[dict[str, object], list[str]]:
+    """`other` with each text that holds the same line forms as in `base`, in another order, put in `base`'s order, as lines of tables loaded at once interleave; and those texts."""
+    ours, out, moved = lines_of(base), dict(other), []
+    for path, lines in lines_of(other).items():
+        mine = ours.get(path)
+        if mine is None or [form(x) for x in mine] == [form(x) for x in lines] or Counter(map(form, mine)) != Counter(map(form, lines)):
+            continue
+        pool = defaultdict(list)
+        for x in lines:
+            pool[form(x)].append(x)
+        keys = [k for k in other if k.startswith(f"{path}:") and LINE_LEAF.search(k)]
+        out.update({k: pool[form(x)].pop(0) for k, x in zip(sorted(keys, key=lambda k: int(k.rsplit(":", 1)[1])), mine)})
+        moved.append(path)
+    return out, moved
+
+
 def strip_counts(flat_leaves: dict[str, object]) -> dict[str, object]:
     """One flattened record without its line counts, which `realign` grades line by line."""
     return {k: v for k, v in flat_leaves.items() if not k.endswith("#lines")}
@@ -1059,10 +1075,12 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "suspect": [], "ungraded": []}
     (old, new, again), settled, unsettled = settle_unchanged([old, new, again])
     (f_old, go, to, uo), (f_new, gn, tn, un), (f_again, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
+    (f_old, reordered), (f_again, _) = reorder(f_new, f_old), reorder(f_new, f_again)
     lo, la, ln = realign(f_new, f_old), realign(f_new, f_again), strip_counts(f_new)
     killed = any(str(r.get("exit", "")).startswith(("signal", "unobserved")) for r in (old, new, again))
     racy = killed or "file" in (new.get("streams") or {}).values()
     diffs, suspect = [], [{"leaf": n, "old": "<as it was>", "new": "<written>", "moved": False} for n in settled]
+    suspect += [{"leaf": path, "old": "<the same lines>", "new": "<in another order>", "moved": True} for path in reordered]
     ungraded = ([f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []) + unsettled
     if any("stdout" not in r for r in (old, new, again)):
         ungraded.append("a recorder did not finish this invocation")
@@ -1424,6 +1442,10 @@ def self_test() -> int:
     swap = grade_record(kids("h", "✗ m_61968r1 failed: the table it reads …", "✓ t_61968r0 full 10 rows 0…"), kids("h", "✓ t_66583r0 full 10 rows 0…", "✗ m_66583r1 failed: the table it …"), kids("h", "✓ t_71050r0 full 10 rows 0…", "✗ m_71050r1 failed: the table it …"), [], none)
     assert swap["verdict"] == "suspect" and [d["kind"] for d in swap["suspect"]] == ["order"], swap
     assert grade_record(kids("a", "c", "✗ m_61968r1 failed"), kids("a", "✗ m_66583r1 lost", "c"), kids("a", "✗ m_66583r1 lost", "c"), [], none)["verdict"] == "differs"
+    two = lambda first, second, n: kids("resolved 2", f"  load t_{first}{n}", f"  load t_{second}{n}", "  note: t_a", f"  ok {first} rows {n}", f"OK {first}", f"  ok {second} rows {n}", f"OK {second}")
+    interleaved = grade_record(kids("resolved 2", "  load t_a1", "  note: t_a", "  ok a rows 1", "OK a", "  load t_b1", "  ok b rows 1", "OK b"), two("b", "a", 2), two("a", "b", 3), [], none)
+    assert interleaved["verdict"] == "suspect" and [d["kind"] for d in interleaved["suspect"]] == ["order"], interleaved
+    assert grade_record(kids("x", "  load t_a1", "OK a"), kids("x", "OK a", "  load t_a1", "OK a"), kids("x", "OK a", "  load t_a1", "OK a"), [], none)["verdict"] == "differs"
     assert form("  duration:       585ms") == form("  duration:       2.3s") == form("  duration:       2m 07.2s") == form("  duration:       1h 2m 3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
     assert grade_leaf("stdout:3", "success  10  585ms  20MB", "success  10  2.3s  21MB", "success  10  2.3s  21MB", none) == "suspect"
     assert grade_group(["| duration: 875ms", "| duration: 922ms"], ["| duration: 2.1s", "| duration: 2.1s"], ["| duration: 2.1s", "| duration: 2.1s"])[0] == "suspect"
