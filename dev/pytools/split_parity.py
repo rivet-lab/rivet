@@ -69,6 +69,7 @@ VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{6,}
 RULE = re.compile(r"([^\w\s])\1+")
 CUT_WORD = re.compile(r"\S*…")
 SPACES = re.compile(r"\s+")
+QUANTITY = re.compile(r"#(?:\.#)?\s?(?:ns|µs|us|ms|s|m|h|min|B|KB|MB|GB|TB|KiB|MiB|GiB)(?![A-Za-z])")
 DIGEST_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -663,8 +664,8 @@ def masked(value) -> str:
 
 
 def form(value) -> str:
-    """`value` masked, with spacing, runs of one rule character and a word cut short by `…` collapsed: what a wider masked number shifts."""
-    return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", masked(value)))).strip()
+    """`value` masked, with a quantity in any unit, spacing, runs of one rule character and a word cut short by `…` collapsed: what a wider or rescaled number shifts."""
+    return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", QUANTITY.sub("<qty>", masked(value))))).strip()
 
 
 def text_leaves(text: str, path: str, groups: dict[str, list]) -> dict[str, object]:
@@ -987,6 +988,19 @@ def keyed(recs: dict[str, dict], metas: list[dict]) -> dict[str, dict]:
     return out
 
 
+def moved_lines(lo: dict, ln: dict, la: dict) -> list[tuple[str, str]]:
+    """Pairs (old-only line key, new-only line key) of one text whose lines have the same form: a line that changed place, as lines of concurrent children do."""
+    only_new = [k for k in ln if k in la and k not in lo and LINE_LEAF.search(k)]
+    pairs = []
+    for k in [k for k in lo if k not in ln and k not in la and ":" in k]:
+        text = k.rsplit(":", 1)[0]
+        hit = next((k2 for k2 in only_new if k2.rsplit(":", 1)[0] == text and form(lo[k]) == form(ln[k2]) and ln[k2] == la[k2]), None)
+        if hit:
+            only_new.remove(hit)
+            pairs.append((k, hit))
+    return pairs
+
+
 def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple]) -> dict:
     """Grade one invocation: differs on any hard difference, else unstable on any ungraded leaf or group, else suspect on any suite-masked one, else same."""
     if new is None or again is None:
@@ -1005,7 +1019,11 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         if any(len(str(r.get(st) or "").encode()) >= STREAM_CAP for st in ("stdout", "stderr")) or any(e.get("truncated") for e in (r.get("files") or {}).values()):
             ungraded.append(f"a stream past {STREAM_CAP} bytes or a tree past {TREE_CAP} files is only partly recorded")
             break
-    for key in sorted(set(lo) | set(ln) | set(la)):
+    moved = set()
+    for k, k2 in moved_lines(lo, ln, la):
+        suspect.append({"leaf": f"{k} -> {k2}", "old": lo[k], "new": ln[k2], "moved": True})
+        moved.update((k, k2))
+    for key in sorted((set(lo) | set(ln) | set(la)) - moved):
         if key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la)):
             ungraded.append(f"exit: {lo.get(key)} / {ln.get(key)} / {la.get(key)}")
             continue
@@ -1041,7 +1059,7 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         elif g == "unstable":
             ungraded.append(f"{k}: the two new runs disagree on the group")
     for d in diffs + suspect:
-        d["kind"] = "numbers" if form(d["old"]) == form(d["new"]) else "text"
+        d["kind"] = "order" if d.pop("moved", False) else "numbers" if form(d["old"]) == form(d["new"]) else "text"
     verdict = "differs" if diffs else "unstable" if ungraded else "suspect" if suspect else "same"
     return {"verdict": verdict, "diffs": diffs, "suspect": suspect, "ungraded": ungraded, "leaves": len(ln)}
 
@@ -1337,6 +1355,12 @@ def self_test() -> int:
     big = lambda d: {**base, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": 300, "columns": ["k", "v"], "values": {"k": "k1", "v": d}}}}}}
     assert grade_record(big("vx"), big("vy"), big("vy"), [], none)["verdict"] == "differs"
     assert grade_record(big("v1"), big("v1"), big("v1"), [], none)["verdict"] == "same"
+    kids = lambda *ls: {**base, "stderr": "\n".join(ls) + "\n"}
+    assert grade_record(kids("a", "b 1", "c", "✗ m_61968r1 failed"), kids("a", "b 2", "✗ m_66583r1 failed", "c"), kids("a", "b 3", "✗ m_66583r1 failed", "c"), [], none)["verdict"] == "suspect"
+    assert grade_record(kids("a", "c", "✗ m_61968r1 failed"), kids("a", "✗ m_66583r1 lost", "c"), kids("a", "✗ m_66583r1 lost", "c"), [], none)["verdict"] == "differs"
+    assert form("  duration:       585ms") == form("  duration:       2.3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
+    assert grade_leaf("stdout:3", "success  10  585ms  20MB", "success  10  2.3s  21MB", "success  10  2.3s  21MB", none) == "suspect"
+    assert grade_group(["| duration: 875ms", "| duration: 922ms"], ["| duration: 2.1s", "| duration: 2.1s"], ["| duration: 2.1s", "| duration: 2.1s"])[0] == "suspect"
     killed = {**base, "exit": "signal 9"}
     tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
     assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
