@@ -319,7 +319,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
 | a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | url-safety |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
-| scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 12 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
+| scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 13 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
 | typed gate-check id | `dev/release_oracle` (ADR-0043 H10) | the `sc_*` and `verify_*` name scan | release-gate |
 
 **Reports and their source of truth (decision 2).**
@@ -366,7 +366,7 @@ Groups 0 to 6 may run in parallel within the WIP cap.
 
 **Owner decisions, 2026-12-21.**
 
-1. The 12 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
+1. The 13 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
 2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test.
 3. (2026-12-21, after the first fail-loud generator was found vacuous) fail-loud moves from P to S: its rows are the conditions, each a scenario body that triggers the condition through the product and declares the code it must raise, and a body never constructs the error it grades. Completeness comes from `codes::ALL`: a code whose `ErrorKind` is Refusal, Integrity or Internal with no row turns the guard RED, and no exception list stands in for a missing condition test.
 

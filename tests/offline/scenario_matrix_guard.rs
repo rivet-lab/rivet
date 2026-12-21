@@ -32,6 +32,7 @@ fn registry() -> serde_json::Value {
                                 let spelling = c.column.map(Column::spelling);
                                 serde_json::json!({
                                     "scenario": format!("{s:?}"),
+                                    "variant": c.column.map(Column::kind),
                                     "enum": spelling.as_ref().map(|(e, _)| *e),
                                     "column": spelling.map(|(_, v)| v),
                                 })

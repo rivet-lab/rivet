@@ -53,8 +53,7 @@ def region_text(matrices: list[dict]) -> str | None:
                     continue
                 column = "None"
                 if w["column"] is not None:
-                    kind = w["enum"].removesuffix("Type")
-                    column = f"Some(Column::{kind}({w['enum']}::{w['column']}))"
+                    column = f"Some(Column::{w['variant']}({w['enum']}::{w['column']}))"
                     uses.add(f"use rivet::config::{w['enum']};")
                 call = f"    Scenario::{w['scenario']}.run_cell({column});"
                 if len(call) > MAX_WIDTH:
@@ -115,7 +114,7 @@ def write(root: Path, registry: dict) -> None:
 
 def cell(column: str | None, test: str, scenario: str | None) -> dict:
     """A fixture cell; a scenario name makes it a wrapped one."""
-    wrapper = None if scenario is None else {"scenario": scenario, "enum": "DestinationType", "column": column and column.capitalize()}
+    wrapper = None if scenario is None else {"scenario": scenario, "variant": "Destination", "enum": "DestinationType", "column": column and column.capitalize()}
     return {"column": column, "test": test, "wrapper": wrapper}
 
 

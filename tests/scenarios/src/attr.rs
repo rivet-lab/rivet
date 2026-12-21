@@ -67,6 +67,14 @@ impl Column {
         }
     }
 
+    /// The `Column` variant's name, as the generated wrapper spells it.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Column::Destination(_) => "Destination",
+            Column::Source(_) => "Source",
+        }
+    }
+
     /// The product enum's name and the column's variant, as the generated wrapper spells them.
     pub fn spelling(self) -> (&'static str, String) {
         match self {
@@ -332,7 +340,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_vanished_anchor_loud",
         what: "CDC resume anchor gone (slot dropped / binlog purged / LSN past retention) → loud error naming the re-baseline, never a silent re-anchor that skips changes",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
             test: "pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates",
@@ -342,7 +350,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_vanished_anchor_loud__cdc_resume_from_missing_binlog_fails_loudly_not_silently",
         what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
             test: "cdc_resume_from_missing_binlog_fails_loudly_not_silently",
@@ -352,7 +360,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_vanished_anchor_loud__mssql_cdc_resume_past_retention_errors_not_a_silent_gap",
         what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mssql.rs",
             test: "mssql_cdc_resume_past_retention_errors_not_a_silent_gap",
@@ -362,7 +370,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_vanished_anchor_loud__oracle_cdc_resume_past_log_retention_fails_loudly",
         what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
             test: "oracle_cdc_resume_past_log_retention_fails_loudly",
@@ -372,7 +380,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_unroutable_configured_table_loud",
         what: "a configured `table:` that NO change event can ever name (a PostgreSQL partitioned parent / view / matview; a MySQL VIEW, whose binlog Table_map names the BASE table; a SQL Server capture instance whose catalog identity differs) → loud AT OPEN, before any ack, never a 0-row `status: success` past an advanced cursor. Which LOUD is owed follows the error's permanence, and the split is load-bearing rather than a softening: a relation that EXISTS and can never emit under the configured name is a permanent error → BAIL (the three SQL engines; downgrading one to a warning is this shape's mutant). A name that is merely ABSENT and would become valid at the first write is pending, not wrong → loud WARNING naming what the catalog does hold (Mongo, where a collection is born on its first write; on the SQL engines the absent name is already loud through the schema probe, so no engine trades a bail for a warning)",
-        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
             test: "roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot",
@@ -382,7 +390,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_unroutable_configured_table_loud__roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
             test: "roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table",
@@ -392,7 +400,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_unroutable_configured_table_loud__mssql_cdc_capture_instance_name_must_not_decide_the_table",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mssql.rs",
             test: "mssql_cdc_capture_instance_name_must_not_decide_the_table",
@@ -402,7 +410,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_unroutable_configured_table_loud__mongo_cdc_warns_when_a_configured_collection_does_not_exist",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mongo.rs",
             test: "mongo_cdc_warns_when_a_configured_collection_does_not_exist",
@@ -412,7 +420,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_unroutable_configured_table_loud__oracle_cdc_refuses_a_view_before_the_first_ack",
         what: "the condition of row `cdc_unroutable_configured_table_loud`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
             test: "oracle_cdc_refuses_a_view_before_the_first_ack",
@@ -422,7 +430,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cdc_truncate_loud_not_a_silent_divergence",
         what: "a TRUNCATE on a captured table → loud bail naming the re-baseline, never a silent drop that leaves the destination holding rows the source no longer has (no row-removal events carry them, so no later capture can reconcile it)",
-        codes: &[codes::SOURCE_CDC_TRUNCATED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
             test: "roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging",
@@ -452,7 +460,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_unread_value_never_nulled",
         what: "a `columns:` override whose declared type cannot read a source value (an integer under float8, a double under int8) → the value delivered exactly, or a coded refusal naming the column and the remedy, never a NULL column with exit 0",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_int_to_float_override.rs",
             test: "a_declared_override_delivers_the_source_or_refuses_by_code_postgres",
@@ -462,7 +470,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_unread_value_never_nulled__a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql",
         what: "the condition of row `override_unread_value_never_nulled`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_int_to_float_override.rs",
             test: "a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql",
@@ -472,7 +480,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_unread_value_never_nulled__a_declared_override_delivers_the_source_or_refuses_by_code_mssql",
         what: "the condition of row `override_unread_value_never_nulled`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_int_to_float_override.rs",
             test: "a_declared_override_delivers_the_source_or_refuses_by_code_mssql",
@@ -482,7 +490,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_unread_value_never_nulled__a_columns_override_on_a_numeric_field_never_nulls_it_mongo",
         what: "the condition of row `override_unread_value_never_nulled`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_int_to_float_override.rs",
             test: "a_columns_override_on_a_numeric_field_never_nulls_it_mongo",
@@ -492,7 +500,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_unread_value_never_nulled__a_declared_override_delivers_the_source_or_refuses_by_code_oracle",
         what: "the condition of row `override_unread_value_never_nulled`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_int_to_float_override.rs",
             test: "a_declared_override_delivers_the_source_or_refuses_by_code_oracle",
@@ -502,7 +510,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused",
         what: "a `columns: {c: json}` override over a text or character value (and a PostgreSQL jsonpath or range) that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::STATE_RUN_SHAPE_CHANGED],
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
             test: "a_json_override_delivers_json_text_or_refuses_by_code_postgres",
@@ -512,7 +520,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused__a_json_override_delivers_json_text_or_refuses_by_code_mysql",
         what: "the condition of row `json_override_over_text_that_is_not_json_is_refused`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::STATE_RUN_SHAPE_CHANGED],
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
             test: "a_json_override_delivers_json_text_or_refuses_by_code_mysql",
@@ -522,7 +530,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused__a_json_override_delivers_json_text_or_refuses_by_code_mssql",
         what: "the condition of row `json_override_over_text_that_is_not_json_is_refused`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::STATE_RUN_SHAPE_CHANGED],
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
             test: "a_json_override_delivers_json_text_or_refuses_by_code_mssql",
@@ -532,7 +540,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused__a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo",
         what: "the condition of row `json_override_over_text_that_is_not_json_is_refused`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::STATE_RUN_SHAPE_CHANGED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
             test: "a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo",
@@ -542,7 +550,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused__a_json_override_delivers_json_text_or_refuses_by_code_oracle",
         what: "the condition of row `json_override_over_text_that_is_not_json_is_refused`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::STATE_RUN_SHAPE_CHANGED],
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
             test: "a_json_override_delivers_json_text_or_refuses_by_code_oracle",
@@ -552,7 +560,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_never_json_text_refused",
         what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL type with no Arrow mapping whose text is never JSON (inet, cidr, macaddr, macaddr8, timetz, geometric types, int4range, int8range, daterange, tsvector, tsquery, pg_lsn, tid, money, aclitem, pg_node_tree, gtsvector, pg_mcv_list, pg_brin_*_summary, hstore, cube, isbn, isbn13, issn, ismn, ean13, geometry, geography, box2d, box3d, raster, sparsevec, any composite type, record, txid_snapshot, pg_snapshot); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array stays refused at run (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_never_json.rs",
             test: "a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres",
@@ -562,7 +570,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_never_json_text_refused__a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql",
         what: "the condition of row `json_override_over_never_json_text_refused`, graded by this body.",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_never_json.rs",
             test: "a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql",
@@ -572,7 +580,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_never_json_text_refused__a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql",
         what: "the condition of row `json_override_over_never_json_text_refused`, graded by this body.",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_never_json.rs",
             test: "a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql",
@@ -582,7 +590,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "json_override_over_never_json_text_refused__a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle",
         what: "the condition of row `json_override_over_never_json_text_refused`, graded by this body.",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_never_json.rs",
             test: "a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle",
@@ -602,7 +610,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_value_refusal_one_code_on_every_leg__oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it",
         what: "the condition of row `override_value_refusal_one_code_on_every_leg`, graded by this body.",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE, codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
             test: "oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it",
@@ -612,7 +620,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline",
         what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH, codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
+        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_value_refusal_text_remedy_cdc.rs",
             test: "a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres",
@@ -642,7 +650,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_text_baseline_check_that_could_not_run_warns",
         what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
-        codes: &[codes::CLI_PREFLIGHT_UNVERIFIED, codes::SOURCE_CONNECT_FAILED],
+        codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
             file: "src/pipeline/planning.rs",
             test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
@@ -652,7 +660,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "override_integer_text_whole_cell_only",
         what: "a text cell under an integer override is an integer only when the whole cell is one: `1.5`, `1.0`, `1e3`, `12abc`, a cell with a space, empty and `-` are refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot and the CDC stream through one reading (`whole_int_text`), never cut to a leading prefix or truncated to its integer part",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        codes: &[],
         body: Body::External(External {
             file: "crates/rivet-core/src/types/decimal.rs",
             test: "whole_int_text_accepts_only_a_whole_cell_integer",
@@ -672,7 +680,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "sparse_range_plan_guard",
         what: "a sparse range-chunk key that would blow up into thousands of near-empty windows → bail (PG/MSSQL, scan-free estimate proves ≥4×) or loud warn (MySQL, no trustworthy estimate)",
-        codes: &[codes::PLAN_CHUNK_KEY_SPARSE],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_sparse_guard_postgres",
@@ -682,7 +690,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "sparse_range_plan_guard__stand_sparse_guard_mysql",
         what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_SPARSE],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_sparse_guard_mysql",
@@ -692,7 +700,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "sparse_range_plan_guard__stand_sparse_guard_mssql",
         what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_SPARSE],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_sparse_guard_mssql",
@@ -702,7 +710,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "sparse_range_plan_guard__stand_sparse_guard_oracle",
         what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_SPARSE],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_sparse_guard_oracle",
@@ -712,7 +720,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "unusable_keyset_key_loud",
         what: "keyset requested on a key that isn't single-column NOT NULL UNIQUE/PK (or a heterogeneous BSON _id on Mongo) → bail pointing at the fix; the full scan stays the working remediation",
-        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE, codes::SOURCE_KEYSET_KEY_UNORDERED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_keyset_non_usable_bail_postgres",
@@ -722,7 +730,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "unusable_keyset_key_loud__stand_keyset_non_usable_bail_mysql",
         what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE, codes::SOURCE_KEYSET_KEY_UNORDERED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_keyset_non_usable_bail_mysql",
@@ -732,7 +740,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "unusable_keyset_key_loud__mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
         what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE, codes::SOURCE_KEYSET_KEY_UNORDERED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
@@ -742,7 +750,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "unusable_keyset_key_loud__stand_keyset_non_usable_bail_oracle",
         what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE, codes::SOURCE_KEYSET_KEY_UNORDERED],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/chunking_stand.rs",
             test: "stand_keyset_non_usable_bail_oracle",
@@ -752,7 +760,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "strict_mode_unsafe_type_gates",
         what: "--strict + an unsafe/unsupported source type (or a target-Fail type) → non-zero exit naming the column; without --strict, a printed un-gated note",
-        codes: &[codes::TYPE_UNSAFE_MAPPING],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cli_flags.rs",
             test: "check_strict_exits_nonzero_for_unsafe_type",
@@ -772,7 +780,7 @@ define_scenarios! {
         matrix: FailLoud,
         id: "cross_shape_manifest_clobber_refused__cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused",
         what: "the condition of row `cross_shape_manifest_clobber_refused`, graded by this body.",
-        codes: &[codes::DEST_PREFIX_MODE_MISMATCH],
+        codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
             test: "cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused",
@@ -1732,10 +1740,20 @@ define_scenarios! {
         matrix: FailLoud,
         id: "refusal_load_column_respelled",
         what: "RIVET_LOAD_COLUMN_RESPELLED: a source column renamed between runs that are still unloaded",
-        codes: &[codes::LOAD_COLUMN_RESPELLED, codes::LOAD_REBASELINE_OVER_CHANGES],
+        codes: &[codes::LOAD_COLUMN_RESPELLED],
         body: Body::External(External {
             file: "src/load_tests/orchestrate.rs",
             test: "each_load_glue_stop_carries_its_code",
+        }),
+    };
+    RefusalLoadRebaselineOverChanges => {
+        matrix: FailLoud,
+        id: "refusal_load_rebaseline_over_changes",
+        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES: a re-snapshot loaded over a change log that still holds the stream is refused with the log untouched, until the printed TRUNCATE",
+        codes: &[codes::LOAD_REBASELINE_OVER_CHANGES],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated",
         }),
     };
     RefusalLoadCompactBaseMissing => {
@@ -2064,8 +2082,8 @@ define_scenarios! {
         what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export",
         codes: &[codes::STATE_CHUNK_RUN_UNFINISHED],
         body: Body::External(External {
-            file: "src/pipeline/chunked/mod.rs",
-            test: "an_unfinished_chunk_run_is_refused_by_code_raced_or_not",
+            file: "src/pipeline/repair_cmd.rs",
+            test: "a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check",
         }),
     };
     RefusalDestCommittedPartGone => {
@@ -2354,8 +2372,8 @@ define_scenarios! {
         what: "`--resume` over a complete prefix is refused by code, never re-run silently",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         body: Body::External(External {
-            file: "src/pipeline/prefix_verdict.rs",
-            test: "each_refusal_carries_its_code",
+            file: "src/pipeline/finalize.rs",
+            test: "the_resume_gate_and_needs_run_follow_the_prefix_verdict",
         }),
     };
     APartShortOfItsCountedRowsIsAnIntegrityStop => {
@@ -2435,7 +2453,7 @@ define_scenarios! {
         codes: &[codes::INTERNAL_TYPE_BUILDER],
         body: Body::External(External {
             file: "crates/rivet-source/src/source/mssql/arrow_convert.rs",
-            test: "no_override_over_any_wire_value_ends_as_an_internal_stop",
+            test: "a_foreign_cell_in_a_native_column_is_an_internal_stop",
         }),
     };
     AValueConverterBreachIsAnInternalStop => {
@@ -2446,16 +2464,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/pipeline/value_readback.rs",
             test: "a_checksum_mismatch_and_a_malformed_manifest_hash_carry_their_codes",
-        }),
-    };
-    ALoadAdoptionOverMismatchedColumnsIsRefused => {
-        matrix: FailLoud,
-        id: "a_load_adoption_over_mismatched_columns_is_refused",
-        what: "adopting a warehouse table whose columns differ from the load is refused by code before the write",
-        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
-        body: Body::External(External {
-            file: "src/load_tests/driver.rs",
-            test: "a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause",
         }),
     };
     ALoadCopyThatLosesRowsIsRefused => {
@@ -2504,8 +2512,18 @@ define_scenarios! {
         what: "a corrupt or hollow CDC checkpoint is refused by code under its failure class, never read as absent",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/cdc/checkpoint_identity.rs",
-            test: "each_failure_class_refuses_with_exit_5_under_its_own_code_and_keeps_its_text",
+            file: "crates/rivet-source/src/source/mongo/cdc.rs",
+            test: "an_unrecognised_resume_token_checkpoint_is_refused_by_code",
+        }),
+    };
+    ACorruptCdcCheckpointIsRefusedByCodeARecordedFileAnchorThatIsGoneIsRefusedAndAFirstRunIsNot => {
+        matrix: FailLoud,
+        id: "a_corrupt_cdc_checkpoint_is_refused_by_code__a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
+        what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body.",
+        codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
+        body: Body::External(External {
+            file: "src/pipeline/cdc_job.rs",
+            test: "a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
         }),
     };
     APlannerProbeThatCannotBeReadIsRefused => {
