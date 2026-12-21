@@ -963,7 +963,8 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "suspect": [], "ungraded": []}
     (fo, go, to, uo), (fn, gn, tn, un), (fa, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
     lo, la, ln = realign(fn, fo), realign(fn, fa), strip_counts(fn)
-    racy = "file" in (new.get("streams") or {}).values() or any(str(r.get("exit", "")).startswith("signal") for r in (old, new, again))
+    killed = any(str(r.get("exit", "")).startswith(("signal", "unobserved")) for r in (old, new, again))
+    racy = killed or "file" in (new.get("streams") or {}).values()
     diffs, suspect = [], []
     ungraded = [f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []
     if any("stdout" not in r for r in (old, new, again)):
@@ -980,7 +981,9 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
             continue
         g = grade_leaf(key, lo.get(key, "<absent>"), ln[key], la[key], volatile)
         item = {"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]}
-        if g == "differs":
+        if g == "differs" and killed and key.startswith("files."):
+            ungraded.append(f"{key}: differs in a run ended by a signal, whose files depend on when it came")
+        elif g == "differs":
             diffs.append(item)
         elif g == "suspect":
             suspect.append(item)
@@ -989,7 +992,9 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
     pairs = [(k, grade_group(go.get(k, []), gn.get(k, []), ga.get(k, []), k, volatile)) for k in sorted(set(go) | set(gn) | set(ga))]
     pairs += [(k, grade_table(to.get(k), tn.get(k), ta.get(k), k, volatile)) for k in sorted(set(to) | set(tn) | set(ta))]
     for k, (g, only_old, only_new) in pairs:
-        if g in ("differs", "suspect"):
+        if g == "differs" and killed and k.startswith("files."):
+            ungraded.append(f"{k}: differs in a run ended by a signal, whose files depend on when it came")
+        elif g in ("differs", "suspect"):
             (diffs if g == "differs" else suspect).append({"leaf": k, "old": only_old[:SHOWN_DIFFS], "new": only_new[:SHOWN_DIFFS]})
         elif g == "unstable":
             ungraded.append(f"{k}: the two new runs disagree on the group")
@@ -1286,6 +1291,9 @@ def self_test() -> int:
     killed = {**base, "exit": "signal 9"}
     tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
     assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
+    sig_state = lambda rows: {**killed, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": len(rows), "columns": ["k"], "values": rows}}}}}
+    assert grade_record(sig_state([]), sig_state([["a"]]), sig_state([["a"]]), [], none)["verdict"] == "unstable"
+    assert grade_record({**sig_state([]), "stdout": "x\n"}, sig_state([]), sig_state([]), [], none)["verdict"] == "differs"
     assert grade_record({**base, "files": {"<ROOT0>/a.txt": {"text": "x"}}}, base, base, [], none)["verdict"] == "differs"
     partial = {"test": "x", "args": ["run"], "exit": 0}
     assert grade_record(partial, partial, partial, [], none)["verdict"] == "unstable"
