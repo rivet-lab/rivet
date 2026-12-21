@@ -250,9 +250,11 @@ def entry(path: Path, readers: Readers) -> dict:
 
 
 def snapshot(dirs: list[Path], readers: Readers) -> dict:
-    """Every file under `dirs`, keyed `<ROOTk>/relative path`."""
+    """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`."""
     files = {}
     for k, d in enumerate(dirs):
+        if not d.is_dir():
+            continue
         walked = 0
         for dirpath, dirnames, filenames in os.walk(d):
             dirnames.sort()
@@ -412,7 +414,8 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
     cfg = config_of(rec["args"], cwd)
     if rec["config"] is None and cfg and cfg.is_file():
         rec["config"] = cfg.read_text(errors="replace")
-    dirs = roots(rec["args"], cwd, rec["config"])
+    found = list(dict.fromkeys([Path(d) for d in rec["roots"]] + roots(rec["args"], cwd, rec["config"])))
+    dirs = [p for p in found if not any(p != o and p.is_relative_to(o) for o in found)]
     rec.update(exit=decoded(status) if status is not None else f"unobserved ({'reaped by the test first' if state == 'gone' else state})",
                stdout=keep[1].decode(errors="replace"), stderr=keep[2].decode(errors="replace"),
                roots=[str(d) for d in dirs], streams={str(k): "file" if k in files else "pipe" for k in (1, 2)})
@@ -432,7 +435,8 @@ def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
     record = claim(side, test, args)
     cfg = config_of(args, cwd)
     config_text = cfg.read_text(errors="replace") if cfg and cfg.is_file() else None
-    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None}
+    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(),
+           "roots": [str(d) for d in roots(args, cwd, config_text)]}
     record.write_text(json.dumps(rec))
     pipes, writers, files = {}, {}, {}
     for fd in (1, 2):
@@ -556,8 +560,8 @@ def substitutions(rec: dict, metas: list[dict]) -> list[tuple[str, str]]:
     if rec.get("cwd"):
         subs.append((rec["cwd"], "<CWD>"))
     subs.append((str(ROOT), "<REPO>"))
-    tmp = tempfile.gettempdir()
-    subs.extend((t, "<TMP>") for t in {tmp, os.path.realpath(tmp), tmp.rstrip("/")})
+    tmp = rec.get("tmp") or tempfile.gettempdir()
+    subs.extend((t, "<TMP>") for t in {tmp.rstrip("/"), os.path.realpath(tmp).rstrip("/"), tmp.rstrip("/").removeprefix("/private")})
     for m in metas:
         if m.get("binary"):
             subs.append((m["binary"], "<RIVET>"))
@@ -599,6 +603,20 @@ def shape_of(key: str, value) -> tuple[str, str]:
     return "key", VOLATILE.sub("#", key)
 
 
+def common_prefix(a: str, b: str) -> str:
+    """The longest common prefix of two masked lines, cut back to its last mask; empty when too little text stands before it."""
+    n = len(os.path.commonprefix([a, b]))
+    cut = a[:n].rfind("#") + 1
+    head = a[:cut]
+    return head if cut and sum(ch.isalpha() for ch in head) >= 4 else ""
+
+
+def common_prefixes(a: str, b: str) -> list[str]:
+    """Every prefix of masked line `a` that ends in a mask and `b` shares."""
+    n = len(os.path.commonprefix([a, b]))
+    return [a[: i + 1] for i in range(n) if a[i] == "#"]
+
+
 def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
     """same, differs or unstable for one leaf, masking each token the two new runs disagree on here or at the same place of a leaf of the same class anywhere."""
     cls = shape_of(key, new)
@@ -609,8 +627,10 @@ def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
             return "same" if VOLATILE.sub("#", str(old)) == VOLATILE.sub("#", str(new)) else "unstable"
         return "same" if old == new else "differs"
     tn, ta, to = TOKEN.findall(new), TOKEN.findall(again), TOKEN.findall(old)
+    masked = [VOLATILE.sub("#", v) for v in (old, new, again)]
+    if any(("prefix", p) in volatile for p in common_prefixes(masked[0], masked[1])):
+        return "same"
     if len(tn) != len(ta) or (*cls, None) in volatile:
-        masked = [VOLATILE.sub("#", v) for v in (old, new, again)]
         return "same" if masked[0] == masked[1] else "differs" if masked[1] == masked[2] else "unstable"
     if len(to) != len(tn):
         return "differs"
@@ -620,10 +640,19 @@ def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
     return "same"
 
 
+def resorted(entry: dict) -> dict:
+    """A file entry with each state column's values sorted again after normalisation, so a temp path's random name decides no order."""
+    for table in (entry.get("sqlite") or {}).values():
+        for col, vals in (table.get("values") or {}).items():
+            if isinstance(vals, list):
+                table["values"][col] = sorted(vals, key=str)
+    return entry
+
+
 def flat(rec: dict, metas: list[dict]) -> tuple[dict[str, object], int]:
     """One record's leaves after normalisation and file pairing, and how many of its files the reader could not open."""
-    n = normalise({k: v for k, v in rec.items() if k not in ("roots", "cwd", "test", "streams")}, substitutions(rec, metas))
-    files = n.get("files") or {}
+    n = normalise({k: v for k, v in rec.items() if k not in ("roots", "cwd", "test", "streams", "tmp")}, substitutions(rec, metas))
+    files = {k: resorted(v) for k, v in (n.get("files") or {}).items()}
     n["files"] = aligned({k: v for k, v in files.items() if "unreadable" not in v})
     return leaves(n), sum(1 for v in files.values() if "unreadable" in v)
 
@@ -648,6 +677,9 @@ def learn(new: dict[str, dict[str, dict]], again: dict[str, dict[str, dict]], me
                 tn, ta = TOKEN.findall(str(ln[leaf])), TOKEN.findall(str(la[leaf]))
                 if len(tn) != len(ta):
                     volatile.add((*cls, None))
+                    head = common_prefix(VOLATILE.sub("#", str(ln[leaf])), VOLATILE.sub("#", str(la[leaf])))
+                    if head:
+                        volatile.add(("prefix", head))
                     continue
                 volatile.update((*cls, i) for i, (x, y) in enumerate(zip(tn, ta)) if x != y)
     return volatile
@@ -706,7 +738,8 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
     racy = "file" in (new.get("streams") or {}).values()
     diffs, unstable = [], uo + un + ua
     for key in sorted(set(lo) | set(ln) | set(la)):
-        if (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
+        unobserved = key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la))
+        if unobserved or (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
             unstable += 1
             continue
         if key not in ln:
@@ -763,7 +796,7 @@ def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, s
 
 
 def compare(out: Path) -> int:
-    """Write report.md and report.json for a run directory; exit 1 when anything differs."""
+    """Write report.md and report.json for a run directory; exit 1 on a text or junit difference, 3 when only digit or hex runs differ, else 0."""
     loaded = [load_side(out, s) for s in SIDES]
     metas = [m for m, _, _ in loaded]
     recs = [r for _, r, _ in loaded]
@@ -793,7 +826,9 @@ def compare(out: Path) -> int:
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
     (out / "report.md").write_text(markdown(report))
     print((out / "report.md").read_text())
-    return 1 if counts["differs"] or quiet["differs"] else 0
+    if quiet["differs"] or counts["differs"] > numbers_only:
+        return 1
+    return 3 if numbers_only else 0
 
 
 def table(title: str, rows: dict[str, dict]) -> list[str]:
@@ -862,6 +897,11 @@ def self_test() -> int:
     assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
     assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "same"
     assert grade_leaf("stderr:4", stamp[2], stamp[1], stamp[1], learned) == "differs"
+    dur = ("  duration:       714ms", "  duration:       1.2s", "  duration:       880ms")
+    learned_dur = learn({"t": {"r": {"stderr": f"{dur[1]}\n"}}}, {"t": {"r": {"stderr": f"{dur[2]}\n"}}}, [])
+    assert ("prefix", "  duration:       #") in learned_dur, learned_dur
+    assert grade_leaf("stderr:9", dur[0], dur[1], dur[1], learned_dur) == "same"
+    assert grade_leaf("stderr:9", "  rows:           9", "  rows:           10", "  rows:           10", learned_dur) == "differs"
     assert grade_leaf("t.values.started_at[0]", "16:10", "16:11", "16:11", {("key", "t.values.started_at[#]")}) == "same"
     assert grade_leaf("t.values.rows[0]", "9", "10", "10", {("key", "t.values.started_at[#]")}) == "differs"
     with tempfile.TemporaryDirectory() as tmp:
