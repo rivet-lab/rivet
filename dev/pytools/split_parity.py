@@ -69,6 +69,7 @@ VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{6,}
 RULE = re.compile(r"([^\w\s])\1+")
 CUT_WORD = re.compile(r"\S*…")
 SPACES = re.compile(r"\s+")
+DIGEST_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 PARQUET = b"PAR1"
@@ -199,6 +200,11 @@ def literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def lettered(digest: str | None) -> str | None:
+    """A hex digest spelled without digits, so that the digit and hex masks never take a content digest for a volatile number."""
+    return digest and digest.translate(DIGEST_LETTERS)
+
+
 class Readers(contextlib.ExitStack):
     """The independent reader (`dev/release_oracle/duck.py`) for Parquet and SQLite files; the Parquet session opens on first use and closes with this stack."""
 
@@ -226,9 +232,9 @@ class Readers(contextlib.ExitStack):
         digests = {}
         for name, _ in cols:
             v = f"coalesce(CAST({quoted(name)} AS VARCHAR), chr(0))"
-            digests[name] = o.scalar(f"SELECT md5(coalesce(string_agg({v}, chr(31) ORDER BY {v}), '')) FROM read_parquet({q})")
+            digests[name] = lettered(o.scalar(f"SELECT md5(coalesce(string_agg({v}, chr(31) ORDER BY {v}), '')) FROM read_parquet({q})"))
         row = "CAST(t AS VARCHAR)"
-        whole = o.scalar(f"SELECT md5(coalesce(string_agg({row}, chr(30) ORDER BY {row}), '')) FROM read_parquet({q}) t")
+        whole = lettered(o.scalar(f"SELECT md5(coalesce(string_agg({row}, chr(30) ORDER BY {row}), '')) FROM read_parquet({q}) t"))
         rows = o.scalar(f"SELECT count(*) FROM read_parquet({q})")
         return {"schema": [f"{n} {t}" for n, t in cols], "kv": [f"{k}={v}" for k, v in kv],
                 "created_by": [c for (c,) in created], "rows": rows, "row_digest": whole, "columns": digests}
@@ -250,7 +256,7 @@ class Readers(contextlib.ExitStack):
                 if n <= SQL_VALUES_CAP:
                     rows = [list(r) for r in o.rows(f"SELECT {cells} FROM {rel}")]
                 else:
-                    rows = {c: o.scalar(f"SELECT md5(string_agg(v, chr(31) ORDER BY v)) FROM (SELECT coalesce(CAST({quoted(c)} AS VARCHAR), chr(0)) AS v FROM {rel})") for c in cols}
+                    rows = {c: lettered(o.scalar(f"SELECT md5(string_agg(v, chr(31) ORDER BY v)) FROM (SELECT coalesce(CAST({quoted(c)} AS VARCHAR), chr(0)) AS v FROM {rel})")) for c in cols}
                 out[t] = {"rows": n, "columns": cols, "values": rows}
             return out
 
@@ -272,7 +278,7 @@ def entry(path: Path, readers: Readers) -> dict:
     if b"\x00" not in data[:TEXT_CAP] and len(data) <= TEXT_CAP:
         with contextlib.suppress(UnicodeDecodeError):
             return {"text": data.decode()}
-    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return {"bytes": len(data), "sha256": lettered(hashlib.sha256(data).hexdigest())}
 
 
 def snapshot(dirs: list[Path], readers: Readers) -> dict:
@@ -751,7 +757,13 @@ def grade_leaf_words(key: str, old, new, again, volatile: set[tuple]) -> str:
     if len(wo) == len(wn) == len(wa):
         worst = "same"
         for i, (o, n, a) in enumerate(zip(wo, wn, wa)):
-            if n != a or o == n:
+            if n != a:
+                g = loose_word(o, n, a)
+                if g == "differs":
+                    return g
+                worst = "suspect" if g == "suspect" else worst
+                continue
+            if o == n:
                 continue
             if (*shape_of(key, new), i) not in volatile:
                 return "differs"
@@ -760,6 +772,17 @@ def grade_leaf_words(key: str, old, new, again, volatile: set[tuple]) -> str:
     if masked(old) in (masked(new), masked(again)):
         return "same"
     return "suspect" if suite_masks(key, old, new, volatile) else "differs"
+
+
+def loose_word(o: str, n: str, a: str) -> str:
+    """Grade old's word where the two new runs disagree: same when it is one of theirs or has one's shape, else token by token (tokens both new runs agree on must match), else suspect."""
+    if o in (n, a) or masked(o) in (masked(n), masked(a)):
+        return "same"
+    to, tn, ta = (TOKEN.findall(w) for w in (o, n, a))
+    if len(to) == len(tn) == len(ta):
+        hard = [i for i, (x, y, z) in enumerate(zip(to, tn, ta)) if y == z and x != y]
+        return "differs" if any(masked(to[i]) != masked(tn[i]) for i in hard) else "suspect" if hard else "same"
+    return "suspect"
 
 
 def loose_places(new: list, again: list) -> set[int]:
@@ -790,6 +813,13 @@ def grade_group(old: list, new: list, again: list, key: str = "", volatile: set[
     if len(old) != len(new) or cn == Counter(map(str, again)):
         g = "suspect" if group_masks(key, old, new, volatile) or Counter(map(form, old)) == Counter(map(form, new)) else "differs"
         return g, sorted((co - cn).elements()), sorted((cn - co).elements())
+    stable = cn & Counter(map(str, again))
+    if stable - co:
+        g = "suspect" if Counter(map(form, old)) == Counter(map(form, new)) else "differs"
+        return g, sorted((co - cn).elements()), sorted((stable - co).elements())
+    if stable:
+        rest = lambda side: list((Counter(map(str, side)) - stable).elements())
+        return grade_group(rest(old), rest(new), rest(again), key, volatile)
     split = [[words(x) for x in side] for side in (old, new, again)]
     sizes = {len(w) for side in split for w in side}
     if len(sizes) != 1:
@@ -864,7 +894,7 @@ def aligned(files: dict) -> tuple[dict, dict[str, list], dict]:
         if len(members) == 1:
             singles[shape] = {"path": members[0][0], **members[0][1]}
         else:
-            groups[f"files.{shape}"] = [json.dumps({"path": p, **e}, sort_keys=True) for p, e in members]
+            groups[f"files.{shape}"] = [json.dumps({"path": masked(p), **e}, sort_keys=True) for p, e in members]
     return singles, groups, {}
 
 
@@ -945,13 +975,15 @@ def signature(rec: dict, metas: list[dict]) -> str:
 
 
 def keyed(recs: dict[str, dict], metas: list[dict]) -> dict[str, dict]:
-    """One test's invocations keyed by signature and their order among invocations of that signature."""
-    counts: Counter = Counter()
-    out = {}
+    """One test's invocations keyed by signature and their place among invocations of that signature, ordered by their output's form so that a race between them does not pair them differently."""
+    by_sig: dict[str, list[dict]] = defaultdict(list)
     for name in sorted(recs, key=lambda k: (k.rsplit(".", 1)[0], int(k.rsplit(".", 1)[1]) if k.rsplit(".", 1)[-1].isdigit() else 0)):
-        sig = signature(recs[name], metas)
-        out[f"{sig}.{counts[sig]}"] = recs[name]
-        counts[sig] += 1
+        by_sig[signature(recs[name], metas)].append(recs[name])
+    out = {}
+    for sig, members in by_sig.items():
+        if len(members) > 1:
+            members = sorted(members, key=lambda r: form(json.dumps([r.get("exit"), r.get("stdout"), r.get("stderr")])))
+        out.update({f"{sig}.{i}": r for i, r in enumerate(members)})
     return out
 
 
@@ -969,6 +1001,10 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
     ungraded = [f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []
     if any("stdout" not in r for r in (old, new, again)):
         ungraded.append("a recorder did not finish this invocation")
+    for r in (old, new, again):
+        if any(len(str(r.get(st) or "").encode()) >= STREAM_CAP for st in ("stdout", "stderr")) or any(e.get("truncated") for e in (r.get("files") or {}).values()):
+            ungraded.append(f"a stream past {STREAM_CAP} bytes or a tree past {TREE_CAP} files is only partly recorded")
+            break
     for key in sorted(set(lo) | set(ln) | set(la)):
         if key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la)):
             ungraded.append(f"exit: {lo.get(key)} / {ln.get(key)} / {la.get(key)}")
@@ -978,6 +1014,12 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
             continue
         if key not in ln:
             diffs.append({"leaf": key, "old": lo[key], "new": "<absent>"})
+            continue
+        if key not in lo:
+            if killed and key.startswith("files."):
+                ungraded.append(f"{key}: present in new/again only, in a run ended by a signal")
+            else:
+                diffs.append({"leaf": key, "old": "<absent>", "new": ln[key]})
             continue
         g = grade_leaf(key, lo.get(key, "<absent>"), ln[key], la[key], volatile)
         item = {"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]}
@@ -1153,6 +1195,9 @@ def self_test() -> int:
     assert grade_leaf("x", 1, 2, 3, none) == "unstable"
     assert grade_leaf("x", 1, 2, 2, none) == "suspect"
     assert grade_leaf("x", True, False, False, none) == "differs"
+    assert grade_leaf("x", "1,ALICE,2026-12-21T10:00:01Z", "1,alice,2026-12-21T10:00:02Z", "1,alice,2026-12-21T10:00:03Z", none) == "differs"
+    assert grade_leaf("x", "1,alice,2026-12-21T10:00:01Z", "1,alice,2026-12-21T10:00:02Z", "1,alice,2026-12-21T10:00:03Z", none) == "same"
+    assert grade_leaf("x", "elapsed=12ms", "took_ms=13", "took_ms=14", none) == "suspect"
     stamp = ("[2026-12-21T16:10:26Z WARN x] 9 rows", "[2026-12-21T16:11:12Z WARN x] 9 rows", "[2026-12-21T16:12:12Z WARN x] 10 rows")
     learned = learn({"t": {"run.0": {"stderr": f"{stamp[0]}\nb 2\n"}}}, {"t": {"run.0": {"stderr": f"{stamp[1]}\nb 2\n"}}}, [])
     assert learned == {("line", shape_of("stderr:1", stamp[0])[1], 0)}, learned
@@ -1185,7 +1230,11 @@ def self_test() -> int:
     assert grade_group(go["stderr@w #"], gn2["stderr@w #"], ga2["stderr@w #"])[0] == "same"
     assert grade_group(["w 1", "w 1"], ["w 1", "w 2"], ["w 2", "w 1"])[0] == "suspect"
     files = lambda *ps: aligned({f"<ROOT0>/m_{i}.json": {"text": t} for i, t in ps})
-    assert files((1, "a 5"), (2, "a 3"))[1] == {"files.<ROOT0>/m_#.json": [json.dumps({"path": "<ROOT0>/m_1.json", "text": "a 5"}, sort_keys=True), json.dumps({"path": "<ROOT0>/m_2.json", "text": "a 3"}, sort_keys=True)]}
+    assert files((1, "a 5"), (2, "a 3"))[1] == {"files.<ROOT0>/m_#.json": [json.dumps({"path": "<ROOT0>/m_#.json", "text": "a 5"}, sort_keys=True), json.dumps({"path": "<ROOT0>/m_#.json", "text": "a 3"}, sort_keys=True)]}
+    parts = lambda s, bob: aligned({f"<ROOT0>/o_{s}_0.csv": {"text": f"id,ts\n1,2026-12-21T10:00:0{s}\n"}, f"<ROOT0>/o_{s}_1.csv": {"text": f"id,name\n2,{bob}\n"}})[1]["files.<ROOT0>/o_#_#.csv"]
+    assert grade_group(parts(1, "BOB"), parts(2, "bob"), parts(3, "bob"))[0] == "differs"
+    assert grade_group(parts(1, "bob"), parts(2, "bob"), parts(3, "bob"))[0] == "same"
+    assert lettered("0a9f") == "gapf" and masked(lettered("d41d8cd98f00b204e9800998ecf8427e")) == lettered("d41d8cd98f00b204e9800998ecf8427e")
     fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a 5"), (2, "a 3")), ((3, "a 5"), (4, "a 4")), ((5, "a 4"), (6, "a 5"))))
     assert grade_group(fo, fn, fa)[0] == "suspect"
     fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a x"), (2, "a y")), ((3, "a x"), (4, "a z")), ((5, "a z"), (6, "a x"))))
@@ -1295,6 +1344,12 @@ def self_test() -> int:
     assert grade_record(sig_state([]), sig_state([["a"]]), sig_state([["a"]]), [], none)["verdict"] == "unstable"
     assert grade_record({**sig_state([]), "stdout": "x\n"}, sig_state([]), sig_state([]), [], none)["verdict"] == "differs"
     assert grade_record({**base, "files": {"<ROOT0>/a.txt": {"text": "x"}}}, base, base, [], none)["verdict"] == "differs"
+    assert grade_record(base, {**base, "stdout": "run-3f2db74c\n"}, {**base, "stdout": "run-8bd24e6e\n"}, [], none)["verdict"] == "differs"
+    assert grade_record({**base, "stdout": "x" * STREAM_CAP}, {**base, "stdout": "x" * STREAM_CAP}, {**base, "stdout": "x" * STREAM_CAP}, [], none)["verdict"] == "unstable"
+    twice = lambda *outs: {f"run.{i}": {**base, "stdout": o} for i, o in enumerate(outs)}
+    ok, done = "exported 5 rows to parts\n", "exported 0 rows: parts already delivered\n"
+    assert grade_test("t", [twice(ok, ok), twice(ok, done), twice(done, ok)], [{}, {}, {}], [], none)["verdict"] == "differs"
+    assert grade_test("t", [twice(done, ok), twice(ok, done), twice(done, ok)], [{}, {}, {}], [], none)["verdict"] == "same"
     partial = {"test": "x", "args": ["run"], "exit": 0}
     assert grade_record(partial, partial, partial, [], none)["verdict"] == "unstable"
     with tempfile.TemporaryDirectory() as tmp, Readers() as readers:
