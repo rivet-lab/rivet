@@ -70,6 +70,7 @@ RULE = re.compile(r"([^\w\s])\1+")
 CUT_WORD = re.compile(r"\S*…")
 SPACES = re.compile(r"\s+")
 QUANTITY = re.compile(r"#(?:\.#)?\s?(?:ns|µs|us|ms|s|m|h|min|B|KB|MB|GB|TB|KiB|MiB|GiB)(?![A-Za-z])")
+QUANTITIES = re.compile(r"<qty>(?:\s*<qty>)+")
 DIGEST_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -672,7 +673,7 @@ def masked(value) -> str:
 
 def form(value) -> str:
     """`value` masked, with a quantity in any unit, spacing, runs of one rule character and a word cut short by `…` collapsed: what a wider or rescaled number shifts."""
-    return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", QUANTITY.sub("<qty>", masked(value))))).strip()
+    return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", QUANTITIES.sub("<qty>", QUANTITY.sub("<qty>", masked(value)))))).strip()
 
 
 def text_leaves(text: str, path: str, groups: dict[str, list]) -> dict[str, object]:
@@ -1378,7 +1379,7 @@ def self_test() -> int:
     swap = grade_record(kids("h", "✗ m_61968r1 failed: the table it reads …", "✓ t_61968r0 full 10 rows 0…"), kids("h", "✓ t_66583r0 full 10 rows 0…", "✗ m_66583r1 failed: the table it …"), kids("h", "✓ t_71050r0 full 10 rows 0…", "✗ m_71050r1 failed: the table it …"), [], none)
     assert swap["verdict"] == "suspect" and [d["kind"] for d in swap["suspect"]] == ["order"], swap
     assert grade_record(kids("a", "c", "✗ m_61968r1 failed"), kids("a", "✗ m_66583r1 lost", "c"), kids("a", "✗ m_66583r1 lost", "c"), [], none)["verdict"] == "differs"
-    assert form("  duration:       585ms") == form("  duration:       2.3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
+    assert form("  duration:       585ms") == form("  duration:       2.3s") == form("  duration:       2m 07.2s") == form("  duration:       1h 2m 3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
     assert grade_leaf("stdout:3", "success  10  585ms  20MB", "success  10  2.3s  21MB", "success  10  2.3s  21MB", none) == "suspect"
     assert grade_group(["| duration: 875ms", "| duration: 922ms"], ["| duration: 2.1s", "| duration: 2.1s"], ["| duration: 2.1s", "| duration: 2.1s"])[0] == "suspect"
     killed = {**base, "exit": "signal 9"}
