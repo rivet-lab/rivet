@@ -105,8 +105,6 @@ mod error_sites_guard;
 mod extension_seam;
 #[path = "offline/fail_loud_codes_guard.rs"]
 mod fail_loud_codes_guard;
-#[path = "offline/format_fuzz.rs"]
-mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]

@@ -11,15 +11,17 @@
 //! reproducers) is a planned follow-up (QA backlog Task 4A.5).  This file
 //! is the fast deterministic subset runnable inside `cargo test`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::sync::Arc;
 
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use arrow::record_batch::RecordBatch;
-use rivet::config::CompressionType;
-use rivet::format::Format;
-use rivet::format::csv::CsvFormat;
-use rivet::format::parquet::ParquetFormat;
+use rivet_config::config::CompressionType;
+use rivet_delivery::format::Format;
+use rivet_delivery::format::csv::CsvFormat;
+use rivet_delivery::format::parquet::ParquetFormat;
 
 /// Write a batch to a temp file through the given writer factory; return the
 /// path for downstream assertions.  Any writer error is swallowed — the test

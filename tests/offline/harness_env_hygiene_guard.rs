@@ -34,10 +34,17 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every `.rs` file of the product crates: `src/` and `crates/`.
+/// Every `.rs` file of the product crates: `src/` and `crates/`, without a crate's `tests/` (test code, like `tests/`).
 fn product_rust_files() -> Vec<PathBuf> {
+    let crates = root().join("crates");
     let mut out = rust_files(&root().join("src"));
-    out.extend(rust_files(&root().join("crates")));
+    out.extend(rust_files(&crates).into_iter().filter(|f| {
+        f.strip_prefix(&crates).is_ok_and(|r| {
+            r.components()
+                .nth(1)
+                .is_none_or(|c| c.as_os_str() != "tests")
+        })
+    }));
     out
 }
 

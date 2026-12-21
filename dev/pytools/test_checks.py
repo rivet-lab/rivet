@@ -18,6 +18,7 @@ Two numbers, both shrink-only:
 
 from __future__ import annotations
 
+import collections
 import functools
 import re
 import sys
@@ -111,6 +112,15 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
     "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_all_null_column_without_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_binary_cells_with_extreme_bytes_without_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_numeric_extremes_without_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_timestamp_and_date_extremes_without_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_very_wide_schema_without_panic": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
+    "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_handles_numeric_extremes_without_panic": "totality",
     "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
@@ -127,6 +137,7 @@ SCRUB = re.compile(
     re.S,
 )
 FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
+TEST_TREE = re.compile(r"(?:crates/[^/]+/)?tests/")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
 GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n(?:    let _driven = Driven::\w+\(SourceType::\w+\);\n)?    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
 CHECK = re.compile(
@@ -209,13 +220,14 @@ def first_test_gate(text: str) -> int:
 
 
 def tree_of(path: str) -> str:
-    """The tree whose test helpers a file's tests may call: `tests`, or `src` for every product crate."""
-    return "tests" if path.startswith("tests/") else "src"
+    """The tree whose test helpers a file's tests may call: its integration-test root (`tests/`, `crates/<crate>/tests/`), or `src` for every product crate."""
+    m = TEST_TREE.match(path)
+    return m.group(0) if m else "src"
 
 
 def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
     """(every fn per file, test-code helper bodies per (file, name), the same per tree and name) of `path → source`."""
-    per_file, local, shared = {}, {}, {"src": {}, "tests": {}}
+    per_file, local, shared = {}, {}, collections.defaultdict(dict)
     for path, src in sorted(files.items()):
         text = scrub(src)
         test_from = 0 if path.startswith("tests/") or "/tests/" in path else first_test_gate(text)
@@ -313,6 +325,7 @@ mod tests {
 }
 ''',
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
+        "crates/k/tests/e.rs": "#[test]\nfn borrowed() { rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
         + generated_regions.CONTRACT
@@ -320,13 +333,13 @@ mod tests {
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }
     got = scan(fixture)
-    assert got["tests"] == 18, got["tests"]
-    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")} | {"tests/c.rs::cell_nothing", "tests/d.rs::body_nothing"}
+    assert got["tests"] == 19, got["tests"]
+    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")} | {"tests/c.rs::cell_nothing", "tests/d.rs::body_nothing", "crates/k/tests/e.rs::borrowed"}
     assert got["no_check"] == want_none, got["no_check"] ^ want_none
     assert got["weak_only"] == {"src/a.rs::weak", "tests/b.rs::weak_but_delegates"}, got["weak_only"]
     allowed = dict.fromkeys(want_none, "totality")
-    assert grade(got, allowed, 2, 18) == []
-    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 19))
+    assert grade(got, allowed, 2, 19) == []
+    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 20))
     assert any("nothing has no assertion" in s for s in grade(got, {k: v for k, v in allowed.items() if "nothing" not in k}, 2, 1))
     assert any(s.startswith("STALE: src/a.rs::own") for s in grade(got, {**allowed, "src/a.rs::own": "totality"}, 2, 1))
     assert any(s.startswith("REASON") for s in grade(got, {**allowed, "src/a.rs::nothing": "listed"}, 2, 1))

@@ -10,9 +10,12 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet::manifest::RunManifest;
+use rivet_delivery::manifest::RunManifest;
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compat/v0.16");
+const DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/compat/v0.16"
+);
 
 #[test]
 fn v016_checkpoint_files_are_still_valid_json_for_every_engine() {
