@@ -161,7 +161,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
 /// A file's `src/`-relative path and its production lines, each with its enclosing fn.
 type FileLines = (String, Vec<(String, &'static str)>);
 
-/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` (under `source/` for an engine crate, its module path) and its production lines; scanned once per process.
+/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` (under `source/` for an engine crate that keeps its module at the top) and its production lines; scanned once per process.
 fn src_lines() -> &'static [FileLines] {
     static LINES: OnceLock<Vec<FileLines>> = OnceLock::new();
     LINES.get_or_init(|| {
@@ -178,11 +178,12 @@ fn src_lines() -> &'static [FileLines] {
             .iter()
             .flat_map(|src| {
                 let root = repo.join(src);
-                let under = if src.starts_with("crates/rivet-source-") {
-                    "source/"
-                } else {
-                    ""
-                };
+                let under =
+                    if src.starts_with("crates/rivet-source-") && !root.join("source").is_dir() {
+                        "source/"
+                    } else {
+                        ""
+                    };
                 source_tree::files(src, "rs").iter().map(move |p| {
                     let rel = p
                         .strip_prefix(&root)
