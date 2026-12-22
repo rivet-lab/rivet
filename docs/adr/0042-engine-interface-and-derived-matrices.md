@@ -83,10 +83,10 @@ Amendment 2026-12-21 (URL form): how an engine's connection URL is spelled is on
 Left for the next slices, each a per-engine decision still taken outside the seam (file:line at this commit):
 
 - Source-trait methods an engine refuses: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable`; the trait carries no default body, so each engine impl answers them and a missing one is E0046. `lint/ast-grep/rules/no-trait-default-body.yml` (`make lint-ast`) refuses a default body in any trait under `src/` and `crates/`, and a method an impl on a trait object or a bounded type parameter adds; `no-trait-object-alias.yml` refuses a type alias or associated type of a non-`Fn*` trait object, which would hide such an impl.
-- Mongo-only config rules, each a refusal with `CONFIG_SOURCE_MODE_UNSUPPORTED` taken behind `is_sql()`: `partition_by` (`src/config/mod.rs:678`), `resume` with `parallel` (`src/config/mod.rs:688`), `resume` without `page_size` (`src/config/mod.rs:708`), the `page_size` knob (`src/config/mod.rs:704`).
-- `is_sql()` as a stand-in for a capability: `src/config/mod.rs:675` and `:700`, `src/config/cdc.rs:813` (backfill pairing of a collection name) and `:830`.
+- Delivered 2026-12-22 (the Mongo-only config rules): `partition_by` is `Capability::PartitionBy`; the `resume` and `page_size` rules read the options `honoured_mongo_options()` returns, which is `None` on an engine that ignores the `source.mongo:` block; `BatchRunner::of` and `runs_on` read `keyset_fan_out()`. `SourceType::label` answers from the `key_name` table.
+- `is_sql()` as a stand-in for a capability: the backfill pairing of a collection name and the table-shortcut check in `crates/rivet-config/src/config/cdc.rs`.
 - Engine tests outside `validate_source_modes`: `src/config/cdc.rs:673` (overlapping `tables:` names, a Mongo name is literal), `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).
-- Planner and runner choices keyed on Mongo: `src/plan/build.rs:393` (`continued_key`), `:417` (`full_strategy` keyset paging), `:430` (parallel needs `page_size`), `src/pipeline/single.rs:199` (Mongo keyset fans out by `_id` range), `src/plan/cursor_admission.rs:98` (text-declared temporal cursor probe is a Postgres fact) and `:127` (no cursor probe on Mongo).
+- Planner and runner choices keyed on Mongo: `src/plan/build.rs:393` (`continued_key`), `:417` (`full_strategy` keyset paging), `:430` (parallel needs `page_size`), `src/plan/cursor_admission.rs:98` (text-declared temporal cursor probe is a Postgres fact) and `:127` (no cursor probe on Mongo).
 - Implicit auto keyset key: `src/plan/build.rs` `implicit_key` (MySQL, ADR-0020).
 - Engine-keyed CDC and load steps: `src/pipeline/cdc_job.rs:271` (Postgres keeps its anchor in the slot, not a file) and `:297` (mixed `_id` types), `src/load/orchestrate.rs:550` (the same `_id` check before a load append), `src/preflight/doctor.rs:459` (SQL Server `VIEW SERVER STATE` note) and `:483` (Oracle harm views note).
 - Target-side refusals, keyed on the warehouse and not the source: the field-per-target table `src/config/load.rs:165-216`, `LOAD_COLUMN_TYPE_UNSUPPORTED` (`src/load/mod.rs:899`), `LOAD_DESTINATION_TYPE_UNSUPPORTED` (`src/load/plan.rs:557`), `LOAD_EMPTY_RUN_UNSUPPORTED` (`src/load/snowflake.rs:225`).
@@ -247,7 +247,7 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
   9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
   10. One ladder spec emits both migration ladders.
-  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row). Delivered in `crates/rivet-core/src/runner.rs`; the answers that need the config model are `RunnerCapabilities` beside `EngineCapabilities`.
   12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
   13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
 
@@ -266,7 +266,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
 | R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
 
-**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
+**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs`) over `Capability`, listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs`); for a runner, `RunnerCapabilities::runs_on` and `needs()` (`crates/rivet-config/src/config/capability.rs`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
 
 **Per matrix.**
 
@@ -287,7 +287,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
-| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`src/pipeline/unit_driver.rs:45`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`crates/rivet-core/src/runner.rs`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
@@ -298,7 +298,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
-| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`unit_driver.rs:76`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
+| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |

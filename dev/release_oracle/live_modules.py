@@ -114,7 +114,7 @@ RUNNER_CELLS = re.compile(r'\bcells!\s*\{\s*body:')
 UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', re.M)
 #: One engine entry of a generated cell set: `Kind => "<ignore reason>" [runner: Adapter, ..];`.
 GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
-UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
+PHASE_TABLE = Path("crates") / "rivet-core" / "src" / "runner.rs"
 #: A `cells!(fn <body>);` invocation (or its `state_cells!` spelling): one cell per state backend, `<body>::<label>`.
 STATE_CELLS = re.compile(r"\b(?:state_)?cells!\(\s*fn\s+(\w+)")
 STATE_LABEL_FN = re.compile(r"fn label\(self\)[^{]*\{\s*match self \{(.*?)\n\s*\}", re.S)
@@ -177,7 +177,7 @@ def _live_test_rows() -> tuple[tuple[str, str, bool], ...]:
     if problems:
         raise ValueError("; ".join(problems))
     needs = _need_map()
-    hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
+    hooks = unit_phase_hooks((ROOT / PHASE_TABLE).read_text())
     return tuple((m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
 
 
@@ -244,7 +244,11 @@ def git_live_sources(ref: str) -> tuple[dict[str, str], list[str]] | None:
     if names.returncode != 0:
         return None
     texts = {Path(n).stem: show(n) for n in names.stdout.split() if n.endswith(".rs")}
-    return {m: t for m, t in texts.items() if t is not None}, unit_phase_hooks(show(str(UNIT_DRIVER)) or "")
+    table = subprocess.run(["git", "grep", "-l", "^macro_rules! for_each_unit_phase", ref, "--", "src", "crates"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    assert len(table) == 1, f"{ref} defines the unit-phase table in {table}, not in one file"
+    hooks = unit_phase_hooks(show(table[0].removeprefix(f"{ref}:")) or "")
+    assert hooks, f"no phase hook read from {table[0]}"
+    return {m: t for m, t in texts.items() if t is not None}, hooks
 
 
 def plan_counts(sources: dict[str, str], hooks: list[str], backends: list[tuple[str, str]] = ()) -> dict[str, int]:
@@ -539,7 +543,7 @@ def _slices_by_minutes_self_test() -> None:
 
 def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool]]) -> None:
     """A module of generated cells is planned, a module the planner reads nothing of is named, and no module the base plans tests for drops to none at the head."""
-    hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
+    hooks = unit_phase_hooks((ROOT / PHASE_TABLE).read_text())
     assert hooks, "no phase hook read from the unit-phase table"
     gen = 'cells! {\n    body: c, engine: E;\n    Postgres => "live: stand" [postgres: Postgres];\n    #[cfg(feature = "x")]\n    Mongo => "live: mongo" [mongo: K, mongo_single: S];\n}\n'
     cells = scan_tests({"g": gen}, ["a", "b"])

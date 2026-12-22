@@ -65,16 +65,30 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
     .unwrap();
 }
 
-/// The `rivet` binary built from the normal dependencies only, so `rivet-core/testkit` (a dev-dependency a test build unifies in) is off and the 1 ms wait cap is not compiled.
+/// Whether `name` is a variable cargo or build.rs gives this test about its own package; passed on to a nested build it would mark the shared build directory stale.
+fn of_the_test_package(name: &str) -> bool {
+    name.starts_with("CARGO_PKG_")
+        || name.starts_with("CARGO_MANIFEST_")
+        || matches!(name, "OUT_DIR" | "RIVET_GIT_SHA")
+}
+
+/// The `rivet` binary built from the normal dependencies only, so `rivet-core/testkit` (a dev-dependency a test build unifies in) is off and the 1 ms wait cap is not compiled; it shares the build directory of the test build, so only the workspace crates compile, and lands apart from the binary the other tests run.
 fn release_rivet() -> &'static Path {
     static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let target = root.join("target/retry-pause-cell");
-        let built = std::process::Command::new(env!("CARGO"))
+        let mut cargo = std::process::Command::new(env!("CARGO"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(of_the_test_package) {
+                cargo.env_remove(name);
+            }
+        }
+        let built = cargo
             .args(["build", "--quiet", "-p", "rivet-cli", "--bin", "rivet"])
             .arg("--target-dir")
             .arg(&target)
+            .env("CARGO_BUILD_BUILD_DIR", root.join("target"))
             .current_dir(root)
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .status()

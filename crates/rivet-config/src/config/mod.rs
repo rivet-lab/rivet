@@ -673,27 +673,20 @@ impl Config {
         Ok(())
     }
 
-    /// Every export's mode must be one its engine supports; a non-SQL source carries further source rules.
+    /// Every export's mode and `partition_by` must be ones its engine supports, and the `source.mongo:` options it honours must fit together.
     fn validate_source_modes(&self) -> crate::error::Result<()> {
+        let engine = self.source.source_type;
+        let mongo = engine.honoured_mongo_options(self.source.mongo.as_ref());
         for e in &self.exports {
-            if let Some(r) = self.source.source_type.refusal(Capability::Mode(e.mode)) {
+            if let Some(r) = engine.refusal(Capability::Mode(e.mode)) {
                 return Err(r.raise_in_export(&e.name));
             }
-            if self.source.source_type.is_sql() {
-                continue;
-            }
-            if e.partition_by.is_some() {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': partition_by is not supported on a {:?} source — it builds SQL \
-                     min/max/NULL probes over the partition column. Drop `partition_by:` and \
-                     export the collection whole.",
-                    e.name,
-                    self.source.source_type
-                );
-            }
-            if parallel_fans_out(e.parallel) && self.source.mongo.as_ref().is_some_and(|m| m.resume)
+            if e.partition_by.is_some()
+                && let Some(r) = engine.refusal(Capability::PartitionBy)
             {
+                return Err(r.raise_in_export(&e.name));
+            }
+            if parallel_fans_out(e.parallel) && mongo.is_some_and(|m| m.resume) {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     "export '{}': `source.mongo.resume: true` cannot be combined with \
@@ -705,13 +698,10 @@ impl Config {
                 );
             }
         }
-        if self.source.source_type.is_sql() {
-            return Ok(());
-        }
-        if let Some(page) = self.source.mongo.as_ref().and_then(|m| m.page_size) {
+        if let Some(page) = mongo.and_then(|m| m.page_size) {
             Knob::PAGE_SIZE.validate_source(page)?;
         }
-        if let Some(m) = self.source.mongo.as_ref()
+        if let Some(m) = mongo
             && m.resume
             && m.page_size.is_none()
         {

@@ -20,7 +20,7 @@ pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
-pub(crate) use rivet_delivery::destination;
-pub(crate) use rivet_delivery::manifest;
+pub(crate) use rivet_delivery::facade::destination;
+pub(crate) use rivet_delivery::facade::manifest;
 pub(crate) use rivet_source::source;
 pub(crate) use rivet_state::facade::state;
