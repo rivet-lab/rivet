@@ -24,7 +24,7 @@ impl std::fmt::Display for HealthVerdict {
 }
 
 /// What `check` measured and recommends for one export.
-pub(crate) struct ExportDiagnostic {
+pub struct ExportDiagnostic {
     pub export_name: String,
     pub strategy: String,
     pub mode: String,
@@ -122,7 +122,7 @@ impl Serialize for ExportDiagnostic {
 /// How serious a preflight `check` warning is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Severity {
+pub enum Severity {
     Low,
     Medium,
     High,
@@ -130,7 +130,7 @@ pub(crate) enum Severity {
 
 impl Severity {
     /// Upper-case label for the text render (`[HIGH]`).
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Severity::Low => "LOW",
             Severity::Medium => "MEDIUM",
@@ -141,13 +141,13 @@ impl Severity {
 
 /// A preflight `check` warning with its severity.
 #[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct Warning {
+pub struct Warning {
     pub severity: Severity,
     pub message: String,
 }
 
 impl Warning {
-    pub(crate) fn new(severity: Severity, message: String) -> Self {
+    pub fn new(severity: Severity, message: String) -> Self {
         Self { severity, message }
     }
 }
