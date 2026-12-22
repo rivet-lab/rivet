@@ -232,7 +232,7 @@ pub(crate) fn admit_columns(
     params: Option<&HashMap<String, String>>,
     strict: bool,
 ) -> Result<()> {
-    crate::preflight::type_report::refuse_override_wire_mismatch_on(
+    crate::plan::type_probe::refuse_override_wire_mismatch_on(
         src,
         config,
         export,
@@ -240,9 +240,9 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::preflight::type_report::probe_mappings(
+    let mappings = match crate::plan::type_probe::probe_mappings(
         src,
-        crate::preflight::type_report::is_stream(export),
+        crate::plan::type_probe::is_stream(export),
         &plan.base_query,
         &plan.column_overrides,
     ) {

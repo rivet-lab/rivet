@@ -243,14 +243,6 @@ fn get_cursor_range_pg(
     }
 }
 
-/// Extract a `schema.table` (or bare `table`) from a single-relation `SELECT … FROM <name>` query.
-pub(crate) fn table_from_simple_query(query: &str) -> Option<std::borrow::Cow<'_, str>> {
-    let parts = crate::sql::first_relation(query)?;
-    let dotted = |part: &crate::sql::NamePart| part.quoted && part.name.contains('.');
-    let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
-    (!parts.iter().any(dotted)).then(|| names.join(".").into())
-}
-
 /// True when `column` is the leading key of a `btree` index on `table`.
 pub(crate) fn column_has_btree_pg(
     client: &mut postgres::Client,
@@ -340,6 +332,7 @@ pub(crate) fn extract_scan_type(plan: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::table_from_simple_query;
 
     #[test]
     fn parse_pg_row_estimate_typical_seq_scan() {
