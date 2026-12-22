@@ -14,6 +14,10 @@ on:
         required: false
         default: ""
 
+concurrency:
+  group: recall-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.ref, inputs.seeds) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

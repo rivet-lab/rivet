@@ -580,28 +580,23 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
 
 // ─── I10: SQL Server init leaves the system tables out; a reader without server grants runs quietly ──
 
-/// A database with CDC enabled holds `dbo.systranschemas`, a system table SQL Server ships and marks
-/// `is_ms_shipped`; a schema-wide init scaffolded it as an export (0.32.0 and earlier).
+/// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose mssql"]
 fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
-    enable_cdc_db();
+    let db = SqlEngine::Mssql.second_database("rivet_init_shipped");
+    SqlEngine::Mssql.exec(&format!("EXEC {}.sys.sp_cdc_enable_db", db.name));
     assert_eq!(
-        mssql_cdc_query_i64(
-            "SELECT COUNT(*) FROM sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1"
-        ),
+        mssql_query_i64(&format!(
+            "SELECT COUNT(*) FROM {}.sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1",
+            db.name
+        )),
         1,
         "fixture: the CDC database holds the shipped dbo.systranschemas"
     );
-    // A user table of the cell's own, so the schema holds one whatever ran before on the stand.
     let table = unique_name("rivet_init_user");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY)"));
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: String::new(),
-    };
-    let yaml = scaffold_that_runs(mssql_cdc_url(), &table).yaml();
+    db.table_with(&table, 1..=3);
+    let yaml = scaffold_that_runs(&db.url(), &table).yaml();
     assert!(
         yaml.contains(&format!("  - name: {table}")),
         "the user table is scaffolded:\n{yaml}"
