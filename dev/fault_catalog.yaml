@@ -31,11 +31,11 @@
       needs: mssql-cdc
 
 # Only the stream-level lib test sees this: on the config path ensure_anchor pins first, so the binary test
-# cdc_idle_first_run_then_change_is_captured_not_skipped stays green (belt-and-suspenders). The lib test is
+# mysql_cdc_idle_first_run_then_change_is_captured stays green (belt-and-suspenders). The lib test is
 # #[ignore] (live) - fault_catalog.py's lib command has no --run-ignored, so it reports not-run until that is added.
 - id: mysql-cdc-idle-first-run-no-pin
   class: "MySQL CDC first run does not persist its anchor -> an idle run leaves none and the next run skips the gap"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
             if let Some(path) = ckpt {
   new: |2-
@@ -47,13 +47,13 @@
 
 - id: mysql-cdc-ignores-checkpoint
   class: "MySQL CDC ignores Position::load -> re-anchors at the current binlog position, skipping everything since"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
                 && let Some(pos) = Position::load(path)?
   new: |2-
                 && let Some(pos) = Position::load(path)?.filter(|_| false)
   detectors:
-    - test: cdc_resume_captures_only_new_changes
+    - test: mysql_cdc_resume_captures_only_new_changes
       suite: live_suite
       needs: mysql-cdc
 
@@ -305,7 +305,7 @@
 
 - id: mysql-cdc-truncate-refusal-off
   class: "MySQL CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
                         undecodable_event_is_ours(Some((&sc, &tb)), &self.configured_tables)
   new: |2-

@@ -409,7 +409,7 @@ fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_view_account_delivers_no_hidden_field_in_cdc_mongo() {
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
     let account = ViewAccount::new(&unique_name("cgc"), "people");
     seed_people(&account);
     account.create_view("people_public", vec![project(&["name", "tags"])]);

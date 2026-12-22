@@ -56,7 +56,7 @@ impl PlaceholderContext {
 }
 
 /// Apply placeholder substitution to a single string.
-pub fn apply(s: &str, ctx: &PlaceholderContext) -> String {
+pub(crate) fn apply(s: &str, ctx: &PlaceholderContext) -> String {
     Placeholder::ALL
         .iter()
         .fold(s.to_string(), |out, p| match value(*p, ctx) {

@@ -2,13 +2,13 @@
 
 mod arrow_convert;
 pub use arrow_convert::{zero_date_counts, zero_date_warning};
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+mod column_grants;
 mod interface;
 mod preflight;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
-pub mod fake_server;
+pub(crate) mod fake_server;
 mod folded_name;
 mod proxy;
 mod statement;
@@ -24,10 +24,10 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
@@ -783,7 +783,11 @@ fn mysql_run_export(
 
             if let Some(new) = ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb, None),
+                &CapRule::for_engine(
+                    SqlEngine::Mysql,
+                    tuning.batch_size_memory_mb,
+                    None::<ServerLimit>,
+                ),
             ) {
                 row_buf.reserve(new.saturating_sub(row_buf.capacity()));
             }
@@ -923,7 +927,7 @@ impl super::Source for MysqlSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
+        let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(target: "rivet::source::mysql",
             "executing query (connection={}): {}",
             self.proxy_kind.log_label(),

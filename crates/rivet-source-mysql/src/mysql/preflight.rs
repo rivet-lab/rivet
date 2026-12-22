@@ -17,7 +17,7 @@ struct MysqlProbe {
 
 /// Connect and read the server's connection cap.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
-    let pool = crate::source::mysql::connect_pool(source.url, source.tls)?;
+    let pool = crate::mysql::connect_pool(source.url, source.tls)?;
     let mut conn = pool.get_conn()?;
     let db_max_connections = fetch_max_connections_mysql(&mut conn);
     Ok(Box::new(MysqlProbe {
@@ -71,8 +71,7 @@ fn grants_projection(
         return Ok(None);
     };
     let tables = [table.clone()];
-    let readable =
-        crate::source::mysql::cdc::MysqlChangeStream::readable_on(conn.as_mut(), &tables, true)?;
+    let readable = crate::mysql::cdc::MysqlChangeStream::readable_on(conn.as_mut(), &tables, true)?;
     Ok(readable.and_then(|mut r| r.remove(table)).map(|r| r.select))
 }
 

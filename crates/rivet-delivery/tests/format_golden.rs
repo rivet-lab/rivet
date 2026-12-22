@@ -6,9 +6,9 @@ use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use rivet_config::facade::config::CompressionType;
-use rivet_delivery::format::Format;
-use rivet_delivery::format::csv::CsvFormat;
-use rivet_delivery::format::parquet::ParquetFormat;
+use rivet_delivery::facade::format::Format;
+use rivet_delivery::facade::format::csv::CsvFormat;
+use rivet_delivery::facade::format::parquet::ParquetFormat;
 
 fn make_basic_batch() -> (Arc<Schema>, RecordBatch) {
     let schema = Arc::new(Schema::new(vec![
@@ -751,7 +751,7 @@ fn csv_output_succeeds_even_when_parquet_config_is_present_in_yaml() {
     // When a user sets `parquet:` block but the format is CSV, the sink receives
     // parquet_config=None for the CSV writer path — no panic, no error.
     // This is a unit-level proof that the format dispatch is clean.
-    use rivet_delivery::format::csv::CsvFormat;
+    use rivet_delivery::facade::format::csv::CsvFormat;
 
     let (schema, batch) = make_basic_batch();
     // Write through CsvFormat — if parquet settings leaked into CSV this would break.

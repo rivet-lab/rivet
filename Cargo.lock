@@ -3921,6 +3921,7 @@ dependencies = [
  "rivet-source",
  "rivet-source-mongo",
  "rivet-source-mssql",
+ "rivet-source-mysql",
  "rivet-source-oracle",
  "rivet-source-pg",
  "rivet-state",
@@ -3930,6 +3931,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "shlex",
  "simdutf8",
  "syn 3.0.9",
  "tempfile",
@@ -4156,7 +4158,6 @@ dependencies = [
  "libc",
  "log",
  "mysql",
- "mysql_common",
  "parquet",
  "postgres",
  "postgres-types",
@@ -4167,7 +4168,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "simdutf8",
  "tempfile",
  "uuid",
  "xxhash-rust",
@@ -4208,6 +4208,27 @@ dependencies = [
  "tiberius",
  "tokio",
  "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "rivet-source-mysql"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "mysql",
+ "mysql_common",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
  "uuid",
 ]
 

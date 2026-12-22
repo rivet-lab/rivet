@@ -197,7 +197,7 @@ fn enclosing_fn(spans: &[(String, usize, usize)], at: usize) -> &str {
 }
 
 /// The token shape of a pattern written as Rust text.
-fn pattern_tokens(pattern: &str) -> Vec<Tok> {
+pub(crate) fn pattern_tokens(pattern: &str) -> Vec<Tok> {
     lex(pattern).into_iter().map(|(t, _)| t).collect()
 }
 
@@ -282,7 +282,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
 }
 
 /// Token indexes where `pat` matches in `toks`: a lone literal matches by its decoded value in a search or split position, anything else by token shape.
-fn pattern_sites(pat: &[Tok], toks: &Toks) -> Vec<usize> {
+pub(crate) fn pattern_sites(pat: &[Tok], toks: &Toks) -> Vec<usize> {
     if let [Tok::Lit(lit)] = pat
         && let Some(want) = literal_value(lit)
     {

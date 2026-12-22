@@ -48,9 +48,9 @@ seeds:
       mssql:
         cells: [mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code]
       mongo:
-        na: "a MongoDB change lands the whole document in its one `document` column, so a field added while the run is open is a value in it, never a column the run lacks (mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document, live_cdc_schema_drift.rs)"
+        na: "a MongoDB change lands the whole document in its one `document` column, so a field added while the run is open is a value in it, never a column the run lacks (mongo_cdc_delivers_a_column_added_to_the_source, live_cdc_schema_drift.rs)"
       oracle:
-        na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused) and resolves its schema after it, so a run never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write as RIVET_SOURCE_CDC_UNDECODABLE (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code), and one between runs is delivered with its values (oracle_cdc_picks_up_a_column_added_between_runs)"
+        na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused) and resolves its schema after it, so a run never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write as RIVET_SOURCE_CDC_UNDECODABLE (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code), and one between runs is delivered with its values (oracle_cdc_delivers_a_column_added_to_the_source)"
 
   - name: cdc-roll-checkpoints-its-trigger
     class: "the roll a column added while a CDC run is open forces checkpoints and acknowledges the position of the change that carried the column before that change is written: a stop right after the roll resumes past it and the row is never delivered, exit 0 (PostgreSQL also advances the slot past it)"
@@ -65,7 +65,7 @@ seeds:
       mssql:
         na: "a capture instance never carries a column added after it was created, so a run open over one stops by code and never rolls for a column (mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code)"
       mongo:
-        na: "a MongoDB change lands the whole document in its one `document` column, so the run's schema never lacks a name and no roll for a column occurs (mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document)"
+        na: "a MongoDB change lands the whole document in its one `document` column, so the run's schema never lacks a name and no roll for a column occurs (mongo_cdc_delivers_a_column_added_to_the_source)"
       oracle:
         na: "Oracle CDC only drains to the SCN current at open and resolves its schema after it, so a run never reads a change written after its schema and never rolls for a column (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code)"
 
@@ -689,8 +689,8 @@ seeds:
     engines:
       postgres:
         cells:
-          - pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_gone
-          - pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_gone
+          - postgres_cdc_rebaseline_remedy_recovers_the_lost_rows
+          - postgres_cdc_log_gone_before_the_first_changes_run_is_refused
           - pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table
           - pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix
           - pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skipped
@@ -698,15 +698,15 @@ seeds:
       mysql:
         cells:
           - mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_row_written_while_it_was_gone
-          - mysql_missing_checkpoint_refusal_remedy_recovers_the_row_written_while_it_was_gone
+          - mysql_cdc_rebaseline_remedy_recovers_the_lost_rows
       mssql:
-        cells: [mssql_retention_gap_refusal_remedy_recovers_the_rows_the_cleanup_removed]
+        cells: [mssql_cdc_rebaseline_remedy_recovers_the_lost_rows]
       mongo:
-        cells: [mongo_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_document_written_while_it_was_gone]
+        cells: [mongo_cdc_rebaseline_remedy_recovers_the_lost_rows]
       oracle:
         cells:
-          - oracle_cdc_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix
-          - oracle_cdc_resume_past_log_retention_fails_loudly
+          - oracle_cdc_rebaseline_remedy_recovers_the_lost_rows
+          - oracle_cdc_log_gone_before_the_first_changes_run_is_refused
       lib:
         cells:
           - "lib:the_rebaseline_remedy_names_the_steps_the_product_runs"
@@ -1485,7 +1485,7 @@ seeds:
       mssql:
         switch: position-below-log-start-moved-up
         cells:
-          - mssql_cleanup_past_unread_changes_before_the_first_changes_run_is_refused
+          - mssql_cdc_log_gone_before_the_first_changes_run_is_refused
           - mssql_capture_instance_recreated_before_the_first_changes_run_is_refused
           - mssql_add_column_remedy_before_the_first_changes_run_ends_in_the_log_gap_refusal
       mongo:
@@ -1504,22 +1504,22 @@ seeds:
     engines:
       postgres:
         cells:
-          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres
-          - pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
+          - cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres
+          - postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues
       mysql:
         cells:
-          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql
-          - mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
+          - cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql
+          - mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues
       mssql:
-        cells: [mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues]
+        cells: [mssql_cdc_table_switched_over_a_baseline_is_refused_then_continues]
       mongo:
         cells:
-          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo
-          - mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
+          - cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo
+          - mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues
       oracle:
         cells:
-          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle
-          - oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
+          - cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle
+          - oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues
 
   - name: failed-validation-exits-zero
     class: "`run --validate` computes a failed verdict, prints `validated: FAIL` and drops it from the run's exit"
@@ -2026,7 +2026,7 @@ seeds:
         na: "a PostgreSQL time is a time of day, never a duration past it; the MySQL TIME mapping does not run"
       mysql:
         cells:
-          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - mysql_cdc_delivers_values_as_batch_does
           - "lib:a_time_column_is_delivered_as_text_so_a_duration_beyond_a_day_is_kept"
       mssql:
         na: "a SQL Server time is a time of day, never a duration past it; the MySQL TIME mapping does not run"
@@ -2125,7 +2125,7 @@ seeds:
           - a_batch_parquet_export_delivers_every_spatial_type_as_the_servers_wkb_hex
           - a_batch_csv_export_delivers_every_spatial_type_as_the_servers_wkb_hex
           - a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog
-          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - mysql_cdc_delivers_values_as_batch_does
           - "lib:srid_zero_delivers_the_wkb_after_the_prefix"
       mssql:
         na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
@@ -2144,7 +2144,7 @@ seeds:
       mysql:
         cells:
           - a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog
-          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - mysql_cdc_delivers_values_as_batch_does
           - "lib:a_spatial_cell_is_delivered_as_the_batch_hex_and_an_srid_is_refused"
       mssql:
         na: "a SQL Server spatial type is its CLR bytes as hex; the MySQL spatial mapping does not run"
@@ -2520,15 +2520,15 @@ seeds:
     switch: cdc-first-run-probe-opens-its-own-connection
     engines:
       postgres:
-        cells: [pg_cdc_steady_state_run_opens_at_most_two_source_connections, "lib:the_slot_is_asked_on_the_connection_the_run_holds"]
+        cells: [postgres_cdc_steady_state_run_opens_no_extra_source_connection, "lib:the_slot_is_asked_on_the_connection_the_run_holds"]
       mysql:
-        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mysql; the engine count stays graded by mysql_cdc_steady_state_run_opens_at_most_two_source_connections, green with the seed (2026-11-14)"
+        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mysql; the engine count stays graded by mysql_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)"
       mssql:
-        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mssql; the engine count stays graded by mssql_cdc_steady_state_run_opens_at_most_two_source_connections, green with the seed (2026-11-14)"
+        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mssql; the engine count stays graded by mssql_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)"
       mongo:
-        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mongo; the engine count stays graded by mongo_cdc_steady_state_run_opens_at_most_six_source_connections, green with the seed (2026-11-14)"
+        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mongo; the engine count stays graded by mongo_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)"
       oracle:
-        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on oracle; the engine count stays graded by oracle_cdc_steady_state_run_opens_at_most_two_source_connections, green with the seed (2026-11-14)"
+        na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on oracle; the engine count stays graded by oracle_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)"
 
   - name: cdc-lost-file-anchor-reanchors
     class: a file-anchored CDC stream whose checkpoint file is gone anchors at the current position with a warning and exit 0, skipping every change committed since the lost position
@@ -2801,7 +2801,7 @@ seeds:
       postgres:
         cells: [every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (crates/rivet-source/src/source/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
+        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (crates/rivet-source-mysql/src/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
       mssql:
         na: "the patched code is the PostgreSQL dial; SQL Server puts LOCK_TIMEOUT and the isolation level back when the source drops (impl Drop for MssqlSource), and the stand has no SQL Server pooler to read a shared session through"
       mongo:
@@ -4134,7 +4134,7 @@ seeds:
           - roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction
           - roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span
       mysql:
-        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source/src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
+        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source-mysql/src/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
         na: '`exhausted` is set once (crates/rivet-source-mssql/src/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
@@ -4560,7 +4560,7 @@ seeds:
         - mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table
         - mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table
       postgres:
-        na: "the bare-name rule is MySQL's (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
+        na: "the bare-name rule is MySQL's (crates/rivet-source-mysql/src/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across databases"
       mongo:
@@ -4582,7 +4582,7 @@ seeds:
         - a_mysql_batch_run_opens_at_most_two_source_connections
         - a_mysql_cdc_run_opens_at_most_two_source_connections
       postgres:
-        na: "the proxy probe is MySQL's (crates/rivet-source/src/source/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
+        na: "the proxy probe is MySQL's (crates/rivet-source-mysql/src/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
       mssql:
         na: "SQL Server's source connects through tiberius with no proxy probe"
       mongo:
@@ -4600,7 +4600,7 @@ seeds:
         cells:
         - roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row
       mysql:
-        na: "MySQL's bare-name rule is its own (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
+        na: "MySQL's bare-name rule is its own (crates/rivet-source-mysql/src/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across schemas"
       mongo:
@@ -4805,7 +4805,7 @@ seeds:
         na: "SQL Server has no INVISIBLE column attribute: sys.columns lists every column and HAS_PERMS_BY_NAME judges each by name"
       oracle:
         switch: column-grants-invisible-columns-read
-        cells: [an_invisible_column_is_never_delivered_by_name_or_value_in_cdc_oracle, an_invisible_column_is_never_read_in_every_batch_mode_oracle]
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle, an_invisible_column_is_never_read_in_every_batch_mode_oracle]
       mongo:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
 
@@ -4898,7 +4898,7 @@ seeds:
       oracle:
         na: "the mechanism is MySQL binlog handling (statement text, row image or checkpoint of the binlog); Oracle reads LogMiner rows by column name and has no such stream"
       mongo:
-        na: "the projection of a binlog row image exists on MySQL only: a MongoDB event carries named fields, projected server-side by the change stream pipeline (a_view_account_delivers_no_hidden_field_in_cdc_mongo)"
+        na: "the projection of a binlog row image exists on MySQL only: a MongoDB event carries named fields, projected server-side by the change stream pipeline (a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo)"
 
   - name: cdc-stdout-partial-image
     class: "`rivet cdc` without `--output` prints a change whose row image is partial (MySQL `binlog_row_image` MINIMAL or NOBLOB, an MSSQL capture instance with fewer columns than the table, with or without `--table`) as positional values with no column names, exits 0 and advances the checkpoint"
@@ -5011,7 +5011,7 @@ seeds:
     engines:
       postgres:
         switch: column-grants-pg-stream-unprojected
-        cells: [a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres, a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres, an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres]
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres, a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres, an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres]
       mysql:
         na: "a PostgreSQL mechanic (the test_decoding line parser and the slot batch read): MySQL projects binlog row images, graded by live_cdc_column_grants.rs"
       mssql:
@@ -5116,7 +5116,7 @@ seeds:
     engines:
       mssql:
         switch: column-grants-mssql-every-column-read-as-readable
-        cells: [a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql, a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql]
       postgres:
         na: "the per-column HAS_PERMS_BY_NAME verdict of SQL Server is read here only; PostgreSQL reads a publication, not capture instances"
       mysql:
@@ -6280,7 +6280,7 @@ seeds:
     switch: fine-timestamp-lands-at-microseconds
     engines:
       mssql:
-        cells: [mssql_batch_and_cdc_deliver_every_ledger_row_alike, a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql, "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"]
+        cells: [mssql_cdc_delivers_values_as_batch_does, a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql, "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"]
       postgres:
         na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is lost"
       mysql:
@@ -6509,7 +6509,7 @@ seeds:
     engines:
       postgres:
         switch: pg-temporal-uuid-bytea-array-refused
-        cells: [postgres_batch_and_cdc_deliver_every_ledger_row_alike]
+        cells: [postgres_cdc_delivers_values_as_batch_does]
       mysql:
         na: "the seed edits the PostgreSQL list builder; MySQL has no array column type"
       mssql:
@@ -6592,7 +6592,7 @@ seeds:
 
   - name: number-text-without-its-label
     class: "an Oracle NUMBER that no fixed-scale decimal holds (bare NUMBER, FLOAT, precision above 38) is written as plain decimal text in a Utf8 column without the rivet.text_form = decimal_plain label, in batch and in CDC alike, so a reader cannot tell the canonical text from a free string"
-    history: "type-known-defects oracle:NUMBER of docs/type-capability-matrix.yaml (ADR-0038 CP5); RED on main 2026-11-05 (the ledger row without its marker fails oracle_batch_and_cdc_deliver_every_ledger_row_alike: delivery text, target decimal_plain)"
+    history: "type-known-defects oracle:NUMBER of docs/type-capability-matrix.yaml (ADR-0038 CP5); RED on main 2026-11-05 (the ledger row without its marker fails oracle_cdc_delivers_values_as_batch_does: delivery text, target decimal_plain)"
     scope: source
     engines:
       postgres:
@@ -6605,7 +6605,7 @@ seeds:
         na: "the seed edits the Oracle NUMBER mapping, which no MongoDB value reaches; Decimal128 is delivered natively"
       oracle:
         switch: number-text-without-its-label
-        cells: [oracle_batch_and_cdc_deliver_every_ledger_row_alike, "lib:a_number_held_as_text_is_labelled_plain_decimal_and_every_other_column_is_not"]
+        cells: [oracle_cdc_delivers_values_as_batch_does, "lib:a_number_held_as_text_is_labelled_plain_decimal_and_every_other_column_is_not"]
 
   - name: reset-chunks-by-export-name
     class: "`state reset-chunks` (and `--stuck-checkpoints`) takes the run lease on the config's source, empty when the source does not resolve, and deletes every chunk checkpoint of the export name whatever source wrote it: from a config on another source or with `url_env` unset it removes a live run's checkpoint past the lease, and that run ends exit 5 RIVET_STATE_CHUNK_CHECKPOINT_GONE"
@@ -6638,12 +6638,12 @@ seeds:
 
   - name: interval-text-without-its-label
     class: "an INTERVAL column (PostgreSQL, Oracle) is written as ISO 8601 duration text in a Utf8 column without the rivet.text_form = iso8601_duration label (PostgreSQL in batch and in CDC alike, Oracle in batch), so a reader cannot tell the canonical duration from a free string"
-    history: "type-known-defects INTERVAL of docs/type-capability-matrix.yaml (ADR-0038 CP2/CP5, issue #851 class C); RED on main 2026-11-05 (the ledger row without its marker fails postgres_batch_and_cdc_deliver_every_ledger_row_alike: the ledger delivers text form iso8601_duration, the part labels it nothing)"
+    history: "type-known-defects INTERVAL of docs/type-capability-matrix.yaml (ADR-0038 CP2/CP5, issue #851 class C); RED on main 2026-11-05 (the ledger row without its marker fails postgres_cdc_delivers_values_as_batch_does: the ledger delivers text form iso8601_duration, the part labels it nothing)"
     scope: source
     switch: interval-text-without-its-label
     engines:
       postgres:
-        cells: [postgres_batch_and_cdc_deliver_every_ledger_row_alike, "lib:an_interval_is_delivered_as_labelled_iso8601_text_and_nothing_next_to_it_is"]
+        cells: [postgres_cdc_delivers_values_as_batch_does, "lib:an_interval_is_delivered_as_labelled_iso8601_text_and_nothing_next_to_it_is"]
       mysql:
         na: "MySQL has no INTERVAL column type, so no column reaches the Interval arm the seed edits"
       mssql:
@@ -7736,7 +7736,7 @@ seeds:
       oracle:
         na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds"
       mongo:
-        cells: [a_view_account_delivers_no_hidden_field_in_cdc_mongo]
+        cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo]
 
   - name: mongo-cdc-hidden-only-update-delivered
     class: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"
@@ -8007,7 +8007,7 @@ seeds:
         na: "a PostgreSQL bit(n) is delivered as its bit string; the MySQL BIT mapping does not run"
       mysql:
         cells:
-          - mysql_batch_and_cdc_deliver_every_ledger_row_alike
+          - mysql_cdc_delivers_values_as_batch_does
           - "lib:a_bit64_is_delivered_unsigned_so_every_value_is_kept"
           - "lib:a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column"
       mssql:
@@ -8053,7 +8053,7 @@ seeds:
     switch: mssql-time7-lands-at-microseconds
     engines:
       mssql:
-        cells: ["lib:a_scale_seven_time_is_nanoseconds_and_keeps_its_100ns_tick", mssql_batch_and_cdc_deliver_every_ledger_row_alike]
+        cells: ["lib:a_scale_seven_time_is_nanoseconds_and_keeps_its_100ns_tick", mssql_cdc_delivers_values_as_batch_does]
       postgres:
         na: "PostgreSQL time holds microseconds at most, so no digit is lost"
       mysql:
@@ -8901,7 +8901,7 @@ seeds:
     engines:
       mssql:
         switch: cdc-legacy-lob-delete-null
-        cells: [mssql_cdc_update_and_delete_carry_full_types, mssql_cdc_column_added_via_new_capture_instance_is_captured, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
+        cells: [mssql_cdc_update_and_delete_carry_the_row, mssql_cdc_delivers_a_column_added_to_the_source, "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"]
       postgres:
         na: "a PostgreSQL delete event carries the old row from the WAL (replica identity full) or its key; the nightly grid holds no SILENT_NULL entry for it and no change-table type keeps a value out of a delete row"
       mysql:

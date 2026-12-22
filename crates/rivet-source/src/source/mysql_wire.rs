@@ -1,12 +1,12 @@
 //! MySQL wire values the MySQL reader and the shared CDC cell fix both read: the flag rule, the spatial type names, the internal geometry bytes and the TIME refusal wording.
 
 /// The one flag rule: 0 is false, 1 is true, any other number is no flag.
-pub(crate) fn flag_bool(v: i128) -> Option<bool> {
+pub fn flag_bool(v: i128) -> Option<bool> {
     (0..=1).contains(&v).then_some(v == 1)
 }
 
 /// Whether MySQL names a column type `native` one of its spatial types.
-pub(crate) fn is_spatial_native(native: &str) -> bool {
+pub fn is_spatial_native(native: &str) -> bool {
     matches!(
         native.to_ascii_lowercase().as_str(),
         "geometry"
@@ -22,10 +22,7 @@ pub(crate) fn is_spatial_native(native: &str) -> bool {
 }
 
 /// The lowercase hex of the standard WKB inside a MySQL internal geometry value (4-byte little-endian SRID, then WKB); the reason in words, ending in `remedy` for an SRID, when the value cannot be delivered as that form.
-pub(crate) fn wkb_hex_of_internal(
-    internal: &[u8],
-    remedy: &str,
-) -> std::result::Result<String, String> {
+pub fn wkb_hex_of_internal(internal: &[u8], remedy: &str) -> std::result::Result<String, String> {
     let (srid, wkb) = match internal {
         [a, b, c, d, wkb @ ..] => (u32::from_le_bytes([*a, *b, *c, *d]), wkb),
         _ => {
@@ -56,7 +53,7 @@ pub(crate) fn wkb_hex_of_internal(
 }
 
 /// The MySQL wording (batch and CDC) for a TIME outside one day, without a remedy.
-pub(crate) fn time_outside_day(us: i64) -> String {
+pub fn time_outside_day(us: i64) -> String {
     format!(
         "mysql: TIME {} is outside 00:00..24:00, which a Parquet TIME cannot hold (MySQL TIME is a \
          duration up to 838:59:59).",
