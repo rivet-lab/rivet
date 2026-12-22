@@ -1,5 +1,5 @@
 # Chunking behaviour coverage matrix — SINGLE SOURCE of what the chunking planner
-# (src/plan/build.rs::resolve_chunked_strategy + src/pipeline/chunked/detect.rs)
+# (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy + src/pipeline/chunked/detect.rs)
 # must do, per engine, mapped to the test that FIXES it.
 #
 # Rows = a chunking scenario (strategy or guard × table shape). Columns = engine.
@@ -360,10 +360,10 @@ scenarios:
   - id: guard_small_table_snapshot_escape
     what: "chunked on a table whose reltuples < chunk_size downgrades to Snapshot (one file), unless an explicit knob pins chunked"
     postgres: { test: roast_small_table_escape_respects_explicit_chunk_checkpoint }
-    mysql:    { na: "the escape + its explicit-knob OVERRIDE are engine-agnostic plan logic (src/plan/build.rs:389-405, NOT source_type-gated), RED-proven on PG (roast_small_table_escape_respects_explicit_chunk_checkpoint). MySQL's row_estimate is TABLE_ROWS-derived (mysql/mod.rs:274-302) but 0 on a fresh un-analyzed InnoDB table, so the escape fires only opportunistically — but a small-table→Snapshot downgrade is INTENDED and the resumability-preserving override (the only loss-risk) is shared + PG-tested. (Prior text 'escape is PG-only / stays chunked' was wrong: the mechanism is shared and MySQL CAN escape once stats populate.)" }
-    mssql:    { na: "same shared escape + override (src/plan/build.rs:389-405, PG-RED-proven). MSSQL's row_estimate is RELIABLE (sys.dm_db_partition_stats, mssql/mod.rs:1023-1034), so a small MSSQL table WITHOUT an explicit knob correctly downgrades chunked→Snapshot (the prior 'stays mode=chunked' text was wrong) — an intended downgrade, no loss; the resumability-preserving override is the shared PG-tested `!explicit_chunk_shape` branch." }
+    mysql:    { na: "the escape + its explicit-knob OVERRIDE are engine-agnostic plan logic (crates/rivet-plan/src/plan/build.rs:389-405, NOT source_type-gated), RED-proven on PG (roast_small_table_escape_respects_explicit_chunk_checkpoint). MySQL's row_estimate is TABLE_ROWS-derived (mysql/mod.rs:274-302) but 0 on a fresh un-analyzed InnoDB table, so the escape fires only opportunistically — but a small-table→Snapshot downgrade is INTENDED and the resumability-preserving override (the only loss-risk) is shared + PG-tested. (Prior text 'escape is PG-only / stays chunked' was wrong: the mechanism is shared and MySQL CAN escape once stats populate.)" }
+    mssql:    { na: "same shared escape + override (crates/rivet-plan/src/plan/build.rs:389-405, PG-RED-proven). MSSQL's row_estimate is RELIABLE (sys.dm_db_partition_stats, mssql/mod.rs:1023-1034), so a small MSSQL table WITHOUT an explicit knob correctly downgrades chunked→Snapshot (the prior 'stays mode=chunked' text was wrong) — an intended downgrade, no loss; the resumability-preserving override is the shared PG-tested `!explicit_chunk_shape` branch." }
     mongo:    { na: "the escape lives in chunked_strategy_from_introspection, unreachable for Mongo (chunked mode bails at build.rs:313); no reltuples-based escape in the Mongo reader" }
-    oracle:   { na: "same shared escape + override (src/plan/build.rs, PG-RED-proven). Oracle's estimate is ALL_TABLES.NUM_ROWS (0 until DBMS_STATS), so the escape fires only once stats exist — an intended downgrade; the resumability-preserving override is the shared PG-tested branch" }
+    oracle:   { na: "same shared escape + override (crates/rivet-plan/src/plan/build.rs, PG-RED-proven). Oracle's estimate is ALL_TABLES.NUM_ROWS (0 until DBMS_STATS), so the escape fires only once stats exist — an intended downgrade; the resumability-preserving override is the shared PG-tested branch" }
 
   - id: guard_stale_low_estimate_keeps_chunked
     what: "mode: chunked over a table larger than chunk_size whose catalog estimate is stale and at most chunk_size is range-chunked by check and by run: the one-pass downgrade is confirmed by a read of at most chunk_size + 1 rows"

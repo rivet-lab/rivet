@@ -149,7 +149,7 @@ pub struct RecommendedWave {
 /// Logical source capacity boundary shared by multiple exports (for future campaign summaries / JSON helpers).
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceGroupInfo {
+pub(crate) struct SourceGroupInfo {
     pub name: String,
     pub export_names: Vec<String>,
 }
@@ -184,7 +184,8 @@ pub struct PrioritizationInputs {
 mod tests {
     use super::*;
     use crate::config::IncrementalCursorMode;
-    use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan};
+    use crate::plan::ExtractionStrategy;
+    use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
 
     #[test]
     fn strategy_kind_from_extraction_variants() {

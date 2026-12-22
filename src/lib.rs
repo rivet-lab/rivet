@@ -119,7 +119,6 @@ pub mod cli;
 pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
-pub(crate) mod plan;
 pub(crate) use rivet_core::facade::host_env;
 pub use rivet_core::facade::redact;
 pub use rivet_core::facade::secret;
@@ -138,6 +137,7 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
