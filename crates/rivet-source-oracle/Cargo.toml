@@ -1,11 +1,11 @@
 [package]
-name = "rivet-source-oracle"
-version = "0.34.0"
+name = "rivet-cli-source-oracle"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's Oracle Database engine: its driver, row loop, decoders, LogMiner CDC reader and catalog SQL (ADR-0044)."
+description = "Rivet's Oracle Database engine: its driver, row loop, decoders, LogMiner CDC reader and catalog SQL. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_source_oracle"
@@ -17,16 +17,16 @@ arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 oracledb = "=26.0.0-beta.4"
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["oracle"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true, features = ["oracle"] }
+rivet-source = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_json = "1"
 
 [dev-dependencies]
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["oracle", "testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["oracle", "testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 tempfile = "3"
 

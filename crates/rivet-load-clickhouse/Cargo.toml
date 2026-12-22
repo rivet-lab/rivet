@@ -1,11 +1,11 @@
 [package]
-name = "rivet-load-clickhouse"
-version = "0.34.0"
+name = "rivet-cli-load-clickhouse"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's ClickHouse load target: its loader, SQL dialect and type and partition rules (ADR-0044)."
+description = "Rivet's ClickHouse load target: its loader, SQL dialect and type and partition rules. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_load_clickhouse"
@@ -19,17 +19,17 @@ bytes = "1"
 log = "0.4"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-load = { path = "../rivet-load", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-load = { workspace = true }
+rivet-source = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-load = { path = "../rivet-load", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 
 [features]

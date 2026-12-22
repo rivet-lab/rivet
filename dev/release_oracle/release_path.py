@@ -83,7 +83,7 @@ def verify_release_build_path(led: Ledger) -> None:
 
     led.phase(
         "Release build path (lock sync / manifest-chef parse / schema regen / "
-        "cargo-chef planner / [docker image])"
+        "cargo-chef planner / crates.io packages / [docker image])"
     )
     # Both accumulate space-suffixed fragments, joined verbatim, so the rendered
     # message and the recorded detail match the bash byte for byte.
@@ -120,6 +120,9 @@ def verify_release_build_path(led: Ledger) -> None:
     else:
         note.append("cargo-chef absent (docker planner step not run) ")
 
+    if not run([sys.executable, "-m", "dev.pytools.publish_crates", "--check"], cwd=ROOT, timeout=None).ok:
+        fails.append("crates-io-packages(python3 -m dev.pytools.publish_crates --check) ")
+
     # 4. The full release Docker image — the complete real path (0.16.0 was ONLY
     #    caught here). Minutes (fat-LTO in-image), so opt-in via
     #    RIVET_ORACLE_DOCKER=1; the steps above cover the known regression
@@ -147,7 +150,7 @@ def verify_release_build_path(led: Ledger) -> None:
         led.passed(
             _ENGINE, _VERSION, _SCENARIO, _STORE,
             "release build path: lock in sync, manifest-chef + schema guards pass, "
-            f"cargo-chef planner ok{suffix}",
+            f"cargo-chef planner ok, every crate builds as packaged{suffix}",
             notes or "all-checked",
         )
     else:

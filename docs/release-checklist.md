@@ -127,10 +127,13 @@ For non-major releases:
 - [ ] `release.yml` pushed the formula to
       [`rivet-lab/homebrew-tap`](https://github.com/rivet-lab/homebrew-tap) (the step fails the
       job when it cannot), and `brew install rivet-lab/tap/rivet` installs the new version.
-- [ ] crates.io publish dry-run: `cargo publish --dry-run` — **automated**: the
-      `pre-push` hook runs `cargo publish --locked --dry-run` whenever the branch
-      bumps the crate version vs `main`, so a version-bump push already exercised
-      it (this box is the manual backstop if hooks are bypassed).
+- [ ] crates.io publish dry-run: `python3 -m dev.pytools.publish_crates --check` — **automated**: the
+      release gate runs it, and the `pre-push` hook runs it whenever the branch
+      bumps the version vs `main` (this box is the manual backstop if hooks are bypassed).
+- [ ] The crates.io token in `CARGO_REGISTRY_TOKEN` has the scopes `publish-new` and `publish-update` and
+      covers `rivet-cli*`: a release that adds a crate creates it.
+- [ ] A release that adds more than 5 crates: `Publish to crates.io` waits about 10 minutes for each further
+      one (the crates.io limit). A failed job is run again as it is; it uploads only what is missing.
 
 ## 8. Satellite pre-flight
 

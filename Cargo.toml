@@ -1,6 +1,6 @@
 [package]
 name = "rivet-cli"
-version = "0.34.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -24,19 +24,19 @@ path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
 anyhow = "1"
-rivet-config = { path = "crates/rivet-config", version = "=0.34.0" }
-rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
-rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0" }
-rivet-load = { path = "crates/rivet-load", version = "=0.34.0" }
-rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0" }
-rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
-rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0" }
-rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0" }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
-rivet-source-mssql = { path = "crates/rivet-source-mssql", version = "=0.34.0" }
-rivet-source-oracle = { path = "crates/rivet-source-oracle", version = "=0.34.0", optional = true }
-rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0" }
-rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-load = { workspace = true }
+rivet-load-bigquery = { workspace = true }
+rivet-load-clickhouse = { workspace = true }
+rivet-load-snowflake = { workspace = true }
+rivet-plan = { workspace = true }
+rivet-source = { workspace = true }
+rivet-source-mssql = { workspace = true }
+rivet-source-oracle = { workspace = true, optional = true }
+rivet-source-pg = { workspace = true }
+rivet-state = { workspace = true }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
 # integrity can be verified against the object's listing metadata with no
 # download (both already in the tree transitively).
@@ -114,18 +114,36 @@ console = "0.16"
 members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-state", "tests/scenarios"]
 default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-state", "tests/scenarios"]
 
+[workspace.package]
+version = "0.34.0"
+
+[workspace.dependencies]
+rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.34.0" }
+rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.34.0" }
+rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.34.0" }
+rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.34.0" }
+rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.34.0" }
+rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
+rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.34.0" }
+rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.34.0" }
+rivet-source = { package = "rivet-cli-source", path = "crates/rivet-source", version = "=0.34.0" }
+rivet-source-mssql = { package = "rivet-cli-source-mssql", path = "crates/rivet-source-mssql", version = "=0.34.0" }
+rivet-source-oracle = { package = "rivet-cli-source-oracle", path = "crates/rivet-source-oracle", version = "=0.34.0" }
+rivet-source-pg = { package = "rivet-cli-source-pg", path = "crates/rivet-source-pg", version = "=0.34.0" }
+rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", version = "=0.34.0" }
+
 # The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
 # `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
 [workspace.metadata.layers]
-rivet-core = []
-rivet-config = ["rivet-core"]
-rivet-state = ["rivet-core", "rivet-config"]
-rivet-delivery = ["rivet-core", "rivet-config", "rivet-state"]
-rivet-source = ["rivet-core", "rivet-config"]
-"rivet-source-*" = ["rivet-core", "rivet-config", "rivet-source"]
-rivet-load = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source"]
-"rivet-load-*" = ["rivet-core", "rivet-config", "rivet-source", "rivet-load"]
-rivet-plan = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source", "rivet-load"]
+rivet-cli-core = []
+rivet-cli-config = ["rivet-cli-core"]
+rivet-cli-state = ["rivet-cli-core", "rivet-cli-config"]
+rivet-cli-delivery = ["rivet-cli-core", "rivet-cli-config", "rivet-cli-state"]
+rivet-cli-source = ["rivet-cli-core", "rivet-cli-config"]
+"rivet-cli-source-*" = ["rivet-cli-core", "rivet-cli-config", "rivet-cli-source"]
+rivet-cli-load = ["rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source"]
+"rivet-cli-load-*" = ["rivet-cli-core", "rivet-cli-config", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-plan = ["rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source", "rivet-cli-load"]
 rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
@@ -133,17 +151,17 @@ rivet-scenarios = ["rivet-cli"]
 oracledb = "=26.0.0-beta.4"
 simdutf8 = "0.1"
 atoi = "3"
-rivet-config = { path = "crates/rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0", features = ["testkit"] }
-rivet-load = { path = "crates/rivet-load", version = "=0.34.0", features = ["testkit"] }
-rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0", features = ["testkit"] }
-rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0", features = ["testkit"] }
-rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0", features = ["testkit"] }
-rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0", features = ["testkit"] }
-rivet-state = { path = "crates/rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-load-bigquery = { workspace = true, features = ["testkit"] }
+rivet-load-clickhouse = { workspace = true, features = ["testkit"] }
+rivet-load-snowflake = { workspace = true, features = ["testkit"] }
+rivet-plan = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-source-pg = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
 reqsign = "0.16"
 percent-encoding = "2"
