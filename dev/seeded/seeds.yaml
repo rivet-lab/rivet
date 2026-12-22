@@ -310,13 +310,13 @@ seeds:
     scope: source
     engines:
       postgres:
-        switch: pk-move-without-delete-postgres
+        switch: pk-move-without-delete
         cells:
           - pg_cdc_pk_changing_update_captures_and_does_not_brick
           - a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
           - a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres
       mysql:
-        switch: pk-move-without-delete-mysql
+        switch: pk-move-without-delete
         cells:
           - mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert
           - a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
@@ -327,7 +327,7 @@ seeds:
           - a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse
           - a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
       oracle:
-        switch: pk-move-without-delete-oracle
+        switch: pk-move-without-delete
         cells: [oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert]
       mongo:
         na: _id is immutable, so a key move cannot be expressed
