@@ -40,7 +40,6 @@ impl Feed {
     /// The batch stand of `kind`, with no table yet.
     fn open(kind: SourceType) -> Feed {
         need::needs_source::<()>(kind);
-        let mut guards: Vec<Box<dyn std::any::Any>> = Vec::new();
         let (url, mongo) = match LiveSource::of(kind) {
             LiveSource::Sql(e) => (e.url().to_string(), None),
             LiveSource::Mongo => {
@@ -54,7 +53,7 @@ impl Feed {
             kind,
             url,
             mongo,
-            guards,
+            guards: Vec::new(),
         }
     }
 
