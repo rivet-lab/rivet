@@ -112,6 +112,11 @@ labelled_enum! {
         CdcSoak => "cdc-soak",
         Compat => "compat",
         MysqlStmt => "mysql-stmt",
+        SmokePostgres => "smoke-postgres",
+        SmokeMysql => "smoke-mysql",
+        SmokeMssql => "smoke-mssql",
+        SmokeOracle => "smoke-oracle",
+        SmokeMongo => "smoke-mongo",
     }
 }
 

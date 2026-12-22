@@ -8,7 +8,7 @@ x-stand:
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [core, lean, full, compat]
+      stacks: [core, lean, full, compat, smoke-postgres]
       live: {Postgres: 5432}
     postgres-12:
       role: batch
@@ -41,7 +41,7 @@ x-stand:
       primary: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, smoke-mysql]
       live: {Mysql: 3306}
     mssql:
       role: batch
@@ -50,7 +50,7 @@ x-stand:
       primary: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, smoke-mssql]
       live: {Mssql: 1433}
     oracle:
       role: batch
@@ -59,7 +59,7 @@ x-stand:
       primary: true
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, smoke-oracle]
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
@@ -68,7 +68,7 @@ x-stand:
       stream: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full, cdc-scout]
+      stacks: [lean, full, cdc-scout, smoke-postgres]
     pg-cdc-primary:
       role: cdc
       seed: {files: [seeds/postgres.sql], read_back: rows}
@@ -88,7 +88,7 @@ x-stand:
       stream: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full, cdc-scout, cdc-soak]
+      stacks: [lean, full, cdc-scout, cdc-soak, smoke-mysql]
     mysql-reset:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
@@ -104,7 +104,7 @@ x-stand:
       stream: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
-      stacks: [lean, full]
+      stacks: [lean, full, smoke-mssql]
     mssql-ag-primary:
       role: cdc
       seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
@@ -143,7 +143,7 @@ x-stand:
       destination: gcs
       dsn: "http://{addr}"
       gate: fake-gcs
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo]
       live: {FakeGcs: 4443}
     azurite:
       role: store
@@ -191,7 +191,7 @@ x-stand:
       fronts: {postgres: 15432, postgres-state: 15433, mysql: 13306, mysql-cdc: 13307, mongo: 27019, fake-gcs: 14443}
     duckdb:
       role: validator
-      stacks: [core, lean, full, mongo, reader]
+      stacks: [core, lean, full, mongo, reader, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo]
       live: {DuckDb: health}
     clickhouse:
       role: warehouse
@@ -200,7 +200,7 @@ x-stand:
       port: 8123
       url_env: RIVET_TEST_CLICKHOUSE_URL
       gate: clickhouse
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo]
       live: {ClickHouse: 8123}
     clickhouse-tz:
       role: warehouse
@@ -216,7 +216,7 @@ x-stand:
       primary: true
       engine: mongo
       dsn: "mongodb://{addr}"
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, smoke-mongo]
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
@@ -227,7 +227,7 @@ x-stand:
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_RS_PORT
       gate: mongo-rs
-      stacks: [lean, full, mongo]
+      stacks: [lean, full, mongo, smoke-mongo]
       live: {MongoRs: 27017}
     mongo-auth:
       role: batch

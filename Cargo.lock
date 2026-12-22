@@ -3930,6 +3930,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "shlex",
  "simdutf8",
  "syn 3.0.9",
  "tempfile",
