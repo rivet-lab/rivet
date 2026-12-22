@@ -45,7 +45,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | R5 | `pub(crate)` by default | rustc `unreachable_pub` in a crate with a facade, `cross_crate_pub_guard.rs` in the other extracted crates; nothing holds it in the root package |
 | R7 | `unsafe` is denied and documented | rustc `unsafe_code`, clippy `undocumented_unsafe_blocks` |
 | R9 | No new `#[allow]` or `#[expect]` of a denied clippy lint | pr-ready row `added lines`, `make lint-ast` `no-disallowed-lint-escape`; an `#[allow]` of a rustc lint such as `dead_code` is yours to hold |
-| | A credential field of the config is a `Secret` | `make lint-ast` `credential-field-is-secret` (config types only), `secret_expose_ratchet.rs`; a credential held outside the config is yours to hold |
+| | A credential is a `Secret` | `make lint-ast` `credential-field-is-secret` (config types) and `secret-named-field-is-secret` (fields with a plain secret name in every other product file), `secret_expose_ratchet.rs`; a credential outside the config under another name is yours to hold |
 | | The product does not write its environment | `clippy.toml`, `make lint-ast` `no-process-env-write` |
 | | A test that did not run is a skip | `skip_is_not_a_pass_guard.rs`, `live_skip_policy_guard.rs`, `test_checks_guard.rs` |
 | | Live tests use the Rig and the stand registry | `rig_adoption_guard.rs`, `stand_registry_guard.rs`, `stand_census_ratchet.rs` |
