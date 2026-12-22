@@ -104,6 +104,8 @@ fn a_value_of_the_wrong_type_or_shape_is_refused_by_its_key() {
             bad("port_env"),
         ),
         ("port_env a number", add("port_env: 5"), bad("port_env")),
+        ("url_env lowercase", add("url_env: ch_url"), bad("url_env")),
+        ("url_env a number", add("url_env: 5"), bad("url_env")),
     ]);
 }
 
@@ -490,6 +492,46 @@ fn entries_that_collide_are_refused_across_the_stand() {
                 .replace("engine: postgres", "destination: s3")
                 .replace("postgresql://rivet@{addr}/rivet", "http://{addr}"),
             is(|e| matches!(e, E::Source { .. })),
+        ),
+    ]);
+}
+
+/// A stand of the good entry and a proxy whose entry holds `fronts`.
+fn proxied(fronts: &str) -> String {
+    GOOD.replace(
+        "services:\n  pg:\n",
+        &format!(
+            "    proxy:\n      role: proxy\n      port: 8474\n      fronts: {fronts}\nservices:\n  proxy:\n    image: x\n    restart: unless-stopped\n    healthcheck: {{test: [CMD, \"true\"]}}\n    ports: [\"127.0.0.1:${{RIVET_PROXY_PORT:-8474}}:8474\", \"127.0.0.1:${{RIVET_FRONT_PORT:-15432}}:15432\"]\n  pg:\n"
+        ),
+    )
+}
+
+/// `fronts` names published ports of a proxy and services of the stand; anything else is refused.
+#[test]
+fn a_proxy_fronts_only_services_of_the_stand_on_ports_it_publishes() {
+    let stand = parse(&proxied("{pg: 15432}")).expect("the good proxy parses");
+    assert_eq!(stand.fronted_ports(), vec![(15432, 5432)]);
+    refused(vec![
+        (
+            "fronts on an entry that is no proxy",
+            add("fronts: {pg: 5432}"),
+            bad("fronts"),
+        ),
+        ("fronts that is a list", proxied("[pg]"), bad("fronts")),
+        (
+            "a front port that is no number",
+            proxied("{pg: many}"),
+            bad("fronts"),
+        ),
+        (
+            "a front port the proxy does not publish",
+            proxied("{pg: 15433}"),
+            is(|e| matches!(e, E::Port { .. })),
+        ),
+        (
+            "a fronted service the stand does not hold",
+            proxied("{mysql: 15432}"),
+            is(|e| matches!(e, E::UnknownService { .. })),
         ),
     ]);
 }

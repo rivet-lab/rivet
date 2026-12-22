@@ -5,7 +5,7 @@
 //! the second run must warn. The wide row is in neither the first nor the last
 //! sink, so a runner that fed only one end of its run stays RED.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -22,7 +22,7 @@ const WARN: &str = "shape drift in column 'payload'";
 
 /// Run the export twice around a widening of a middle row; return run 2's stderr.
 fn pg_second_run_stderr(tag: &str, text_key: bool, mode: &str, lines: &[&str]) -> String {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name(tag);
     let key = if text_key {
         "k TEXT PRIMARY KEY"
@@ -77,14 +77,14 @@ fn assert_warns(runner: &str, stderr: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_single_runner() {
     let e = pg_second_run_stderr("shape_single", false, "full", &[]);
     assert_warns("single", &e);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_keyset_runner() {
     let lines = ["chunk_by_key: k", "chunk_size: 3"];
     let e = pg_second_run_stderr("shape_keyset", true, "chunked", &lines);
@@ -92,7 +92,7 @@ fn shape_drift_warns_on_the_keyset_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_parallel_keyset_runner() {
     let lines = ["chunk_by_key: k", "chunk_size: 3", "parallel: 4"];
     let e = pg_second_run_stderr("shape_keyset_par", true, "chunked", &lines);
@@ -100,7 +100,7 @@ fn shape_drift_warns_on_the_parallel_keyset_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_chunked_runner() {
     let lines = ["chunk_column: k", "chunk_size: 5"];
     let e = pg_second_run_stderr("shape_chunked", false, "chunked", &lines);
@@ -108,7 +108,7 @@ fn shape_drift_warns_on_the_chunked_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_parallel_chunked_runner() {
     let lines = ["chunk_column: k", "chunk_size: 5", "parallel: 2"];
     let e = pg_second_run_stderr("shape_chunked_par", false, "chunked", &lines);
@@ -116,7 +116,7 @@ fn shape_drift_warns_on_the_parallel_chunked_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_checkpoint_runner() {
     let lines = ["chunk_column: k", "chunk_size: 5", "chunk_checkpoint: true"];
     let e = pg_second_run_stderr("shape_ckpt", false, "chunked", &lines);
@@ -124,7 +124,7 @@ fn shape_drift_warns_on_the_checkpoint_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_parallel_checkpoint_runner() {
     let lines = [
         "chunk_column: k",

@@ -407,6 +407,7 @@ fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
 
 /// `rivet state accept`: keep the stored progress of one export under the stream it reads now, and journal that the operator said so.
 pub fn accept_state(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
     params: Option<&std::collections::HashMap<String, String>>,
@@ -447,7 +448,7 @@ pub fn accept_state(
     })?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
+    let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let state = StateStore::open(config_path)?;
     let _held = super::chunked::claim_export_progress(
         &state,
@@ -1982,7 +1983,7 @@ exports:
     fn accept_of_a_partitioned_export_or_its_child_is_refused_by_code() {
         let (_dir, config_path, state) = partition_setup(&["a__2026-01-01"]);
         for name in ["a", "a__2026-01-01"] {
-            let err = accept_state(&config_path, name, None).unwrap_err();
+            let err = accept_state(crate::engines::ENGINES, &config_path, name, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_ACCEPT_PARTITIONED"),
@@ -2058,7 +2059,7 @@ exports:
             let export = &config.exports[0];
             let params = by(column);
             crate::plan::build_plan(
-                crate::engines::of,
+                crate::engines::ENGINES.of,
                 &config,
                 export,
                 dir.path(),
@@ -2095,23 +2096,44 @@ exports:
             assert_eq!(acceptances(&state), [], "{want}");
         };
         stopped(
-            accept_state(&config_path, "orders", None),
+            accept_state(crate::engines::ENGINES, &config_path, "orders", None),
             "'${cursor}' in the config is unresolved",
         );
         stopped(
-            accept_state(&config_path, "ghost", Some(&by("id"))),
+            accept_state(
+                crate::engines::ENGINES,
+                &config_path,
+                "ghost",
+                Some(&by("id")),
+            ),
             "export 'ghost' is not defined",
         );
-        accept_state(&config_path, "changes", Some(&by("id"))).expect("a cdc export: no-op");
+        accept_state(
+            crate::engines::ENGINES,
+            &config_path,
+            "changes",
+            Some(&by("id")),
+        )
+        .expect("a cdc export: no-op");
         assert_eq!(row(&state), refused, "a cdc export has nothing to accept");
         assert_eq!(state.recent_journals("changes", 10).unwrap().len(), 0);
         stopped(
-            accept_state(&config_path, "orders", Some(&by("updated_at"))),
+            accept_state(
+                crate::engines::ENGINES,
+                &config_path,
+                "orders",
+                Some(&by("updated_at")),
+            ),
             "the stored cursor `10` was written for `id`",
         );
         write_accept_config(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
         stopped(
-            accept_state(&config_path, "orders", Some(&by("id"))),
+            accept_state(
+                crate::engines::ENGINES,
+                &config_path,
+                "orders",
+                Some(&by("id")),
+            ),
             "the source did not resolve — nothing was changed",
         );
         write_accept_config(&config_path, url, "spent = 0");
@@ -2123,7 +2145,12 @@ exports:
             .unwrap()
             .expect("a live run's lease");
         for _cycle in 1..=2 {
-            let refused = accept_state(&config_path, "orders", Some(&by("id")));
+            let refused = accept_state(
+                crate::engines::ENGINES,
+                &config_path,
+                "orders",
+                Some(&by("id")),
+            );
             let err = refused.expect_err("an accept against a live run");
             assert_eq!(
                 crate::error::error_code(&err),
@@ -2133,7 +2160,13 @@ exports:
         }
         drop(held);
 
-        accept_state(&config_path, "orders", Some(&by("id"))).unwrap();
+        accept_state(
+            crate::engines::ENGINES,
+            &config_path,
+            "orders",
+            Some(&by("id")),
+        )
+        .unwrap();
         assert_eq!(row(&state), ("10".to_string(), false, true));
         let journaled = acceptances(&state);
         let [(run_id, status, message)] = journaled.as_slice() else {
@@ -2146,7 +2179,13 @@ exports:
             "stored progress (cursor `10`) written reading `orders (from ? where spent = 1)` is \
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
-        accept_state(&config_path, "orders", Some(&by("id"))).unwrap();
+        accept_state(
+            crate::engines::ENGINES,
+            &config_path,
+            "orders",
+            Some(&by("id")),
+        )
+        .unwrap();
         assert_eq!(
             acceptances(&state).len(),
             1,
