@@ -987,21 +987,23 @@ pub fn labels_are_the_ids_own(batch: &arrow::record_batch::RecordBatch) {
     }
 }
 
-/// Sorted `(id, time_spent)` of every part under `out`; the column names match in either case (Oracle's are upper-case).
+/// The column `name` of `b`, matched in either case (Oracle's are upper-case).
+fn column(b: &arrow::record_batch::RecordBatch, name: &str) -> arrow::array::ArrayRef {
+    let schema = b.schema();
+    let i = schema
+        .fields()
+        .iter()
+        .position(|f| f.name().eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
+    b.column(i).clone()
+}
+
+/// Sorted `(id, time_spent)` of every part under `out`.
 pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
     let mut rows = Vec::new();
     for b in read_all_parts(out) {
         labels_are_the_ids_own(&b);
-        let col = |name: &str| {
-            let schema = b.schema();
-            let i = schema
-                .fields()
-                .iter()
-                .position(|f| f.name().eq_ignore_ascii_case(name))
-                .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
-            b.column(i).clone()
-        };
-        let (id, spent) = (col("id"), col("time_spent"));
+        let (id, spent) = (column(&b, "id"), column(&b, "time_spent"));
         let id = id.as_any().downcast_ref::<Int64Array>().unwrap();
         let spent = spent.as_any().downcast_ref::<Int32Array>().unwrap();
         for i in 0..b.num_rows() {
@@ -1014,16 +1016,26 @@ pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
 
 /// Sorted ids of every part under `out`.
 pub fn read_ids(out: &Path) -> Vec<i64> {
-    read_id_spent(out).into_iter().map(|r| r.0).collect()
+    sorted_ids(&read_all_parts(out), |b| column(b, "id"))
 }
 
 /// Sorted `id` values of `batches`.
 pub fn ids_of(batches: &[arrow::record_batch::RecordBatch]) -> Vec<i64> {
+    sorted_ids(batches, |b| {
+        b.column_by_name("id").expect("an id column").clone()
+    })
+}
+
+/// Sorted values of the BIGINT column `id` picks in each batch.
+fn sorted_ids(
+    batches: &[arrow::record_batch::RecordBatch],
+    id: impl Fn(&arrow::record_batch::RecordBatch) -> arrow::array::ArrayRef,
+) -> Vec<i64> {
     let mut ids: Vec<i64> = batches
         .iter()
         .flat_map(|b| {
             labels_are_the_ids_own(b);
-            let col = b.column_by_name("id").expect("an id column");
+            let col = id(b);
             let col = col
                 .as_any()
                 .downcast_ref::<Int64Array>()
