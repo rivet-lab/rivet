@@ -1,4 +1,6 @@
-use rivet::state::{SchemaColumn, StateStore};
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_state::facade::state::{SchemaColumn, StateStore};
 
 fn store() -> StateStore {
     StateStore::open_in_memory().unwrap()

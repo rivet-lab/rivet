@@ -2,92 +2,92 @@
 //! `chunk_column` from PK and supports `chunk_size_memory_mb` — parity with
 //! the same path on Postgres.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn mysql_chunked_auto_resolves_chunk_column_from_pk() {
-    require_alive(LiveService::Mysql);
+/// The `columns:` lines of the numeric fixture's `amount`.
+pub(crate) const AMOUNT_COLUMNS: &[&str] = &["columns:", "  amount: \"decimal(12,2)\""];
 
-    let tbl = seed_mysql_numeric_table(2_000);
+/// Run a `table:` chunked export of `table` sized by `size_line` and count its parquet files.
+fn chunked_parquet_files(
+    engine: SqlEngine,
+    table: &str,
+    export: &str,
+    size_line: &str,
+    columns: &[&str],
+) -> usize {
     let tmp = tempfile::tempdir().expect("tmpdir");
     let out_dir = tmp.path().join("out");
-    let rig = Rig::mysql_batch(tbl.name())
-        .export_named("chunked_auto_pk")
+    let mut rig = engine
+        .rig(table)
+        .export_named(export)
         .mode("chunked")
-        .export_line("chunk_size: 500")
-        .export_line("compression: snappy")
-        .export_line("columns:")
-        .export_line("  amount: \"decimal(12,2)\"")
-        .dest_path(out_dir.clone());
+        .export_line(size_line)
+        .export_line("compression: snappy");
+    for line in columns {
+        rig = rig.export_line(line);
+    }
+    let rig = rig.dest_path(out_dir.clone());
 
     let out = rig.run_args(&[]);
     assert!(
         out.status.success(),
-        "MySQL chunked + table: with no explicit chunk_column must auto-resolve from PK:\n\
+        "{engine:?} chunked + table: run with `{size_line}` must succeed:\n\
          stdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
 
-    // 2,000 rows / chunk_size 500 ⇒ 4 chunk files
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
+    std::fs::read_dir(&out_dir)
         .expect("read out_dir")
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
+        .count()
+}
+
+/// A chunked export of 2,000 rows with no `chunk_column` takes the primary key: chunk_size 500 writes 4 files.
+pub(crate) fn chunking_resolves_the_primary_key(engine: SqlEngine, table: &str, columns: &[&str]) {
+    let files = chunked_parquet_files(engine, table, "chunked_auto_pk", "chunk_size: 500", columns);
     assert_eq!(
-        pq.len(),
-        4,
-        "expected 4 chunk files for 2k rows / 500 chunk_size, got {}",
-        pq.len()
+        files, 4,
+        "expected 4 chunk files for 2k rows / 500 chunk_size, got {files}"
+    );
+}
+
+/// A memory budget shrinks the chunk below the default, so 20,000 rows take two or more files.
+pub(crate) fn a_memory_budget_shrinks_the_chunk(
+    engine: SqlEngine,
+    table: &str,
+    export: &str,
+    budget_line: &str,
+    columns: &[&str],
+) {
+    let files = chunked_parquet_files(engine, table, export, budget_line, columns);
+    assert!(
+        files >= 2,
+        "memory budget should have produced ≥2 chunk files; got {files}"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_chunked_auto_resolves_chunk_column_from_pk() {
+    let _mysql = needs::<Mysql>();
+    let (table, _drop) = SqlEngine::Mysql.numeric_table(2_000);
+    chunking_resolves_the_primary_key(SqlEngine::Mysql, &table, AMOUNT_COLUMNS);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunk_size_memory_mb_derives_chunk_size() {
-    require_alive(LiveService::Mysql);
-
-    // Seed a narrow-ish table; ANALYZE so information_schema.TABLES has
-    // populated TABLE_ROWS / AVG_ROW_LENGTH.
-    let tbl = seed_mysql_numeric_table(20_000);
-    use mysql::prelude::*;
-    let mut c = mysql_connect();
-    c.query_drop(format!("ANALYZE TABLE {}", tbl.name()))
-        .expect("analyze");
-
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::mysql_batch(tbl.name())
-        .export_named("mem_budget")
-        .mode("chunked")
-        .export_line("chunk_size_memory_mb: 1")
-        .export_line("compression: snappy")
-        .export_line("columns:")
-        .export_line("  amount: \"decimal(12,2)\"")
-        .dest_path(out_dir.clone());
-
-    let out = rig.run_args(&[]);
-    assert!(
-        out.status.success(),
-        "MySQL memory-budgeted chunked run must succeed:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-
-    // 1 MB ÷ ~64 B/row of narrow table ⇒ ~16k rows/chunk after the 10k-row
-    // floor clamp; for 20k rows we expect 2 chunks. Lower bound ≥2 is the
-    // invariant — the budget actually shrank chunk_size below the YAML default.
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
-        .expect("read out_dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
-    assert!(
-        pq.len() >= 2,
-        "memory budget should have produced ≥2 chunk files; got {}",
-        pq.len(),
+    let _mysql = needs::<Mysql>();
+    let (table, _drop) = SqlEngine::Mysql.numeric_table(20_000);
+    SqlEngine::Mysql.refresh_row_estimate(&table);
+    a_memory_budget_shrinks_the_chunk(
+        SqlEngine::Mysql,
+        &table,
+        "mem_budget",
+        "chunk_size_memory_mb: 1",
+        AMOUNT_COLUMNS,
     );
 }

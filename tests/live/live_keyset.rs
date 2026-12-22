@@ -14,7 +14,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::collections::BTreeSet;
@@ -574,9 +574,9 @@ fn chunked_checkpoint_export_records_form_b_checksums_and_validate_passes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_varchar_pk_roundtrips_full_keyset_across_pages() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     const N: usize = 3000;
     let table = unique_name("keyset_rt");
@@ -660,9 +660,9 @@ fn keyset_varchar_pk_roundtrips_full_keyset_across_pages() {
 /// A VARCHAR PK is deliberate: it exercises the string-literal boundary escaping
 /// (`escape_mysql_literal`, quotes) the integer path never hits.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_reads_every_row_once_across_workers() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     const N: usize = 3000;
     let table = unique_name("keyset_par");
@@ -838,9 +838,9 @@ fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
 /// them. That the mutant goes RED is ALSO the proof the done range was SKIPPED, not
 /// re-read: if it were re-read from source, rehydrate would be immaterial.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_crash_resume_writes_a_complete_destination_manifest() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_par_crash");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -937,9 +937,9 @@ fn keyset_parallel_crash_resume_writes_a_complete_destination_manifest() {
 /// the anchor not advancing (planner disabling it, or the runner not updating it):
 /// run 2 would re-read all 1000 → total 2000.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_incremental_second_run_captures_only_new_keys() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_par_inc");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1042,9 +1042,9 @@ fn keyset_parallel_incremental_second_run_captures_only_new_keys() {
 /// manifest.json (not a parquet glob) and asserts it declares EVERY row. RED before
 /// the resume_run_id + file_log rehydration.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_m5");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1122,9 +1122,9 @@ fn keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest() {
 /// `after_manifest_update` and asserts the destination manifest declares EXACTLY the source
 /// row count — it currently declares MORE (the measured duplication). RED against the bug.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_crash_in_manifest_window_must_not_duplicate_a_page() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_dup");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1181,9 +1181,9 @@ fn keyset_checkpoint_crash_in_manifest_window_must_not_duplicate_a_page() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_resume_second_run_captures_only_new_keys() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table = unique_name("keyset_ckpt");
     let _guard = DropTable(table.clone());
@@ -1295,9 +1295,9 @@ fn keyset_checkpoint_resume_second_run_captures_only_new_keys() {
 /// clears that run_id, so a plain re-run starts fresh. This is the RED-proof:
 /// against the old conflated behaviour the second run reads 1000 (skip), not 2000.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_without_incremental_rereads_on_a_clean_rerun() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_safe");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1416,9 +1416,9 @@ fn a_plain_rerun_of_a_finished_checkpointed_export_rereads_everything_oracle() {
 /// stale key, issued `WHERE key > <max>`, read 0 rows, and wrote a SUCCESSFUL empty
 /// export — the entire table silently skipped. RED against the pre-fix build.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_fresh_run_crash_before_first_page_does_not_skip_the_table() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_stale");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1488,9 +1488,9 @@ fn keyset_fresh_run_crash_before_first_page_does_not_skip_the_table() {
 /// Data-completion clears resume_run_id, so a subsequent failure cannot strand it.
 /// RED against a build that only cleared at finalize (skipped on failure).
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_failure_after_data_complete_does_not_resume_and_skip_on_the_next_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_gate");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1553,9 +1553,9 @@ fn keyset_failure_after_data_complete_does_not_resume_and_skip_on_the_next_run()
 /// re-read — the loss is manifest-level and invisible to a data re-read. RED
 /// against an unconditional data-complete clear_resume_run_id (manifest = 0).
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_incremental_crash_before_finalize_rehydrates_not_orphans_the_manifest() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_inc_orphan");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1708,9 +1708,9 @@ fn snapshot_pg_uuid_pk_roundtrips_full_uuid_set() {
 /// correct quoting under MySQL's `?` placeholder protocol, and the
 /// pages must round-trip exactly.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_mysql_uuid_pk_roundtrips_full_keyset_across_pages() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     const N: usize = 3000;
     let table = unique_name("mysql_keyset_uuid_rt");
@@ -2359,9 +2359,9 @@ fn keyset_part_names_do_not_double_the_export_name() {
 /// names the remedy (`state reset-chunks` / fresh prefix). RED against
 /// disabling the destination probe in `rehydrate_keyset_pages_probed`.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_resume_refuses_when_a_committed_page_was_deleted_between_attempts() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("keyset_gone_page");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();

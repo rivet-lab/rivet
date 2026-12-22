@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use arrow::array::{Array, Int64Array};
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// Total rows across every parquet part — schema-agnostic (works for any key type:
@@ -140,9 +140,9 @@ fn parallel_keyset_parity_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_parity_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_par_my");
     let mut c = mysql_connect();
@@ -298,9 +298,9 @@ fn parallel_keyset_crash_recovery_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_crash_recovery_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_crash_my");
     let mut c = mysql_connect();
@@ -406,9 +406,9 @@ fn parallel_keyset_incremental_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_inc_my");
     let mut c = mysql_connect();
@@ -563,9 +563,9 @@ fn parallel_keyset_decimal_key_rejected_loudly_postgres() {
 /// unsigned-keyset regime, fast small-N variant of the 10M golden): the boundary
 /// literals + paging cursor must round-trip as u64, or rows past i64::MAX are dropped.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_unsigned_above_i64_max_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_u64");
     let mut c = mysql_connect();
@@ -642,9 +642,9 @@ fn parallel_keyset_crash_after_later_range_postgres() {
 /// Sets + restores @@global.sql_mode; the restore runs BEFORE the asserts so a failure
 /// never leaves the server dirty.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_nbs");
     // :3306 GLOBAL flip — mutually exclude with every other shared-batch-server
@@ -652,22 +652,17 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
     let _serial = quiet_window_guard();
     let mut c = mysql_connect();
-    let orig: String = c.query_first("SELECT @@global.sql_mode").unwrap().unwrap();
-    // The hostile sql_mode must be the SERVER default so rivet's OWN connections inherit
-    // it — that needs SUPER / SYSTEM_VARIABLES_ADMIN. Skip where the test user lacks it
-    // (the dev stack); this is a real guard on a server the tester controls.
-    if c.query_drop("SET GLOBAL sql_mode = CONCAT(@@global.sql_mode, ',NO_BACKSLASH_ESCAPES')")
-        .is_err()
-    {
-        skip_live("setting @@global.sql_mode needs SUPER (unavailable for the test user)");
-        return;
-    }
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
     ))
     .unwrap();
+    let _g = MysqlTable::adopt(table.clone());
+    let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
+    let _mode = MysqlGlobal::set("sql_mode", &mode);
+    assert!(
+        MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
+        "the flip landed"
+    );
     c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
         .unwrap();
     // 1000 text keys each containing a backslash (CHAR(92)): 'p\000001'..'p\001000'.
@@ -696,13 +691,6 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     .unwrap();
     rig.run_ok();
     let r2 = count_rows(&rig.out_dir());
-
-    // Restore the global sql_mode + drop BEFORE asserting.
-    let _ = c.query_drop(format!(
-        "SET GLOBAL sql_mode = '{}'",
-        orig.replace('\'', "''")
-    ));
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
 
     assert_eq!(r1, 1000, "run 1 exports all 1000 backslash-keyed rows");
     assert_eq!(
@@ -1630,10 +1618,10 @@ fn mysql_sparse_table(c: &mut mysql::PooledConn, table: &str, options: &str) {
 
 /// The MySQL twin: an analyzed table and the same table the catalog puts at 20M rows both take key-space ranges.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sparse_parallel_keyset_key_takes_key_space_ranges_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, large) = (unique_name("pk_sparse_my"), unique_name("pk_sparse_my_l"));
     let mut c = mysql_connect();
     mysql_sparse_table(&mut c, &table, "");
@@ -1793,10 +1781,10 @@ fn a_seek_sampler_under_the_statement_timeout_keeps_its_run_postgres() {
 
 /// MySQL: the sampler under a 1 s `max_execution_time` budget delivers every id once over four workers.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sampler_under_the_statement_timeout_keeps_its_run_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("pk_sto_my");
     let mut c = mysql_connect();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -1878,10 +1866,10 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
 
 /// MySQL: the bounded scalar read is cancelled by `max_execution_time` and leaves the session as it was.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
     let table = unique_name("pk_sto_sc");
     let mut c = mysql_connect();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -1898,7 +1886,7 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
          SELECT n FROM seq"
     ))
     .unwrap();
-    let mut source = rivet::source::mysql::MysqlSource::connect(MYSQL_URL).unwrap();
+    let mut source = rivet::source::mysql::MysqlSource::connect(&mysql.url()).unwrap();
     assert_scalar_within_obeys_its_budget(
         &mut source,
         &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
@@ -2151,9 +2139,9 @@ fn a_skewed_uuid_keyset_is_recut_by_density_postgres() {
 
 /// A skewed integer key on MySQL is recut by density: every row once, balanced ranges.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_skew_my");
     let mut c = mysql_connect();
@@ -2173,9 +2161,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_mysql() {
 
 /// A skewed uuid key stored as CHAR(36) on MySQL is recut by density: every row once, the nil uuid among them.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uuid_keyset_is_recut_by_density_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_skew_uuid_my");
     let mut c = mysql_connect();
@@ -2250,9 +2238,9 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_postgres() {
 
 /// UUIDv7 bursts far apart in time on MySQL (CHAR(36)) are recut into balanced ranges: every row once.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_are_recut_into_balanced_ranges_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_v7_my");
     let mut c = mysql_connect();

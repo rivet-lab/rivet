@@ -25,7 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::sync::Arc;
@@ -456,10 +456,10 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// `impl PressureSource for MonitorPressure` (src/pipeline/governor.rs) back at `sample_pressure` and
 /// this fails on the `backed off` assertion.
 #[test]
-#[ignore = "live: requires docker-compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     // Quiet window FIRST, then the mysql-globals lock (this test flips
     // server-wide tmp-table globals; a sibling restoring them mid-run could
     // deflate the spill delta below the activation guard).
@@ -663,10 +663,10 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
 /// the run-over-run throughput report
 /// (`aggregate::warn_throughput_regressions`) is the production-scale net.
 #[test]
-#[ignore = "live: requires docker-compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     // Quiet window FIRST (cross-engine CPU/pressure exclusion), then the
     // narrower mysql-globals lock — consistent order, no deadlock.
     let _quiet = quiet_window_guard();
@@ -1143,11 +1143,11 @@ fn pg_modern_exec(sql: &str) {
 /// the sibling shape that the old `>= 10` admitted. Neither half alone is
 /// proof of attribution; (2) is the load-bearing one.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_governor_backs_off_under_real_redo_pressure() {
     use mysql::prelude::Queryable;
 
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let _quiet = quiet_window_guard();
     let _globals = mysql_globals_guard();
 
@@ -1355,13 +1355,14 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
 /// test. The `panicked at ... simulated` line in the output is this test's own
 /// panic, deliberately raised.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
     use mysql::prelude::Queryable;
     use std::panic::AssertUnwindSafe;
     use std::sync::atomic::AtomicU64;
 
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let mut c = mysql_connect();
     let scratch = unique_name("rivet_qa_redo_guard");
@@ -1381,8 +1382,9 @@ fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
             let iterations = Arc::clone(&iterations);
             let landed = Arc::clone(&landed);
             let scratch = scratch.clone();
+            let mysql_url = mysql_url.clone();
             move |stop| {
-                let Ok(pool) = mysql::Pool::new(MYSQL_URL) else {
+                let Ok(pool) = mysql::Pool::new(mysql_url.as_str()) else {
                     return;
                 };
                 let Ok(mut conn) = pool.get_conn() else {

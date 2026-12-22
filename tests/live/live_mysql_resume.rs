@@ -18,6 +18,7 @@
 //! | `chunked_resume_with_completed_run_gives_actionable_message`         | `mysql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `full_mode_resume_flag_is_rejected`                                  | `mysql_full_mode_resume_flag_is_rejected`                                  |
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -70,9 +71,9 @@ fn seed_cursor_table(rows: i64) -> (String, MysqlCleanup) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_full_mode_repeated_run_accumulates_manifest_entries() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = seed_mysql_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("qa12my_full");
@@ -121,14 +122,14 @@ fn mysql_full_mode_repeated_run_accumulates_manifest_entries() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
     // MySQL twin of the pg roast_rapid test: run-uniqueness for the batch
     // incremental path under SUB-SECOND back-to-back runs. The resilience
     // matrix cell previously stood on the two-full-runs test, which never
     // exercises rapid incremental deltas — the exact regime where a
     // second-granularity part stamp silently loses a delta.
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     const N: i64 = 6;
     let name = unique_name("my_clobber_inc");
     let mut c = mysql_connect();
@@ -176,9 +177,9 @@ fn mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_pa
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table_name, _guard) = seed_cursor_table(15);
     let export_name = unique_name("qa12my_inc_exp");
@@ -213,9 +214,9 @@ fn mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_third_run_picks_up_newly_inserted_rows() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let (table_name, _guard) = seed_cursor_table(5);
     let export_name = unique_name("qa12my_inc2_exp");
@@ -252,9 +253,9 @@ fn mysql_incremental_third_run_picks_up_newly_inserted_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunked_resume_without_prior_run_fails_with_actionable_message() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = seed_mysql_numeric_table(20);
     let export_name = unique_name("qa12my_chunk");
     let out = tempfile::tempdir().unwrap();
@@ -290,9 +291,9 @@ fn mysql_chunked_resume_without_prior_run_fails_with_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunked_resume_with_completed_run_gives_actionable_message() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = seed_mysql_numeric_table(20);
     let export_name = unique_name("qa12my_resume_done");
     let out = tempfile::tempdir().unwrap();
@@ -338,9 +339,9 @@ fn mysql_chunked_resume_with_completed_run_gives_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_full_mode_resume_flag_is_rejected() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = seed_mysql_numeric_table(10);
     let export_name = unique_name("qa12my_full_norsm");
     let out = tempfile::tempdir().unwrap();
