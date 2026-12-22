@@ -32,10 +32,15 @@ pub use rivet_core::{config_bail, rivet_bail};
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
+/// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
+pub(crate) mod connect {
+    #[cfg(test)]
+    pub(crate) use rivet_source::connect::*;
+    pub(crate) use rivet_source_pg::facade::connect::*;
+}
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
 pub use rivet_delivery::format;
-pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
@@ -52,6 +57,7 @@ pub mod source {
     pub use rivet_source_mssql::facade::mssql;
     #[cfg(feature = "oracle")]
     pub use rivet_source_oracle::facade::source::oracle;
+    pub use rivet_source_pg::facade::source::postgres;
 }
 pub use rivet_state::facade::state;
 
