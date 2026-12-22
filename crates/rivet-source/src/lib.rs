@@ -21,10 +21,9 @@ pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_budget;
-pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_num;
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;

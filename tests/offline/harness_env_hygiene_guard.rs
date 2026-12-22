@@ -321,8 +321,8 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_file_write\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_manifest_update\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
-    "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
-    "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
+    "crates/rivet-source-mysql/src/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
+    "crates/rivet-source-mysql/src/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
     "crates/rivet-source-pg/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
 ]; // ratchet-pin: end
 

@@ -56,6 +56,7 @@ pub mod source {
     pub use rivet_source::source::*;
     pub use rivet_source_mongo::facade::source::mongo;
     pub use rivet_source_mssql::facade::mssql;
+    pub use rivet_source_mysql::facade::mysql;
     #[cfg(feature = "oracle")]
     pub use rivet_source_oracle::facade::source::oracle;
     pub use rivet_source_pg::facade::source::postgres;
