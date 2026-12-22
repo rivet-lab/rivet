@@ -7,7 +7,7 @@ use super::args::{
 };
 use super::params::{parse_params, resolve_init_source};
 use super::validate::validate_cli;
-use crate::config::{Config, SourceType};
+use crate::config::Config;
 use crate::engines::ENGINES;
 use crate::error::Result;
 use crate::state::StateStore;
@@ -359,7 +359,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         let me = crate::source::cdc::checkpoint_identity::CheckpointOwner::command();
         crate::source::cdc::checkpoint_identity::claim_checkpoint(c, &me)?;
     }
-    use crate::source::cdc::{CdcEngineOpts, DrainMode};
+    use crate::source::cdc::{CdcOpts, DrainMode};
     let source_type = crate::source::cdc::source_type_from_url(url.expose())?;
     let cdc_cfg = crate::source::cdc::CdcConfig {
         url: url.clone(),
@@ -367,37 +367,16 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         config_dir: std::path::PathBuf::from("."),
         drain: DrainMode::from_until_current(a.until_current),
         tls: None,
-        engine: match source_type {
-            SourceType::Mysql => CdcEngineOpts::Mysql {
-                server_id: a.server_id,
-                configured_tables: a.table.clone(),
-                resolved_grants: None,
-            },
-            SourceType::Postgres => CdcEngineOpts::Postgres {
-                slot: a.slot,
-                configured_tables: a.table.clone(),
-                resolved_grants: None,
-            },
-            SourceType::Mssql => CdcEngineOpts::Mssql {
-                configured_tables: a.table.clone(),
-                capture_instance: a.capture_instance,
-                resolved_grants: None,
-            },
-            SourceType::Mongo => CdcEngineOpts::Mongo {
-                canonical: false,
-                configured_tables: a.table.clone(),
-                keyed_tables: Vec::new(),
-                resolved_grants: None,
-            },
-            SourceType::Oracle => CdcEngineOpts::Oracle {
-                configured_tables: a.table.clone(),
-                resolved_grants: None,
-            },
+        opts: CdcOpts {
+            server_id: a.server_id,
+            slot: a.slot,
+            capture_instance: a.capture_instance,
+            ..CdcOpts::of(source_type, a.table.clone())
         },
     };
     let Some(dir) = a.output else {
         let mut stream = crate::source::cdc::create_change_stream(
-            crate::engines::of(cdc_cfg.engine.engine()),
+            crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
             crate::source::cdc::PeekBound::Unbounded,
         )?;

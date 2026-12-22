@@ -8,8 +8,8 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
@@ -85,38 +85,27 @@ impl EngineInterface for MysqlEngine {
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Mysql {
-                server_id,
-                configured_tables,
-                resolved_grants,
-            } => {
-                if let Some(p) = cfg.checkpoint.as_deref() {
-                    let pos = Position::load(std::path::Path::new(p))?;
-                    super::cdc::MysqlChangeStream::resume_from_checkpoint(
-                        pos.as_ref(),
-                        &p.display().to_string(),
-                    )?;
-                }
-                Ok(Box::new(
-                    super::cdc::MysqlChangeStream::open_or_resume(
-                        url,
-                        *server_id,
-                        cfg.checkpoint.as_deref(),
-                        cfg.drain,
-                        cfg.tls.as_ref(),
-                        configured_tables.clone(),
-                        resolved_grants.clone(),
-                        spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
-                    )
-                    .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
-                ))
-            }
-            other @ (CdcEngineOpts::Postgres { .. }
-            | CdcEngineOpts::Mssql { .. }
-            | CdcEngineOpts::Oracle { .. }
-            | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mysql, other)),
+        let opts = &cfg.opts;
+        if let Some(p) = cfg.checkpoint.as_deref() {
+            let pos = Position::load(std::path::Path::new(p))?;
+            super::cdc::MysqlChangeStream::resume_from_checkpoint(
+                pos.as_ref(),
+                &p.display().to_string(),
+            )?;
         }
+        Ok(Box::new(
+            super::cdc::MysqlChangeStream::open_or_resume(
+                url,
+                opts.server_id,
+                cfg.checkpoint.as_deref(),
+                cfg.drain,
+                cfg.tls.as_ref(),
+                opts.configured_tables.clone(),
+                opts.resolved_grants.clone(),
+                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+            )
+            .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,

@@ -1,6 +1,7 @@
 //! What a stream's first CDC run created is released when that run ends in a stop.
 
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::capability::EngineCapabilities as _;
+use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
@@ -69,26 +70,22 @@ impl FirstRun {
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
         let engine = (engines.of)(config.source.source_type);
-        match config.source.source_type {
-            SourceType::Postgres => {
-                let held = HeldConnection(std::cell::RefCell::new(meta?));
-                seeded!(
-                    "cdc-first-run-probe-opens-its-own-connection",
-                    {
-                        let own = EngineSlots {
-                            engine,
-                            url: config.source.resolve_url().ok()?,
-                            tls: config.source.tls.as_ref(),
-                        };
-                        Self::proven(engine, config, export, state, config_path, Some(&own))
-                    },
-                    Self::proven(engine, config, export, state, config_path, Some(&held))
-                )
-            }
-            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-                Self::proven(engine, config, export, state, config_path, None)
-            }
+        if !config.source.source_type.pins_log_for_reader() {
+            return Self::proven(engine, config, export, state, config_path, None);
         }
+        let held = HeldConnection(std::cell::RefCell::new(meta?));
+        seeded!(
+            "cdc-first-run-probe-opens-its-own-connection",
+            {
+                let own = EngineSlots {
+                    engine,
+                    url: config.source.resolve_url().ok()?,
+                    tls: config.source.tls.as_ref(),
+                };
+                Self::proven(engine, config, export, state, config_path, Some(&own))
+            },
+            Self::proven(engine, config, export, state, config_path, Some(&held))
+        )
     }
 
     /// [`FirstRun::of`] against `server` for the slot.
@@ -250,6 +247,7 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SourceType;
     use crate::pipeline::TEST_ENGINES as ENGINES;
     use std::cell::RefCell;
 

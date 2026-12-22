@@ -2857,10 +2857,7 @@ mod engine_interface_tests {
                 checkpoint: Some(ckpt.clone()),
                 drain,
                 tls: None,
-                engine: CdcEngineOpts::Oracle {
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
+                opts: CdcOpts::of(crate::config::SourceType::Oracle, Vec::new()),
             };
             match create_change_stream(&OracleEngine, &cfg, PeekBound::Unbounded) {
                 Ok(_) => panic!("a corrupt checkpoint never opens a stream"),

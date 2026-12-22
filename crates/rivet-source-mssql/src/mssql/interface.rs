@@ -8,8 +8,8 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
@@ -88,46 +88,35 @@ impl EngineInterface for MssqlEngine {
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Mssql {
-                capture_instance,
-                configured_tables,
-                resolved_grants,
-            } => {
-                let ci = capture_instance.as_deref().ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
-                         export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
-                    )
-                })?;
-                let resume = match cfg.checkpoint.as_deref() {
-                    Some(p) => super::cdc::resume_from_checkpoint(
-                        Position::load(p)?.as_ref(),
-                        &p.display().to_string(),
-                    )?,
-                    None => super::cdc::resume_from_checkpoint(None, "")?,
-                };
-                Ok(Box::new(
-                    super::cdc::MssqlChangeStream::from_url(
-                        url,
-                        ci,
-                        resume,
-                        cfg.tls.as_ref(),
-                        peek,
-                        cfg.drain,
-                        configured_tables,
-                        spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
-                        resolved_grants.clone(),
-                    )
-                    .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
-                ))
-            }
-            other @ (CdcEngineOpts::Mysql { .. }
-            | CdcEngineOpts::Postgres { .. }
-            | CdcEngineOpts::Oracle { .. }
-            | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mssql, other)),
-        }
+        let opts = &cfg.opts;
+        let ci = opts.capture_instance.as_deref().ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
+                 export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
+            )
+        })?;
+        let resume = match cfg.checkpoint.as_deref() {
+            Some(p) => super::cdc::resume_from_checkpoint(
+                Position::load(p)?.as_ref(),
+                &p.display().to_string(),
+            )?,
+            None => super::cdc::resume_from_checkpoint(None, "")?,
+        };
+        Ok(Box::new(
+            super::cdc::MssqlChangeStream::from_url(
+                url,
+                ci,
+                resume,
+                cfg.tls.as_ref(),
+                peek,
+                cfg.drain,
+                &opts.configured_tables,
+                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                opts.resolved_grants.clone(),
+            )
+            .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,

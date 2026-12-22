@@ -1999,11 +1999,7 @@ mod engine_interface_tests {
             checkpoint: None,
             drain: DrainMode::BoundedAtOpen,
             tls: None,
-            engine: CdcEngineOpts::Mssql {
-                capture_instance: None,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
+            opts: CdcOpts::of(crate::config::SourceType::Mssql, Vec::new()),
         };
         let err = match create_change_stream(&MssqlEngine, &cfg, PeekBound::Unbounded) {
             Ok(_) => panic!("no capture instance must error"),

@@ -87,7 +87,7 @@ pub fn run_capture(
     let url = cap.cdc_cfg.url.clone();
     let tls = cap.cdc_cfg.tls.clone();
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
-    let engine = cap.cdc_cfg.engine.engine();
+    let engine = cap.cdc_cfg.opts.engine;
     let open = (engines.of)(engine);
     let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
     {
