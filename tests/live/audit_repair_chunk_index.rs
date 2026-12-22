@@ -13,6 +13,7 @@
 //! |---|---|---|
 //! | L15 | drift chunk 1, `repair --execute` | repaired file is named `chunk1`, not a 2nd `chunk0` |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Seed a 100-row table with chunk_size 50 (→ chunk 0 and chunk 1), run the
@@ -55,9 +56,9 @@ fn parts_for_chunk(dir: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
 // ─── L15: repaired file carries the original chunk index ──────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn repair_execute_names_repaired_file_after_original_chunk_index() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, out_dir, rig) = seed_and_run_two_chunks();
 
     // After a clean run: exactly one part for chunk 0 and one for chunk 1.

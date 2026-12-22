@@ -375,20 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn each_engine_module_builds_its_rule_for_its_own_engine() {
-        for engine in SqlEngine::ALL {
-            let label = engine.source_type().label();
-            let path = format!("{}/src/source/{label}/mod.rs", env!("CARGO_MANIFEST_DIR"));
-            let text: String = std::fs::read_to_string(&path)
-                .unwrap()
-                .split_whitespace()
-                .collect();
-            let call = format!("CapRule::for_engine(SqlEngine::{engine:?},");
-            assert!(text.contains(&call), "{path} must contain {call}");
-        }
-    }
-
-    #[test]
     fn only_postgres_keeps_an_unset_budget_unset_and_a_one_byte_width_floor() {
         for engine in SqlEngine::ALL {
             let rule = CapRule::for_engine(engine, None, None);

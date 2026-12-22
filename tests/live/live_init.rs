@@ -10,6 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -33,13 +34,14 @@ fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {
 // ─── I1: schema-wide Postgres → seeded table name appears in YAML ─────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
 
-    let yaml = scaffold_that_runs(POSTGRES_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(pg_url.as_str(), table.name()).yaml();
     assert!(
         yaml.contains("type: postgres"),
         "emitted YAML must contain 'type: postgres'; got:\n{yaml}"
@@ -84,13 +86,14 @@ fn init_pg_schema_wide_discovers_seeded_table() {
 // ─── I2: single-table Postgres init + rivet check round-trip ──────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_single_table_emits_valid_config_that_passes_check() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(20);
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--table", table.name()]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--table", table.name()]);
     assert!(
         cfg.init.status.success(),
         "rivet init --table must exit 0; stderr:\n{}",
@@ -121,9 +124,10 @@ fn init_pg_single_table_emits_valid_config_that_passes_check() {
 // ─── I3: --out flag writes to file, not stdout ────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
     let out_dir = tempfile::tempdir().unwrap();
@@ -132,7 +136,7 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
     let out = run_rivet(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         table.name(),
         "--output",
@@ -176,13 +180,13 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 // ─── I4: schema-wide MySQL init → seeded table appears in YAML ────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(10);
 
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
     assert!(
         yaml.contains("type: mysql"),
         "emitted YAML must contain 'type: mysql'; got:\n{yaml}"
@@ -202,7 +206,7 @@ fn init_unreachable_url_exits_nonzero_with_actionable_message() {
     // We only need *any* live service to be up so the test runner has confirmed
     // the docker-compose stack is alive — the bad URL deliberately points
     // nowhere to test the error path.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let out = run_rivet(&[
         "init",
@@ -250,9 +254,9 @@ fn init_unreachable_url_exits_nonzero_with_actionable_message() {
 /// RED against the pre-fix arm: exit non-zero with "not found or has no
 /// columns" before the seeded table is ever reached.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_survives_a_broken_view() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(10);
     // A view over a base table that then disappears — listed, zero columns.
@@ -273,7 +277,7 @@ fn init_mysql_schema_wide_survives_a_broken_view() {
     }
     let _cleanup = MysqlViewGuard(view.clone());
 
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
     assert!(
         yaml.contains(table.name()),
         "the seeded table must still be discovered around the broken view; got:\n{yaml}"

@@ -1907,6 +1907,7 @@ fn run_export_job_inner(
     };
     #[expect(clippy::as_conversions)]
     let planned = match super::planning::plan_batch_export(
+        opts.engines,
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
         export,

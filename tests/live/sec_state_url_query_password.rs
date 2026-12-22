@@ -1,6 +1,7 @@
 //! A password written as a query pair of `RIVET_STATE_URL` reaches no output: the state the
 //! `doctor` line names, the note `state copy` prints, and every command that fails on it.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const SECRET: &str = "Qp7ZkStateSecretX9";
@@ -55,7 +56,8 @@ fn said(out: &std::process::Output) -> String {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_query_pair_password_in_the_state_url_reaches_no_output() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = seed_pg_numeric_table(20);
     let (probed, target) = (
         ScratchStateSchema::new("rivet_sq_probe"),
@@ -90,7 +92,7 @@ fn a_query_pair_password_in_the_state_url_reaches_no_output() {
                 &[
                     "init",
                     "--source",
-                    POSTGRES_URL,
+                    pg_url.as_str(),
                     "--table",
                     table.name(),
                     "-o",
@@ -147,9 +149,10 @@ fn a_query_pair_password_in_the_state_url_reaches_no_output() {
 
 /// The same URL at a state that does not answer: every command that names it fails without the password.
 #[test]
-#[ignore = "live: requires postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_pair_password_in_a_dead_state_url_reaches_no_output() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = seed_pg_numeric_table(5);
     let rig = Rig::pg_batch(table.name());
     rig.run_ok();
@@ -178,7 +181,7 @@ fn a_query_pair_password_in_a_dead_state_url_reaches_no_output() {
                     &[
                         "init",
                         "--source",
-                        POSTGRES_URL,
+                        pg_url.as_str(),
                         "--table",
                         table.name(),
                         "-o",
@@ -207,9 +210,9 @@ fn a_query_pair_password_in_a_dead_state_url_reaches_no_output() {
 
 /// A source URL whose password is a query pair, at a server that answers: `check`, `doctor` and `plan` name the source without the password.
 #[test]
-#[ignore = "live: requires postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_pair_password_in_the_source_url_reaches_no_output() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let role = unique_name("rivet_sq_src");
     pg_connect()

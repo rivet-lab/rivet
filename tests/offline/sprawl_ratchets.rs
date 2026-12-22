@@ -112,9 +112,9 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
         222,
     ),
-    ("src/plan/build.rs::build_plan_on#1", 173),
+    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 168),
     (
-        "src/plan/build.rs::chunked_strategy_from_introspection#1",
+        "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).

@@ -6,10 +6,13 @@ parse credentials from the URL and route to the container that serves it.
 
 from __future__ import annotations
 
+import dataclasses
 import re
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from .core import ROOT, Proc
+from .red_axes import SourceEngine
 
 MAINTENANCE_DATABASE = {"mssql": "master"}
 
@@ -34,6 +37,67 @@ def sql(engine: str, url: str, statement: str) -> Proc:
     if engine == "mongo":
         return _mongosh(url, statement)
     return _sqlcmd(url, q=statement)
+
+
+TEXT_MARK = "RIVET_SEED_CELL"
+
+
+@dataclasses.dataclass(frozen=True)
+class TextRead:
+    """How one engine prints the bytes of a text it holds: the codec its hex literal is in, a text from that hex, the hex of a text, a text cast to a declared column type, and the statement head."""
+
+    codec: str
+    from_hex: Callable[[str], str]
+    hex_of: Callable[[str], str]
+    as_declared: Callable[[str, str], str]
+    head: str = ""
+
+
+class TextReads:
+    """Each `SourceEngine` member's text read, one attribute per member by its key name; None where the engine has no SQL text read."""
+
+    postgres = TextRead(
+        "utf-8",
+        lambda h: f"convert_from(decode('{h}', 'hex'), 'UTF8')",
+        lambda x: f"encode(convert_to(CAST({x} AS text), 'UTF8'), 'hex')",
+        lambda x, t: f"CAST({x} AS {t})",
+    )
+    mysql = TextRead(
+        "utf-8",
+        lambda h: f"CONVERT(UNHEX('{h}') USING utf8mb4)",
+        lambda x: f"HEX(CONVERT({x} USING utf8mb4))",
+        lambda x, t: f"CAST({x} AS JSON)" if t.split()[0].lower() == "json" else x,
+    )
+    mssql = TextRead(
+        "utf-16-le",
+        lambda h: f"CAST(0x{h} AS nvarchar(max))",
+        lambda x: f"CONVERT(varchar(max), CONVERT(varbinary(max), CAST({x} AS nvarchar(max))), 2)",
+        lambda x, t: f"CAST({x} AS {t})",
+        "SET NOCOUNT ON;\n",
+    )
+    oracle = TextRead(
+        "utf-8",
+        lambda h: f"UTL_I18N.RAW_TO_CHAR(HEXTORAW('{h}'), 'AL32UTF8')",
+        lambda x: f"RAWTOHEX(UTL_RAW.CAST_TO_RAW(TO_CHAR({x})))",
+        lambda x, t: f"CAST({x} AS {t})",
+    )
+    mongo = None
+
+
+TEXT_READS: dict[SourceEngine, TextRead | None] = {e: getattr(TextReads, e.value) for e in SourceEngine}
+
+
+def stored_text_read(engine: str, cells: list) -> str | None:
+    """For each seeded text cell, a SELECT of the hex of the bytes the server holds in it and one of the hex of the seed text cast to the cell's declared type, both rendered by the server and tagged `TEXT_MARK:i:held|seed:`; None on an engine with no SQL text read."""
+    form = TEXT_READS[SourceEngine(engine)]
+    if form is None:
+        return None
+    out = [form.head]
+    for i, c in enumerate(cells):
+        seed = form.as_declared(form.from_hex(c.text.encode(form.codec).hex()), c.declared)
+        for side, expr in (("held", c.column), ("seed", seed)):
+            out.append(f"SELECT CONCAT(CONCAT('{TEXT_MARK}:{i}:{side}:', {form.hex_of(expr)}), ':END') FROM {c.table} WHERE {c.key_column} = {c.key_value};\n")
+    return "".join(out)
 
 
 def rows(engine: str, url: str, table: str) -> int | None:
@@ -123,9 +187,11 @@ def _oracle(url: str, statement: str) -> Proc:
         with oracledb.connect(user=unquote(u.username or ""), password=unquote(u.password or ""),
                               dsn=f"{u.hostname}:{u.port or 1521}/{u.path.lstrip('/')}") as con:
             cur = con.cursor()
+            shown = []
             for s in split_statements(statement):
                 cur.execute(s)
+                shown += [str(r[0]) for r in cur.fetchall()] if cur.description else []
             con.commit()
-        return Proc(("oracledb",), 0, "", "")
+        return Proc(("oracledb",), 0, "\n".join(shown), "")
     except oracledb.DatabaseError as e:
         return Proc(("oracledb",), 1, "", str(e))

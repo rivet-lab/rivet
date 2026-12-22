@@ -144,15 +144,14 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             table,
             json,
             summary_output,
-        } => load::orchestrate::run_loads(load::orchestrate::LoadArgs {
+        } => dispatch_load(
             config,
             run_id,
             rebuild_changelog,
             pool,
-            selection: load::plan::Selection { export, table },
-            report: load_report(json, summary_output),
-            targets: crate::targets::targets(),
-        }),
+            load::plan::Selection { export, table },
+            load_report(json, summary_output),
+        ),
         Commands::Compact {
             config,
             run_id,
@@ -283,6 +282,27 @@ pub fn dispatch(cli: Cli) -> Result<()> {
 }
 
 /// `rivet completions`: the shell's completion script on stdout.
+/// `rivet load` with the bin's target and engine assembly (ADR-0044 Rule 7).
+fn dispatch_load(
+    config: String,
+    run_id: Option<String>,
+    rebuild_changelog: bool,
+    pool: Option<usize>,
+    selection: load::plan::Selection,
+    report: load::result::Report,
+) -> Result<()> {
+    load::orchestrate::run_loads(load::orchestrate::LoadArgs {
+        config,
+        run_id,
+        rebuild_changelog,
+        pool,
+        selection,
+        report,
+        targets: crate::targets::targets(),
+        engines: crate::engines::of,
+    })
+}
+
 fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
     clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
     Ok(())
@@ -987,7 +1007,7 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         } => {
             let p = parse_params(&params)?;
             let p = if p.is_empty() { None } else { Some(p) };
-            pipeline::accept_state(&config, &export, p.as_ref())
+            pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
         StateAction::Files {
             config,

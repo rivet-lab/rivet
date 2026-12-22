@@ -2,6 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
+use crate::common::need::{DuckDb, MongoRs, Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -134,10 +135,9 @@ fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mdrop");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -169,7 +169,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (en_US collation)"]
 fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_higher() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("aud_txtkey");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -590,10 +590,9 @@ fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mother");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -808,9 +807,9 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
 /// Parallel keyset incremental over a `timestamptz` key for a role whose session zone is
 /// not UTC: the sampled bounds and the anchor must name the same instants in every session.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tokyo_session() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("aud_tzkey");
     let role = unique_name("rivet_tokyo");
     let mut c = pg_connect();

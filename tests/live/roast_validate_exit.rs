@@ -13,6 +13,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Restore the original permission bits on drop so cleanup (tempdir removal,
@@ -34,9 +35,9 @@ impl Drop for RestorePerms {
 // `manifest_found: false`.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_validate_exits_nonzero_when_manifest_unreadable() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // ── 1. Small successful export to a local destination ────────────────
     // `rivet run` writes manifest.json (+ _SUCCESS) at end-of-run for every
@@ -121,9 +122,9 @@ fn roast_validate_exits_nonzero_when_manifest_unreadable() {
 
 /// A CSV part that lost a row (same byte size, so size/presence still pass) fails `--depth full`.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_full_depth_fails_a_csv_part_that_lost_a_row() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out_dir = tempfile::tempdir().unwrap();
     let export_name = unique_name("csv_rowloss");
@@ -185,9 +186,9 @@ fn validate_full_depth_fails_a_csv_part_that_lost_a_row() {
 
 /// A prefix whose last run failed (manifest status `failed`) does not validate.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_a_prefix_whose_last_run_failed() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let out_dir = tempfile::tempdir().unwrap();
     let export_name = unique_name("failed_run");
     let rig = Rig::pg_batch(&export_name)

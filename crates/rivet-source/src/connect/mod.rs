@@ -100,6 +100,7 @@ mod connect_error_tests {
     /// A refused port and a failed TLS handshake are classified by the seam as they were by the raw client error.
     #[test]
     fn an_http_connect_that_is_not_a_resolver_failure_keeps_its_verdict() {
+        let plain_http = plain_http_port();
         for (what, url, class) in [
             (
                 "refused",
@@ -108,7 +109,7 @@ mod connect_error_tests {
             ),
             (
                 "tls handshake",
-                format!("https://127.0.0.1:{}", plain_http_port()),
+                format!("https://127.0.0.1:{plain_http}"),
                 PERMANENT,
             ),
         ] {

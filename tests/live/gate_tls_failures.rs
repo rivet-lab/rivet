@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 /// Run the rig and return (exit code, stderr, wall time).
@@ -17,11 +18,11 @@ fn run_timed(rig: &Rig) -> (Option<i32>, String, Duration) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_verify_full_against_a_plaintext_server_is_permanent_not_retried() {
-    require_alive(LiveService::Mongo);
+    let mongo = needs::<Mongo>();
     let rig = Rig::mongo_batch(&unique_name("tls_probe"))
-        .source_url("mongodb://127.0.0.1:27017/rivet")
+        .source_url(&format!("{}/rivet", mongo.url()))
         .source_line("tls: { mode: verify-full }");
     let (code, stderr, took) = run_timed(&rig);
     assert!(

@@ -9,66 +9,6 @@ const OUTSIDE: &[&str] = &["src", "tests", "benches", "fuzz", "examples"];
 /// `pub` items of an extracted crate that no file outside it names, as (`file::item`, dated reason). Shrink-only.
 const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     // ratchet-pin: core-pub-unnamed (review 2027-02-01) strings
-    (
-        "crates/rivet-config/src/config/cdc.rs::AutoWord",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` variant exposes it (`CdcBackfill::Auto`)",
-    ),
-    (
-        "crates/rivet-config/src/config/cdc.rs::CdcBackfill",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`CdcExportConfig::backfill`)",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::SettleConfig",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::settle`)",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::chunk_dense",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::query_as_written",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::query_file",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/format.rs::CompressionProfile",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::compression_profile`)",
-    ),
-    (
-        "crates/rivet-config/src/config/load.rs::LoadOverride",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::load`)",
-    ),
-    (
-        "crates/rivet-config/src/journal.rs::JournalEntry",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field and methods exposes it (`RunJournal::entries`, `RunJournal::files` and the other readers)",
-    ),
-    (
-        "crates/rivet-config/src/tuning/profile.rs::ResourceSummary",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`SourceTuning::resource_summary`)",
-    ),
-    (
-        "crates/rivet-config/src/tuning/profile.rs::max_value_mb",
-        "2026-12-16: a field the compiler keeps `pub` because `tests/live` (`TuningConfig`) builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-state/src/state/copy.rs::CopyReport",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
-    ),
-    (
-        "crates/rivet-state/src/state/mod.rs::ShapeWarning",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`; the re-export of the type)",
-    ),
-    (
-        "crates/rivet-state/src/state/run_status_store.rs::RunStatusRow",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::recent_run_status`)",
-    ),
-    (
-        "crates/rivet-state/src/state/shape.rs::ShapeWarning",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`)",
-    ),
 ]; // ratchet-pin: end
 
 /// Whether the crate at the repo-relative `src` root has a facade: its manifest denies `unreachable_pub` and its `lib.rs` declares no `pub mod` or `pub use` but `pub mod facade`.

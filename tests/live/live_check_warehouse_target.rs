@@ -3,6 +3,7 @@
 //!     docker compose up -d postgres fake-gcs
 //!     cargo test --test live_suite check_warehouse_target -- --ignored
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -365,7 +366,7 @@ fn check_refuses_a_snowflake_place_the_login_cannot_see_and_passes_the_stand() {
     let Some(sf) = SfLive::from_env("sf_check_place") else {
         return;
     };
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let rig_for = |line: &str| {
         Rig::pg_batch(table.name())

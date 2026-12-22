@@ -5,6 +5,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_pg_server_text::/)'
 //! ```
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use arrow::array::{Array, StringArray};
 
@@ -775,9 +776,9 @@ pub(crate) const PG_TYPED_TEXT: &[(&str, &str, &[&str])] = &[
 
 /// A typed column declared `text` on a batch export delivers the server's own text of every value.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_declared_text_over_a_typed_column_is_delivered_as_the_servers_text_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     for (label, ddl, values) in PG_TYPED_TEXT
         .iter()
         .filter(|(l, _, _)| *l != "rivet_posint")

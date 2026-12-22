@@ -7,14 +7,16 @@
 //! Harness mirrors the other live suites: `use crate::common::*;`,
 //! `#[ignore = "live: postgres"]`, drive the real binary, assert on exit + files.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// A failing export in wave 1 must not stop waves 2 and 3: apply exits non-zero,
 /// but both downstream exports still produce their Parquet (continue/isolate).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn wave_failure_isolates_later_waves() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let bad = unique_name("bad");
     let good_a = unique_name("orders_w2");
@@ -34,7 +36,7 @@ fn wave_failure_isolates_later_waves() {
 
     let apply = run_rivet_env(
         &["apply", cfg.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     // wave 1 failed → apply exits non-zero...
@@ -66,9 +68,10 @@ fn wave_failure_isolates_later_waves() {
 /// tables. A plain re-run (no `--resume`) DOES re-export — the contrast proves
 /// the skip is real, not apply silently never writing.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_skips_completed_exports() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let exp = unique_name("orders_done");
 
@@ -81,7 +84,7 @@ fn resume_skips_completed_exports() {
     let run = |args: &[&str]| {
         let mut all = vec!["apply", cfg.to_str().unwrap()];
         all.extend_from_slice(args);
-        run_rivet_env(&all, &[("DATABASE_URL", POSTGRES_URL)])
+        run_rivet_env(&all, &[("DATABASE_URL", pg_url.as_str())])
     };
     let parquet_count = || files_with_extension(&rig.out_dir(), "parquet").len();
 
@@ -130,14 +133,15 @@ fn resume_skips_completed_exports() {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_skips_a_completed_export_with_a_templated_destination() {
     // #4: the apply resume-skip probed the RAW destination, so a templated prefix
     // (`{export}`/`{table}`/`{date}`) never matched a literal `_SUCCESS` path — a
     // completed templated export was never skipped and re-ran into the resume gate
     // (a hard failure / duplicate write). The probe now expands the destination the
     // way `rivet run` does at write time. RED before that expansion.
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let out = tempfile::tempdir().unwrap();
     let exp = unique_name("orders_tmpl");
     // Destination path carries the `{export}` token → writes under `<root>/<exp>/`.
@@ -152,7 +156,7 @@ fn resume_skips_a_completed_export_with_a_templated_destination() {
     let run = |args: &[&str]| {
         let mut all = vec!["apply", cfg.to_str().unwrap()];
         all.extend_from_slice(args);
-        run_rivet_env(&all, &[("DATABASE_URL", POSTGRES_URL)])
+        run_rivet_env(&all, &[("DATABASE_URL", pg_url.as_str())])
     };
     // Detect a skip by the run-unique `manifest-<run_id>.json` copies under the
     // EXPANDED `<root>/<exp>/` prefix: a SKIP writes none, a re-run adds one. This
@@ -210,9 +214,9 @@ fn resume_skips_a_completed_export_with_a_templated_destination() {
 
 /// A `{date}` batch destination lands under the run's UTC day, which the default oracle resolves on its own.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_date_templated_destination_lands_under_the_run_day() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
     Rig::pg_batch(table.name())
@@ -253,9 +257,9 @@ fn a_date_templated_destination_lands_under_the_run_day() {
 /// the_whole_config_with_it` pins it directly; this one pins the WIRING (the
 /// CLI actually reaches the gate with the flag the operator passed).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_is_read_only_without_annotate_waves() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let a = unique_name("wave_keep_a");
     let b = unique_name("wave_keep_b");
     let c = unique_name("wave_blank_c");
@@ -309,9 +313,9 @@ fn plan_is_read_only_without_annotate_waves() {
 /// The Wave column of `rivet plan` is the `wave:` apply groups by — before and
 /// after `--annotate-waves` — never the cost model's recommendation.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_wave_column_is_the_wave_apply_reads() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let a = unique_name("wave_col_a");
     let b = unique_name("wave_col_b");
     let c = unique_name("wave_col_c");

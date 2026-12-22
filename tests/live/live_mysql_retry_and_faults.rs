@@ -19,6 +19,7 @@
 
 use std::time::Duration;
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 /// Idempotent setup: register the `mysql` toxi proxy (listen on 13306 →
@@ -187,9 +188,9 @@ fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_permanent_sql_error_fails_fast_without_exhausting_retries() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let export_name = unique_name("qa43my_permerr");
     let out = tempfile::tempdir().unwrap();

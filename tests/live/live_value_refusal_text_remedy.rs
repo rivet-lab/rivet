@@ -1,5 +1,6 @@
 //! A value the native column cannot hold is refused by code, and the refusal's remedy delivers: the column declared `text` is the server's own text, read back through a second client.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -301,9 +302,9 @@ fn pinned(row: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// What main delivered and refused next to the remedy stays byte-identical.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedy_leaves_the_neighbouring_postgres_reads_unchanged() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = neighbour_table();
     let rig = readback_only(Rig::pg_batch(&table));
     assert_eq!(rig.run().status.code(), Some(0));

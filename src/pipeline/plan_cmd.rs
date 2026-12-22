@@ -309,7 +309,7 @@ fn build_plan_artifact(
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = super::planning::build_plan_coded(config, export, config_dir, params)?;
+    let mut plan = super::planning::build_plan_coded(engines, config, export, config_dir, params)?;
     if sealing && export.partition_by.is_some() {
         super::planning::refuse_to_seal(&plan)?;
     }

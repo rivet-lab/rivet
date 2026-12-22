@@ -1,5 +1,6 @@
 //! A binary column under a `string` override is delivered as the bytes it holds or refused by code, never written with U+FFFD in place of a byte.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -244,10 +245,10 @@ fn a_binary_column_declared_string_never_loses_a_byte_mysql() {
 
 /// The refusal's remedy delivers: the VARBINARY column declared `binary` is written as the bytes the source holds and the refusal names that remedy; GEOMETRY declared `binary` is written as its internal bytes.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedy_of_the_refusal_delivers_the_bytes_mysql() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for (src, hex) in [(Src::Varbinary, NON_UTF8), (Src::Geometry, "")] {
         let eng = Eng::Mysql;
         let ty = eng.ty(src).unwrap();

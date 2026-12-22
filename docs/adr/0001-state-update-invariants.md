@@ -162,7 +162,7 @@ labels it accordingly.  A failure at step 2 leaves
 
 ## Test Coverage
 
-Each invariant is covered by at least one automated test. `tests/invariants.rs` covers I1–I7 structural contracts. `tests/journal_invariants.rs` covers the `RunJournal` event-ordering contracts (plan snapshot recorded first, `RunCompleted` recorded last, chunk lifecycle ordering). `tests/recovery.rs` covers chunk checkpoint resume semantics (I5/I6). I8 (finalize order) is exercised by `tests/offline/trust_artifacts_integration.rs` §23 (ValidationOutcome wire contract): the run report's `validation.manifest` sub-object is populated only when the verification step ran between the manifest write and the report write — the order test passes by virtue of the verdict appearing in the JSON. All test suites are run as semantic release gates in CI before any binary is produced.
+Each invariant is covered by at least one automated test. `crates/rivet-state/tests/invariants.rs` covers I1–I7 structural contracts. `crates/rivet-config/tests/journal_invariants.rs` covers the `RunJournal` event-ordering contracts (plan snapshot recorded first, `RunCompleted` recorded last, chunk lifecycle ordering). `crates/rivet-state/tests/recovery.rs` covers chunk checkpoint resume semantics (I5/I6). I8 (finalize order) is exercised by `tests/offline/trust_artifacts_integration.rs` §23 (ValidationOutcome wire contract): the run report's `validation.manifest` sub-object is populated only when the verification step ran between the manifest write and the report write — the order test passes by virtue of the verdict appearing in the JSON. All test suites are run as semantic release gates in CI before any binary is produced.
 
 ## Amendment 2026-09-26: the cursor and the manifest moved to the dispatcher
 

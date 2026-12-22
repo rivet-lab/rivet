@@ -17,6 +17,7 @@
 //! These tests assert the CORRECT behavior (form A must match form B / the
 //! real 2500 rows) and therefore FAIL against current code.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -104,9 +105,9 @@ fn form_rig(table_form: bool, name: &str, mode_lines: &str) -> Rig {
 
 // AUDIT-RED preflight-table-form: `table:` shortcut EXPLAINs "SELECT 1" not the table, so row estimate is ~1. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_table_shortcut_row_estimate_matches_real_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let name_a = unique_name("orders_table_form");
     let rig = form_rig(true, &name_a, "mode: full");
@@ -126,9 +127,9 @@ fn audit_table_shortcut_row_estimate_matches_real_table() {
 
 // AUDIT-RED preflight-table-form: `table:` and `query:` on the SAME table must give the SAME row estimate. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_table_and_query_forms_agree_on_row_estimate() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let name_a = unique_name("orders_table_form");
     let name_b = unique_name("orders_query_form");
@@ -157,9 +158,9 @@ fn audit_table_and_query_forms_agree_on_row_estimate() {
 
 // AUDIT-RED preflight-table-form: chunked `table:` shortcut drops the cursor range line that the query form prints. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_chunked_table_shortcut_reports_cursor_range() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let name_a = unique_name("orders_table_chunked");
     let rig = form_rig(
@@ -238,9 +239,9 @@ fn check_accepts(rig: &Rig, export_name: &str) -> bool {
 /// to verify the unique index and `check` blesses it anyway.
 // AUDIT-RED preflight/planner-agreement: `check` accepts `query:` + `chunk_size_memory_mb` and `query:` + `chunk_by_key`, both of which `plan` refuses. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_must_not_accept_a_config_the_planner_refuses() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // (label, config body) — every shape an operator plausibly writes around the
     // width-aware knob, in both source forms.

@@ -47,6 +47,7 @@ pub fn connect(
 #[cfg(not(feature = "oracle"))]
 mod without_oracle {
     use std::collections::HashMap;
+    use std::path::Path;
 
     use crate::config::{MongoConfig, SourceType, TlsConfig};
     use crate::error::Result;
@@ -118,6 +119,15 @@ mod without_oracle {
             _peek: PeekBound,
         ) -> Result<Box<dyn ChangeStream>> {
             Err(oracle_feature_missing())
+        }
+
+        fn refuse_unloadable_checkpoint_keys(
+            &self,
+            _checkpoint: Option<&str>,
+            _config_dir: &Path,
+            _collection: &str,
+        ) -> Result<()> {
+            Ok(())
         }
     }
 }

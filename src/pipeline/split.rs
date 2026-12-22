@@ -114,7 +114,7 @@ pub(crate) fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
+    let plan = super::planning::build_plan_coded(engines, config, giant, config_dir, None)?;
     let mut src = engines.create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
