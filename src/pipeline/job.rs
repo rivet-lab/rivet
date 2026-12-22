@@ -4833,7 +4833,8 @@ mod harm_bracket_tests {
             &self,
             checkpoint: Option<&Path>,
             keyed: &[String],
-        ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
+        ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>>
+        {
             NOTHING.recorded_cdc_key_types(checkpoint, keyed)
         }
 
