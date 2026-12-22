@@ -17,6 +17,11 @@ stacks:
   cdc-soak: {wait: false}
   compat: {wait: false}
   mysql-stmt: {wait: true}
+  smoke-postgres: {wait: true}
+  smoke-mysql: {wait: true}
+  smoke-mssql: {wait: true}
+  smoke-oracle: {wait: true}
+  smoke-mongo: {wait: true}
 
 # Persistent databases on every source: `rivet` (tests, gate) and `rivet_bench` (the seeded
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
