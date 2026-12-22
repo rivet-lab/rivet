@@ -109,7 +109,7 @@ fn mssql_incremental_never_skips_an_update_committed_mid_scan() {
         BTreeSet::from(["1:2".into(), "2:1".into(), "100:1".into()])
     );
     let exported = duckdb_declared_distinct_set(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "CAST(id AS VARCHAR) || ':' || CAST(version AS VARCHAR)",
     );
     let missing: Vec<_> = source.difference(&exported).collect();

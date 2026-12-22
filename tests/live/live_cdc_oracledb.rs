@@ -50,7 +50,7 @@ pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues() {
+fn oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
     let _serial = cross_process_serial("oracle_cdc");
     let (tables, t) = ora_trio("ora_switch");
     a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
@@ -238,7 +238,7 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
 /// A steady-state Oracle CDC run opens at most two source connections.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_steady_state_run_opens_at_most_two_source_connections() {
+fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
     let _serial = cross_process_serial("oracle_cdc");
     let (forward, via) = respelled_source(oracle_cdc_url());
     let mut scn = CdcScenario::oracle_with("conns_or", |r, _| r.source_url(&via));
@@ -251,7 +251,7 @@ fn oracle_cdc_steady_state_run_opens_at_most_two_source_connections() {
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_intra_transaction_updates_get_distinct_seq() {
+fn oracle_cdc_orders_the_changes_of_one_transaction() {
     let _serial = cross_process_serial("oracle_cdc");
     const N: i64 = 50;
     let d = tempfile::tempdir().unwrap();
@@ -451,7 +451,7 @@ fn oracle_cdc_sum_reconciles_across_intra_txn_updates() {
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_crash_after_flush_before_ack() {
+fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_ccrash", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
@@ -583,7 +583,7 @@ fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost(
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_update_and_delete_carry_full_types() {
+fn oracle_cdc_update_and_delete_carry_the_row() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table(
@@ -805,7 +805,7 @@ fn oracle_cdc_refuses_a_view_before_the_first_ack() {
 /// A column added between two runs.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_picks_up_a_column_added_between_runs() {
+fn oracle_cdc_delivers_a_column_added_to_the_source() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cadd", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
@@ -925,7 +925,7 @@ fn oracle_cdc_two_tables_share_one_window_and_resume() {
 /// A writer commits through run 1.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
+fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cob", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
@@ -1076,7 +1076,7 @@ fn oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun() {
 /// A truncate after its rows went out as change parts.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + the rivet-duckdb oracle"]
-fn oracle_cdc_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
+fn oracle_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     let _serial = cross_process_serial("oracle_cdc");
     let t = cdc_table("ora_ctrr", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let mut rig = Rig::oracle_cdc(t.name());
@@ -1213,7 +1213,7 @@ fn oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 /// The checkpoint with `edit` applied to its JSON.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_resume_past_log_retention_fails_loudly() {
+fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused() {
     let _serial = cross_process_serial("oracle_cdc");
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cgone", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
