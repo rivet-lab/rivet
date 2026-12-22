@@ -239,10 +239,14 @@ pub fn stream_entry(engine: SourceType) -> (&'static str, &'static str) {
 
 /// The marker name and the service of `entry`.
 fn named(entry: Result<&Entry, StandError>) -> (&'static str, &'static str) {
-    let service = match entry {
-        Ok(entry) => entry.service.as_str(),
+    match entry {
+        Ok(entry) => service_entry(&entry.service),
         Err(e) => panic!("{e}"),
-    };
+    }
+}
+
+/// The (name, service) of the entry `service`.
+pub fn service_entry(service: &str) -> (&'static str, &'static str) {
     match ENTRIES.iter().find(|(_, s)| *s == service) {
         Some(found) => *found,
         None => panic!("{service}: no marker names the stand entry"),
@@ -266,7 +270,7 @@ pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
 }
 
 /// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
-fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
+pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
     list_and_end(&[sources.to_vec(), N::entries()].concat());
     for (name, service) in sources {
         probe_entry(name, service);
