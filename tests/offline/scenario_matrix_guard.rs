@@ -1,7 +1,10 @@
 //! Every scenario-sourced matrix in `docs/` and its wrapper cells are the generator's output over the registry of tests/scenarios (ADR-0042 D8 amendment of 2026-12-21).
 
-use rivet::config::DestinationType;
-use rivet_scenarios::attr::{Body, Decl, External, Matrix, Ran, Scenario, matrix_columns};
+use rivet::config::{DestinationType, SourceType};
+use rivet::error::{Code, ErrorKind, codes};
+use rivet_scenarios::attr::{
+    Body, Column, Decl, External, Matrix, Ran, Scenario, codes_without_a_row, matrix_columns,
+};
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -26,15 +29,22 @@ fn registry() -> serde_json::Value {
                         .iter()
                         .map(|c| {
                             let wrapper = c.wrapped.then(|| {
-                                serde_json::json!({ "scenario": format!("{s:?}"), "column": c.column.map(|d| format!("{d:?}")) })
+                                let spelling = c.column.map(Column::spelling);
+                                serde_json::json!({
+                                    "scenario": format!("{s:?}"),
+                                    "variant": c.column.map(Column::kind),
+                                    "enum": spelling.as_ref().map(|(e, _)| *e),
+                                    "column": spelling.map(|(_, v)| v),
+                                })
                             });
-                            serde_json::json!({ "column": c.column.map(|d| d.label()), "test": c.test, "wrapper": wrapper })
+                            serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper })
                         })
                         .collect();
-                    serde_json::json!({ "id": d.id, "what": d.what, "axis": d.body.axis().kind(), "cells": cells })
+                    let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
+                    serde_json::json!({ "id": d.id, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "cells": cells })
                 })
                 .collect();
-            let labels: Vec<&str> = columns.iter().map(|d| d.label()).collect();
+            let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "rows": rows })
         })
         .collect();
@@ -125,7 +135,7 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
                 cell.test
             );
         }
-        if let Body::External(e) = d.body {
+        for e in d.externals() {
             assert!(
                 holds_test(e),
                 "{}: `{}` is no #[test] fn of {}",
@@ -137,13 +147,23 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
     }
 }
 
-static RAN: Mutex<Vec<Option<DestinationType>>> = Mutex::new(Vec::new());
+static RAN: Mutex<Vec<Option<Column>>> = Mutex::new(Vec::new());
+
+static RAN_ENGINES: Mutex<Vec<Option<Column>>> = Mutex::new(Vec::new());
 
 /// A fixture body that records the column it ran for.
 fn record_column(d: DestinationType) {
     RAN.lock()
         .expect("no test panics holding the lock")
-        .push(Some(d));
+        .push(Some(Column::Destination(d)));
+}
+
+/// A fixture body that records the engine it ran for.
+fn record_engine(s: SourceType) {
+    RAN_ENGINES
+        .lock()
+        .expect("no test panics holding the lock")
+        .push(Some(Column::Source(s)));
 }
 
 /// A fixture body that runs once.
@@ -159,11 +179,16 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
         matrix: Matrix::Destination,
         id: "fixture",
         what: "a fixture",
+        codes: &[],
         body,
     };
     let per_column = row(Body::Destination(record_column));
     let columns: Vec<_> = per_column.cells().iter().map(|c| c.column).collect();
-    let all: Vec<_> = DestinationType::ALL.iter().copied().map(Some).collect();
+    let all: Vec<_> = DestinationType::ALL
+        .iter()
+        .copied()
+        .map(|d| Some(Column::Destination(d)))
+        .collect();
     assert_eq!(columns, all, "one cell per DestinationType::ALL");
     for column in all {
         assert_eq!(per_column.body.run(column), Ran::Ran);
@@ -173,7 +198,8 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
     assert_eq!(once.cells().len(), 1);
     assert_eq!(once.body.run(None), Ran::Ran);
     assert_eq!(
-        once.body.run(Some(DestinationType::S3)),
+        once.body
+            .run(Some(Column::Destination(DestinationType::S3))),
         Ran::NoSuchCell,
         "a row that runs once has no column"
     );
@@ -184,4 +210,81 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
     assert_eq!(elsewhere.body.run(None), Ran::NoSuchCell);
     let ran = RAN.lock().expect("no test panics holding the lock");
     assert_eq!(ran.len(), DestinationType::ALL.len() + 1, "{ran:?}");
+}
+
+#[test]
+fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
+    let row = Decl {
+        matrix: Matrix::FailLoud,
+        id: "fixture",
+        what: "a fixture",
+        codes: &[],
+        body: Body::Source(record_engine),
+    };
+    let columns: Vec<_> = row.cells().iter().map(|c| c.column).collect();
+    let all: Vec<_> = SourceType::ALL
+        .iter()
+        .copied()
+        .map(|s| Some(Column::Source(s)))
+        .collect();
+    assert_eq!(columns, all, "one cell per SourceType::ALL");
+    for column in all {
+        assert_eq!(row.body.run(column), Ran::Ran);
+    }
+    assert_eq!(
+        row.body.run(Some(Column::Destination(DestinationType::S3))),
+        Ran::NoSuchCell,
+        "a source body has no destination column"
+    );
+    let ran = RAN_ENGINES.lock().expect("no test panics holding the lock");
+    assert_eq!(ran.len(), SourceType::ALL.len(), "{ran:?}");
+}
+
+/// Every refusal, integrity and internal code of the registry owes the fail-loud matrix a row naming it.
+#[test]
+fn every_refusal_integrity_and_internal_code_has_a_fail_loud_row() {
+    let rows: Vec<Decl> = Scenario::ALL.iter().map(|s| s.decl()).collect();
+    let owed = codes::ALL
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind,
+                ErrorKind::Refusal | ErrorKind::Integrity | ErrorKind::Internal
+            )
+        })
+        .count();
+    assert!(owed >= 80, "read only {owed} owed codes");
+    assert_eq!(
+        codes_without_a_row(codes::ALL, &rows).join("\n"),
+        "",
+        "codes of kind refusal, integrity or internal that no fail-loud row names"
+    );
+}
+
+#[test]
+fn the_code_guard_names_a_refusal_with_no_row_and_a_code_whose_kind_changed() {
+    let rows: Vec<Decl> = Scenario::ALL.iter().map(|s| s.decl()).collect();
+    let probe = |kind| Code {
+        id: "RIVET_GUARD_PROBE",
+        kind,
+        action: "a probe",
+    };
+    let named = |kind| {
+        let mut all = codes::ALL.to_vec();
+        all.push(probe(kind));
+        codes_without_a_row(&all, &rows).contains(&"RIVET_GUARD_PROBE")
+    };
+    assert!(
+        named(ErrorKind::Refusal),
+        "a refusal code with no row is named"
+    );
+    assert!(
+        named(ErrorKind::Integrity),
+        "an integrity code with no row is named"
+    );
+    assert!(
+        named(ErrorKind::Internal),
+        "an internal code with no row is named"
+    );
+    assert!(!named(ErrorKind::Usage), "a usage code owes no row");
 }
