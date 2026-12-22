@@ -3920,6 +3920,7 @@ dependencies = [
  "rivet-scenarios",
  "rivet-source",
  "rivet-source-mssql",
+ "rivet-source-oracle",
  "rivet-state",
  "rusqlite",
  "rustix",
@@ -4156,7 +4157,6 @@ dependencies = [
  "mongodb",
  "mysql",
  "mysql_common",
- "oracledb",
  "parquet",
  "postgres",
  "postgres-types",
@@ -4165,7 +4165,6 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
- "rustls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4195,6 +4194,24 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "rivet-source-oracle"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "chrono",
+ "log",
+ "oracledb",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "rustls",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
 ]
 
 [[package]]

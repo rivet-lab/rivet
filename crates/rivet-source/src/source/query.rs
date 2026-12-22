@@ -12,7 +12,7 @@ pub struct BuiltQuery {
     /// SQL text.
     pub sql: String,
     /// Cursor value to bind at position 1, if any.
-    pub(crate) cursor_param: Option<String>,
+    pub cursor_param: Option<String>,
 }
 
 impl BuiltQuery {
