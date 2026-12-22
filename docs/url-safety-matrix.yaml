@@ -1,179 +1,120 @@
-# URL & credential-safety matrix — the userinfo handling that has regressed
-# THREE times, each invisible to the point tests and caught only by an adversarial
-# audit round:
-#   * round-1: build_url_from_fields percent-ENCODEd userinfo but MSSQL's
-#     hand-rolled parser never DECODEd it → special-char passwords broke auth.
-#   * round-3: redact_pg_url bounded the '@' search to the authority, so a raw
-#     '/','?','#' in the password truncated it and LEAKED the cleartext secret.
-#   * building this matrix: the GENERAL log redactor (redact_secrets →
-#     try_redact_at) had the SAME '/'-in-password leak on every logged URL.
+# URL and credential safety matrix: a password in a connection string survives the parse and reaches no output, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
-# The class is now drift-guarded at the infra level (tests/offline/
-# chunking_matrix_guard.rs): a redaction/URL change that reopens the leak, or a
-# new engine/URL-shape that isn't covered, fails CI — cheaper than an audit round.
-#
-# A cell is EXACTLY one of:
-#   test: <fn>  — a unit/integration test guards it; the guard asserts <fn> exists.
-#   na:   <why> — structurally not applicable (a driver crate owns the parse, or
-#                 the seam does not exist for this engine).
-#   gap:  <why> — a rivet-owned invariant that SHOULD be tested, isn't.
-#
-# Honest scope: the ROUND-TRIP parse is rivet-owned only for SQL Server (the
-# other three drivers percent-decode the URL themselves), so those cells are na.
-# REDACTION is engine-agnostic (one redactor per seam handles every scheme), so a
-# single data-driven test (`redact_secrets_url_safety_matrix`) covers all four
-# scheme columns for the general log seam — the cell references it per engine so a
-# dropped scheme is still visible.
+# A row that says every engine sweeps `SourceType::ALL` inside its one test. A row with an engine in its id grades that engine's own parser or server.
+# A row that runs once claims only what its test asserts: such rows are not engine-complete, so a new engine does not force a test for them.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  - id: userinfo_roundtrip
-    what: "a structured user/password survives build_url_from_fields -> the engine's URL parser as EXACT plaintext (/ : @ ? # %). Round-1 regressed MSSQL here."
-    postgres: { na: "tokio-postgres Client::connect(url) percent-decodes the userinfo per RFC-3986; rivet owns no userinfo parser to regress" }
-    mysql:    { na: "mysql Opts::from_url percent-decodes the userinfo; rivet owns no userinfo parser" }
-    mssql:    { test: mssql_url_from_fields_roundtrips_through_parse_mssql_url }
-    mongo:    { na: "mongodb ClientOptions::parse decodes the userinfo per the connection-string spec; rivet owns no userinfo parser" }
-    oracle:   { test: oracle_url_from_fields_roundtrips_through_parse_oracle_url }
+  - id: userinfo_roundtrip__mssql
+    what: "SQL Server: a structured user with a backslash and a password with / : @ ? # ! % come back as exact plaintext from build_url_from_fields -> parse_mssql_url (round 1 regressed here)."
+    varies: none
+    cell: { test: mssql_url_from_fields_roundtrips_through_parse_mssql_url }
+
+  - id: userinfo_roundtrip__oracle
+    what: "Oracle: a structured user and password come back as exact plaintext (/ : @ ? # ! %) from build_url_from_fields -> parse_oracle_url."
+    varies: none
+    cell: { test: oracle_url_from_fields_roundtrips_through_parse_oracle_url }
 
   - id: encode_userinfo_at_construction
-    what: "build_url_from_fields percent-encodes userinfo so a raw / @ : ? # cannot make the URL ambiguous (break the driver) or defeat redaction."
-    postgres: { test: build_url_percent_encodes_userinfo_so_delimiters_cant_leak }
-    mysql:    { na: "one shared USERINFO percent-encode set for every scheme (config/source.rs::USERINFO); the postgres cell exercises the shared code path" }
-    mssql:    { test: mssql_url_from_fields_roundtrips_through_parse_mssql_url }
-    mongo:    { na: "shared USERINFO encode; exercised by the postgres cell" }
-    oracle:   { na: "shared USERINFO encode; exercised by the postgres cell" }
+    what: "build_url_from_fields percent-encodes / : @ ? # of the password, so a raw delimiter cannot make the URL ambiguous or defeat redaction (PostgreSQL URL; one USERINFO encode set serves every scheme)."
+    varies: none
+    cell: { test: build_url_percent_encodes_userinfo_so_delimiters_cant_leak }
+
+  - id: redact_delimiter_password_every_engine_scheme
+    what: "The general log redactor masks a password holding a URL delimiter under every scheme and scheme alias of `SourceType::ALL`."
+    varies: none
+    cell: { test: every_engine_scheme_hides_a_password_with_a_delimiter_in_it }
 
   - id: redact_delimiter_password_general
-    what: "the GENERAL log redactor (redact_secrets — every log line passes through it) masks a password containing a raw / ? # @ : . Regressed while building this matrix."
-    postgres: { test: redact_secrets_url_safety_matrix }
-    mysql:    { test: redact_secrets_url_safety_matrix }
-    mssql:    { test: redact_secrets_url_safety_matrix }
-    mongo:    { test: redact_secrets_url_safety_matrix }
-    oracle:   { test: redact_secrets_url_safety_matrix }
-
-  - id: redact_delimiter_password_state_url
-    what: "a RIVET_STATE_URL password with a raw / ? # is masked in every state message; the state backend has no redactor of its own, it calls redact_secrets. Round-3 regressed here."
-    postgres: { test: redact_secrets_url_safety_matrix }
-    mysql:    { na: "the state backend is SQLite or PostgreSQL only — there is no mysql state URL path" }
-    mssql:    { na: "no mssql state URL" }
-    mongo:    { na: "no mongo state URL" }
-    oracle:   { na: "the state backend is SQLite or PostgreSQL only — there is no oracle state URL" }
-
-  - id: redact_stray_at_in_query
-    what: "a stray '@' in the path/query does not extend the userinfo match and echo the password (the RFC-legal ?opt=a@b shape)."
-    postgres: { test: redact_secrets_url_safety_matrix }
-    mysql:    { test: redact_secrets_url_safety_matrix }
-    mssql:    { test: redact_secrets_url_safety_matrix }
-    mongo:    { test: redact_secrets_url_safety_matrix }
-    oracle:   { test: redact_secrets_url_safety_matrix }
+    what: "The general log redactor masks a password in a postgresql:// URL holding a raw / ? # @ :, with and without a stray `@` in the query, bare, in an error and in a log line."
+    varies: none
+    cell: { test: redact_secrets_url_safety_matrix }
 
   - id: redact_query_password_key_any_spelling
-    what: "a URL query pair whose key ends in password/passwd/pwd in any case (sslpassword, SSLPassword, db.password, x-passwd, MYSQL_PWD) is masked by the general redactor, by the one rule the keyword path uses."
-    postgres: { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
-    mysql:    { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
-    mssql:    { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
-    mongo:    { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
-    oracle:   { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
-
-  # Keyword/value connection strings (2026-10-07). The redactors above know
-  # `scheme://user:pass@` and `?key=` only; a libpq DSN (`host=… password=…`), an ADO
-  # string (`…;Password=…;` / `PWD=`) and JDBC properties (`;password=`) reached every
-  # sink verbatim. Only tokio-postgres ACCEPTS such a string; the other engines refuse
-  # it, and the refusal (or the plan artifact) carried the password.
-  - id: redact_keyword_value_password_general
-    what: "the GENERAL redactor (redact_secrets) masks the password of a keyword/value string in every grammar — whitespace-ended (libpq), `;`-ended (ADO/JDBC), quoted, braced — whatever the password is made of (@ / ? # = & : ; ' \" { ,)."
-    postgres: { test: redact_secrets_keyword_value_matrix }
-    mysql:    { test: redact_secrets_keyword_value_matrix }
-    mssql:    { test: redact_secrets_keyword_value_matrix }
-    mongo:    { test: redact_secrets_keyword_value_matrix }
-    oracle:   { test: redact_secrets_keyword_value_matrix }
-
-  - id: keyword_value_password_reaches_no_sink
-    what: "end to end on a command that fails before a server answers: the password of every keyword/value form is in no sink — stdout, stderr, --json-errors, doctor (text and --json), init, the state DB (export_metrics, run_journal), plan.json, .rivet/runs reports."
-    postgres: { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
-    mysql:    { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
-    mssql:    { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
-    mongo:    { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
-    oracle:   { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
-
-  - id: keyword_value_string_still_connects
-    what: "masking must not change what connects: the form an engine accepts still authenticates and delivers every row (unquoted, and quoted with a space), its succeeding path leaks nothing (plan.json, the export_state scope key), and a form an engine refuses is refused as before."
-    postgres: { test: a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink }
-    mysql:    { na: "mysql Opts::from_url takes a mysql:// URL only (`URL ParseError { relative URL without a base }` on a keyword/value string); nothing connects, and its refusal is graded by keyword_value_password_reaches_no_sink" }
-    mssql:    { test: a_keyword_value_string_is_refused_and_its_error_redacts_the_password }
-    mongo:    { na: "the mongodb driver takes mongodb:// / mongodb+srv:// only; nothing connects, and its refusal is graded by keyword_value_password_reaches_no_sink" }
-    oracle:   { na: "parse_oracle_url takes oracle://USER@HOST:PORT/SERVICE only and its refusal quotes a template, never the string; the plan artifact is graded by keyword_value_password_reaches_no_sink" }
-
-  - id: keyword_value_state_scope_and_plan
-    what: "the state scope key (export_state.prefix) and the plan artifact keep a keyword/value string with its password masked; a cursor stored under the unmasked key by an earlier release is adopted, not orphaned; `apply` refuses the masked plan with the url_env remedy."
-    postgres: { test: a_cursor_stored_with_its_password_unmasked_is_adopted_by_the_masked_scope }
-    mysql:    { na: "no run from a keyword/value string reaches a state write: only tokio-postgres accepts one" }
-    mssql:    { na: "parse_mssql_url refuses the string before any state write" }
-    mongo:    { na: "the mongodb driver refuses the string before any state write" }
-    oracle:   { na: "parse_oracle_url refuses the string before any state write" }
-
-  - id: at_sign_after_the_authority
-    what: "an `@` in a URL's query or fragment is not a userinfo end: two hosts never share a source state key, and the SQL Server parser and the loopback gate dial the same host."
-    postgres: { test: an_at_sign_after_the_authority_does_not_make_two_hosts_one_source }
-    mysql:    { test: an_at_sign_after_the_authority_does_not_make_two_hosts_one_source }
-    mssql:    { test: the_loopback_gate_and_the_parser_dial_the_same_host }
-    mongo:    { test: an_at_sign_after_the_authority_does_not_make_two_hosts_one_source }
-    oracle:   { test: an_at_sign_after_the_authority_does_not_make_two_hosts_one_source }
-
-  - id: at_sign_after_the_authority_upgrade
-    what: "a cursor stored by an earlier release under the key an `@` in the query produced is refused under the key of the same URL now with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and `rivet state accept` continues from it."
-    postgres: { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
-    mysql:    { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
-    mssql:    { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
-    mongo:    { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
-    oracle:   { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
-
-  - id: at_sign_after_the_authority_live
-    what: "two source URLs that differ before an `@` in their query are two sources: the second, delivered to a destination of its own, holds the table whole."
-    postgres: { test: two_hosts_with_an_at_in_the_query_are_two_sources_postgres }
-    mysql:    { na: "the MySQL driver refuses an unknown URL parameter, so no query tail can carry the `@`" }
-    mssql:    { na: "the SQL Server URL reads everything after the first `/` as the database, so a query tail names a database" }
-    mongo:    { na: "no live cell: the key of a mongodb:// URL with an `@` in its query is graded by the lib cell an_at_sign_after_the_authority_does_not_make_two_hosts_one_source" }
-    oracle:   { na: "parse_oracle_url takes the service name from the path and has no query tail" }
-
-  - id: query_pair_password_reaches_no_sink
-    what: "end to end on a command that fails before a server answers: a password written as a URL query pair (password, PASSWORD, Password, pass%77ord, a percent-encoded value, sslpassword, a pair after another) is in no sink - stdout, stderr, --json-errors, doctor (text and --json), init, the state DB, plan.json, .rivet/runs reports."
-    postgres: { test: a_query_pair_password_reaches_no_sink_on_any_engine }
-    mysql:    { test: a_query_pair_password_reaches_no_sink_on_any_engine }
-    mssql:    { test: a_query_pair_password_reaches_no_sink_on_any_engine }
-    mongo:    { test: a_query_pair_password_reaches_no_sink_on_any_engine }
-    oracle:   { test: a_query_pair_password_reaches_no_sink_on_any_engine }
+    what: "A URL query pair whose key names a password is masked by the general redactor, whatever the key's case and whatever pair comes before it."
+    varies: none
+    cell: { test: a_query_pair_whose_key_names_a_password_is_masked_in_any_case }
 
   - id: query_pair_password_percent_encoded_key
-    what: "a query pair whose key is spelled with percent escapes (pass%77ord, %70wd) is read decoded and its value masked by the general redactor, and a key that decodes to a non-secret stays."
-    postgres: { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
-    mysql:    { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
-    mssql:    { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
-    mongo:    { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
-    oracle:   { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
+    what: "A query pair whose key is spelled with percent escapes (pass%77ord, %70wd) is read decoded and its value masked by the general redactor; a key that decodes to a non-secret stays."
+    varies: none
+    cell: { test: a_percent_encoded_query_key_that_names_a_password_is_masked }
+
+  - id: redact_keyword_value_password_general
+    what: "The general redactor masks the password of a keyword/value string in every grammar: whitespace-ended (libpq), `;`-ended (ADO, JDBC), quoted and braced (ODBC), whatever the password is made of (@ / ? # = & : ; ' \" { , ))."
+    varies: none
+    cell: { test: redact_secrets_keyword_value_matrix }
+
+  - id: keyword_value_password_reaches_no_sink
+    what: "End to end on a command that fails before a server answers, on every engine: the password of every keyword/value form is in no sink: stdout, stderr, --json-errors, doctor (text and --json), init, the state DB, .rivet/runs reports."
+    varies: none
+    cell: { test: a_keyword_value_password_reaches_no_sink_on_any_engine }
+
+  - id: query_pair_password_reaches_no_sink
+    what: "End to end on a command that fails before a server answers, on every engine: a password written as a URL query pair (password, PASSWORD, Password, pass%77ord, a percent-encoded value, sslpassword, a pair after another) is in no sink."
+    varies: none
+    cell: { test: a_query_pair_password_reaches_no_sink_on_any_engine }
+
+  - id: keyword_value_string_still_connects__postgres
+    what: "PostgreSQL: a keyword/value string authenticates and delivers every row, unquoted and quoted with a space, and its password is in no sink of the succeeding path."
+    varies: none
+    cell: { test: a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink }
+
+  - id: keyword_value_string_is_refused__mssql
+    what: "SQL Server: a JDBC-property or ADO string is refused as before, and the refusal names it with the password masked."
+    varies: none
+    cell: { test: a_keyword_value_string_is_refused_and_its_error_redacts_the_password }
+
+  - id: keyword_value_state_scope_adopted
+    what: "A cursor stored under a scope key that holds the unmasked password of a keyword/value string is adopted by the masked scope, not orphaned; another source and another export are untouched."
+    varies: none
+    cell: { test: a_cursor_stored_with_its_password_unmasked_is_adopted_by_the_masked_scope }
+
+  - id: at_sign_after_the_authority
+    what: "An `@` in a URL's query or fragment is not a userinfo end: two hosts never share a source state key, on every engine's scheme."
+    varies: none
+    cell: { test: an_at_sign_after_the_authority_does_not_make_two_hosts_one_source }
+
+  - id: at_sign_after_the_authority__mssql_parser
+    what: "SQL Server: the URL parser never dials a host other than the one the loopback gate reads; an `@` only in the path is refused."
+    varies: none
+    cell: { test: the_loopback_gate_and_the_parser_dial_the_same_host }
+
+  - id: at_sign_after_the_authority_upgrade
+    what: "A cursor stored by an earlier release under the key an `@` in the query produced is refused under the key of the same URL now with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and `rivet state accept` continues from it (a PostgreSQL URL)."
+    varies: none
+    cell: { test: a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted }
+
+  - id: at_sign_after_the_authority_live__postgres
+    what: "PostgreSQL: two source URLs that differ before an `@` in their query are two sources: the second, delivered to a destination of its own, holds the table whole."
+    varies: none
+    cell: { test: two_hosts_with_an_at_in_the_query_are_two_sources_postgres }
 
   - id: query_pair_password_state_url
-    what: "a RIVET_STATE_URL whose password is a query pair is named by doctor, check, init and state copy with the password masked, at a state that answers and at one that does not; the state backend calls the general redactor and has none of its own."
-    postgres: { test: a_query_pair_password_in_the_state_url_reaches_no_output }
-    mysql:    { na: "the state backend is SQLite or PostgreSQL only - there is no mysql state URL" }
-    mssql:    { na: "no mssql state URL" }
-    mongo:    { na: "no mongo state URL" }
-    oracle:   { na: "the state backend is SQLite or PostgreSQL only - there is no oracle state URL" }
+    what: "A RIVET_STATE_URL whose password is a query pair, at a state that answers: check, doctor, init and state copy (its note and its not-empty refusal) print it masked or not at all."
+    varies: none
+    cell: { test: a_query_pair_password_in_the_state_url_reaches_no_output }
+
+  - id: query_pair_password_state_url_dead
+    what: "A RIVET_STATE_URL whose password is a query pair, at a state that does not answer: check, doctor, init and state copy print something, and never the password."
+    varies: none
+    cell: { test: a_query_pair_password_in_a_dead_state_url_reaches_no_output }
 
   - id: query_pair_password_state_copy_note
-    what: "the note `rivet state copy --to <pg url>` prints, and its not-empty refusal, name the target URL with a query-pair password masked."
-    postgres: { test: the_done_note_holds_no_query_password_of_the_target }
-    mysql:    { na: "the state backend is SQLite or PostgreSQL only - there is no mysql state URL" }
-    mssql:    { na: "no mssql state URL" }
-    mongo:    { na: "no mongo state URL" }
-    oracle:   { na: "the state backend is SQLite or PostgreSQL only - there is no oracle state URL" }
+    what: "The note `rivet state copy --to <pg url>` prints holds no query-pair password of the target URL."
+    varies: none
+    cell: { test: the_done_note_holds_no_query_password_of_the_target }
 
-  - id: query_pair_password_source_url_succeeding_path
-    what: "a source URL whose password is a query pair, at a server that answers, is named by check, doctor, plan and run without the password."
-    postgres: { test: a_query_pair_password_in_the_source_url_reaches_no_output }
-    mysql:    { na: "no live cell: the MySQL driver refuses an unknown URL parameter; the failing path is graded by query_pair_password_reaches_no_sink" }
-    mssql:    { na: "no live cell: the SQL Server URL reads everything after the first / as the database; the failing path is graded by query_pair_password_reaches_no_sink" }
-    mongo:    { na: "no live cell: the mongodb driver owns the query options and no stand here accepts a password pair in one; the failing path is graded by query_pair_password_reaches_no_sink" }
-    oracle:   { na: "parse_oracle_url takes the service name from the path and has no query tail; the failing path is graded by query_pair_password_reaches_no_sink" }
+  - id: query_pair_password_source_url_succeeding_path__postgres
+    what: "PostgreSQL: a source URL whose password is a query pair, at a server that answers, is named by check, doctor, plan and run without the password."
+    varies: none
+    cell: { test: a_query_pair_password_in_the_source_url_reaches_no_output }
+
+  - id: masked_plan_needs_a_recovery_path
+    what: "The gate of `rivet apply` refuses a plan whose source URL or keyword/value string holds a masked password and names the `url_env` remedy, unless the plan holds another way to the credential (url_env, password_env, a secret reference, host with user)."
+    varies: none
+    cell: { test: redacted_url_gate_requires_a_recovery_path }
