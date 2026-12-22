@@ -75,7 +75,8 @@ const HAND_CELL_CEILING: u64 = 249; // ratchet-pin: harness-hand-cells (review 2
 // 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
 // 1347 -> 1334 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 1334 -> 1332 (2026-12-22): the time-window cells call one body through generated cells.
-const ENGINE_NAMED_FN_CEILING: u64 = 1332; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1332 -> 1322 (2026-12-22): the preflight probes live in the engine modules.
+const ENGINE_NAMED_FN_CEILING: u64 = 1322; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
