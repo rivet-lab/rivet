@@ -65,7 +65,7 @@
 //! |-----|------|
 //! | `bash` | `completions_bash_outputs_nonempty_script` |
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -1917,7 +1917,7 @@ fn parallel_processes_sigterm_reaps_children_no_orphans_mssql() {
 #[ignore = "live: requires docker compose oracle (unix only)"]
 #[cfg(unix)]
 fn parallel_processes_sigterm_reaps_children_no_orphans_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let (t1, t2) = (seed_oracle_numeric_table(5), seed_oracle_numeric_table(5));
     let out1 = tempfile::tempdir().unwrap();
     let rig = Rig::oracle_batch(t1.name())

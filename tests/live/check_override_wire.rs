@@ -1,6 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mysql, Oracle, Postgres, needs};
 use crate::common::*;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -102,9 +102,9 @@ fn check_refuses_a_float_column_declared_string_mssql() {
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_timestamp_with_a_time_declared_date_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     an_override_is_refused(
         Rig::oracle_batch,
         "ovw_wire_or",
@@ -195,9 +195,9 @@ fn check_says_it_read_no_values_only_under_columns_mssql() {
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_says_it_read_no_values_only_under_columns_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let name = unique_name("ovw_note_or");
     let out = tempfile::tempdir().unwrap();
     let rig = || {
@@ -427,9 +427,9 @@ fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_mssql() {
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     for case in WIDE_DECIMAL_CASES {
         wide_decimal_refusal_then_valid_declaration_delivers(
             |name, declared| {
@@ -675,9 +675,9 @@ fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let name = unique_name("fmt_ns_or");
     let rig = Rig::oracle_batch(&name)
         .query("SELECT TIMESTAMP '2024-01-01 10:30:00' AS D FROM dual")
@@ -822,12 +822,12 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_the_first_row_of_an_overridden_export_once_oracle() {
-    require_alive(LiveService::Oracle);
+    let oracle = needs::<Oracle>();
     check_probes_an_override_once(
         |name| Rig::oracle_batch(name).query("SELECT CAST(1.5 AS NUMBER(12,2)) AS N FROM dual"),
-        ORACLE_URL,
+        &oracle.url(),
         "N",
         "decimal(12,2)",
         "ovw_once_or",
