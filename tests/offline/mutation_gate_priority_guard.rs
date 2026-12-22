@@ -49,19 +49,14 @@ fn root() -> &'static str {
 }
 
 fn classify(args: &[&str]) -> std::process::Output {
-    script(CLASSIFY, args)
-}
-
-/// Run the gate script `path` with `args` from the repo root.
-fn script(path: &str, args: &[&str]) -> std::process::Output {
     Command::new("python3")
-        .arg(path)
+        .arg(CLASSIFY)
         .args(args)
         .current_dir(root())
         .output()
         .unwrap_or_else(|e| {
             panic!(
-                "run `python3 {path} {}`: {e} — python3 is a prerequisite of every gate \
+                "run `python3 {CLASSIFY} {}`: {e} — python3 is a prerequisite of every gate \
                  script in this repo, not a reason to skip",
                 args.join(" ")
             )
@@ -149,18 +144,6 @@ fn the_mutant_prioritiser_passes_its_own_self_test() {
     assert!(
         out.status.success(),
         "{CLASSIFY} fails its own self-test:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
-
-/// The partition script's own cases: a measured zero, a failed measurement, an over-broad exclusion, a file read as text.
-#[test]
-fn the_partition_script_passes_its_own_self_test() {
-    let out = script(REACH, &["--self-test"]);
-    assert!(
-        out.status.success(),
-        "{REACH} fails its own self-test:\n{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
@@ -292,7 +275,7 @@ fn only_a_function_measured_at_zero_leaves_the_graded_class() {
 /// the job's `run:` shell with comments stripped, so the long comment blocks
 /// above each command — which name these very invocations — cannot satisfy it.
 ///
-/// The partition itself is graded by the script's own self-test, run above. The audit needle is RED-proven by restoring
+/// The partition itself is graded by the script's own self-test, which CI's `gate-scripts` job runs. The audit needle is RED-proven by restoring
 /// the `[ -s p2-audit/mutants.out/caught.txt ]` test in place of the scoped `audit p2.txt`.
 #[test]
 fn the_mutation_gate_actually_invokes_the_prioritiser() {
