@@ -41,7 +41,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mysql, MysqlTz, Postgres, ProxySql, ProxySqlTz, needs};
 use crate::common::*;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
@@ -384,17 +384,16 @@ fn proxysql_default_pool() -> mysql::Pool {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile pool up -d proxysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_proxysql_connection_classified_as_proxysql() {
     // The decisive test: `MysqlSource::connect()` returns a source whose
     // `proxy_kind()` is `ProxySql`.  This fails loudly if either
     //   (a) the classifier regresses (banner/proxy_version signals broken), or
     //   (b) the ProxySQL config we ship in `dev/proxysql/proxysql.cnf` stops
     //       advertising the ProxySQL banner.
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::ProxySql);
+    let (_mysql, proxysql) = needs::<(Mysql, ProxySql)>();
 
-    let source = MysqlSource::connect(PROXYSQL_URL).expect("connect through ProxySQL");
+    let source = MysqlSource::connect(&proxysql.url()).expect("connect through ProxySQL");
     assert_eq!(
         source.proxy_kind(),
         MysqlProxyKind::ProxySql,
@@ -450,14 +449,13 @@ fn mssql_direct_connection_classified_as_direct() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile pool up -d proxysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_proxysql_session_vars_clean_after_successful_export() {
     // Mirror of `mysql_session_vars_clean_after_successful_export` but
     // through ProxySQL.  Verifies the cleanup code path executes regardless
     // of whether the export traffic is direct or proxied — there must be no
     // silent fallback that skips cleanup on a proxied connection.
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::ProxySql);
+    let (_mysql, _proxysql) = needs::<(Mysql, ProxySql)>();
 
     let pool = proxysql_default_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -503,12 +501,11 @@ fn mysql_proxysql_session_vars_clean_after_successful_export() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile pool up -d proxysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_proxysql_session_vars_clean_after_failed_export() {
     // Failure-path analog of the above: cleanup must run on the error path
     // too when the connection is proxied.
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::ProxySql);
+    let (_mysql, _proxysql) = needs::<(Mysql, ProxySql)>();
 
     let pool = proxysql_default_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -599,12 +596,12 @@ fn exported_t(rig: &Rig) -> String {
 /// the server's `+03:00`: the run is refused by code, exit 5, before a row is read. Before the
 /// fix it exported `12:00:00Z` for `09:00:00Z`, exit 0.
 #[test]
-#[ignore = "live: requires docker compose --profile tz proxysql-tz"]
+#[ignore = "live: requires docker compose stand"]
 fn a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read() {
-    require_alive(LiveService::ProxySqlTz);
+    let proxysql = needs::<ProxySqlTz>();
     let (tbl, _t) = tz_table("rivet_tz_proxy");
     let mut rig = Rig::mysql_batch(&tbl)
-        .source_url(PROXYSQL_TZ_URL)
+        .source_url(&proxysql.url())
         .with_format("csv");
     let want = Refused::by_code("RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED", 5);
     let text = rig.refuses_twice_and_walks_out(
@@ -633,12 +630,12 @@ fn a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read() {
 /// Straight to the `+03:00` server the SET is honoured: the guard passes and the value is the
 /// source's instant in UTC.
 #[test]
-#[ignore = "live: requires docker compose --profile tz mysql-tz"]
+#[ignore = "live: requires docker compose stand"]
 fn a_server_in_another_time_zone_reads_its_timestamps_as_utc_when_the_set_is_honoured() {
-    require_alive(LiveService::MysqlTz);
+    let mysql_tz = needs::<MysqlTz>();
     let (tbl, _t) = tz_table("rivet_tz_direct");
     let rig = Rig::mysql_batch(&tbl)
-        .source_url(MYSQL_TZ_URL)
+        .source_url(&mysql_tz.url())
         .with_format("csv");
     rig.run_ok();
     assert_eq!(exported_t(&rig), "2026-01-01T09:00:00.000000Z");
@@ -762,12 +759,14 @@ fn exported_tz_rows(dir: &std::path::Path) -> Vec<(i64, String, String)> {
 /// stops a long statement. 0.32.1 sent `REPLACE(@@sql_mode, ..)` and `@@global.*` resets on every
 /// chunk, which ProxySQL cannot parse and answers by locking the session to its hostgroup.
 #[test]
-#[ignore = "live: requires docker compose --profile pool proxysql + --profile tz mysql-tz"]
+#[ignore = "live: requires docker compose stand"]
 fn through_a_multiplexing_proxysql_the_session_is_set_once_per_connection_by_literals() {
-    require_alive(LiveService::ProxySql);
-    require_alive(LiveService::MysqlTz);
+    let (_proxysql, mysql_tz) = needs::<(ProxySql, MysqlTz)>();
     let url = tz_behind_a_multiplexing_proxysql();
-    let mut c = mysql::Pool::new(MYSQL_TZ_URL).unwrap().get_conn().unwrap();
+    let mut c = mysql::Pool::new(mysql_tz.url().as_str())
+        .unwrap()
+        .get_conn()
+        .unwrap();
     let tbl = unique_name("rivet_tz_mux");
     mysql::prelude::Queryable::query_drop(
         &mut c,

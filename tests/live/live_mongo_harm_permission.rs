@@ -8,12 +8,13 @@
 //! (its `.ok()?` swallows the auth error) and the export completes with every
 //! row — never a failed or hung run because the harm probe was refused.
 
+use crate::common::need::{MongoAuth, needs};
 use crate::common::*;
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_readonly_login_exports_despite_denied_harm_probe() {
-    require_alive(LiveService::MongoAuth);
+    let _mongo = needs::<MongoAuth>();
 
     // The `reader` login has `read` on harmdb but NOT `clusterMonitor`, so the
     // Tier-2 source-harm probe (serverStatus) is Unauthorized. The export must
@@ -32,9 +33,9 @@ fn mongo_readonly_login_exports_despite_denied_harm_probe() {
 /// The oracle names the ONE thing that can produce the failure (the exit-status
 /// rule): stderr must say auth, and the out dir must hold zero parquet.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_wrong_password_fails_loud_and_writes_nothing() {
-    require_alive(LiveService::MongoAuth);
+    let _mongo = needs::<MongoAuth>();
     let bad =
         "mongodb://reader:WRONGPASS@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true";
     let rig = Rig::mongo_batch("t").source_url(bad);

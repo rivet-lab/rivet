@@ -20,6 +20,7 @@
 //! Oracles: the source (`COUNT`/`SUM`) and `bq` — never rivet's own report. Needs
 //! the MySQL CDC stand and the warehouse env; SKIPS without them.
 
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 
 fn load_ok(rig: &Rig) -> String {
@@ -377,7 +378,7 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mongo() {
     let Some(bq) = BqLive::from_env("compact_mg") else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("compact_mg", |r, t| tombstone_shape(r, t, "_id", &bq));
     // The merge KEY stays `_id`; the ORACLE adapts to the Mongo shape, measured on
     // the first two runs: `_id` lands as STRING (a BSON id is polymorphic, so the

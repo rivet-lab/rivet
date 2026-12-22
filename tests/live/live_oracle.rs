@@ -9,6 +9,7 @@ use std::path::Path;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, TimeUnit};
 
+use crate::common::need::{Mysql, Oracle, needs};
 use crate::common::*;
 
 /// The `rivet.text_form` label on a column of the first part under `dir`.
@@ -3520,10 +3521,9 @@ fn id_name_amount(dir: &Path) -> Vec<(i64, Option<String>, Option<String>)> {
 
 /// The same 40 rows seeded on Oracle and MySQL export row for row alike, in full and range-chunked mode; an empty table writes no file on either.
 #[test]
-#[ignore = "live: requires docker compose oracle mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_and_mysql_exports_agree_on_every_row() {
-    require_alive(LiveService::Oracle);
-    require_alive(LiveService::Mysql);
+    let (_oracle, _mysql) = needs::<(Oracle, Mysql)>();
     const ROWS: i64 = 40;
     let ora_table = |rows: i64| {
         let t = OracleTable::create(

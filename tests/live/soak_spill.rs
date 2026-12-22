@@ -40,6 +40,7 @@
 //! `file_log.row_count` across every cycle, from one session sharing no code with
 //! the product.
 
+use crate::common::need::{DuckDb, MongoRs, needs};
 use crate::common::*;
 
 /// Rows in each cycle's oversized transaction.
@@ -486,8 +487,7 @@ fn soak_spill_mssql() {
 #[test]
 #[ignore = "soak: requires docker compose up -d mongo-rs"]
 fn soak_spill_mongo() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let (cycles, rows) = (soak_cycles(), soak_rows());
 
     let db = unique_name("soak_spill_mg");

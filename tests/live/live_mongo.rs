@@ -17,7 +17,7 @@
 //!   downstream `PARSE_JSON` (BigQuery / Snowflake) reconstructs it losslessly.
 //! - **reconcile / resume / heterogeneous-`_id` guard** — the operational surface.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{DuckDb, Mongo, MongoRs, needs};
 use crate::common::*;
 
 const PORT: u16 = 27017; // standalone mongo
@@ -28,10 +28,9 @@ fn batch(db: &str, table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_keyset_no_loss_or_dup() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mkeyset");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 5000);
 
@@ -51,10 +50,9 @@ fn mongo_batch_keyset_no_loss_or_dup() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_parallel_integer_id_no_loss_or_dup() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mpar");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 5000);
 
@@ -219,10 +217,9 @@ fn a_mongo_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cur
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_typed_cursor_pages_string_id() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mstr");
     MongoTest::connect(PORT, &db).seed_string_id("bench", 4000);
 
@@ -243,10 +240,9 @@ fn mongo_batch_typed_cursor_pages_string_id() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_parallel_objectid_and_string_id() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     // ObjectId (the Mongo default) and String `_id` — the `$sample` `_id`-range
     // fan-out must tile either ordered type completely, not just integers.
     for (seed_objectid, tag) in [(true, "mpoid"), (false, "mpstr")] {
@@ -361,10 +357,9 @@ fn mongo_run_reconcile_matches_source_count() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_batch_resume_reads_only_new_since_last_run() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mresume");
     let m = MongoTest::connect(PORT, &db);
     m.seed_int_id("t", 2000);
@@ -414,7 +409,7 @@ fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
     // interaction: an EMPTY first run under snapshot must succeed reading 0 (a
     // 0-doc collection must not wedge), and a second run after the collection is
     // populated must read every doc under snapshot.
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let rs_port = mongo_rs_port();
     let db = unique_name("mrc_snap");
     let m = MongoTest::connect(rs_port, &db);

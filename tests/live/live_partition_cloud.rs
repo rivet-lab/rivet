@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -76,10 +76,9 @@ fn run_partitioned_reconcile(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_to_s3_minio_with_reconcile() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     let (table, _guard) = seed_partition_source();
 
     let bucket = "rivet-qa-parity";
@@ -94,7 +93,7 @@ fn partition_to_s3_minio_with_reconcile() {
 
     let (ok, stderr) = run_partitioned_reconcile(
         &table,
-        |r: Rig| r.dest_s3(bucket, &format!("{base}/{{partition}}"), MINIO_ENDPOINT),
+        |r: Rig| r.dest_s3(bucket, &format!("{base}/{{partition}}"), &minio.url()),
         &env,
     );
     assert!(
@@ -183,8 +182,7 @@ fn partition_to_gcs_live_with_reconcile() {
 #[test]
 #[ignore = "live+gate-only: requires docker compose postgres + fake-gcs; red until #1388"]
 fn open_defect_gcs_anonymous_partition_names() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     let (table, _guard) = seed_partition_source();
 
     let bucket = "rivet-qa-parity-gcs";
@@ -193,7 +191,7 @@ fn open_defect_gcs_anonymous_partition_names() {
 
     let (ok, stderr) = run_partitioned_reconcile(
         &table,
-        |r: Rig| r.dest_gcs(bucket, &format!("{base}/{{partition}}"), FAKE_GCS_ENDPOINT),
+        |r: Rig| r.dest_gcs(bucket, &format!("{base}/{{partition}}"), &gcs.url()),
         &[],
     );
     assert!(

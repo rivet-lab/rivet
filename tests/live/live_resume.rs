@@ -14,7 +14,7 @@
 //! These tests use a dedicated config dir per test so the state DB lives
 //! next to the YAML — no cross-contamination between tests.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 /// Helper: materialize the rig's config into a dedicated dir (so the state DB
@@ -94,7 +94,7 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_mode_repeated_run_accumulates_manifest_entries() {
     // rivet names output files `<export>_<YYYYMMDD_HHMMSS_mmm>.parquet` with
     // MILLISECOND granularity, so two back-to-back full runs get distinct names
@@ -102,8 +102,7 @@ fn full_mode_repeated_run_accumulates_manifest_entries() {
     // otherwise collapse a same-name pair). No sleep needed — that this passes
     // rapid-fire is the run-uniqueness contract (regressed for months at
     // second-granularity; see roast_rapid_incremental_runs_...).
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(10);
     let export_name = unique_name("qa12_full");
 
@@ -294,13 +293,12 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     // Contract: rivet persists `last_cursor_value` in SQLite next to the
     // config file.  The second run with the same config must see that
     // cursor and produce zero additional files (since source is unchanged).
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // Seed a table with an `updated_at` column we can use as a cursor.
     let table_name = unique_name("qa12_inc");
@@ -364,12 +362,11 @@ fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_third_run_picks_up_newly_inserted_rows() {
     // After a clean incremental cycle, inserting new rows with higher
     // updated_at values must be picked up by the next run — and only those.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("qa12_inc2");
     let mut c = pg_connect();

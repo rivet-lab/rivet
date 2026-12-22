@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use crate::common::need::{Minio, Postgres, needs};
 use crate::common::*;
 
 // ─── Toxiproxy scenarios ───────────────────────────────────────────────────
@@ -136,10 +137,9 @@ fn chunked_export_recovers_after_mid_stream_connection_reset() {
 // ─── Object storage intermittent behaviour ────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn s3_export_fails_cleanly_when_bucket_does_not_exist() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
 
     let table = seed_pg_numeric_table(3);
     let bucket = unique_name("rivet-qa-nope").replace('_', "-");
@@ -149,7 +149,7 @@ fn s3_export_fails_cleanly_when_bucket_does_not_exist() {
         .query(&format!("SELECT id FROM {}", table.name()))
         .mode("full")
         .export_line("tuning: {max_retries: 0}")
-        .dest_s3(&bucket, "qa62-nobucket", MINIO_ENDPOINT);
+        .dest_s3(&bucket, "qa62-nobucket", &minio.url());
     let out = rig.run_args_env(
         &["--export", &export_name],
         &[
@@ -176,7 +176,7 @@ fn s3_export_fails_cleanly_when_bucket_does_not_exist() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn s3_export_recovers_when_destination_comes_back_after_transient_outage() {
     // Simulating a brief MinIO outage without docker network tricks is
     // difficult — but we can simulate the equivalent on our end by pointing
@@ -184,8 +184,7 @@ fn s3_export_recovers_when_destination_comes_back_after_transient_outage() {
     // then re-running against the real one.  Each run is independent, but
     // the test proves the retry path and the second attempt's success are
     // both observable.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
 
     let bucket = "rivet-qa-parity"; // already created in Phase B
     ensure_minio_bucket(bucket);
@@ -218,7 +217,7 @@ fn s3_export_recovers_when_destination_comes_back_after_transient_outage() {
             .query(&format!("SELECT id FROM {}", table.name()))
             .mode("full")
             .export_line("tuning: {max_retries: 0}")
-            .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+            .dest_s3(bucket, &prefix, &minio.url());
         let out = rig.run_args_env(
             &["--export", &export_name],
             &[

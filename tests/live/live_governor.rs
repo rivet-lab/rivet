@@ -25,7 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{MssqlGovernor, Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::sync::Arc;
@@ -803,7 +803,7 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 /// GovernorState/harness proven on PG; the per-engine difference is only the
 /// counter SQL, verified empirically (`_Total` row semantics).
 #[test]
-#[ignore = "live: requires docker-compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // The GOVERNOR instance, not the shared `mssql`. "Idle" is the whole
     // assertion, and on :1433 it was never a property of this fixture — 72 of
@@ -812,7 +812,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // Reproduced 2026-08-16: alone it passes in 12.98s; under a concurrent
     // commit driver it fails with CI's exact message and shed pattern
     // (4 -> 3 -> 2 -> 1). The governor was RIGHT both times; the fixture was not.
-    require_alive(LiveService::MssqlGovernor);
+    let _governor = needs::<MssqlGovernor>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -1488,13 +1488,13 @@ fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
 /// fail this one test, not wedge the suite behind `quiet_window_guard` while
 /// the writer hammers the shared server forever.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     // Same dedicated instance, opposite direction: this one needs its OWN
     // writer to be the thing moving the counter. On the shared server it failed
     // by going inert — "committed 3 40-transaction batches (needs >= 5)" — a
     // loaded runner starving the fixture rather than the product misbehaving.
-    require_alive(LiveService::MssqlGovernor);
+    let _governor = needs::<MssqlGovernor>();
     let _quiet = quiet_window_guard();
 
     // The exact counter `MssqlSource::sample_governor_pressure` reads — the

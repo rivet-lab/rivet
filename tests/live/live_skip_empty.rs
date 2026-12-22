@@ -1,7 +1,7 @@
 //! `skip_empty: true` on EVERY runner: a run that delivers nothing is recorded
 //! as `skipped` (with a reason), never as `success`.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{Minio, Mongo, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -170,10 +170,9 @@ fn skip_empty_skips_on_the_mongo_parallel_runner() {
 /// replace the `running` marker it wrote at start — the prefix would read as live
 /// for ever (cleanup_source refused, gc sparing). The run must retire its marker.
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skipped_run_on_s3_leaves_no_live_running_marker() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     let bucket = "rivet-qa-skip-marker";
     ensure_minio_bucket(bucket);
     let table = unique_name("skip_marker");
@@ -189,7 +188,7 @@ fn a_skipped_run_on_s3_leaves_no_live_running_marker() {
         .mode("full")
         .export_named(&export)
         .export_line("skip_empty: true")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let env = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),

@@ -14,15 +14,15 @@
 //! Parquet reader rejects the legacy `LZ4_RAW` page format used by parquet-rs
 //! by default. The other three codecs cover production reality.
 
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, run_pg_matrix_export_with_compression, setup_pg_matrix_table};
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_validates_postgres_parquet_compression_codecs() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("cmp_pg");
     let enum_type = setup_pg_matrix_table(&table_name);

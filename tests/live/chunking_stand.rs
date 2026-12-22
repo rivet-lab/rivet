@@ -16,7 +16,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::{FakeGcs, Minio, Mongo, Mysql, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -2388,10 +2388,9 @@ fn stand_compression_codecs_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_gcs_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::FakeGcs);
+    let (_mongo, gcs) = needs::<(Mongo, FakeGcs)>();
     let db = mongo_seed(100);
     let bucket = "rivet-qa-stand-gcs";
     ensure_gcs_bucket(bucket);
@@ -2400,7 +2399,7 @@ fn stand_dest_gcs_mongo() {
         .source_url(&MongoTest::url(MONGO_PORT, &db))
         .export_named("cg")
         .mode("full")
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs.url());
     let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
     assert!(
         out.status.success(),
@@ -2419,10 +2418,9 @@ fn stand_dest_gcs_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_s3_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::Minio);
+    let (_mongo, minio) = needs::<(Mongo, Minio)>();
     let db = mongo_seed(100);
     let bucket = "rivet-qa-stand-s3";
     ensure_minio_bucket(bucket);
@@ -2431,7 +2429,7 @@ fn stand_dest_s3_mongo() {
         .source_url(&MongoTest::url(MONGO_PORT, &db))
         .export_named("cs")
         .mode("full")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let out = rig.run_args_env(
         &[],
         &[

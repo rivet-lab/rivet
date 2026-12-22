@@ -2,7 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, MongoRs, Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -135,10 +135,9 @@ fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mdrop");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -591,10 +590,9 @@ fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mother");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");

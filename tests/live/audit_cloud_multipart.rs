@@ -26,6 +26,7 @@
 //! Run: `docker compose up -d postgres minio fake-gcs && \
 //!       cargo test --test audit_cloud_multipart -- --ignored`
 
+use crate::common::need::{FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 
 const N: i64 = 1_000;
@@ -86,17 +87,16 @@ fn assert_rotated_keys(keys: &[String], ctx: &str) {
 // ── S3 / MinIO ───────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
 
     let bucket = "rivet-qa-multipart";
     ensure_minio_bucket(bucket);
     let prefix = unique_name("s3mp");
     let (table, _g) = seed_distinct_payload();
 
-    let rig = chunked_cloud_rig(&table, &prefix).dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+    let rig = chunked_cloud_rig(&table, &prefix).dest_s3(bucket, &prefix, &minio.url());
     let env = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
@@ -167,17 +167,17 @@ fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
 // ── GCS / fake-gcs ─────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn cloud_multipart_gcs_rotation_distinct_keys_and_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
+    let gcs_url = gcs.url();
 
     let bucket = "rivet-qa-multipart-gcs";
     ensure_gcs_bucket(bucket);
     let prefix = unique_name("gcsmp");
     let (table, _g) = seed_distinct_payload();
 
-    let rig = chunked_cloud_rig(&table, &prefix).dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = chunked_cloud_rig(&table, &prefix).dest_gcs(bucket, &prefix, &gcs_url);
     let run = rig.run_args(&["--export", &prefix]);
     assert!(
         run.status.success(),
@@ -187,7 +187,7 @@ fn cloud_multipart_gcs_rotation_distinct_keys_and_all_rows() {
 
     let http = reqwest::blocking::Client::new();
     // List object names under the prefix (GCS JSON API).
-    let list_url = format!("{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}");
+    let list_url = format!("{gcs_url}/storage/v1/b/{bucket}/o?prefix={prefix}");
     let body = http
         .get(&list_url)
         .send()
@@ -211,7 +211,7 @@ fn cloud_multipart_gcs_rotation_distinct_keys_and_all_rows() {
     let mut total = 0usize;
     for key in keys.iter().filter(|k| k.ends_with(".parquet")) {
         let enc = key.replace('/', "%2F");
-        let media_url = format!("{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o/{enc}?alt=media");
+        let media_url = format!("{gcs_url}/storage/v1/b/{bucket}/o/{enc}?alt=media");
         let bytes = http
             .get(&media_url)
             .send()
