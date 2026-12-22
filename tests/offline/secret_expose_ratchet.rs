@@ -6,7 +6,8 @@ use std::path::Path;
 // ratchet-pin: secret-expose-sites (review 2027-02-01) sum
 const CEILINGS: &[(&str, usize)] = &[
     ("src/bin/rivet-mcp.rs", 2),
-    ("src/cli/dispatch.rs", 1),
+    // 2026-12-21 1 to 3: two sites were hidden after a cfg(test) module; no new exposure.
+    ("src/cli/dispatch.rs", 3),
     ("crates/rivet-config/src/config/gcp_secret.rs", 1),
     ("crates/rivet-config/src/config/source.rs", 9),
     // 2026-11-11 raise 0 to 1: the plaintext gate reads a Secret URL host once (fix/plaintext-refusal-every-sink); shrinks if the gate takes the host from the Secret.
@@ -28,8 +29,12 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/pipeline/mongo_parallel.rs", 2),
     ("crates/rivet-plan/src/plan/build.rs", 2),
     ("src/preflight/cdc_health.rs", 1),
+    // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
+    ("src/preflight/doctor.rs", 3),
     ("src/preflight/mod.rs", 2),
     ("src/preflight/type_report.rs", 3),
+    // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
+    ("crates/rivet-source/src/source/mod.rs", 2),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),
     ("crates/rivet-source/src/source/mssql/mod.rs", 1),
     ("crates/rivet-source/src/source/oracle/mod.rs", 1),
@@ -49,19 +54,49 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The `.expose()` and `Secret::expose` sites of `path` outside its test module.
+/// The byte ranges of the bodies of inline `#[cfg(test)]` modules in `text`; a `mod x;` declaration has none.
+fn test_module_bodies(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut bodies: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, marker) in text.match_indices("\n#[cfg(test)]\n") {
+        let open_at = at + marker.len();
+        if bodies.last().is_some_and(|last| open_at < last.end) {
+            continue;
+        }
+        let line = text[open_at..].lines().next().unwrap_or("");
+        let inline = ["mod ", "pub mod ", "pub(crate) mod "]
+            .iter()
+            .any(|head| line.starts_with(head))
+            && line.trim_end().ends_with('{');
+        if !inline {
+            continue;
+        }
+        let open = open_at + line.trim_end().len();
+        let mut depth = 1usize;
+        let close = text[open..]
+            .char_indices()
+            .find(|(_, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map_or(text.len(), |(i, _)| open + i + 1);
+        bodies.push(open..close);
+    }
+    bodies
+}
+
+/// The `.expose()` and `Secret::expose` sites of `path` outside the bodies of its inline `#[cfg(test)]` modules.
 fn expose_sites(path: &Path) -> usize {
     let text = std::fs::read_to_string(path).expect("read source file");
-    let code = [
-        "\n#[cfg(test)]\nmod ",
-        "\n#[cfg(test)]\npub mod ",
-        "\n#[cfg(test)]\npub(crate) mod ",
-    ]
-    .iter()
-    .filter_map(|marker| text.find(marker))
-    .min()
-    .map_or(text.as_str(), |end| &text[..end]);
-    code.matches(".expose()").count() + code.matches("Secret::expose").count()
+    let bodies = test_module_bodies(&text);
+    [".expose()", "Secret::expose"]
+        .iter()
+        .flat_map(|needle| text.match_indices(needle).map(|(at, _)| at))
+        .filter(|at| !bodies.iter().any(|body| body.contains(at)))
+        .count()
 }
 
 #[test]
