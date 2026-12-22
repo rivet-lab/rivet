@@ -2822,7 +2822,7 @@ mod engine_interface_tests {
         ] {
             assert_names_refused_port(asked, ORACLE_CDC_HINT);
         }
-        assert!(!ckpt.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
