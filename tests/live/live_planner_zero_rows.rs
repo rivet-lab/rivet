@@ -255,7 +255,7 @@ fn parallel_keyset_incremental_delivers_the_source_rows(
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-fn parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_postgres() {
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Pg, "SMALLINT", |g| {
         g.to_string()
     });
@@ -291,7 +291,7 @@ fn parallel_keyset_incremental_on_the_other_key_types_delivers_the_source_rows_p
 
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
-fn parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mysql() {
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mysql() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mysql, "SMALLINT", |g| {
         g.to_string()
     });
@@ -307,7 +307,7 @@ fn parallel_keyset_incremental_on_a_float_key_delivers_the_source_rows_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
-fn parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mssql() {
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mssql() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mssql, "SMALLINT", |g| {
         g.to_string()
     });
@@ -324,7 +324,7 @@ fn parallel_keyset_incremental_on_a_real_key_delivers_the_source_rows_mssql() {
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose up -d oracle"]
-fn parallel_keyset_incremental_on_a_number5_key_delivers_the_source_rows_oracle() {
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_oracle() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Oracle, "NUMBER(5)", |g| {
         g.to_string()
     });
