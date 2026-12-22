@@ -373,6 +373,7 @@ VERIFIER_ALL = (
     "Cargo.lock",
     "Cargo.toml",
     ".github/workflows/ci.yml",
+    ".github/workflows/mutants.yml",
     "crates/rivet-core/src/scalar.rs",
 )
 CORE_SITE = "tests/offline/cross_crate_source_scans.rs"
