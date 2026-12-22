@@ -77,7 +77,7 @@ jobs:
         # `proxysql` lives in the same `pool` docker-compose profile as
         # `pgbouncer` and is required by tests/live_pool_safety.rs MySQL
         # tests (`mysql_proxysql_*`); without it those tests fail in
-        # `needs::<Proxysql>()` before ever running.
+        # `needs::<ProxySql>()` before ever running.
         #
         # `duckdb` + `clickhouse` live in the `loaders` profile and back the
         # cross-engine type-roundtrip suite (tests/type_roundtrip.rs). Without
