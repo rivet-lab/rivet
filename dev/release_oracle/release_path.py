@@ -157,9 +157,9 @@ def verify_release_build_path(led: Ledger) -> None:
 
 
 # ── release hygiene: the two CI checks a tag otherwise only meets on the PR ──────
-#: The commands CI runs (.github/workflows/ci.yml `cargo deny check`, `python3 -m dev.pytools.docgen --check`).
+#: The commands CI runs (.github/workflows/ci.yml `cargo deny --workspace check`, `python3 -m dev.pytools.docgen --check`).
 HYGIENE = (
-    ("cargo deny check", ["cargo", "deny", "check"]),
+    ("cargo deny check", ["cargo", "deny", "--workspace", "check"]),
     ("docgen --check", [sys.executable, "-m", "dev.pytools.docgen", "--check"]),
 )
 
@@ -194,11 +194,11 @@ def hygiene_self_test() -> None:
         return runner
 
     red = Ledger(colour=False)
-    verify_release_hygiene(red, runner=fake("deny check"))
+    verify_release_hygiene(red, runner=fake("check"))
     rows = [(c.scenario, c.status.name) for c in red.cells]
     assert rows == [("cargo deny check", "FAIL"), ("docgen --check", "PASS")], rows
     assert "error: 1 vulnerability found!" in red.cells[0].detail, red.cells[0].detail
-    assert calls[0][0] == ["cargo", "deny", "check"] and calls[1][0][-2:] == ["dev.pytools.docgen", "--check"], calls
+    assert calls[0][0] == ["cargo", "deny", "--workspace", "check"] and calls[1][0][-2:] == ["dev.pytools.docgen", "--check"], calls
     assert calls[1][1] and calls[1][1]["RIVET"].endswith("rivet"), calls[1]
     green = Ledger(colour=False)
     verify_release_hygiene(green, runner=fake("none"))
