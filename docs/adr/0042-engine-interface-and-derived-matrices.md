@@ -244,7 +244,7 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
   9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
   10. One ladder spec emits both migration ladders.
-  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row). Delivered in `crates/rivet-core/src/runner.rs`; the answers that need the config model are `RunnerCapabilities` beside `EngineCapabilities`.
   12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
   13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
 
@@ -263,7 +263,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
 | R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
 
-**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
+**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `RunnerCapabilities::runs_on` and `needs()` (`crates/rivet-config/src/config/capability.rs`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
 
 **Per matrix.**
 

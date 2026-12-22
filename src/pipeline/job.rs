@@ -6,6 +6,7 @@ use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate
 use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
+use super::BatchRunner;
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
@@ -14,7 +15,7 @@ use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
 use super::summary::RunSummary;
-use super::unit_driver::BatchRunner;
+use super::unit_driver::runner_of;
 use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
@@ -1352,7 +1353,7 @@ fn run_batch_runner(
     (config_path, chunk_source): (&str, chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
-    match BatchRunner::of(plan) {
+    match runner_of(plan) {
         BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
             config_path,
             state,

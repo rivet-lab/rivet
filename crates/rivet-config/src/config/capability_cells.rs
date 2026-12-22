@@ -2,8 +2,9 @@
 
 use super::ExportMode;
 use super::capability::Capability;
-use super::capability::EngineCapabilities as _;
+use super::capability::{EngineCapabilities as _, RunnerCapabilities as _};
 use crate::engine::SourceType;
+use crate::runner::BatchRunner;
 
 /// One engine x capability cell: the probe config and the seam's refusal, or `None` for a supported capability.
 #[derive(Debug, Clone)]
@@ -85,6 +86,23 @@ pub fn cell(engine: SourceType, capability: Capability) -> CapabilityCell {
             why: r.why,
         }),
     }
+}
+
+/// Every engine x runner cell whose runner needs a capability, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
+pub fn runner_cells() -> Vec<(String, CapabilityCell)> {
+    SourceType::ALL
+        .into_iter()
+        .flat_map(|engine| {
+            BatchRunner::ALL.iter().filter_map(move |runner| {
+                runner.needs().map(|capability| {
+                    (
+                        format!("{}_{}", engine.label(), runner.label()),
+                        cell(engine, capability),
+                    )
+                })
+            })
+        })
+        .collect()
 }
 
 /// Every engine x capability cell, generated from `SourceType::ALL` and `Capability::every()`.

@@ -5,6 +5,7 @@
 use crate::common::need::{DuckDb, needs_source};
 use crate::common::*;
 use mysql::prelude::Queryable;
+use rivet::config::capability::RunnerCapabilities as _;
 use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
 use rivet_scenarios::leftover;
