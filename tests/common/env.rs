@@ -300,6 +300,7 @@ pub struct StandDsn {
     cell: std::sync::OnceLock<String>,
 }
 impl StandDsn {
+    /// The DSN of the entry `service`, not read yet.
     pub const fn new(service: &'static str) -> Self {
         Self {
             service,
