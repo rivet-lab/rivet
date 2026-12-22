@@ -31,6 +31,7 @@
 //! see `src/pipeline/chunked/mod.rs` and `crates/rivet-core/src/test_hook.rs`), so C3 exercises
 //! recovery semantics across both paths with a single matrix.
 
+use crate::common::need::{Minio, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -1725,7 +1726,6 @@ fn a_part_write_failing_mid_page_counts_the_earlier_parts_sequential_keyset(stat
 /// three chunks fails; the other two land); return the prefix's `_SUCCESS` presence and canonical
 /// `manifest.json` status after each run.
 fn success_marker_after_a_failed_rerun(state: &StateCell, s3: bool) -> [(bool, String); 2] {
-    require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(150);
     let mut rig = state
         .rig(Rig::pg_batch(table.name()))
@@ -1736,7 +1736,6 @@ fn success_marker_after_a_failed_rerun(state: &StateCell, s3: bool) -> [(bool, S
     let prefix = unique_name("stale_success");
     let bucket = "rivet-qa-stale-success";
     if s3 {
-        require_alive(LiveService::Minio);
         ensure_minio_bucket(bucket);
         rig = rig.dest_s3(bucket, &prefix, MINIO_ENDPOINT);
     }
@@ -1780,6 +1779,7 @@ fn success_marker_after_a_failed_rerun(state: &StateCell, s3: bool) -> [(bool, S
 }
 
 fn a_failed_rerun_retires_the_prior_success_marker_local(state: &StateCell) {
+    let _pg = needs::<Postgres>();
     assert_eq!(
         success_marker_after_a_failed_rerun(state, false),
         [(true, "success".into()), (false, "failed".into())],
@@ -1788,6 +1788,7 @@ fn a_failed_rerun_retires_the_prior_success_marker_local(state: &StateCell) {
 }
 
 fn a_failed_rerun_retires_the_prior_success_marker_s3(state: &StateCell) {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     assert_eq!(
         success_marker_after_a_failed_rerun(state, true),
         [(true, "success".into()), (false, "failed".into())],

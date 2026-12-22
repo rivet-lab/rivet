@@ -196,6 +196,7 @@ x-stand:
       warehouse: clickhouse
       dsn: "http://{addr}"
       port: 8123
+      url_env: RIVET_TEST_CLICKHOUSE_URL
       gate: clickhouse
       stacks: [core, lean, full, mongo]
       live: {ClickHouse: 8123}

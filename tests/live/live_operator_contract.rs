@@ -7,7 +7,7 @@
 //! source, and the engine's own catalog. Refusals with a remedy go through `Rig::refuses_twice_then`;
 //! a CDC stream that cannot continue goes through `Rig::refuses_twice_and_walks_out`.
 
-use crate::common::need::{Azurite, FakeGcs, Minio, needs};
+use crate::common::need::{Azurite, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -2567,8 +2567,9 @@ fn an_unmeetable_content_verify_is_refused_before_the_run(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(NOCONN_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_unmeet_s3", ROWS);
     let prefix = unique_name("oc_unmeet");
@@ -2576,7 +2577,7 @@ fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id")
-        .dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT);
+        .dest_s3(NOCONN_BUCKET, &prefix, &minio.url());
     unmeetable_content_verify(rig, "s3", MINIO_ENV, &|| {
         insert_ids(SqlEngine::Pg, &table, 41..=45)
     });
@@ -3275,12 +3276,13 @@ fn removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
-        rig.dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT),
+        rig.dest_s3(NOCONN_BUCKET, &prefix, &minio.url()),
         SqlEngine::Pg.url(),
         MINIO_ENV,
         &Store::S3(prefix),
@@ -3288,12 +3290,13 @@ fn a_run_that_never_connected_keeps_the_export_complete_s3() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_gcs() {
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     ensure_gcs_bucket(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
-        rig.dest_gcs(NOCONN_BUCKET, &prefix, FAKE_GCS_ENDPOINT),
+        rig.dest_gcs(NOCONN_BUCKET, &prefix, &gcs.url()),
         SqlEngine::Pg.url(),
         &[],
         &Store::Gcs(prefix),
@@ -3301,8 +3304,9 @@ fn a_run_that_never_connected_keeps_the_export_complete_gcs() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_azure() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     ensure_azure_container(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
@@ -3362,7 +3366,7 @@ fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(kind: Sourc
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_s3() {
-    let minio = needs::<Minio>();
+    let (minio, _pg) = needs::<(Minio, Postgres)>();
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_s3(&bucket, "p", &minio.url());
@@ -3372,7 +3376,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_s3() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_gcs() {
-    let gcs = needs::<FakeGcs>();
+    let (gcs, _pg) = needs::<(FakeGcs, Postgres)>();
     let bucket = unique_name("oc_runnobucket");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_gcs(&bucket, "p", &gcs.url());
@@ -3382,7 +3386,7 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_gcs() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_azure() {
-    let _azurite = needs::<Azurite>();
+    let (_azurite, _pg) = needs::<(Azurite, Postgres)>();
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_azure(&bucket, "p");
@@ -3402,13 +3406,14 @@ fn validate_fails_on_a_missing_bucket_s3() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3() {
+    let minio = needs::<Minio>();
     ensure_minio_bucket(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_s3(
         EMPTY_PREFIX_BUCKET,
         &unique_name("p"),
-        MINIO_ENDPOINT,
+        &minio.url(),
     );
     validate_on_an_empty_prefix(rig, MINIO_ENV);
 }
@@ -3424,13 +3429,14 @@ fn validate_fails_on_a_missing_bucket_gcs() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs() {
+    let gcs = needs::<FakeGcs>();
     ensure_gcs_bucket(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_gcs(
         EMPTY_PREFIX_BUCKET,
         &unique_name("p"),
-        FAKE_GCS_ENDPOINT,
+        &gcs.url(),
     );
     validate_on_an_empty_prefix(rig, &[]);
 }
@@ -3445,40 +3451,44 @@ fn validate_fails_on_a_missing_bucket_azure() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure() {
+    let _azurite = needs::<Azurite>();
     ensure_azure_container(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_azure(EMPTY_PREFIX_BUCKET, &unique_name("p"));
     validate_on_an_empty_prefix(rig, &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");
-    let rig = Rig::pg_batch(&table).dest_s3(EMPTY_PREFIX_BUCKET, &prefix, MINIO_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_s3(EMPTY_PREFIX_BUCKET, &prefix, &minio.url());
     validate_on_a_recorded_delivery_that_is_gone(rig, MINIO_ENV, || {
         minio_delete_prefix(EMPTY_PREFIX_BUCKET, &prefix)
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_gcs() {
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     ensure_gcs_bucket(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");
-    let rig = Rig::pg_batch(&table).dest_gcs(EMPTY_PREFIX_BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_gcs(EMPTY_PREFIX_BUCKET, &prefix, &gcs.url());
     validate_on_a_recorded_delivery_that_is_gone(rig, &[], || {
         assert!(fake_gcs_delete_prefix(EMPTY_PREFIX_BUCKET, &prefix) > 0);
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_azure() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     ensure_azure_container(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");

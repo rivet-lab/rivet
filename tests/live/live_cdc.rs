@@ -1,7 +1,7 @@
 //! Live CDC regression — locks the invariants the CDC build kept getting wrong.
 
 use crate::common::MysqlCdcTable as Table;
-use crate::common::need::{DuckDb, MysqlCdc, needs};
+use crate::common::need::{DuckDb, FakeGcs, MysqlCdc, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -2870,8 +2870,10 @@ fn cdc_multi_table_stream_one_binlog_connection_and_resumes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
+    let (_mysql_cdc, gcs) = needs::<(MysqlCdc, FakeGcs)>();
+    let gcs_url = gcs.url();
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_gcs_a");
     let tb = unique_name("cdc_gcs_b");
@@ -2891,7 +2893,7 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
         .tables(&[&ta, &tb])
         .export_named("app_cdc")
         .checkpoint_path(ckpt.clone())
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs_url);
     let cfg = rig.config_path();
     let root = format!("{prefix}/app_cdc");
 
@@ -2902,12 +2904,10 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
         .unwrap();
     run_rivet_ok(&cfg);
 
-    let body = reqwest::blocking::get(format!(
-        "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-    ))
-    .expect("gcs list request")
-    .text()
-    .expect("gcs list body");
+    let body = reqwest::blocking::get(format!("{gcs_url}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+        .expect("gcs list request")
+        .text()
+        .expect("gcs list body");
     let json: serde_json::Value = serde_json::from_str(&body).expect("gcs list json");
     let keys: Vec<&str> = json["items"]
         .as_array()

@@ -3,7 +3,7 @@
 //!     docker compose up -d postgres fake-gcs
 //!     cargo test --test live_suite check_warehouse_target -- --ignored
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
 use crate::common::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -211,9 +211,9 @@ fn code_of(stderr: &str) -> String {
 
 /// A ClickHouse database the server does not show stops `check` with the code a load statement answered `UNKNOWN_DATABASE` gets.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let missing = unique_name("rivet_chcheck_missing");
     let (rig, _table) = staged_rig(&clickhouse_load(&missing));
     let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
@@ -264,9 +264,9 @@ fn load_code_for(status: u16) -> &'static str {
 
 /// A ClickHouse database that exists and on which the user holds no grant stops `check` with the code the server's own answer to a load statement gets, and its remedy is a grant, never `CREATE DATABASE`.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let db = ChDb::created("rivet_chcheck_nogrant");
     let user = ChUser::created("rivet_chcheck_user");
     let (rig, table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
@@ -328,9 +328,9 @@ fn ch_read(sql: &str) -> String {
 
 /// A ClickHouse database the server shows passes `check`.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_passes_a_clickhouse_database_the_server_holds() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let db = ChDb::created("rivet_chcheck_held");
     let (rig, _table) = staged_rig(&clickhouse_load(&db.0));
     let out = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
