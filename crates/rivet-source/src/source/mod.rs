@@ -13,7 +13,6 @@ pub mod mysql;
 pub mod mysql_wire;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
-pub mod postgres;
 pub mod query;
 #[cfg(test)]
 mod statement_truth;
@@ -659,7 +658,7 @@ pub fn refuse_non_json(batch: &RecordBatch, declared: impl Fn(&str) -> bool) -> 
 }
 
 /// The keyset keys among a table's single-column unique-index columns, given as (column, is the primary key).
-pub(crate) fn keyset_keys_primary_first(columns: &[(String, bool)]) -> Vec<String> {
+pub fn keyset_keys_primary_first(columns: &[(String, bool)]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for primary in [true, false] {
         let mut class: Vec<&String> = columns
@@ -900,9 +899,9 @@ mod missing_relation_tests {
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::test_stub::pg_wire::{Answer, answering_server};
         let (url, queries) = answering_server(Answer::Error(sqlstate));
-        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let mut client = crate::config::dial::postgres::connect_client(&url, None).unwrap();
         let err = client
             .query("SELECT 1", &[])
             .expect_err("the server refuses every statement");

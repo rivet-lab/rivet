@@ -34,8 +34,8 @@ impl FirstBatch {
 /// A server-side memory ceiling the engine reports, read at its own estimate of a row's width.
 pub struct ServerLimit {
     pub bytes: usize,
-    pub(crate) width_percent: usize,
-    pub(crate) min_row_bytes: usize,
+    pub width_percent: usize,
+    pub min_row_bytes: usize,
 }
 
 /// The engine's inputs to the memory-cap rule: its floor, its row-width floor, its budget and its server ceiling.
@@ -167,7 +167,7 @@ impl AdaptiveBatchController {
     }
 
     /// Seed the adaptive baseline with a pre-loop pressure sample so the first adaptive decision compares against a real prior reading (matches the pre-extraction PG/MySQL behaviour).
-    pub(crate) fn seed_pressure(&mut self, initial: Option<u64>) {
+    pub fn seed_pressure(&mut self, initial: Option<u64>) {
         if self.adaptive {
             self.last_pressure = initial;
         }
@@ -189,7 +189,7 @@ impl AdaptiveBatchController {
     }
 
     /// One-shot cap from a schema-derived row estimate, never below the batch size already requested.
-    pub(crate) fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
+    pub fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
         self.apply_memory_cap(estimate.max(self.effective))
     }
 

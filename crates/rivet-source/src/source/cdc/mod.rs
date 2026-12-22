@@ -289,11 +289,7 @@ impl TxnFramer {
     }
 
     /// Close the IN-MEMORY head of a transaction whose tail is still on disk.
-    pub(crate) fn close_head_of_group(
-        events: &mut [ChangeEvent],
-        commit: &Position,
-        tail_len: usize,
-    ) {
+    pub fn close_head_of_group(events: &mut [ChangeEvent], commit: &Position, tail_len: usize) {
         let n = events.len();
         for (i, ev) in events.iter_mut().enumerate() {
             ev.position = commit.clone();
@@ -302,7 +298,7 @@ impl TxnFramer {
     }
 
     /// Close ONE event of a spilled tail: `at` is its index within the tail, `tail_len` the tail's length.
-    pub(crate) fn close_tail_event(
+    pub fn close_tail_event(
         event: &mut ChangeEvent,
         commit: &Position,
         at: usize,
@@ -872,7 +868,7 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 
 /// Setup/permission hints appended to a CDC start-up error.
 pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
-pub(crate) const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
+pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
 pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
@@ -1295,7 +1291,7 @@ pub(crate) fn grants_moved_mid_resolve(
 }
 
 /// The CDC probe could not read a captured table for a reason the server named; nothing was read or written.
-pub(crate) fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
+pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_QUERY_FAILED,
         format!("{tag} cdc: cannot read `{table}` ({said}); nothing was read or written."),

@@ -5,7 +5,7 @@
 # PG-local on purpose: the shared TxnFramer is graded by lib tests for every engine.
 - id: pg-cdc-committed-every-event
   class: "PG CDC marks every event of a transaction `committed` -> sink acks mid-transaction, a crash loses the tail"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                             for ev in group {
                                 self.pending.push_back(ev);
@@ -59,7 +59,7 @@
 
 - id: pg-cdc-until-current-unbounded
   class: "PG bounded drain ignores its open-time bound -> until_current chases the log under sustained writes"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
         if bound.is_some_and(|b| commit_lsn > b) {
   new: |2-
@@ -203,7 +203,7 @@
 # The read transaction opens without its four formats; the offline cell pins the statement, the live ones the text.
 - id: pg-session-formats-unpinned
   class: "PG batch reads no longer pin TimeZone/DateStyle/IntervalStyle/bytea_output -> text renderings follow the session"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
             txn.client
                 .batch_execute(&format!("BEGIN; {TXN_FORMATS}{more}"))?;
@@ -237,7 +237,7 @@
 # DEFAULT resets to the role/db/startup-options zone for the read transaction; the other three formats stay pinned.
 - id: pg-incremental-cursor-tz
   class: "PG incremental cursor boundary parsed in the session zone -> non-UTC session skips/duplicates the offset window"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
     const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
   new: |2-
@@ -293,7 +293,7 @@
 
 - id: pg-cdc-truncate-refusal-off
   class: "PG CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                     .find(|(sc, tb)| truncate_is_ours(sc, tb, &self.configured_tables))
   new: |2-

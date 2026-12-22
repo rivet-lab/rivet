@@ -409,7 +409,7 @@ pub(crate) fn classify_routing(rel: &RelationRouting<'_>) -> RoutingVerdict {
 }
 
 /// What the prerequisite probe prepares for each captured table.
-pub enum Probe<'a> {
+pub(crate) enum Probe<'a> {
     Whole,
     Readable(Option<&'a HashMap<String, ReadableColumns>>),
 }
@@ -535,7 +535,8 @@ impl PgChangeStream {
             let resolved = if matches.is_empty() {
                 None
             } else {
-                let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+                let elected: crate::source::cdc::identity::CapturedTable =
+                    crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
                 if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
                     log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
                 }
@@ -5252,7 +5253,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
         let mut files = Vec::new();
         rust_files(&root.join("postgres"), &mut files);
-        files.push(root.join("cdc/mod.rs"));
+        files.push(root.join("../../../rivet-source/src/source/cdc/mod.rs"));
         assert!(
             files.len() >= 8,
             "the scan reads the source tree: {files:?}"
@@ -7032,6 +7033,24 @@ mod foreign_advance_tests {
 #[cfg(test)]
 mod engine_interface_tests {
     use crate::source::cdc::*;
+
+    #[test]
+    fn each_read_before_the_first_write_names_the_refused_port() {
+        let (url, tables) = ("postgresql://u:p@127.0.0.1:1/db", ["s.t".to_string()]);
+        for asked in [
+            super::PgChangeStream::refuse_unmet_prerequisites(
+                url,
+                None,
+                &tables,
+                DrainMode::Continuous,
+                false,
+            ),
+            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
+                .map(drop),
+        ] {
+            assert_names_refused_port(asked, PG_CDC_HINT);
+        }
+    }
 
     #[test]
     fn pg_cdc_open_names_the_refused_port() {
