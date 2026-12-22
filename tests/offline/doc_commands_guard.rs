@@ -307,13 +307,13 @@ fn a_fenced_command_is_whole_and_a_named_one_may_lack_its_arguments() {
 
 #[test]
 fn the_shell_around_a_command_is_not_part_of_it() {
-    let page = "```\nrivet plan -c a.yaml --format json -o p.json && rivet aply p.json\n\
+    let page = "```\nrivet plan -c a.yaml --format json -o p.json && rivet applies p.json\n\
                 rivet state loads -c <config> --last 10 | sort -u > out.txt   # a comment\n\
-                rivet validate -c a.yaml --prefix \"$(rivet validat -c a.yaml)\"\n```\n";
+                rivet validate -c a.yaml --prefix \"$(rivet validates -c a.yaml)\"\n```\n";
     let found = problems_of(page);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(
-        found[0].contains("'aply'") && found[1].contains("'validat'"),
+        found[0].contains("'applies'") && found[1].contains("'validates'"),
         "{found:?}"
     );
 }
