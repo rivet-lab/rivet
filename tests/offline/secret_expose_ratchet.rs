@@ -1,6 +1,9 @@
 //! Shrink-only ceilings for the sites that read a credential out of its `Secret`.
 
-use std::path::Path;
+use super::module_layer_guard::Toks;
+use super::seam_bypass_guard::{
+    Product, pattern_sites, pattern_tokens, product_files, src_product,
+};
 
 // Ceilings frozen at 2026-11-10 (fix/secret-newtype): each is a connect or request site that sends the credential. A raise names the new site in its PR body.
 // ratchet-pin: secret-expose-sites (review 2027-02-01) sum
@@ -36,93 +39,33 @@ const CEILINGS: &[(&str, usize)] = &[
     // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
     ("crates/rivet-source/src/source/mod.rs", 2),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),
-    ("crates/rivet-source/src/source/mssql/mod.rs", 1),
-    ("crates/rivet-source/src/source/oracle/mod.rs", 1),
+    ("crates/rivet-source-mssql/src/mssql/mod.rs", 1),
+    ("crates/rivet-source-oracle/src/source/oracle/mod.rs", 1),
     ("crates/rivet-state/src/state/copy.rs", 5),
     ("crates/rivet-state/src/state/load_lease.rs", 1),
     ("crates/rivet-state/src/state/mod.rs", 5),
 ]; // ratchet-pin: end
 
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// The byte ranges of the bodies of inline `#[cfg(test)]` modules in `text`; a `mod x;` declaration has none.
-fn test_module_bodies(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut bodies: Vec<std::ops::Range<usize>> = Vec::new();
-    for (at, marker) in text.match_indices("\n#[cfg(test)]\n") {
-        let open_at = at + marker.len();
-        if bodies.last().is_some_and(|last| open_at < last.end) {
-            continue;
-        }
-        let line = text[open_at..].lines().next().unwrap_or("");
-        let inline = ["mod ", "pub mod ", "pub(crate) mod "]
-            .iter()
-            .any(|head| line.starts_with(head))
-            && line.trim_end().ends_with('{');
-        if !inline {
-            continue;
-        }
-        let open = open_at + line.trim_end().len();
-        let mut depth = 1usize;
-        let close = text[open..]
-            .char_indices()
-            .find(|(_, c)| {
-                match c {
-                    '{' => depth += 1,
-                    '}' => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })
-            .map_or(text.len(), |(i, _)| open + i + 1);
-        bodies.push(open..close);
-    }
-    bodies
-}
-
-/// The `.expose()` and `Secret::expose` sites of `path` outside the bodies of its inline `#[cfg(test)]` modules.
-fn expose_sites(path: &Path) -> usize {
-    let text = std::fs::read_to_string(path).expect("read source file");
-    let bodies = test_module_bodies(&text);
-    [".expose()", "Secret::expose"]
-        .iter()
-        .flat_map(|needle| text.match_indices(needle).map(|(at, _)| at))
-        .filter(|at| !bodies.iter().any(|body| body.contains(at)))
-        .count()
+/// The `.expose()` calls and `Secret::expose` paths in `t`.
+fn expose_sites(t: &Toks) -> usize {
+    let call = pattern_tokens(". expose ( )");
+    let path = pattern_tokens("Secret :: expose");
+    pattern_sites(&call, t).len() + pattern_sites(&path, t).len()
 }
 
 #[test]
 fn a_secret_is_read_out_only_at_the_listed_sites() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
-    rust_files(&root.join("crates"), &mut files);
+    let files = src_product();
     let mut over = Vec::new();
-    for file in files {
-        let rel = file
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        if rel == "crates/rivet-core/src/secret.rs"
-            || rel.contains("/tests/")
-            || rel.ends_with("/tests.rs")
-        {
+    for Product { rel, toks } in &files {
+        if rel == "crates/rivet-core/src/secret.rs" {
             continue;
         }
         let ceiling = CEILINGS
             .iter()
-            .find(|(p, _)| *p == rel)
+            .find(|(p, _)| p == rel)
             .map_or(0, |(_, n)| *n);
-        let found = expose_sites(&file);
+        let found = expose_sites(toks);
         if found > ceiling {
             over.push(format!("{rel}: {found} .expose() sites, ceiling {ceiling}"));
         }
@@ -132,4 +75,12 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
         Vec::<String>::new(),
         "a credential is read out of its Secret beyond the listed sites"
     );
+}
+
+#[test]
+fn a_site_after_a_test_module_that_holds_a_lone_brace_is_counted() {
+    let text = "#[cfg(test)]\nmod tests { const OPEN: char = '{'; fn t(s: &Secret) { s.expose(); } }\nfn after(s: &Secret) { s.expose(); s.map(Secret::expose); }\n// s.expose()\n";
+    let files = product_files(&[("src/a.rs".to_string(), text.to_string())]);
+    let sites: Vec<usize> = files.iter().map(|f| expose_sites(&f.toks)).collect();
+    assert_eq!(sites, [2]);
 }

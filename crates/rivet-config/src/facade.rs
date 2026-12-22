@@ -17,7 +17,7 @@ pub mod config {
         resolve_vars, source_state_key, unset_vars,
     };
     pub mod capability {
-        pub use crate::config::capability::{Capability, EngineCapabilities, KeysetFanOut};
+        pub use crate::config::capability::{Answer, Capability, EngineCapabilities, KeysetFanOut};
     }
     pub mod capability_cells {
         pub use crate::config::capability_cells::{

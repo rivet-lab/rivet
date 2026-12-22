@@ -41,6 +41,7 @@ GATE_TOOLS, MUTANTS_TOOLS = ("git", "make", "uv", "gh"), ("git", "cargo", "gh")
 SUBCOMMANDS = ("gate", "mutants")
 CLOSING = re.compile(r"(fix|fixe[sd]|close[sd]?|resolve[sd]?):? +#[0-9]+", re.I)
 EXAMPLES = ROOT / "dev" / "launchd"
+PRODUCT_FILE = re.compile(r"(?P<module>(?:crates/[^/]+/)?src/[^/]+)(?P<rest>/.+)?$")
 SENTINEL = re.compile(r"^exit (-?\d+) \S+$")
 
 
@@ -144,11 +145,11 @@ def gate_job(a: argparse.Namespace, snap: Callable[[], dict] = devbox_load.snaps
 
 
 def package_of(path: str) -> str | None:
-    """`src/<dir>` for a file inside a module directory, the file itself for `src/x.rs`, None outside src/."""
-    parts = path.split("/")
-    if parts[0] != "src" or len(parts) < 2:
+    """`<src>/<dir>` for a file inside a module directory, the file itself for `<src>/x.rs`, None outside `src/` and `crates/<crate>/src/`."""
+    m = PRODUCT_FILE.match(path)
+    if m is None:
         return None
-    return f"src/{parts[1]}" if len(parts) > 2 else path
+    return m["module"] if m["rest"] else path
 
 
 def churn(numstat: str) -> collections.Counter:
@@ -171,7 +172,7 @@ def package_glob(pkg: str) -> str:
 
 def mutant_count(wt: Path, pkg: str) -> int:
     """Mutants cargo-mutants lists for the package; a failed listing raises, it is never read as zero."""
-    p = subprocess.run(["cargo", "mutants", "--list", "--colors=never", "--file", package_glob(pkg)], cwd=wt, capture_output=True, text=True)
+    p = subprocess.run(["cargo", "mutants", "--workspace", "--list", "--colors=never", "--file", package_glob(pkg)], cwd=wt, capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError(f"cargo mutants --list failed for {pkg} (exit {p.returncode}): {p.stderr.strip()[-300:]}")
     return len([ln for ln in p.stdout.splitlines() if ln.strip()])
@@ -280,7 +281,7 @@ def run_mutants(a: argparse.Namespace) -> int:
         return verdict(False, f"refused: {gone}")
     try:
         sha = prepare_worktree(a.worktree, a.repo)
-        counts = churn(git(a.worktree, "log", f"--since={HOT_DAYS}.days", "--no-renames", "--numstat", "--pretty=format:", "--", "src"))
+        counts = churn(git(a.worktree, "log", f"--since={HOT_DAYS}.days", "--no-renames", "--numstat", "--pretty=format:", "--", "src", "crates"))
         if a.packages:
             picked = [(p, counts.get(p, 0), mutant_count(a.worktree, p)) for p in a.packages.split(",")]
         else:
@@ -326,9 +327,11 @@ def self_test() -> int:
     """Package picking, the issue text and filing, a fake cargo-mutants through scripts/mutants.py, and the gate job on a temp repo."""
     assert package_of("src/source/pg/mod.rs") == "src/source" and package_of("src/redact.rs") == "src/redact.rs"
     assert package_of("tests/x.rs") is None and package_of("src") is None
-    numstat = "10\t5\tsrc/source/a.rs\n3\t0\tsrc/source/b/c.rs\n-\t-\tsrc/state/blob.bin\n7\t1\tsrc/redact.rs\n99\t0\tdocs/x.md\nnot a row\n"
+    assert package_of("crates/c/src/load/a/b.rs") == "crates/c/src/load" and package_of("crates/c/src/sql.rs") == "crates/c/src/sql.rs"
+    assert package_of("crates/c/tests/x.rs") is None and package_of("crates/c/Cargo.toml") is None
+    numstat = "10\t5\tsrc/source/a.rs\n3\t0\tsrc/source/b/c.rs\n-\t-\tsrc/state/blob.bin\n7\t1\tsrc/redact.rs\n99\t0\tdocs/x.md\n4\t2\tcrates/c/src/load/a.rs\nnot a row\n"
     counts = churn(numstat)
-    assert counts == {"src/source": 18, "src/redact.rs": 8}, counts
+    assert counts == {"src/source": 18, "src/redact.rs": 8, "crates/c/src/load": 6}, counts
     many = collections.Counter({"src/a": 50, "src/b": 40, "src/bin": 30, "src/c": 20, "src/d.rs": 20, "src/e": 10, "src/f": 5})
     got = hot_packages(many, 5, lambda p: 0 if p == "src/bin" else 7)
     assert [g[0] for g in got] == ["src/a", "src/b", "src/c", "src/d.rs", "src/e"], got
@@ -412,12 +415,12 @@ def mock_env(env: dict):
 
 
 def fake_cargo(bindir: Path) -> None:
-    """A `cargo` that behaves like `cargo mutants` for the package named src/source and dies silently for any other."""
+    """A `cargo` that behaves like `cargo mutants --workspace` for the package named src/source and dies silently for any other call."""
     bindir.mkdir(parents=True)
     exe = bindir / "cargo"
     exe.write_text(f"#!{sys.executable}\n" + '''import os, pathlib, sys
 a = sys.argv
-if "src/source" not in a[a.index("--file") + 1]:
+if "--workspace" not in a or "src/source" not in a[a.index("--file") + 1]:
     sys.exit(1)
 if "--list" in a:
     print("src/source/a.rs:3:4: replace g with 1\\nsrc/source/a.rs:5:6: replace h with 2\\n\\nsrc/source/b.rs:1:1: replace k with 0")

@@ -3,9 +3,9 @@
 #![allow(dead_code)]
 
 use super::{
-    LiveService, MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig,
-    mssql_exec, mssql_query_strings, mysql_connect, mysql_root_connect, pg_connect, read_all_parts,
-    require_alive, unique_name,
+    MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig, mssql_exec,
+    mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect, read_all_parts,
+    unique_name,
 };
 #[cfg(feature = "oracle")]
 use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
@@ -63,7 +63,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
     let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
     {
         LiveSource::Sql(e) => {
-            e.alive();
+            e.alive_with::<need::DuckDb>();
             let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
             let (table, guard) = e.create("seeded_full", &columns);
             e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
@@ -73,7 +73,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
             (rig, "id", Some(1), guard)
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            need::needs::<(need::Mongo, need::DuckDb)>();
             let db = unique_name("seeded_full");
             let url = mongo_url(kind, &db);
             let source = super::MongoTest::connect_url(&url, &db);
@@ -230,16 +230,15 @@ impl SqlEngine {
         super::drove(self.source_type());
     }
 
-    /// Skip unless this engine's live service is up.
+    /// Declare this engine's batch stand entry as the cell's need.
     pub fn alive(self) {
+        self.alive_with::<()>();
+    }
+
+    /// Declare this engine's batch stand entry and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn alive_with<N: need::Needs>(self) -> N::Held {
         self.drove();
-        require_alive(match self {
-            SqlEngine::Mysql => LiveService::Mysql,
-            SqlEngine::Pg => LiveService::Postgres,
-            SqlEngine::Mssql => LiveService::Mssql,
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => LiveService::Oracle,
-        });
+        need::needs_source::<N>(self.source_type())
     }
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
@@ -988,21 +987,23 @@ pub fn labels_are_the_ids_own(batch: &arrow::record_batch::RecordBatch) {
     }
 }
 
-/// Sorted `(id, time_spent)` of every part under `out`; the column names match in either case (Oracle's are upper-case).
+/// The column `name` of `b`, matched in either case (Oracle's are upper-case).
+fn column(b: &arrow::record_batch::RecordBatch, name: &str) -> arrow::array::ArrayRef {
+    let schema = b.schema();
+    let i = schema
+        .fields()
+        .iter()
+        .position(|f| f.name().eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
+    b.column(i).clone()
+}
+
+/// Sorted `(id, time_spent)` of every part under `out`.
 pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
     let mut rows = Vec::new();
     for b in read_all_parts(out) {
         labels_are_the_ids_own(&b);
-        let col = |name: &str| {
-            let schema = b.schema();
-            let i = schema
-                .fields()
-                .iter()
-                .position(|f| f.name().eq_ignore_ascii_case(name))
-                .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
-            b.column(i).clone()
-        };
-        let (id, spent) = (col("id"), col("time_spent"));
+        let (id, spent) = (column(&b, "id"), column(&b, "time_spent"));
         let id = id.as_any().downcast_ref::<Int64Array>().unwrap();
         let spent = spent.as_any().downcast_ref::<Int32Array>().unwrap();
         for i in 0..b.num_rows() {
@@ -1015,16 +1016,26 @@ pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
 
 /// Sorted ids of every part under `out`.
 pub fn read_ids(out: &Path) -> Vec<i64> {
-    read_id_spent(out).into_iter().map(|r| r.0).collect()
+    sorted_ids(&read_all_parts(out), |b| column(b, "id"))
 }
 
 /// Sorted `id` values of `batches`.
 pub fn ids_of(batches: &[arrow::record_batch::RecordBatch]) -> Vec<i64> {
+    sorted_ids(batches, |b| {
+        b.column_by_name("id").expect("an id column").clone()
+    })
+}
+
+/// Sorted values of the BIGINT column `id` picks in each batch.
+fn sorted_ids(
+    batches: &[arrow::record_batch::RecordBatch],
+    id: impl Fn(&arrow::record_batch::RecordBatch) -> arrow::array::ArrayRef,
+) -> Vec<i64> {
     let mut ids: Vec<i64> = batches
         .iter()
         .flat_map(|b| {
             labels_are_the_ids_own(b);
-            let col = b.column_by_name("id").expect("an id column");
+            let col = id(b);
             let col = col
                 .as_any()
                 .downcast_ref::<Int64Array>()

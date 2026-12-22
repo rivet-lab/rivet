@@ -14,7 +14,7 @@
 //! Every test is `#[ignore = "live: ..."]` so the default offline `cargo test`
 //! skips them.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{DuckDb, FakeGcs, Minio, Mysql, Postgres, Toxiproxy, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -29,27 +29,27 @@ fn postgres_primary_is_reachable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_via_toxiproxy_is_reachable_after_proxy_registration() {
     let _g = toxiproxy_guard();
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
-    let mut c = postgres::Client::connect(POSTGRES_TOXI_URL, NoTls).expect("pg via toxi");
+    let mut c = postgres::Client::connect(front.url(), NoTls).expect("pg via toxi");
     let rows = c.query("SELECT 1::int AS v", &[]).unwrap();
     let v: i32 = rows[0].get("v");
     assert_eq!(v, 1);
 }
 
 #[test]
-#[ignore = "live: requires docker compose toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_via_toxiproxy_is_reachable_after_proxy_registration() {
     let _g = toxiproxy_guard();
-    ensure_toxi_proxy("mysql", 13306, "mysql:3306");
-    toxi_reset_toxics("mysql");
+    let (mysql, toxi) = needs::<(Mysql, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
     use mysql::prelude::Queryable;
-    let pool = mysql::Pool::new(MYSQL_TOXI_URL).expect("mysql pool via toxi");
+    let pool = mysql::Pool::new(front.url()).expect("mysql pool via toxi");
     let mut c = pool.get_conn().expect("mysql via toxi");
     let v: Option<i64> = c.query_first("SELECT 1").unwrap();
     assert_eq!(v, Some(1));
@@ -66,9 +66,9 @@ fn mysql_primary_is_reachable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn minio_endpoint_responds_to_health_probe() {
-    require_alive(LiveService::Minio);
+    let _minio = needs::<Minio>();
     // MinIO's live endpoint returns 200 for an anonymous GET; we only assert
     // the TCP-level reachability + that the HTTP response line looks valid.
     use std::io::{Read, Write};
@@ -86,9 +86,9 @@ fn minio_endpoint_responds_to_health_probe() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn fake_gcs_endpoint_responds_to_probe() {
-    require_alive(LiveService::FakeGcs);
+    let _gcs = needs::<FakeGcs>();
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -104,13 +104,13 @@ fn fake_gcs_endpoint_responds_to_probe() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn toxiproxy_api_responds_with_json_version() {
-    require_alive(LiveService::Toxiproxy);
+    let toxi = needs::<Toxiproxy>();
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
-    let mut s = TcpStream::connect("127.0.0.1:8474").expect("connect toxiproxy");
+    let mut s = TcpStream::connect(toxi.addr()).expect("connect toxiproxy");
     s.write_all(b"GET /version HTTP/1.0\r\nHost: localhost\r\n\r\n")
         .unwrap();
     let mut resp = String::new();
@@ -213,9 +213,9 @@ fn rivet_binary_reachable_via_env_constant() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn a_dir_restaged_under_one_label_never_reuses_a_container_path() {
-    require_alive(LiveService::DuckDb);
+    let _duckdb = needs::<DuckDb>();
     let src = tempfile::tempdir().unwrap();
     let names = ["part#0_chunk0.csv", "part#1_chunk0.csv"];
     let mut seen: Vec<String> = Vec::new();

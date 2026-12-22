@@ -162,11 +162,12 @@ pub mod sql {
         count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
         oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
         row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from,
+        strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, quote_for_source,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, date_format, date_literal,
+            quote_for_source, timestamp_literal,
         };
     }
 }
@@ -194,6 +195,11 @@ pub mod test_stub {
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+        };
+    }
+    pub mod pg_wire {
+        pub use crate::test_stub::pg_wire::{
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
         };
     }
     pub mod warn_log {

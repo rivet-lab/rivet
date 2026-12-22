@@ -220,7 +220,7 @@ fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
         m.upsert_set("t", i, "v", "x");
     }
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert_eq!(
         i64::try_from(ids.len()).unwrap(),
         CHANGES,

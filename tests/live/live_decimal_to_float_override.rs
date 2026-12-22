@@ -1,6 +1,6 @@
 //! A source decimal under a `float8` override is delivered when the double prints back the same digits and refused by code, nothing written, when it would round.
 
-use crate::common::need::{Mysql, needs};
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -59,9 +59,9 @@ fn a_decimal_under_float8_is_delivered_or_refused_never_rounded_mysql() {
 
 /// SQL Server money under float8 delivers a value the double prints back and refuses one it would round.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_money_under_float8_is_delivered_or_refused_never_rounded_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let make = |values: &[&str]| {
         let table = unique_name("dec_f8_ms");
         mssql_exec(&format!(
@@ -82,9 +82,9 @@ fn a_money_under_float8_is_delivered_or_refused_never_rounded_mssql() {
 /// Oracle NUMBER(38,4) under float8 delivers a value the double prints back and refuses one it would round.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_number_under_float8_is_delivered_or_refused_never_rounded_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let make = |values: &[&str]| {
         let t = OracleTable::create("dec_f8_or", "id INTEGER PRIMARY KEY, v NUMBER(38,4)");
         ora_exec(&insert_rows(t.name(), values));

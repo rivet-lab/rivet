@@ -1,5 +1,6 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
+use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
@@ -67,6 +68,15 @@ pub enum KeysetFanOut {
     KeyRanges,
     /// Ranges of a collection's `_id`.
     IdRanges,
+}
+
+/// How an engine reads a configured table name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableNames {
+    /// `schema.table`, where a bare name matches any schema.
+    Qualified,
+    /// The whole text is the name; a dot is part of it.
+    Literal,
 }
 
 /// What an engine answers for one capability.
@@ -170,6 +180,39 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
     }
 }
 
+/// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
+pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
+    match engine {
+        SourceType::Postgres => {
+            let slot = cdc
+                .and_then(|c| c.slot.clone())
+                .unwrap_or_else(|| DEFAULT_PG_SLOT.to_string());
+            let publication = cdc
+                .and_then(|c| c.publication.clone())
+                .unwrap_or_else(|| slot.clone());
+            vec![
+                CdcResource::Slot(slot),
+                CdcResource::Publication(publication),
+            ]
+        }
+        SourceType::Mysql => vec![CdcResource::ServerId(
+            cdc.and_then(|c| c.server_id)
+                .unwrap_or(DEFAULT_MYSQL_SERVER_ID),
+        )],
+        SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => Vec::new(),
+    }
+}
+
+/// How `engine` reads a configured table name.
+pub(crate) fn table_names(engine: SourceType) -> TableNames {
+    match engine {
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+            TableNames::Qualified
+        }
+        SourceType::Mongo => TableNames::Literal,
+    }
+}
+
 /// The answers an engine gives to each capability.
 pub trait EngineCapabilities {
     /// This engine's answer for `capability`.
@@ -213,6 +256,9 @@ pub trait EngineCapabilities {
 
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
+
+    /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
+    fn partition_move_without_old_value(self) -> Answer;
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
@@ -398,6 +444,19 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn partition_move_without_old_value(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Answer::Supported
+            }
+            SourceType::Mysql => Answer::Refused(Refusal::new(
+                codes::SOURCE_CDC_PREREQUISITE,
+                "The server needs `binlog_row_image = FULL` \
+                 (`SET PERSIST binlog_row_image = FULL;`).",
+            )),
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -511,7 +570,54 @@ mod tests {
             vec![Mysql, Mssql, Oracle, Mongo]
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
+        assert_eq!(
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| e.partition_move_without_old_value() != Answer::Supported)
+                .collect::<Vec<_>>(),
+            vec![Mysql]
+        );
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
+    }
+
+    /// Each engine names the CDC resources two exports cannot share, an omitted key as its default.
+    #[test]
+    fn each_engine_names_the_cdc_resources_an_export_holds_alone() {
+        use CdcResource::{Publication, ServerId, Slot};
+        let written = CdcExportConfig {
+            slot: Some("s".into()),
+            publication: Some("p".into()),
+            server_id: Some(7),
+            ..CdcExportConfig::default()
+        };
+        let slot_only = CdcExportConfig {
+            slot: Some("s".into()),
+            ..CdcExportConfig::default()
+        };
+        for (cdc, want) in [
+            (
+                None,
+                vec![
+                    Slot("rivet_slot".into()),
+                    Publication("rivet_slot".into()),
+                    ServerId(4271),
+                ],
+            ),
+            (
+                Some(&slot_only),
+                vec![Slot("s".into()), Publication("s".into()), ServerId(4271)],
+            ),
+            (
+                Some(&written),
+                vec![Slot("s".into()), Publication("p".into()), ServerId(7)],
+            ),
+        ] {
+            let held: Vec<CdcResource> = SourceType::ALL
+                .into_iter()
+                .flat_map(|e| cdc_resources(e, cdc))
+                .collect();
+            assert_eq!(held, want, "{cdc:?}");
+        }
     }
 
     /// The registry lists every mode and every standalone capability once.

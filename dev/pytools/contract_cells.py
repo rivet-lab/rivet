@@ -444,7 +444,7 @@ def call_args(root: Path, rel: str, row: dict, cell: dict, variant: str, text: s
 
 
 def row_cells(root: Path, files: Tree, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
-    """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>`; a row of two or more engines without a body is refused."""
+    """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>` or `<engine>_<name>`; a row of two or more engines without a body is refused."""
     tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
     own = sorted(k for k, c in row.items() if isinstance(c, dict) and "ignore" in c)
     if own and not matrix.get("own_ignore_reasons"):
@@ -470,8 +470,8 @@ def row_cells(root: Path, files: Tree, rel: str, matrix: dict, row: dict, keyed:
         if key not in tests:
             continue
         name = tests[key]["test"]
-        if not name.endswith(f"_{key}"):
-            raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
+        if not (name.endswith(f"_{key}") or name.startswith(f"{key}_")):
+            raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}` or `{key}_<name>`")
         called, args = call_args(root, rel, row, tests[key], variant, text, len(tests), binders)
         escapes = recorder_escapes(files.urls, text, called)
         if escapes:
@@ -999,6 +999,9 @@ def self_test() -> None:
         assert stale(root) == ["tests/live/a.rs"], "a deleted row leaves the region stale"
         write(root)
         assert (root / "tests/live/a.rs").read_text() == FIXTURE_RS
+        (root / MATRICES[0]).write_text(good.replace("holds_oracle", "oracle_holds"))
+        write(root)
+        assert "fn oracle_holds()" in (root / "tests/live/a.rs").read_text(), "a cell named engine-first is generated"
     args_row = (
         "scenarios:\n  - id: a\n    body: takes\n    args: [Remedy::Reset]\n    postgres: { test: a_postgres }\n"
         "    oracle: { test: a_oracle, body: bare, args: [true, { some: { str: x y } }] }\n"

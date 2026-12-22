@@ -151,7 +151,7 @@ fn said_by(out: &std::process::Output) -> String {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
-fn a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql() {
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
     let _serial = cross_process_serial("mssql_cdc");
     let table = seeded_table("cg_cdc");
     let ci = format!("dbo_{table}");

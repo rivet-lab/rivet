@@ -5,6 +5,7 @@
 - Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
 - Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
 - Amended 2026-12-21 (owner): D8 plan replaced; every matrix is derived from a product type, a scenario attribute or a generated report. No matrix stays hand or semi-generated.
+- Amended 2026-12-22 (owner): section "Done when" added; step 6 is out of the closing condition.
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
   - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
@@ -83,13 +84,13 @@ Left for the next slices, each a per-engine decision still taken outside the sea
 
 - Source-trait methods an engine refuses: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable`; the trait carries no default body, so each engine impl answers them and a missing one is E0046. `lint/ast-grep/rules/no-trait-default-body.yml` (`make lint-ast`) refuses a default body in any trait under `src/` and `crates/`, and a method an impl on a trait object or a bounded type parameter adds; `no-trait-object-alias.yml` refuses a type alias or associated type of a non-`Fn*` trait object, which would hide such an impl.
 - Delivered 2026-12-22 (the Mongo-only config rules): `partition_by` is `Capability::PartitionBy`; the `resume` and `page_size` rules read the options `honoured_mongo_options()` returns, which is `None` on an engine that ignores the `source.mongo:` block; `BatchRunner::of` and `runs_on` read `keyset_fan_out()`. `SourceType::label` answers from the `key_name` table.
-- `is_sql()` as a stand-in for a capability: the backfill pairing of a collection name and the table-shortcut check in `crates/rivet-config/src/config/cdc.rs`.
-- Engine tests outside `validate_source_modes`: `src/config/cdc.rs:673` (overlapping `tables:` names, a Mongo name is literal), `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).
-- Planner and runner choices keyed on Mongo: `src/plan/build.rs:393` (`continued_key`), `:417` (`full_strategy` keyset paging), `:430` (parallel needs `page_size`), `src/pipeline/single.rs:199` (Mongo keyset fans out by `_id` range), `src/plan/cursor_admission.rs:98` (text-declared temporal cursor probe is a Postgres fact) and `:127` (no cursor probe on Mongo).
+- Delivered 2026-12-22 (`is_sql()` as a stand-in): deleted. A collection name being literal is `table_names()`, read by the overlap check of `tables:`, the backfill pairing and the table-shortcut check in `crates/rivet-config/src/config/cdc.rs`.
+- Engine tests outside `validate_source_modes`: `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).
+- Planner and runner choices keyed on Mongo: `src/plan/build.rs:393` (`continued_key`), `:417` (`full_strategy` keyset paging), `:430` (parallel needs `page_size`), `src/plan/cursor_admission.rs:98` (text-declared temporal cursor probe is a Postgres fact) and `:127` (no cursor probe on Mongo).
 - Implicit auto keyset key: `src/plan/build.rs` `implicit_key` (MySQL, ADR-0020).
 - Engine-keyed CDC and load steps: `src/pipeline/cdc_job.rs:271` (Postgres keeps its anchor in the slot, not a file) and `:297` (mixed `_id` types), `src/load/orchestrate.rs:550` (the same `_id` check before a load append), `src/preflight/doctor.rs:459` (SQL Server `VIEW SERVER STATE` note) and `:483` (Oracle harm views note).
 - Target-side refusals, keyed on the warehouse and not the source: the field-per-target table `src/config/load.rs:165-216`, `LOAD_COLUMN_TYPE_UNSUPPORTED` (`src/load/mod.rs:899`), `LOAD_DESTINATION_TYPE_UNSUPPORTED` (`src/load/plan.rs:557`), `LOAD_EMPTY_RUN_UNSUPPORTED` (`src/load/snowflake.rs:225`).
-- The PostgreSQL slot and MySQL `server_id` conflict checks (resource values, not refusals) and grants `columns_from` dispatch.
+- The grants `columns_from` dispatch. (Delivered 2026-12-22: the PostgreSQL slot and publication and MySQL `server_id` conflicts read `cdc_resources()`, the resources a CDC export holds alone; `CdcResource` names resource kinds, not engines, and carries the conflict sentence.)
 
 Sweep of every `SourceType::` match outside `src/config/capability.rs` (1056 occurrences, 117 functions outside test modules; file:line at this commit), grouped by the seam each belongs to. "Capability" means the engine fork answers a question `SourceType::answer` can be asked; "type seam" means the answer depends on a column's native type and belongs to `src/types` (ADR-0038); "adapter" means the engine name selects which engine adapter runs, which is dispatch and not a decision; "not yet placed" means a per-engine decision with no seam yet.
 
@@ -97,8 +98,8 @@ Sweep of every `SourceType::` match outside `src/config/capability.rs` (1056 occ
 - CDC text declaration, type seam (`src/types/override_table.rs`): `refuse_cdc_text_declaration` (`src/types/override_table.rs:526`) is the table; its callers `refuse_mssql_datetime_text_declared` (`src/pipeline/planning.rs:136`), `refuse_text_the_stream_renders_otherwise` (`src/pipeline/planning.rs:154`, a Postgres-only fork) and `refuse_stream_text_declaration` (`src/source/cdc/mod.rs:1365`, a `Postgres | Mssql` fork) repeat the engine list, so they are the capability candidate `CdcStreamRendersText`. `override_is_read` and `refusal_message` (`src/types/override_table.rs:348`, `:642`) and `check_engine` (`src/types/kind_doc.rs:120`) are the type seam itself.
 - Cursor admission, capability candidate: `refuse_text_declared_temporal` (`src/plan/cursor_admission.rs:82`, Postgres) and `admission` (`src/plan/cursor_admission.rs:120`, Mongo has no probe).
 - SQL Server column and load facts, type seam: `warehouse_keeps_column_type` (`src/pipeline/load_spec.rs:99`), `refuse_unchecked_microseconds` (`src/pipeline/load_spec.rs:153`) and `resolved_units` (`src/preflight/type_report.rs:327`) each fork on `Mssql` alone for a `datetime2` fact.
-- CDC event shape, adapter data: `split_move` (`src/source/cdc/partition_guard.rs:135`) and `partition_moves` (`src/source/cdc/partition_guard.rs:299`) fork per engine over what an UPDATE that moves a partition looks like on the wire, and `stamp_text` (`src/source/cdc/value.rs:1357`) over how each engine renders a value; not yet placed.
-- CDC job steps keyed on the engine: `snapshot_targets` (`src/pipeline/cdc_job.rs:450`, `Mssql` and `Mysql` forks), `refuse_mixed_id_types` (`src/pipeline/cdc_job.rs:291`, Mongo) and `validate_cdc_resource_conflicts` (`src/config/cdc.rs:535`, Postgres slot and MySQL `server_id`); not yet placed.
+- CDC event shape, adapter data: `stamp_text` (`src/source/cdc/value.rs:1357`) forks over how each engine renders a value; not yet placed. (Delivered 2026-12-22: an UPDATE without its previous partition value is refused through `SourceType::partition_move_without_old_value()`, and `split_move` names no engine.)
+- CDC job steps keyed on the engine: `snapshot_targets` (`src/pipeline/cdc_job.rs:450`, `Mssql` and `Mysql` forks), `refuse_mixed_id_types` (`src/pipeline/cdc_job.rs:291`, Mongo); not yet placed.
 - Mongo has collections, not tables: `collection_to_bind` (`src/pipeline/incarnation.rs:9`) and the `mongo` fork inside `write_run_manifest` (`src/pipeline/finalize.rs:291`); capability candidate.
 - A label written twice: `reject_unrecoverable_inline_url` (`src/pipeline/apply_cmd.rs:405`, the match at `:437`) spells the engine name by hand where `SourceType::label` already does; a naming, not a decision.
 - Adapter dispatch, not decisions: `dispatch_cdc` (`src/cli/dispatch.rs:321`), `collect` (`src/preflight/cdc_health.rs:61`), `introspect` of each engine (`src/init/postgres.rs:46`, `src/init/mysql.rs:63`, `src/init/mssql.rs:47`, `src/init/oracle.rs:57`), `introspect_table` (`src/plan/build.rs:492`), `build_url_from_fields` (`src/config/source.rs:339`), `require_url_scheme_matches_type` (`src/config/source.rs:437`), `resolve_load_prefix` (`src/load/plan.rs:367`, identifier quoting that belongs to the dialect module), `try_from` (`src/sql/dialect.rs:31`), and the `SourceType::<Engine>` tags inside each engine's own adapter under `src/source/<engine>/`.
@@ -110,6 +111,8 @@ A matrix, seed or known-red text that names a symbol defined nowhere in `src`, `
 One module holds the dialect facts shared by SQL engines: identifier quoting, the "first N rows" spelling, row-estimate shape, and the placeholder style. It is keyed by a four-variant type (`SqlEngine`: Postgres, Mysql, Mssql, Oracle), so the Mongo arms are not in it and the `unreachable!` arms go away. Catalog SQL text stays per engine, because the catalogs differ.
 
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
+
+Amendment 2026-12-22 (temporal literals): how an engine spells a date or a timestamp literal so it parses whatever the session's date settings are (SQL Server `YYYYMMDD` and ISO `T`, Oracle `DATE` / `TIMESTAMP`) is one match of the dialect module, `temporal_form` behind `date_format()`, `date_literal()` and `timestamp_literal()`. The tables in `crates/rivet-plan/src/plan/partition.rs` (`date_literal`, `date_literal_format`) and `crates/rivet-plan/src/plan/contract.rs` (`time_window_query`) are gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`.
 
 ### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
@@ -277,7 +280,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
 | cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
-| cli-flag | S | `--mode` rows from `ExportMode::ALL`; strategy cases from the scenario attribute | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
+| cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
 | cli-surface | S | scenario attribute (2 properties) | `Leaf::ALL` (`src/cli/roles.rs:97`) filtered by `Role` (`roles.rs:7`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
 | cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |
@@ -442,6 +445,22 @@ The crate split of ADR-0044 makes crate-level imports a compile error. It does n
 - **ADR-0011** (`Source: Send`): the trait keeps `Send`; the template takes `&mut self` as now.
 - **ADR-0026** (first-party extension seam): the `Source` trait is not a public extension seam, so it may change shape; no external crate implements it.
 - **Load side:** the load driver over `TargetLoader` (`CONTEXT.md:76-95`) is the precedent for a driver over a coarse adapter.
+
+## Done when (owner 2026-12-22)
+
+ADR-0042 is closed when all of these hold on main:
+
+1. `tests/offline/ledgers/engine-branches.txt` has zero rows. `tests/offline/engine_interface_ratchets.rs` then asserts zero sites directly and the ledger file is deleted.
+2. A decision on an engine is taken only in these places: `crates/rivet-core/src/engine.rs` (the engine identity), `crates/rivet-core/src/sql/dialect.rs` (SQL spelling), `crates/rivet-config/src/config/capability.rs` (capability answers, the URL form), `src/engines.rs` (the engine choice) and `tests/common/readiness.rs` (stand readiness), or in the engine's own directory or crate. `ENGINE_INTERFACE_HOMES` lists exactly these files; it gains no other.
+3. Inside each of those places a question is one exhaustive `match` that names every variant: no `matches!`, `==` or catch-all.
+4. `SourceEngine`, `CdcEngineOpts` and `NanosSource` are deleted. `SourceType` and `SqlEngine`, derived from it, are the only engine enums.
+
+The owner's choices for the remaining rows:
+
+- Per-engine type facts (`crates/rivet-core/src/types/override_table.rs`, `NanosSource`) move to the engines, behind the engine interface; the type module does not become a home.
+- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates.
+- The per-engine preflight probes (`src/preflight/`) move into the engine crates after ADR-0044 extracts them.
+- Step 6 (Mongo parallel onto `run_keyset_parallel`) is a behaviour change, frozen until the ADR-0044 split is done; it is tracked on its own and is not part of this closing condition.
 
 ## Left to the owner
 

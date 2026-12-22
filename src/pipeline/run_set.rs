@@ -53,12 +53,13 @@ impl RunSet {
     /// The exports to run in this process: each `partition_by` export replaced by one export per bucket.
     pub(crate) fn in_process(
         &self,
+        engines: crate::source::engine_interface::Engines,
         source: &SourceConfig,
         config_dir: &Path,
         params: Option<&HashMap<String, String>>,
     ) -> Result<Vec<ExportConfig>> {
         let declared: Vec<&ExportConfig> = self.declared.iter().collect();
-        partition_expand::expand_partitioned_exports(&declared, source, config_dir, params)
+        partition_expand::expand_partitioned_exports(engines, &declared, source, config_dir, params)
     }
 
     /// Whether `--parallel-export-processes` (`cli`) or the config asks for child processes.
@@ -163,7 +164,9 @@ mod tests {
     fn an_unpartitioned_set_runs_as_declared() {
         let cfg = config();
         let set = RunSet::select(&cfg, Some("orders_base")).unwrap();
-        let exports = set.in_process(&cfg.source, Path::new("."), None).unwrap();
+        let exports = set
+            .in_process(crate::engines::ENGINES, &cfg.source, Path::new("."), None)
+            .unwrap();
         assert_eq!(names(&exports), ["orders_base"]);
     }
 
@@ -172,7 +175,10 @@ mod tests {
     fn a_partitioned_set_is_expanded_from_the_source() {
         let cfg = config();
         let set = RunSet::select(&cfg, Some("events")).unwrap();
-        assert!(set.in_process(&cfg.source, Path::new("."), None).is_err());
+        assert!(
+            set.in_process(crate::engines::ENGINES, &cfg.source, Path::new("."), None)
+                .is_err()
+        );
     }
 
     /// `n` plain local exports `t1..tn`, under the top-level `top` lines.

@@ -7,6 +7,7 @@
 //! source, and the engine's own catalog. Refusals with a remedy go through `Rig::refuses_twice_then`;
 //! a CDC stream that cannot continue goes through `Rig::refuses_twice_and_walks_out`.
 
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -44,7 +45,7 @@ fn keyed_table(
 
 /// A fresh database on the standalone MongoDB with `n` int-`_id` documents in `t`: its URL, handle and drop guard.
 fn mongo_db(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -1352,7 +1353,7 @@ fn with_a_corrupt_checkpoint(mut s: CdcScenario) -> (CdcScenario, Vec<u8>) {
 
 /// RESULTS 14: the heterogeneous-`_id` refusal of a resumed keyset run names "Remove `page_size`"; without it the export runs.
 fn mongo_heterogeneous_resume_remedy() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("oc_mhet");
     let m = MongoTest::connect(MONGO_PORT, &db);
     let _guard = MongoDbGuard {
@@ -1889,7 +1890,7 @@ fn plan_refused_and_unsealed(rig: Rig, want: Refused) {
 
 /// Mac report E: `doctor` is not green for a CDC export on a server whose `wal_level` the run refuses.
 fn doctor_agrees_on_a_server_without_logical_wal() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
@@ -2566,8 +2567,9 @@ fn an_unmeetable_content_verify_is_refused_before_the_run(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(NOCONN_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_unmeet_s3", ROWS);
     let prefix = unique_name("oc_unmeet");
@@ -2575,7 +2577,7 @@ fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id")
-        .dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT);
+        .dest_s3(NOCONN_BUCKET, &prefix, &minio.url());
     unmeetable_content_verify(rig, "s3", MINIO_ENV, &|| {
         insert_ids(SqlEngine::Pg, &table, 41..=45)
     });
@@ -3268,18 +3270,19 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo() {
     mongo_heterogeneous_resume_remedy();
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
-        rig.dest_s3(NOCONN_BUCKET, &prefix, MINIO_ENDPOINT),
+        rig.dest_s3(NOCONN_BUCKET, &prefix, &minio.url()),
         SqlEngine::Pg.url(),
         MINIO_ENV,
         &Store::S3(prefix),
@@ -3287,12 +3290,13 @@ fn a_run_that_never_connected_keeps_the_export_complete_s3() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_gcs() {
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     ensure_gcs_bucket(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
-        rig.dest_gcs(NOCONN_BUCKET, &prefix, FAKE_GCS_ENDPOINT),
+        rig.dest_gcs(NOCONN_BUCKET, &prefix, &gcs.url()),
         SqlEngine::Pg.url(),
         &[],
         &Store::Gcs(prefix),
@@ -3300,8 +3304,9 @@ fn a_run_that_never_connected_keeps_the_export_complete_gcs() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_azure() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     ensure_azure_container(NOCONN_BUCKET);
     let (rig, prefix, _guard) = noconn_on_a_store();
     never_connected(
@@ -3359,29 +3364,29 @@ fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(kind: Sourc
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_s3() {
-    require_alive(LiveService::Minio);
+    let (minio, _pg) = needs::<(Minio, Postgres)>();
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
-    let rig = Rig::pg_batch(&table).dest_s3(&bucket, "p", MINIO_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_s3(&bucket, "p", &minio.url());
     run_into_a_missing_bucket(rig, &bucket, MINIO_ENV);
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_gcs() {
-    require_alive(LiveService::FakeGcs);
+    let (gcs, _pg) = needs::<(FakeGcs, Postgres)>();
     let bucket = unique_name("oc_runnobucket");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
-    let rig = Rig::pg_batch(&table).dest_gcs(&bucket, "p", FAKE_GCS_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_gcs(&bucket, "p", &gcs.url());
     run_into_a_missing_bucket(rig, &bucket, &[]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_into_a_missing_bucket_is_refused_by_code_azure() {
-    require_alive(LiveService::Azurite);
+    let (_azurite, _pg) = needs::<(Azurite, Postgres)>();
     let bucket = unique_name("oc-runnobucket").replace('_', "-");
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_runnobucket", 3);
     let rig = Rig::pg_batch(&table).dest_azure(&bucket, "p");
@@ -3389,95 +3394,101 @@ fn a_run_into_a_missing_bucket_is_refused_by_code_azure() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_missing_bucket_s3() {
-    require_alive(LiveService::Minio);
+    let minio = needs::<Minio>();
     let rig = Rig::pg_batch("oc_nobucket").dest_s3(
         &unique_name("oc-nobucket").replace('_', "-"),
         "p",
-        MINIO_ENDPOINT,
+        &minio.url(),
     );
     validate_on_a_missing_bucket(rig, MINIO_ENV);
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3() {
+    let minio = needs::<Minio>();
     ensure_minio_bucket(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_s3(
         EMPTY_PREFIX_BUCKET,
         &unique_name("p"),
-        MINIO_ENDPOINT,
+        &minio.url(),
     );
     validate_on_an_empty_prefix(rig, MINIO_ENV);
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_missing_bucket_gcs() {
-    require_alive(LiveService::FakeGcs);
+    let gcs = needs::<FakeGcs>();
     validate_on_a_missing_bucket(
-        Rig::pg_batch("oc_nobucket").dest_gcs(&unique_name("oc_nobucket"), "p", FAKE_GCS_ENDPOINT),
+        Rig::pg_batch("oc_nobucket").dest_gcs(&unique_name("oc_nobucket"), "p", &gcs.url()),
         &[],
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs() {
+    let gcs = needs::<FakeGcs>();
     ensure_gcs_bucket(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_gcs(
         EMPTY_PREFIX_BUCKET,
         &unique_name("p"),
-        FAKE_GCS_ENDPOINT,
+        &gcs.url(),
     );
     validate_on_an_empty_prefix(rig, &[]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_missing_bucket_azure() {
-    require_alive(LiveService::Azurite);
+    let _azurite = needs::<Azurite>();
     let rig =
         Rig::pg_batch("oc_nobucket").dest_azure(&unique_name("oc-nobucket").replace('_', "-"), "p");
     validate_on_a_missing_bucket(rig, &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure() {
+    let _azurite = needs::<Azurite>();
     ensure_azure_container(EMPTY_PREFIX_BUCKET);
     let rig = Rig::pg_batch("oc_emptyprefix").dest_azure(EMPTY_PREFIX_BUCKET, &unique_name("p"));
     validate_on_an_empty_prefix(rig, &[("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)]);
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_s3() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     ensure_minio_bucket(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");
-    let rig = Rig::pg_batch(&table).dest_s3(EMPTY_PREFIX_BUCKET, &prefix, MINIO_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_s3(EMPTY_PREFIX_BUCKET, &prefix, &minio.url());
     validate_on_a_recorded_delivery_that_is_gone(rig, MINIO_ENV, || {
         minio_delete_prefix(EMPTY_PREFIX_BUCKET, &prefix)
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_gcs() {
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     ensure_gcs_bucket(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");
-    let rig = Rig::pg_batch(&table).dest_gcs(EMPTY_PREFIX_BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = Rig::pg_batch(&table).dest_gcs(EMPTY_PREFIX_BUCKET, &prefix, &gcs.url());
     validate_on_a_recorded_delivery_that_is_gone(rig, &[], || {
         assert!(fake_gcs_delete_prefix(EMPTY_PREFIX_BUCKET, &prefix) > 0);
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_fails_on_a_recorded_delivery_that_is_gone_azure() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     ensure_azure_container(EMPTY_PREFIX_BUCKET);
     let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_deliverygone", 3);
     let prefix = unique_name("gone");
@@ -3508,7 +3519,7 @@ fn a_keyless_table_is_refused_whatever_the_row_estimate(kind: SourceType) {
 
 /// 2026-10-14 sweep P6: a `mode: cdc` export over a standalone MongoDB is refused by code, twice, before any checkpoint.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
     let (url, _m, _guard) = mongo_db("oc_cdcstand", 3);
     let rig = Rig::mongo_cdc("t").source_url(&url);
@@ -3529,7 +3540,7 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_collection_that_does_not_exist_as_run_does_mongo() {
     let (url, _m, _guard) = mongo_db("oc_checkabsent", 1);
     let rig = Rig::mongo_batch("absent").source_url(&url);
@@ -3914,7 +3925,7 @@ fn a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_oracle
 
 /// MongoDB: a coded failure in one `_id`-range worker (the test hook's `RIVET_CLI_TEST_FAULT_INJECTED`) is the run's code and exit, not the aggregate's `RIVET_RUN_UNITS_FAILED`; the run still names its runner's failure line.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_coded_failure_in_one_worker_keeps_its_code_mongo() {
     let (url, _m, _guard) = mongo_db("oc_wref", 4000);
     let rig = Rig::mongo_batch("t")
@@ -5691,13 +5702,13 @@ fn resume_over_a_lost_delivery_is_refused_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_lost_delivery_is_refused_mongo() {
     resume_lost_mongo();
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_cursor_export_delivers_the_delta_mongo() {
     resume_mongo_cursor_delivers_the_delta();
 }
@@ -5728,7 +5739,7 @@ fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
     resume_killed_mongo();
 }
@@ -5759,7 +5770,7 @@ fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
     resume_wrote_and_failed_mongo();
 }
@@ -5815,13 +5826,13 @@ fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_oracle() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
     resume_empty_run_mongo(false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mongo() {
     resume_empty_run_mongo(true);
 }
@@ -5852,7 +5863,7 @@ fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_oracle() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mongo() {
     resume_empty_then_failed_mongo();
 }
@@ -5883,7 +5894,7 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }
@@ -6844,7 +6855,7 @@ fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mss
 
 #[test]
 #[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
-fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo() {
+fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
     let _driven = Driven::gate_only(SourceType::Mongo);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mongo)
 }

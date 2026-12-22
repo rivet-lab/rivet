@@ -14,7 +14,7 @@
 //! These tests use a dedicated config dir per test so the state DB lives
 //! next to the YAML — no cross-contamination between tests.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -231,13 +231,12 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     // Contract: rivet persists `last_cursor_value` in SQLite next to the
     // config file.  The second run with the same config must see that
     // cursor and produce zero additional files (since source is unchanged).
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // Seed a table with an `updated_at` column we can use as a cursor.
     let table_name = unique_name("qa12_inc");
@@ -275,12 +274,12 @@ fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     // DuckDB, not the parquet crate rivet writes with — a fault in the shared
     // encode/decode path would otherwise cancel out.
     assert_eq!(
-        duckdb_parquet_rows(rig.oracle_dir()),
+        duckdb_parquet_rows(rig.duckdb_dir()),
         15,
         "first incremental run must export all 15 seeded rows"
     );
     assert_eq!(
-        duckdb_distinct_i64_set(rig.oracle_dir(), "id"),
+        duckdb_distinct_i64_set(rig.duckdb_dir(), "id"),
         (1..=15).collect::<std::collections::BTreeSet<i64>>(),
         "first incremental run must contain ids 1..=15"
     );
@@ -675,7 +674,6 @@ fn a_batch_export_records_the_table_it_read_in_its_manifest() {
 
 /// Two full runs into one prefix: each writes its own files, both hold every key and the manifest copies sum both runs.
 fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
-    require_alive(LiveService::DuckDb);
     let seeded = seeded_full(kind, 100);
     let (rig, key) = (&seeded.rig, seeded.key);
     rig.run_ok();
@@ -691,14 +689,14 @@ fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
         "the second run adds as many files as the first and replaces none"
     );
     duckdb_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         key,
         200,
         100,
         "two rapid full runs must each materialise all 100 rows — no clobber",
     );
     assert_eq!(
-        duckdb_distinct_set(rig.oracle_dir(), key),
+        duckdb_distinct_set(rig.duckdb_dir(), key),
         (1..=100).map(|i| i.to_string()).collect(),
         "full re-export must hold every source key"
     );
@@ -712,8 +710,7 @@ fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
 /// The third incremental run delivers exactly the rows inserted after the first, and the unchanged second run adds no file.
 fn incremental_third_run_delivers_only_the_new_rows(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = e.alive_with::<DuckDb>();
     let (table, _guard) = e.table("qa12_inc2");
     e.insert(&table, 1..=5, 10, None);
     let stages = Stages::fresh();

@@ -1,6 +1,6 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{DuckDb, Mongo, MongoRs, MongoRs2A, MongoRs2B, needs};
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -11,10 +11,9 @@ fn cdc(db: &str, table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_capture_resume_and_until_current_drain() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_resume_captures_only_new_changes() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_cap");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -31,7 +30,7 @@ fn mongo_cdc_capture_resume_and_until_current_drain() {
     m.upsert_set("t", 3, "v", "c");
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ["1", "2", "3"].iter().all(|i| ids.contains(*i)),
         "until_current dropped part of the backlog: got {ids:?}"
@@ -40,17 +39,16 @@ fn mongo_cdc_capture_resume_and_until_current_drain() {
     let rig2 = cdc(&db, "t").checkpoint_path(rig.checkpoint());
     rig2.run_ok();
     assert_eq!(
-        duckdb_declared_rows(rig2.oracle_dir()),
+        duckdb_declared_rows(rig2.duckdb_dir()),
         0,
         "resume must capture only new changes"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_crash_after_flush_before_ack_re_reads_on_resume() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_crash");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -69,21 +67,20 @@ fn mongo_cdc_crash_after_flush_before_ack_re_reads_on_resume() {
 
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     for i in 1..=5 {
         assert!(ids.contains(&i.to_string()), "id {i} lost across the crash");
     }
     assert!(
-        duckdb_declared_rows(rig.oracle_dir()) >= 5,
+        duckdb_declared_rows(rig.duckdb_dir()) >= 5,
         "crash + resume must be at-least-once (superset), not lose rows"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_soak_dedup_matches_source_current_state() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_orders_the_changes_of_one_transaction() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_soak");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("s");
@@ -113,10 +110,9 @@ fn mongo_cdc_soak_dedup_matches_source_current_state() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_idle_first_run_then_change_is_captured() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_idle");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -131,16 +127,15 @@ fn mongo_cdc_idle_first_run_then_change_is_captured() {
     m.upsert_set("t", 42, "v", "after_quiet_enable");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("42"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("42"),
         "the change made during a quiet first run must be captured on resume"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_update_and_delete_carry_document() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_update_and_delete_carry_the_row() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ud");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -170,10 +165,9 @@ fn mongo_cdc_update_and_delete_carry_document() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_initial_snapshot_covers_preexisting_rows() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_snap");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.seed_int_id("t", 500);
@@ -191,10 +185,9 @@ fn mongo_cdc_initial_snapshot_covers_preexisting_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::{doc, oid::ObjectId};
     let db = unique_name("cdc_idlabel");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -244,11 +237,9 @@ fn mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
 
 /// The printed re-baseline remedy for a lost changes-only checkpoint re-reads the missed document.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs + the rivet-duckdb oracle"]
-fn mongo_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_document_written_while_it_was_gone()
- {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let mut s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
     s.rig.run_ok();
     s.insert(1);
@@ -275,19 +266,17 @@ fn mongo_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs + the rivet-duckdb oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_lost_checkpoint_is_refused_not_reanchored() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let mut s = CdcScenario::mongo_with("cdc_ckno", |r, _| r);
     assert_a_lost_checkpoint_is_refused_not_reanchored(&mut s, false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs + the rivet-duckdb oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_state_reset_lifts_a_lost_checkpoint_refusal() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let mut s = CdcScenario::mongo_with("cdc_ckrst", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
@@ -314,10 +303,9 @@ fn walkdir_parquet_ids(root: &std::path::Path, marker: &str) -> std::collections
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_mixed_transaction_ending_on_uncaptured_table() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_mix");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("orders");
@@ -329,7 +317,7 @@ fn mongo_cdc_mixed_transaction_ending_on_uncaptured_table() {
     m.txn_two_collections("orders", 1, "audit", 99);
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ids.contains("1"),
         "the captured-collection change must appear"
@@ -364,10 +352,9 @@ fn mongo_cdc_initial_snapshot_on_a_standalone_is_refused_before_any_write() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_corrupt");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -418,10 +405,9 @@ fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pos_column_leads_with_data_for_downstream_sort() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_posdata");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -445,10 +431,9 @@ fn roast_pos_column_leads_with_data_for_downstream_sort() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_hbound");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -480,7 +465,7 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
         elapsed < std::time::Duration::from_secs(6),
         "until_current must terminate under sustained writes, took {elapsed:?}"
     );
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     for i in 0..30 {
         assert!(
             ids.contains(&i.to_string()),
@@ -491,10 +476,9 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_mongoob");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -531,7 +515,7 @@ fn roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
         "run 2 (no writers) must drain the deferred tail and exit"
     );
 
-    let got = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let got = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     let want: std::collections::BTreeSet<String> = m
         .current_state_i64("t", "v")
         .into_keys()
@@ -545,10 +529,9 @@ fn roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ddl");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("orders");
@@ -563,7 +546,7 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     m.upsert_set("orders", 2, "v", "b");
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ids.contains("1") && ids.contains("2"),
         "captured collection must keep flowing across an uncaptured drop, got: {ids:?}"
@@ -571,10 +554,9 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_kstall");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("orders");
@@ -599,10 +581,9 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
 
 /// Audit blind cell (Mongo CDC per-type value fidelity).
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_delivers_values_as_batch_does() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::{Bson, doc};
     let db = unique_name("cdc_types");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -662,10 +643,9 @@ fn mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch() {
 
 /// Per-FIELD presence profile against MONGODB ITSELF.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_per_field_presence_matches_the_source() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("cdc_fields");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -731,8 +711,7 @@ fn mongo_cdc_per_field_presence_matches_the_source() {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs (6.0+ for pre-images)"]
 fn mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_preimg");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -797,10 +776,9 @@ fn mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one() {
 
 /// The OTHER side of the same window: a crash after the checkpoint is persisted.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ckcrash");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -817,18 +795,18 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
         "the fault hook must crash the run — a fault that did not fire leaves this \
          asserting an ordinary two-run export"
     );
-    let leg1 = duckdb_declared_rows(rig.oracle_dir());
+    let leg1 = duckdb_declared_rows(rig.duckdb_dir());
     assert!(
         leg1 < 6,
         "run 1 delivered {leg1} of 6 before the crash — nothing was left for the \
          resume, so the union below would pass over a resume that captured zero"
     );
 
-    let leg1_ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
 
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let resumed = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let resumed = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         !resumed.is_empty(),
         "the resume leg delivered NOTHING — with four changes left unread after the \
@@ -847,9 +825,9 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
 
 /// A configured collection that does not exist must SAY so — today it is silence.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_warns_when_a_configured_collection_does_not_exist() {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let db = unique_name("cdc_ghost");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.upsert_set("real", 1, "v", "here");
@@ -884,10 +862,9 @@ fn mongo_cdc_warns_when_a_configured_collection_does_not_exist() {
 
 /// `rivet cdc --output --format csv` on Mongo.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_cli_writes_a_faithful_csv_of_the_document_column() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("cdc_cli_csv");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -989,9 +966,9 @@ fn mongo_cdc_cli_writes_a_faithful_csv_of_the_document_column() {
 
 /// A dotted collection name is one collection, not a schema qualifier.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling() {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     use mongodb::bson::doc;
     let db = unique_name("dotted").to_lowercase();
     let dotted = format!("{db}.orders");
@@ -1059,10 +1036,7 @@ fn mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling() {
 #[test]
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_streams_changes_from_a_secondary() {
-    for port in [27022u16, 27023] {
-        require_open(port, "the rs2 replica set");
-    }
-    require_alive(LiveService::DuckDb);
+    let (_primary, _secondary, _duckdb) = needs::<(MongoRs2A, MongoRs2B, DuckDb)>();
     let db = unique_name("cdc_secondary");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
@@ -1085,7 +1059,7 @@ fn mongo_cdc_streams_changes_from_a_secondary() {
         "fixture: both documents reached the secondary"
     );
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ["1", "2"].iter().all(|i| ids.contains(*i)),
         "both changes written on the primary must be captured from the secondary: got {ids:?}"
@@ -1163,8 +1137,7 @@ fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
 /// Documents `{_id: null}` and `{_id: "null"}`, with pre-images when asked.
 fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard, Rig)> {
     use mongodb::bson::{Bson, doc};
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_nullid");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let g = MongoDbGuard {
@@ -1195,7 +1168,7 @@ fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard
 /// A delete of `_id: null` and a delete of `_id: "null"` must be distinguishable in the change log.
 #[test]
 /// Strict known defect (Mongo engine step).
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "cannot tell which document was deleted")]
 fn roast_mongo_cdc_deletes_of_null_and_string_null_id_are_distinguishable() {
     use mongodb::bson::Bson;
@@ -1244,9 +1217,9 @@ fn mongo_cdc_pre_images_tell_deletes_of_null_and_string_null_id_apart() {
 
 /// A `rivet cdc --max-events` run on MongoDB stops at its cap and owes the rest to the next run.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     use mongodb::bson::doc;
     let db = unique_name("cdc_cli_defer");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -1294,8 +1267,7 @@ pub(crate) fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues()
- {
+fn mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
     let db = unique_name("cdc_switch");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {

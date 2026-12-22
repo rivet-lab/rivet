@@ -7,7 +7,7 @@
 //! | IE3 | `--schema public` | `init_schema_flag_filters_to_schema` |
 //! | IE4 | `--discover` | `init_discover_flag_emits_json_artifact` |
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Azurite, DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── IE1: --source-env reads the DB URL from an environment variable ───────────
@@ -505,9 +505,9 @@ fn init_clickhouse_flags_scaffold_the_load_block_and_require_each_other() {
 /// manifest land under `exports/<table>/`, and DuckDB's azure extension reads the source's ids and
 /// names back from the container.
 #[test]
-#[ignore = "live: requires docker compose postgres + azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn an_azure_scaffold_runs_as_written_into_azurite() {
-    let pg = needs::<Postgres>();
+    let (pg, _azurite, _duckdb) = needs::<(Postgres, Azurite, DuckDb)>();
     let pg_url = pg.url();
     let table = seed_pg_numeric_table(7);
     let container = unique_name("init-az").replace('_', "-");

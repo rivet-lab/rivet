@@ -101,12 +101,12 @@ mod cross_crate_pub_guard;
 mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
+#[path = "offline/doc_commands_guard.rs"]
+mod doc_commands_guard;
 #[path = "offline/error_sites_guard.rs"]
 mod error_sites_guard;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
-#[path = "offline/format_fuzz.rs"]
-mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
@@ -119,6 +119,10 @@ mod harness_env_hygiene_guard;
 mod harness_metrics_guard;
 #[path = "offline/jemalloc_decay_guard.rs"]
 mod jemalloc_decay_guard;
+#[path = "common/journey/registry.rs"]
+mod journey_registry;
+#[path = "offline/journey_registry_guard.rs"]
+mod journey_registry_guard;
 #[path = "offline/keyword_value_credentials.rs"]
 mod keyword_value_credentials;
 #[path = "offline/live_clickhouse_endpoint_guard.rs"]
@@ -200,8 +204,6 @@ mod live_service_ports_guard;
 mod live_shared_tmp_resolution;
 #[path = "offline/live_skip_policy_guard.rs"]
 mod live_skip_policy_guard;
-#[path = "offline/load_allow_source_drift.rs"]
-mod load_allow_source_drift;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
 #[allow(dead_code)]

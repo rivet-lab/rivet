@@ -34,10 +34,17 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every `.rs` file of the product crates: `src/` and `crates/`.
+/// Every `.rs` file of the product crates: `src/` and `crates/`, without a crate's `tests/` (test code, like `tests/`).
 fn product_rust_files() -> Vec<PathBuf> {
+    let crates = root().join("crates");
     let mut out = rust_files(&root().join("src"));
-    out.extend(rust_files(&root().join("crates")));
+    out.extend(rust_files(&crates).into_iter().filter(|f| {
+        f.strip_prefix(&crates).is_ok_and(|r| {
+            r.components()
+                .nth(1)
+                .is_none_or(|c| c.as_os_str() != "tests")
+        })
+    }));
     out
 }
 
@@ -372,7 +379,7 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_file_write\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_manifest_update\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
-    "crates/rivet-source/src/source/postgres/slot_retention.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
+    "crates/rivet-source-pg/src/source/postgres/slot_retention.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
     "crates/rivet-core/src/seeded.rs env::var \"RIVET_SEED\"",
     "crates/rivet-core/src/skip_log.rs env::var \"CARGO_TARGET_DIR\"",
     "crates/rivet-core/src/skip_log.rs env::var \"RIVET_SKIP_LOG\"",
@@ -382,9 +389,9 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "crates/rivet-source/src/source/cdc/mod.rs env::var key",
     "crates/rivet-source/src/source/cdc/spill.rs env::var \"RIVET_MEASURE\"",
     "crates/rivet-source/src/source/cdc/spill.rs env::var \"RIVET_REGENERATE_FIXTURES\"",
-    "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
-    "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
-    "crates/rivet-source/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
+    "crates/rivet-source-mysql/src/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
+    "crates/rivet-source-mysql/src/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
+    "crates/rivet-source-pg/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
     "crates/rivet-state/src/state/load_lease.rs env::var \"RIVET_STATE_LEASE_TTL_S\"",
     "crates/rivet-state/src/state/migrations.rs env::var \"RIVET_TEST_STATE_URL\"",
     "crates/rivet-state/src/state/mod.rs env::var \"RIVET_STATE_URL\"",

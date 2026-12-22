@@ -3,7 +3,7 @@
 //! language reads dates day-first. The dev stand is UTC/ISO/us_english everywhere, so a
 //! value rendered to text and re-injected as a literal is only graded here.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 const PW: &str = "Rivet_Passw0rd!";
@@ -383,9 +383,9 @@ fn oracle_ts_rows(t: &str, lo: i64, hi: i64) {
 /// An Oracle login in Asia/Tokyo with day-first NLS masks: an incremental TIMESTAMP WITH TIME
 /// ZONE cursor reads each row once across runs; the rig's default oracle grades the values.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_incremental_on_a_tstz_cursor_reads_each_row_once_for_a_tokyo_day_first_login() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let t = OracleTable::create(
         "ss_ora",
         "id NUMBER(10) PRIMARY KEY, ts TIMESTAMP(6) WITH TIME ZONE NOT NULL",

@@ -2,7 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, MongoRs, Mssql, Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -135,10 +135,9 @@ fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mdrop");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -150,7 +149,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "fixture: the document is delivered before the drop"
     );
 
@@ -216,9 +215,9 @@ fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_high
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("aud_dtcur");
     mssql_exec(&format!(
         "IF OBJECT_ID('{table}') IS NOT NULL DROP TABLE {table}"
@@ -591,10 +590,9 @@ fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("aud_mother");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     m.drop_collection("t");
@@ -608,7 +606,7 @@ fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "a drop of a collection nobody captures must not stop this export's capture"
     );
 }
@@ -796,10 +794,10 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
     let got = out
         .status
         .success()
-        .then(|| duckdb_distinct_i64_set(rig.oracle_dir(), "id"));
+        .then(|| duckdb_distinct_i64_set(rig.duckdb_dir(), "id"));
     let rows = got
         .as_ref()
-        .map_or(0, |_| duckdb_parquet_rows(rig.oracle_dir()));
+        .map_or(0, |_| duckdb_parquet_rows(rig.duckdb_dir()));
     mssql_exec(&format!("DROP TABLE dbo.{table}"));
     drop_login(&login);
     assert_eq!(got, Some((0..24).collect()), "every row:\n{said}");
@@ -898,7 +896,7 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
             rig = rig.export_line(line);
         }
         let out = rig.run_with_envs_bounded(&[], std::time::Duration::from_secs(120));
-        let rows = duckdb_parquet_rows(rig.oracle_dir());
+        let rows = duckdb_parquet_rows(rig.duckdb_dir());
         mssql_exec(&format!("DROP TABLE dbo.{table}"));
         let out = out.expect("run finishes");
         assert!(out.status.success(), "{ty}: {}", said(&out));
@@ -1133,9 +1131,9 @@ fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty
 
 /// A DATETIMEOFFSET's 7th fractional digit is graded at the microsecond delivery through the ledger's `today_render`, not failed for the known ns gap.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_datetimeoffset_seventh_digit_is_graded_at_todays_precision() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("aud_dto7");
     mssql_exec(&format!(
         "CREATE TABLE {table} (id INT PRIMARY KEY, t DATETIMEOFFSET(7));

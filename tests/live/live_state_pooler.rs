@@ -4,6 +4,7 @@
 //! Measured 2026-09-27: two concurrent runs of one export both ran (exit 0, 0), where the same
 //! pair against the state DB directly refuses the second. Needs `--profile pool pgbouncer-state`.
 
+use crate::common::need::{DuckDb, PgBouncerState, PostgresState, needs};
 use crate::common::*;
 
 /// The `RIVET_STATE_URL` that reaches `db` (a database on the state server) through the pooler.
@@ -22,7 +23,7 @@ fn two_runs_of_one_export_through_a_transaction_pooler_never_both_proceed() {
         return;
     }
     let pg = SqlEngine::Pg;
-    pg.alive();
+    pg.alive_with::<(PostgresState, PgBouncerState)>();
     let (t, _guard) = pg.create("pooler_lease", "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, 400000) g"
@@ -78,7 +79,7 @@ fn a_run_killed_on_this_host_does_not_block_the_next_one() {
         return;
     }
     let pg = SqlEngine::Pg;
-    pg.alive();
+    pg.alive_with::<(PostgresState, PgBouncerState, DuckDb)>();
     let (t, _guard) = pg.create("pooler_kill", "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, 400000) g"
@@ -142,6 +143,7 @@ fn a_run_killed_on_this_host_does_not_block_the_next_one() {
 #[test]
 #[ignore = "live: requires postgres-state"]
 fn a_lease_is_refused_while_held_and_free_the_moment_it_is_dropped() {
+    let _state = needs::<PostgresState>();
     // Its own database on the state server, so the test needs nothing a stand was given by hand.
     let admin = "host=127.0.0.1 port=5433 user=rivet password=rivet dbname=postgres";
     let db = unique_name("lease_drop");

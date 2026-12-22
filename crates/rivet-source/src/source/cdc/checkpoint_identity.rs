@@ -23,7 +23,7 @@ fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
 }
 
 /// Refuse a checkpoint that cannot be resumed.
-pub(crate) fn checkpoint_invalid(why: String) -> anyhow::Error {
+pub fn checkpoint_invalid(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_CHECKPOINT_INVALID, why)
 }
 
@@ -45,7 +45,7 @@ pub fn lost_file_anchor(
 }
 
 /// Refuse a resume position the source's log no longer reaches.
-pub(crate) fn log_gap(why: String) -> anyhow::Error {
+pub fn log_gap(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_LOG_GAP, why)
 }
 
@@ -55,7 +55,7 @@ pub fn truncated(why: impl Into<String>) -> anyhow::Error {
 }
 
 /// Refuse a log span this reader cannot decode into events, so the stream re-baselines past it.
-pub(crate) fn undecodable(why: String) -> anyhow::Error {
+pub fn undecodable(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_UNDECODABLE, why)
 }
 
@@ -206,7 +206,7 @@ pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<
 
 /// What a resume may do given the checkpoint's recorded identity and the server's.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum IdentityVerdict {
+pub enum IdentityVerdict {
     Ok,
     /// Resume proceeds, but nothing could be verified; the text says why.
     Unverifiable(String),
@@ -216,7 +216,7 @@ pub(crate) enum IdentityVerdict {
 
 impl IdentityVerdict {
     /// Refuse a foreign checkpoint as `SOURCE_CDC_FOREIGN_CHECKPOINT` (exit 5).
-    pub(crate) fn enforce(self) -> Result<()> {
+    pub fn enforce(self) -> Result<()> {
         match self {
             Self::Ok => Ok(()),
             Self::Unverifiable(why) => {

@@ -46,6 +46,14 @@ define_matrix! {
         slug: "chunking",
         header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
     };
+    Cdc => {
+        slug: "cdc",
+        header: "# CDC behaviour matrix: what a `mode: cdc` run must do, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<engine>_<stem>` or\n# `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, or per-engine tests that do not all exist or grade different\n# things. Such rows are not engine-complete: a new engine does not force a test for them.\n\n"
+    };
+    CliFlag => {
+        slug: "cli-flag",
+        header: "# Export-strategy flag matrix: what the read-strategy flags and the strategy decisions of init, plan and run do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A `kind: flag` row is keyed by its `--flag` (`flag:` in its declaration) and compared with the clap tree (tests/offline/cli_flag_matrix_guard.rs).\n# GOLDEN rows seed clean hand-authored shapes; GARBAGE rows seed an anonymized field shape. src/init/catalog_replay.rs replays init's pure strategy decision over\n# src/init/fixtures/hostile_catalog.json (schema and statistics, no rows); tests/live/chunking_stand.rs runs the flags through the binary on the docker databases.\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
@@ -124,7 +132,7 @@ impl Axis {
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking => {
+        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking | Matrix::Cdc | Matrix::CliFlag => {
             ("SourceType", Axis::Source.columns())
         }
     }
@@ -137,7 +145,7 @@ pub struct External {
     pub test: &'static str,
 }
 
-/// One body per engine in a crate that cannot depend on this one: their source files and the stem each engine's test name starts with.
+/// One body per engine in a crate that cannot depend on this one: their source files (a `*` in a file name stands for any text) and the stem each engine's test name starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalPerSource {
     pub files: &'static [&'static str],
@@ -148,6 +156,11 @@ impl ExternalPerSource {
     /// The name of the test fn of `column`: the stem, then the column's label.
     fn test(self, column: Column) -> String {
         per_column(self.stem, column)
+    }
+
+    /// The name of the test fn of `column` where the engine leads: the column's label, then the stem.
+    fn test_after_column(self, column: Column) -> String {
+        column_first(self.stem, column)
     }
 }
 
@@ -171,7 +184,12 @@ fn per_column(stem: &str, column: Column) -> String {
     format!("{stem}_{}", column.label())
 }
 
-/// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable.
+/// The test name of `column` under `stem` where the engine leads.
+fn column_first(stem: &str, column: Column) -> String {
+    format!("{}_{stem}", column.label())
+}
+
+/// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable; `Open` names why no test grades the row yet.
 #[derive(Clone, Copy)]
 pub enum Body {
     Once(fn()),
@@ -179,7 +197,9 @@ pub enum Body {
     Source(fn(SourceType)),
     External(External),
     ExternalPerSource(ExternalPerSource),
+    ExternalSourceFirst(ExternalPerSource),
     LiveSource(LiveBody),
+    Open(&'static str),
 }
 
 /// The outcome of running one cell of a row.
@@ -193,9 +213,12 @@ impl Body {
     /// The axis the body's variant declares.
     pub const fn axis(self) -> Axis {
         match self {
-            Body::Once(_) | Body::External(_) => Axis::Once,
+            Body::Once(_) | Body::External(_) | Body::Open(_) => Axis::Once,
             Body::Destination(_) => Axis::Destination,
-            Body::Source(_) | Body::ExternalPerSource(_) | Body::LiveSource(_) => Axis::Source,
+            Body::Source(_)
+            | Body::ExternalPerSource(_)
+            | Body::ExternalSourceFirst(_)
+            | Body::LiveSource(_) => Axis::Source,
         }
     }
 
@@ -220,7 +243,9 @@ impl Body {
                 | Body::Source(_)
                 | Body::External(_)
                 | Body::ExternalPerSource(_)
-                | Body::LiveSource(_),
+                | Body::ExternalSourceFirst(_)
+                | Body::LiveSource(_)
+                | Body::Open(_),
                 _,
             ) => Ran::NoSuchCell,
         }
@@ -235,11 +260,13 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, id, prose, the codes its condition raises, the capabilities it needs and its body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
+    pub also: &'static [Matrix],
     pub id: &'static str,
+    pub flag: Option<&'static str>,
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
@@ -256,7 +283,7 @@ pub const fn owes_a_row(code: Code) -> bool {
     }
 }
 
-/// The ids of the codes of `all` that owe a fail-loud row and that no row of `rows` names.
+/// The ids of the codes of `all` that owe a fail-loud row and that no graded row of `rows` names.
 pub fn codes_without_a_row(all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
     all.iter()
         .copied()
@@ -264,7 +291,7 @@ pub fn codes_without_a_row(all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
         .filter(|c| {
             !rows
                 .iter()
-                .filter(|d| d.matrix == Matrix::FailLoud)
+                .filter(|d| d.listed_in(Matrix::FailLoud) && d.open().is_none())
                 .any(|d| d.codes.iter().any(|named| named.id == c.id))
         })
         .map(|c| c.id)
@@ -272,6 +299,11 @@ pub fn codes_without_a_row(all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
 }
 
 impl Decl {
+    /// Whether `matrix` lists the row: its own matrix or one it names in `also:`.
+    pub fn listed_in(&self, matrix: Matrix) -> bool {
+        self.matrix == matrix || self.also.contains(&matrix)
+    }
+
     /// Whether `needs:` sits on a row that has a `SourceType` column to drop.
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
@@ -301,9 +333,24 @@ impl Decl {
         columns
     }
 
-    /// The row's cells: one for an external test or a row that runs once, else one per column of the axis the seam does not refuse.
+    /// Why no test grades the row yet; none for a graded row.
+    pub const fn open(&self) -> Option<&'static str> {
+        match self.body {
+            Body::Open(why) => Some(why),
+            Body::External(_)
+            | Body::ExternalPerSource(_)
+            | Body::ExternalSourceFirst(_)
+            | Body::LiveSource(_)
+            | Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_) => None,
+        }
+    }
+
+    /// The row's graded cells: none for an open row, one for an external test or a row that runs once, else one per column of the axis the seam does not refuse.
     pub fn cells(&self) -> Vec<Cell> {
         match self.body {
+            Body::Open(_) => Vec::new(),
             Body::External(e) => vec![Cell {
                 column: None,
                 test: e.test.to_string(),
@@ -332,6 +379,15 @@ impl Decl {
                     wrapped: false,
                 })
                 .collect(),
+            Body::ExternalSourceFirst(e) => self
+                .supported()
+                .into_iter()
+                .map(|c| Cell {
+                    column: Some(c),
+                    test: e.test_after_column(c),
+                    wrapped: false,
+                })
+                .collect(),
             Body::LiveSource(live) => self
                 .supported()
                 .into_iter()
@@ -353,24 +409,37 @@ impl Decl {
                 .into_iter()
                 .map(|c| (e.files.to_vec(), e.test(c)))
                 .collect(),
+            Body::ExternalSourceFirst(e) => self
+                .supported()
+                .into_iter()
+                .map(|c| (e.files.to_vec(), e.test_after_column(c)))
+                .collect(),
             Body::LiveSource(live) => self
                 .supported()
                 .into_iter()
                 .map(|c| (vec![live.file], live.test(c)))
                 .collect(),
-            Body::Once(_) | Body::Destination(_) | Body::Source(_) => Vec::new(),
+            Body::Once(_) | Body::Destination(_) | Body::Source(_) | Body::Open(_) => Vec::new(),
         }
     }
 
-    /// The per-engine test names the row's refused columns would have; a fn of such a name contradicts the refusal.
+    /// The per-engine test names, in both name orders, the row's refused columns would have; a fn of such a name contradicts the refusal.
     pub fn refused_externals(&self) -> Vec<String> {
-        match self.body {
-            Body::ExternalPerSource(e) => self.refused().into_iter().map(|c| e.test(c)).collect(),
-            Body::LiveSource(live) => self.refused().into_iter().map(|c| live.test(c)).collect(),
-            Body::External(_) | Body::Once(_) | Body::Destination(_) | Body::Source(_) => {
-                Vec::new()
+        let stem = match self.body {
+            Body::ExternalPerSource(e) | Body::ExternalSourceFirst(e) => e.stem,
+            Body::LiveSource(live) => live.stem,
+            Body::External(_)
+            | Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_)
+            | Body::Open(_) => {
+                return Vec::new();
             }
-        }
+        };
+        self.refused()
+            .into_iter()
+            .flat_map(|c| [per_column(stem, c), column_first(stem, c)])
+            .collect()
     }
 
     /// The live body the row's generated cells call; none for a row of any other shape.
@@ -379,9 +448,11 @@ impl Decl {
             Body::LiveSource(live) => Some(live),
             Body::External(_)
             | Body::ExternalPerSource(_)
+            | Body::ExternalSourceFirst(_)
             | Body::Once(_)
             | Body::Destination(_)
-            | Body::Source(_) => None,
+            | Body::Source(_)
+            | Body::Open(_) => None,
         }
     }
 
@@ -389,6 +460,26 @@ impl Decl {
     pub fn run_cell(&self, column: Option<Column>) {
         assert_eq!(self.body.run(column), Ran::Ran, "{}: no such cell", self.id);
     }
+}
+
+/// The `also:` of a row, none when the row declares none.
+macro_rules! also_of {
+    () => {
+        &[]
+    };
+    ($also:expr) => {
+        $also
+    };
+}
+
+/// The `flag:` of a row, none when the row declares none.
+macro_rules! flag_of {
+    () => {
+        None
+    };
+    ($flag:literal) => {
+        Some($flag)
+    };
 }
 
 /// The `needs:` of a row, none when the row declares none.
@@ -404,7 +495,9 @@ macro_rules! needs_of {
 macro_rules! define_scenarios {
     ($($variant:ident => {
         matrix: $matrix:ident,
+        $(also: $also:expr,)?
         id: $id:literal,
+        $(flag: $flag:literal,)?
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
@@ -432,7 +525,9 @@ macro_rules! define_scenarios {
                 match self {
                     $(Scenario::$variant => Decl {
                         matrix: Matrix::$matrix,
+                        also: also_of!($($also)?),
                         id: $id,
+                        flag: flag_of!($($flag)?),
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
@@ -448,6 +543,12 @@ macro_rules! define_scenarios {
         }
     };
 }
+
+/// What every engine-complete CDC row needs.
+const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
+
+/// What a CDC row over several tables of one export needs.
+const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
 
 define_scenarios! {
     PrefixNoTrailingSlashNormalized => {
@@ -500,16 +601,6 @@ define_scenarios! {
             test: "pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates",
         }),
     };
-    CdcVanishedAnchorLoudCdcResumeFromMissingBinlogFailsLoudlyNotSilently => {
-        matrix: FailLoud,
-        id: "cdc_vanished_anchor_loud__cdc_resume_from_missing_binlog_fails_loudly_not_silently",
-        what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_cdc.rs",
-            test: "cdc_resume_from_missing_binlog_fails_loudly_not_silently",
-        }),
-    };
     CdcVanishedAnchorLoudMssqlCdcResumePastRetentionErrorsNotASilentGap => {
         matrix: FailLoud,
         id: "cdc_vanished_anchor_loud__mssql_cdc_resume_past_retention_errors_not_a_silent_gap",
@@ -518,16 +609,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_cdc_mssql.rs",
             test: "mssql_cdc_resume_past_retention_errors_not_a_silent_gap",
-        }),
-    };
-    CdcVanishedAnchorLoudOracleCdcResumePastLogRetentionFailsLoudly => {
-        matrix: FailLoud,
-        id: "cdc_vanished_anchor_loud__oracle_cdc_resume_past_log_retention_fails_loudly",
-        what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_cdc_oracledb.rs",
-            test: "oracle_cdc_resume_past_log_retention_fails_loudly",
         }),
     };
     CdcUnroutableConfiguredTableLoud => {
@@ -1713,46 +1794,6 @@ define_scenarios! {
             test: "a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle",
         }),
     };
-    RefusalStateCdcTableRejoined => {
-        matrix: FailLoud,
-        id: "refusal_state_cdc_table_rejoined",
-        what: "RIVET_STATE_CDC_TABLE_REJOINED: a table removed from `tables:` and put back",
-        codes: &[codes::STATE_CDC_TABLE_REJOINED],
-        body: Body::External(External {
-            file: "tests/live/live_cdc.rs",
-            test: "pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres",
-        }),
-    };
-    RefusalStateCdcTableRejoinedMysqlTableRemovedFromTablesAndPutBackIsRefusedUntilRebaselinedMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cdc_table_rejoined__mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql",
-        what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body.",
-        codes: &[codes::STATE_CDC_TABLE_REJOINED],
-        body: Body::External(External {
-            file: "tests/live/live_cdc.rs",
-            test: "mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql",
-        }),
-    };
-    RefusalStateCdcTableRejoinedMongoCdcCollectionRemovedFromTablesAndPutBackIsRefusedUntilRebaselinedMongo => {
-        matrix: FailLoud,
-        id: "refusal_state_cdc_table_rejoined__mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo",
-        what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body.",
-        codes: &[codes::STATE_CDC_TABLE_REJOINED],
-        body: Body::External(External {
-            file: "tests/live/live_cdc.rs",
-            test: "mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo",
-        }),
-    };
-    RefusalStateCdcTableRejoinedOracleCdcTableRemovedFromTablesAndPutBackIsRefusedUntilRebaselinedOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cdc_table_rejoined__oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle",
-        what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body.",
-        codes: &[codes::STATE_CDC_TABLE_REJOINED],
-        body: Body::External(External {
-            file: "tests/live/live_cdc.rs",
-            test: "oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle",
-        }),
-    };
     RefusalDestRelativePathMoved => {
         matrix: FailLoud,
         id: "refusal_dest_relative_path_moved",
@@ -2239,7 +2280,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`",
         codes: &[codes::SOURCE_KEYSET_KEY_UNORDERED],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mongo/mod.rs",
+            file: "crates/rivet-source-mongo/src/source/mongo/mod.rs",
             test: "an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code",
         }),
     };
@@ -2499,7 +2540,7 @@ define_scenarios! {
         what: "a replication protocol invariant or a poisoned transaction stops as an internal source invariant",
         codes: &[codes::INTERNAL_SOURCE_INVARIANT],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/postgres/pgoutput.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/pgoutput.rs",
             test: "protocol_invariants_and_a_poisoned_transaction_carry_their_codes",
         }),
     };
@@ -2529,7 +2570,7 @@ define_scenarios! {
         what: "a wire value no override can read ends as an internal type-builder stop, never a NULL",
         codes: &[codes::INTERNAL_TYPE_BUILDER],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mssql/arrow_convert.rs",
+            file: "crates/rivet-source-mssql/src/mssql/arrow_convert.rs",
             test: "a_foreign_cell_in_a_native_column_is_an_internal_stop",
         }),
     };
@@ -2589,7 +2630,7 @@ define_scenarios! {
         what: "a corrupt or hollow CDC checkpoint is refused by code under its failure class, never read as absent",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mongo/cdc.rs",
+            file: "crates/rivet-source-mongo/src/source/mongo/cdc.rs",
             test: "an_unrecognised_resume_token_checkpoint_is_refused_by_code",
         }),
     };
@@ -2726,10 +2767,10 @@ define_scenarios! {
     NamedCredentialS3AmbientProfile => {
         matrix: Destination,
         id: "named_credential_never_falls_back_to_an_ambient_identity_s3_ambient_profile",
-        what: "a named S3 `aws_profile` that is missing, overridden by another ambient AWS_PROFILE, or holds no static keys or web-identity role is `RIVET_DEST_CREDENTIALS_INVALID` before any request; siblings in tests/s3_named_profile.rs; a named access_key_env / secret_key_env that is unset is refused by read_credential_env.",
+        what: "a named S3 `aws_profile` that is missing, overridden by another ambient AWS_PROFILE, or holds no static keys or web-identity role is `RIVET_DEST_CREDENTIALS_INVALID` before any request; siblings in crates/rivet-delivery/tests/s3_named_profile.rs; a named access_key_env / secret_key_env that is unset is refused by read_credential_env.",
         codes: &[],
         body: Body::External(External {
-            file: "tests/s3_named_profile.rs",
+            file: "crates/rivet-delivery/tests/s3_named_profile.rs",
             test: "an_ambient_aws_profile_that_differs_is_refused_before_any_request",
         }),
     };
@@ -2765,8 +2806,10 @@ define_scenarios! {
     };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
+        also: &[Matrix::CliFlag],
         id: "range_split_resume_after_source_growth",
-        what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
+        flag: "--split",
+        what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3647,6 +3690,7 @@ define_scenarios! {
     };
     ChunkingChunkCountN => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_count_n",
         what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
         codes: &[],
@@ -3658,8 +3702,9 @@ define_scenarios! {
     };
     ChunkingChunkByDays => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_by_days",
-        what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB).",
+        what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3724,6 +3769,7 @@ define_scenarios! {
     };
     ChunkingGuardSparseBailWarn => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_sparse_bail_warn",
         what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
         codes: &[],
@@ -3735,6 +3781,7 @@ define_scenarios! {
     };
     ChunkingGuardNullKeyedRangeBail => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_null_keyed_range_bail",
         what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
         codes: &[],
@@ -3778,6 +3825,7 @@ define_scenarios! {
     };
     ChunkingKeysetUnsignedKeyCompleteness => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "keyset_unsigned_key_completeness",
         what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2).",
         codes: &[],
@@ -3858,6 +3906,1186 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_planner_zero_rows.rs",
             test: "a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres",
+        }),
+    };
+    CdcInitialSnapshotThenStream => {
+        matrix: Cdc,
+        id: "cdc_initial_snapshot_then_stream",
+        what: "`initial: snapshot`: the first run's snapshot holds the pre-existing rows. PostgreSQL, MySQL, SQL Server and Oracle also assert that the next run delivers the later insert alone; the MongoDB body asserts the snapshot only (500 documents).",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_initial_snapshot_covers_preexisting_rows",
+        }),
+    };
+    CdcResumeOnlyNewChanges => {
+        matrix: Cdc,
+        id: "cdc_resume_only_new_changes",
+        what: "new rows are delivered, and a second run from the stored position (PostgreSQL slot, MySQL binlog checkpoint, SQL Server from-LSN, MongoDB resume token, Oracle SCN checkpoint) delivers only the changes made since the first. PostgreSQL, MySQL, SQL Server and Oracle assert the ids and ops of the second run (`insert`; Oracle an `update` beside it); for MongoDB the two runs are the ones after an anchor run, and MongoDB asserts the first of them delivers every new document and the second none.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_resume_captures_only_new_changes",
+        }),
+    };
+    CdcInsertCapturePostgres => {
+        matrix: Cdc,
+        id: "cdc_insert_capture_postgres",
+        what: "PostgreSQL change stream, read directly: an INSERT, an UPDATE and a DELETE of one row decode as those three ops in commit order.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            test: "streams_insert_update_delete",
+        }),
+    };
+    CdcInsertCaptureMysql => {
+        matrix: Cdc,
+        id: "cdc_insert_capture_mysql",
+        what: "MySQL change stream, read directly: an INSERT, an UPDATE and a DELETE decode as those three ops with typed after and before images and a binlog position.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mysql/src/mysql/cdc.rs",
+            test: "streams_typed_insert_update_delete",
+        }),
+    };
+    CdcInsertCaptureMssql => {
+        matrix: Cdc,
+        id: "cdc_insert_capture_mssql",
+        what: "SQL Server change stream, read directly: the change table yields an INSERT, an update after-image and a DELETE as those three ops.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/cdc.rs",
+            test: "streams_change_operations",
+        }),
+    };
+    CdcUpdateAndDeleteCapture => {
+        matrix: Cdc,
+        id: "cdc_update_and_delete_capture",
+        what: "an UPDATE and a DELETE each arrive as a change: the update carries the row as it now is and the delete names the removed row's key. PostgreSQL, MySQL and SQL Server compare the update column by column with a batch export of the row; Oracle asserts the columns the UPDATE did not touch and the whole deleted row; MongoDB asserts the post-image document and the `_id`. SQL Server also grades a legacy LOB delete as refused and the deleted values of the MAX types.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_update_and_delete_carry_the_row",
+        }),
+    };
+    CdcResumeIdleFirstRun => {
+        matrix: Cdc,
+        id: "cdc_resume_idle_first_run",
+        what: "a first run that captures nothing still pins the position: a change made after it is captured by the next run, never skipped to the current position.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_idle_first_run_then_change_is_captured",
+        }),
+    };
+    CdcLogGoneBeforeFirstChangesRun => {
+        matrix: Cdc,
+        also: &[Matrix::FailLoud],
+        id: "cdc_log_gone_before_first_changes_run",
+        what: "the position the stream must resume from is gone before the first changes run (PostgreSQL slot dropped under a baseline; SQL Server change rows cleaned up; MongoDB oplog rolled past the resume token; MySQL a checkpoint naming a binlog file the server does not hold; Oracle a checkpoint set below the retained redo): the run fails instead of re-anchoring. All but MySQL also follow the printed re-baseline remedy and assert what the re-read baseline holds (SQL Server and MongoDB refuse twice first); MySQL asserts the failure and that no `_SUCCESS` is written. MySQL and Oracle forge the position instead of purging the server's log.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_operator_contract.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_log_gone_before_the_first_changes_run_is_refused",
+        }),
+    };
+    CdcCrashAtLeastOnce => {
+        matrix: Cdc,
+        id: "cdc_crash_at_least_once",
+        what: "a crash after a part is flushed and before the checkpoint or ack (`cdc_after_flush_before_ack`) does not advance the resume position: the next run delivers the un-acked changes again, none lost.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_crash_before_the_ack_is_reread_on_resume",
+        }),
+    };
+    CdcSchemaDrift => {
+        matrix: Cdc,
+        id: "cdc_schema_drift",
+        what: "a column added to a captured table after the stream began is delivered with its value: PostgreSQL, MySQL and Oracle on the next run, SQL Server through a new capture instance; MongoDB has no column, and a field added while the run is open is in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_schema_drift.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_delivers_a_column_added_to_the_source",
+        }),
+    };
+    CdcStopAfterColumnRollPostgres => {
+        matrix: Cdc,
+        id: "cdc_stop_after_column_roll_postgres",
+        what: "PostgreSQL: a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it, so the next run delivers that change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            test: "pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it",
+        }),
+    };
+    CdcStopAfterColumnRollMysql => {
+        matrix: Cdc,
+        id: "cdc_stop_after_column_roll_mysql",
+        what: "MySQL: a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it, so the next run delivers that change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            test: "mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it",
+        }),
+    };
+    CdcColumnAddedWhileARunIsOpenMssql => {
+        matrix: Cdc,
+        id: "cdc_column_added_while_a_run_is_open_mssql",
+        what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            test: "mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code",
+        }),
+    };
+    CdcColumnAddedBeforeAnUnreadChangeIsMinedOracle => {
+        matrix: Cdc,
+        id: "cdc_column_added_before_an_unread_change_is_mined_oracle",
+        what: "Oracle: a change written before an ADD COLUMN and mined after it is refused with RIVET_SOURCE_CDC_UNDECODABLE, nothing delivered and the checkpoint unmoved.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_a_change_older_than_an_alter_is_refused_by_code",
+        }),
+    };
+    CdcWholeDbMultiplexPostgres => {
+        matrix: Cdc,
+        id: "cdc_whole_db_multiplex_postgres",
+        what: "PostgreSQL: one export over two tables rides one slot, routes each table's changes to its own prefix, and a further run re-reads neither.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "pg_cdc_multi_table_stream_uses_one_slot_and_resumes",
+        }),
+    };
+    CdcWholeDbMultiplexMysql => {
+        matrix: Cdc,
+        id: "cdc_whole_db_multiplex_mysql",
+        what: "MySQL: one export over two tables shares one binlog checkpoint, routes each table's changes to its own prefix, and a further run re-reads neither.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "cdc_multi_table_stream_one_binlog_connection_and_resumes",
+        }),
+    };
+    CdcWholeDbMultiplexOracle => {
+        matrix: Cdc,
+        id: "cdc_whole_db_multiplex_oracle",
+        what: "Oracle: two tables in one export share one mining window and one checkpoint; one transaction over both lands in each table's prefix and a further run delivers only the later change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_two_tables_share_one_window_and_resume",
+        }),
+    };
+    CdcUncapturedCollectionInAMixedTransactionMongo => {
+        matrix: Cdc,
+        id: "cdc_uncaptured_collection_in_a_mixed_transaction_mongo",
+        what: "MongoDB: a transaction over a captured and an uncaptured collection delivers the captured change and none of the other. No body grades one MongoDB stream over several captured collections resuming: that half of the multi-table property is not covered here.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "mongo_cdc_mixed_transaction_ending_on_uncaptured_table",
+        }),
+    };
+    CdcSeqTotalOrder => {
+        matrix: Cdc,
+        id: "cdc_seq_total_order",
+        what: "the changes of one source transaction are ordered, so a current-state dedup over them keeps the last write: PostgreSQL, MySQL, SQL Server and Oracle assert that N updates of one key share one `__pos` with `__seq` 0..N-1 and the greatest holds the committed value; MongoDB asserts that a log with two-write transactions, deduped by (`__pos`, `__seq`), equals the source.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_orders_the_changes_of_one_transaction",
+        }),
+    };
+    CdcUntilCurrentBoundedPostgres => {
+        matrix: Cdc,
+        id: "cdc_until_current_bounded_postgres",
+        what: "PostgreSQL: an `until_current` run ends within 30 s while a writer keeps inserting, and delivers the whole backlog written before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "pg_cdc_until_current_terminates_under_sustained_writes",
+        }),
+    };
+    CdcUntilCurrentBoundedMysql => {
+        matrix: Cdc,
+        id: "cdc_until_current_bounded_mysql",
+        what: "MySQL: an `until_current` run ends while a writer keeps inserting, and delivers the whole backlog written before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "cdc_until_current_terminates_under_sustained_writes",
+        }),
+    };
+    CdcUntilCurrentBoundedMssql => {
+        matrix: Cdc,
+        id: "cdc_until_current_bounded_mssql",
+        what: "SQL Server: an `until_current` run ends within 30 s while a writer keeps inserting, and delivers the whole backlog written before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_cdc_until_current_terminates_under_sustained_writes",
+        }),
+    };
+    CdcUntilCurrentBoundedMongo => {
+        matrix: Cdc,
+        id: "cdc_until_current_bounded_mongo",
+        what: "MongoDB: an `until_current` run ends within 6 s while a writer keeps upserting, and delivers the whole backlog written before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "roast_until_current_terminates_under_sustained_writes_and_keeps_backlog",
+        }),
+    };
+    CdcShardedMongoRunDeliversEveryWriteCommittedBeforeItStarted => {
+        matrix: Cdc,
+        id: "cdc_sharded_mongo_run_delivers_every_write_committed_before_it_started",
+        what: "MongoDB sharded source (mongos merges two shards' change streams): after each of four rounds of writes a run is made, and the loaded ClickHouse state equals the source, so a run delivers every write committed before it started. The nightly mongo-versions job runs it on 4.4 and 5.0 too, where the stream opens without pre-images; the request rule is pinned by the_pre_image_request_follows_the_server_version. Chunks moving and runs killed are a_sharded_mongo_stream_with_chunks_moving_and_runs_killed_loads_into_clickhouse_as_the_source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_sharded_mongo_run_delivers_every_write_committed_before_it_started",
+        }),
+    };
+    CdcUntilCurrentOpenBoundTwoRuns => {
+        matrix: Cdc,
+        id: "cdc_until_current_open_bound_two_runs",
+        what: "with a writer committing during run 1, an `until_current` run ends; run 2 drains the rest, and the two runs together hold every id the source holds: the tail is deferred to run 2, never dropped. SQL Server compares the count, sum, minimum and maximum of the ids, not each id. Oracle also asserts that run 1 delivers the backlog, so it has no cdc_until_current_bounded row.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_until_current_open_bound_two_runs_lose_nothing",
+        }),
+    };
+    CdcNdjsonBounded => {
+        matrix: Cdc,
+        id: "cdc_ndjson_bounded",
+        what: "the NDJSON driver (`rivet cdc` without `--output`) under a live writer ends and writes the whole backlog committed before it to stdout (ADR-0023: stdout is not durable). One engine-independent driver loop, graded on PostgreSQL; Oracle's NDJSON path runs in oracle_cdc_cli_resolves_the_source_from_env_and_file_alike.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog",
+        }),
+    };
+    CdcEmptyTransactionChurn => {
+        matrix: Cdc,
+        id: "cdc_empty_transaction_churn",
+        what: "PostgreSQL slot retention: row-less transactions (DDL churn) do not pin the slot, a run that captures nothing advances `confirmed_flush_lsn` past them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot",
+        }),
+    };
+    CdcBoundedReachesOpenBoundPastForeignSpan => {
+        matrix: Cdc,
+        id: "cdc_bounded_reaches_open_bound_past_foreign_span",
+        what: "PostgreSQL slot peek: one bounded run captures every row of its table although a larger transaction on an uncaptured table sits ahead of them. The Oracle uncaptured-table leg is oracle_cdc_mixed_transaction_ending_on_uncaptured_table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction",
+        }),
+    };
+    CdcLargeTransactionAtomicAcrossCrashPostgres => {
+        matrix: Cdc,
+        id: "cdc_large_transaction_atomic_across_crash_postgres",
+        what: "PostgreSQL: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; after the next run every row of it is delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash",
+        }),
+    };
+    CdcLargeTransactionAtomicAcrossCrashMysql => {
+        matrix: Cdc,
+        id: "cdc_large_transaction_atomic_across_crash_mysql",
+        what: "MySQL: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; after the next run every row of it is delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash",
+        }),
+    };
+    CdcLargeTransactionAtomicAcrossCrashMssql => {
+        matrix: Cdc,
+        id: "cdc_large_transaction_atomic_across_crash_mssql",
+        what: "SQL Server: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_checkpoint_before_ack`; after the next run every row of it is delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash",
+        }),
+    };
+    CdcLargeTransactionAtomicAcrossCrashOracle => {
+        matrix: Cdc,
+        id: "cdc_large_transaction_atomic_across_crash_oracle",
+        what: "Oracle: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; the crashed and the next run together hold every row of it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash",
+        }),
+    };
+    CdcTypeFidelity => {
+        matrix: Cdc,
+        id: "cdc_type_fidelity",
+        what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson).",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc_type_parity.rs",
+                "tests/live/live_cdc_mongo.rs",
+            ],
+            stem: "cdc_delivers_values_as_batch_does",
+        }),
+    };
+    CdcSilentUpdateCaptured => {
+        matrix: Cdc,
+        id: "cdc_silent_update_captured",
+        what: "PostgreSQL: an update that does not bump `updated_at` (the change an incremental `WHERE updated_at > last_seen` sync misses) is captured with its new after-image. The after-image of an update on the other engines is row `cdc_update_and_delete_capture`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss",
+        }),
+    };
+    CdcPrimaryKeyChangePostgres => {
+        matrix: Cdc,
+        id: "cdc_primary_key_change_postgres",
+        what: "PostgreSQL: an UPDATE that moves the key is a delete of the old key then an insert of the new row, at one `__pos` with the insert's `__seq` after the delete's (ADR-0030); the key is not the leading column. The load cycles a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source and a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres grade the merged table; an old image that does not carry every key column never splits (pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_update, pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split); a table whose changes carry no old image is warned about at open (pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "pg_cdc_pk_changing_update_captures_and_does_not_brick",
+        }),
+    };
+    CdcPrimaryKeyChangeMysql => {
+        matrix: Cdc,
+        id: "cdc_primary_key_change_mysql",
+        what: "MySQL: a move of a composite key read from the catalog is a delete then an insert at one `__pos`, and a value change beside it stays an update. The load cycles a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source and a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_mysql grade the merged table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert",
+        }),
+    };
+    CdcPrimaryKeyChangeMssql => {
+        matrix: Cdc,
+        id: "cdc_primary_key_change_mssql",
+        what: "SQL Server: the change table records a key update as a delete and an insert; the ClickHouse cycle flags the old key deleted and the view matches the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source",
+        }),
+    };
+    CdcPrimaryKeyChangeOracle => {
+        matrix: Cdc,
+        id: "cdc_primary_key_change_oracle",
+        what: "Oracle: a key update is a delete of the old key then an insert at one position, and one statement that renumbers keys (`id = id + 1`) loses no row. Rows that differ only in the key are told apart by the LogMiner ROWID (oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row); an index-organized or row-movement table has no stable ROWID and keeps the image rule (ADR-0030; a_renumber_over_equal_images_without_a_row_id_documents_the_lost_row); a row wider than 255 columns keeps its ROWID (oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert",
+        }),
+    };
+    CdcBoundedOnStandbyFailsLoud => {
+        matrix: Cdc,
+        id: "cdc_bounded_on_standby_fails_loud",
+        what: "PostgreSQL standby (in recovery): a bounded `until_current` run fails naming the standby and the escape (`until_current: false`), before creating a slot. Needs the opt-in cdc-standby profile (python3 -m dev.pytools.cdc_stand standby).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_bounded_on_a_standby_fails_loud",
+        }),
+    };
+    CdcBoundedOnStandbyOracle => {
+        matrix: Cdc,
+        id: "cdc_bounded_on_standby_oracle",
+        what: "Oracle Data Guard standby: a bounded `until_current` run pointed at the standby.",
+        codes: &[],
+        body: Body::Open("cannot run on this stand, it needs an Oracle Data Guard standby, an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). Whether a bounded drain pointed at an Oracle standby fails loud or mines is unknown"),
+    };
+    CdcFailoverToAnotherMemberPostgres => {
+        matrix: Cdc,
+        id: "cdc_failover_to_another_member_postgres",
+        what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: with `cdc.checkpoint` the missing slot is refused and no part is written. Two strict known defects beside it: without a checkpoint a new slot is created with only a warning and the rows written during the switch are not captured (a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch); following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot",
+        }),
+    };
+    CdcFailoverToAnotherMemberOracle => {
+        matrix: Cdc,
+        id: "cdc_failover_to_another_member_oracle",
+        what: "Oracle Data Guard failover: the SAME config pointed at another member after the switch.",
+        codes: &[],
+        body: Body::Open("cannot run on this stand, it needs an Oracle Data Guard standby, an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). What a failover does to an Oracle CDC checkpoint is unknown; another database is refused (oracle_cdc_checkpoint_from_another_database_is_refused)"),
+    };
+    CdcFailoverToAnotherMemberMysql => {
+        matrix: Cdc,
+        id: "cdc_failover_to_another_member_mysql",
+        what: "MySQL failover, the SAME config pointed at another member of the cluster: refused with RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT by server identity, checkpoint unmoved and no part written; following the failover by GTID is a strict known defect (cdc_follows_a_failover_to_another_cluster_member_by_gtid).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_replica.rs",
+            test: "a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates",
+        }),
+    };
+    CdcFailoverToAnotherMemberMssql => {
+        matrix: Cdc,
+        id: "cdc_failover_to_another_member_mssql",
+        what: "SQL Server failover, the SAME config pointed at another member of the cluster: the secondary shares the primary's log, and the run resumes there after the primary's checkpoint with only the new change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_checkpoint_follows_a_failover_to_the_secondary",
+        }),
+    };
+    CdcFailoverToAnotherMemberMongo => {
+        matrix: Cdc,
+        id: "cdc_failover_to_another_member_mongo",
+        what: "MongoDB failover, the SAME config pointed at another member of the cluster: the resume token lives in the replica set's shared oplog, so the stream continues on another member with every change exactly once; a primary election (stepdown) is not exercised, the stand's second member has priority 0.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "mongo_cdc_follows_a_failover_to_another_replica_set_member",
+        }),
+    };
+    CdcOversizedTransactionBailsLoudPostgres => {
+        matrix: Cdc,
+        id: "cdc_oversized_transaction_bails_loud_postgres",
+        what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the tail spills to disk instead (the *_past_the_memory_cap_* tests).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_oversized_transaction_bails_loud_not_oom",
+        }),
+    };
+    CdcOversizedTransactionBailsLoudMysql => {
+        matrix: Cdc,
+        id: "cdc_oversized_transaction_bails_loud_mysql",
+        what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "roast_mysql_cdc_oversized_transaction_bails_loud_not_oom",
+        }),
+    };
+    CdcOversizedTransactionBailsLoudMssql => {
+        matrix: Cdc,
+        id: "cdc_oversized_transaction_bails_loud_mssql",
+        what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mbt.rs",
+            test: "roast_mssql_cdc_oversized_transaction_bails_loud_not_oom",
+        }),
+    };
+    CdcOversizedTransactionBailsLoudOracle => {
+        matrix: Cdc,
+        id: "cdc_oversized_transaction_bails_loud_oracle",
+        what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused, and the next run reads it again, never skipped.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops",
+        }),
+    };
+    CdcRebaselineRemedyRecovers => {
+        matrix: Cdc,
+        id: "cdc_rebaseline_remedy_recovers",
+        what: "the re-baseline remedy a data-loss warning or refusal prints, followed as printed from the state that printed it, delivers what the stream lost (Oracle, after a TRUNCATE: the remedy's baseline holds only the row written after it, so no removed row stays live). PostgreSQL's trigger is the slot-created warning, a run the body records as a known defect: the row written in the gap is undelivered until the remedy.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_rebaseline_remedy_recovers_the_lost_rows",
+        }),
+    };
+    CdcLostFileCheckpointIsRefusedNotReanchoredMysql => {
+        matrix: Cdc,
+        id: "cdc_lost_file_checkpoint_is_refused_not_reanchored_mysql",
+        what: "MySQL: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated. PostgreSQL has no row here: its slot on the server is the anchor, and a missing slot is row `cdc_log_gone_before_first_changes_run`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored",
+        }),
+    };
+    CdcLostFileCheckpointIsRefusedNotReanchoredMssql => {
+        matrix: Cdc,
+        id: "cdc_lost_file_checkpoint_is_refused_not_reanchored_mssql",
+        what: "SQL Server: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_lost_checkpoint_is_refused_not_reanchored",
+        }),
+    };
+    CdcLostFileCheckpointIsRefusedNotReanchoredMongo => {
+        matrix: Cdc,
+        id: "cdc_lost_file_checkpoint_is_refused_not_reanchored_mongo",
+        what: "MongoDB: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "mongo_lost_checkpoint_is_refused_not_reanchored",
+        }),
+    };
+    CdcLostFileCheckpointIsRefusedNotReanchoredOracle => {
+        matrix: Cdc,
+        id: "cdc_lost_file_checkpoint_is_refused_not_reanchored_oracle",
+        what: "Oracle: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_lost_checkpoint_is_refused_not_reanchored",
+        }),
+    };
+    CdcStateResetLiftsALostCheckpointRefusalMysql => {
+        matrix: Cdc,
+        id: "cdc_state_reset_lifts_a_lost_checkpoint_refusal_mysql",
+        what: "MySQL: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "mysql_state_reset_lifts_a_lost_checkpoint_refusal",
+        }),
+    };
+    CdcStateResetLiftsALostCheckpointRefusalMssql => {
+        matrix: Cdc,
+        id: "cdc_state_reset_lifts_a_lost_checkpoint_refusal_mssql",
+        what: "SQL Server: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_state_reset_lifts_a_lost_checkpoint_refusal",
+        }),
+    };
+    CdcStateResetLiftsALostCheckpointRefusalMongo => {
+        matrix: Cdc,
+        id: "cdc_state_reset_lifts_a_lost_checkpoint_refusal_mongo",
+        what: "MongoDB: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "mongo_state_reset_lifts_a_lost_checkpoint_refusal",
+        }),
+    };
+    CdcStateResetLiftsALostCheckpointRefusalOracle => {
+        matrix: Cdc,
+        id: "cdc_state_reset_lifts_a_lost_checkpoint_refusal_oracle",
+        what: "Oracle: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_oracledb.rs",
+            test: "oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal",
+        }),
+    };
+    CdcTablePutBackIsRefusedUntilRebaselined => {
+        matrix: Cdc,
+        also: &[Matrix::FailLoud],
+        id: "cdc_table_put_back_is_refused_until_rebaselined",
+        what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source.",
+        codes: &[codes::STATE_CDC_TABLE_REJOINED],
+        needs: CDC_TABLES,
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+            ],
+            stem: "cdc_table_removed_and_put_back_is_refused_until_rebaselined",
+        }),
+    };
+    CdcTableSwitchedOverABaselineIsRefused => {
+        matrix: Cdc,
+        id: "cdc_table_switched_over_a_baseline_is_refused",
+        what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused, twice, with nothing written; pointed back, the stream continues and delivers the row written meanwhile.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_mssql.rs",
+                "tests/live/live_cdc_mongo.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_table_switched_over_a_baseline_is_refused_then_continues",
+        }),
+    };
+    CdcGrantsHiddenOnlyUpdateDeliversNoRowPostgres => {
+        matrix: Cdc,
+        id: "cdc_grants_hidden_only_update_delivers_no_row_postgres",
+        what: "PostgreSQL (REPLICA IDENTITY FULL): under `columns_from: grants` an update that changes only a column the account may not read delivers no row, and the other changes arrive.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_postgres.rs",
+            test: "an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres",
+        }),
+    };
+    CdcGrantsHiddenOnlyUpdateDeliversNoRowOracle => {
+        matrix: Cdc,
+        id: "cdc_grants_hidden_only_update_delivers_no_row_oracle",
+        what: "Oracle: under `columns_from: grants` an update that changes only a column the account may not read.",
+        codes: &[],
+        body: Body::Open("no cell yet, Oracle reads `columns_from: grants` (a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle), but an update that changes only invisible columns is not exercised"),
+    };
+    CdcGrantsHiddenOnlyUpdateDeliversNoRowMysql => {
+        matrix: Cdc,
+        id: "cdc_grants_hidden_only_update_delivers_no_row_mysql",
+        what: "MySQL: under `columns_from: grants` an update of hidden columns only delivers no row and the checkpoint follows its commit (needs an exclusive stand).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "an_update_of_hidden_columns_only_advances_the_checkpoint_mysql",
+        }),
+    };
+    CdcGrantsHiddenOnlyUpdateDeliversNoRowMssql => {
+        matrix: Cdc,
+        id: "cdc_grants_hidden_only_update_delivers_no_row_mssql",
+        what: "SQL Server: under `columns_from: grants` an update of hidden columns only delivers no row, and the next change is delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "an_update_of_hidden_columns_only_delivers_no_row_and_the_next_change_is_delivered_mssql",
+        }),
+    };
+    CdcGrantsHiddenOnlyUpdateDeliversNoRowMongo => {
+        matrix: Cdc,
+        id: "cdc_grants_hidden_only_update_delivers_no_row_mongo",
+        what: "MongoDB: under a view account an update of hidden fields only delivers no row, and the checkpoint moves past it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mongo.rs",
+            test: "an_update_of_hidden_fields_only_advances_the_checkpoint_mongo",
+        }),
+    };
+    CdcGrantsNoHiddenValueReachesADeliveredChange => {
+        matrix: Cdc,
+        id: "cdc_grants_no_hidden_value_reaches_a_delivered_change",
+        what: "under `columns_from: grants` (MongoDB: a view account) a CDC run delivers no column or field the account may not read, by name or value, from the baseline or from an insert, update or delete, and the readable ones arrive. SQL Server reads a capture instance that holds exactly the granted columns; Oracle's hidden column is INVISIBLE and no statement rivet sends names it.",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_cdc_column_grants*.rs"],
+            stem: "a_cdc_run_under_column_grants_delivers_no_hidden_value",
+        }),
+    };
+    CdcMysqlGrantsStatementNamingACapturedTableIsRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_statement_naming_a_captured_table_is_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql",
+        }),
+    };
+    CdcMysqlGrantsTruncateSpelledInAnotherCaseOrFoldedCharacterIsRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_truncate_spelled_in_another_case_or_folded_character_is_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in capitals or with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5); with lower_case_table_names=0 a Kelvin or U+0130 spelling names another table and is delivered as before, while capitals are still refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_truncate_spelled_with_a_character_the_server_folds_is_refused_under_the_policy_mysql",
+        }),
+    };
+    CdcMysqlGrantsTruncateSpelledInAMultibyteClientCharacterSetIsRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_truncate_spelled_in_a_multibyte_client_character_set_is_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` on a server that folds case a TRUNCATE of a captured table written in a multibyte client character set with a character the server folds (gb18030 Kelvin 0x8136BF32, gb18030 U+0130 0x81309032, ujis U+0130 0x8FAAC4) is refused: the statement is matched on the bytes it was logged with.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_under_the_policy_mysql",
+        }),
+    };
+    CdcMysqlGrantsColumnRenameUnderAFoldedSpellingIsRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_column_rename_under_a_folded_spelling_is_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` on a server that folds case a RENAME COLUMN or a column swap on a captured table spelled with a folded character is refused with RIVET_SOURCE_CDC_UNDECODABLE and not delivered as nothing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_column_renamed_or_swapped_under_a_folded_spelling_is_refused_mysql",
+        }),
+    };
+    CdcMysqlGrantsNonAsciiCommentOnAnUncapturedTableIsNotRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_non_ascii_comment_on_an_uncaptured_table_is_not_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` creating and then altering an uncaptured table, with a comment in Chinese or Cyrillic text, is not refused, and the captured table's changes are delivered.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_non_ascii_comment_on_an_uncaptured_table_is_met_as_before_under_the_policy_mysql",
+        }),
+    };
+    CdcMysqlGrantsUncapturedRenameUnderAGbkClientIsNotRefused => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_uncaptured_rename_under_a_gbk_client_is_not_refused",
+        what: "MySQL binlog statements: under `columns_from: grants` a CREATE, RENAME and DROP of uncaptured tables whose name holds a GBK character with a backtick trail byte (0x81 0x60) are not refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_is_met_as_before_mysql",
+        }),
+    };
+    CdcMysqlGrantsDroppedDatabaseWithACapturedTableStopsAsBefore => {
+        matrix: Cdc,
+        id: "cdc_mysql_grants_dropped_database_with_a_captured_table_stops_as_before",
+        what: "MySQL binlog statements: under `columns_from: grants` dropping the database that holds a captured table stops the next run with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1); re-creating the table, granting its columns and re-baselining gets past it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants.rs",
+            test: "a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_columns_stop_mysql",
+        }),
+    };
+    CdcMssqlGrantsACaptureWiderThanTheGrantsOrAMissingKeyIsRefused => {
+        matrix: Cdc,
+        id: "cdc_mssql_grants_a_capture_wider_than_the_grants_or_a_missing_key_is_refused",
+        what: "SQL Server capture instances: under `columns_from: grants` a capture instance that holds a column the login may not SELECT is refused with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) naming the column and `@captured_column_list`, one that leaves a granted column out is refused with the same code before any part is written, the narrowed instance delivers, and a key column the login may not SELECT is refused with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql",
+        }),
+    };
+    CdcMssqlGrantsAColumnRevokedBetweenRunsIsRefusedByTheNextRun => {
+        matrix: Cdc,
+        id: "cdc_mssql_grants_a_column_revoked_between_runs_is_refused_by_the_next_run",
+        what: "SQL Server capture instances: a column revoked from the login between two runs: the next run is refused with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and delivers nothing of the revoked column.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "a_column_revoked_between_runs_is_refused_by_the_next_run_mssql",
+        }),
+    };
+    CdcMssqlGrantsARevokeDuringARunIsRefusedByCodeAndDeliversNothingOfTheColumn => {
+        matrix: Cdc,
+        id: "cdc_mssql_grants_a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column",
+        what: "SQL Server capture instances: a column revoked while a run is open: the run is refused with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) naming the lost column, nothing of the batch is delivered, and the next run is refused by the capture-instance check.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column_mssql",
+        }),
+    };
+    CdcMssqlGrantsABatchReadNamesItsColumns => {
+        matrix: Cdc,
+        id: "cdc_mssql_grants_a_batch_read_names_its_columns",
+        what: "SQL Server capture instances: under `columns_from: grants` full, chunked and incremental batch reads of a column-grant login pass `rivet check`, read every row and deliver no hidden column.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_column_grants_mssql.rs",
+            test: "a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql",
+        }),
+    };
+    CdcMysqlATruncateSpelledInAnotherCaseStopsTheStreamOnAFoldingServer => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server",
+        what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql",
+        }),
+    };
+    CdcMysqlATruncateSpelledWithACharacterTheServerFoldsStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream",
+        what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled with a folded character (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql",
+        }),
+    };
+    CdcMysqlADropSpelledInAnotherCaseStopsTheStreamOnAFoldingServer => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server",
+        what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 dropping a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql",
+        }),
+    };
+    CdcMysqlAStatementLoggedWriteInAnotherCaseStopsTheStreamOnAFoldingServer => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server",
+        what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a statement-format write to a captured table spelled in another case stops the stream instead of being delivered as nothing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql",
+        }),
+    };
+    CdcMysqlADatabaseDroppedWithACapturedTableStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_database_dropped_with_a_captured_table_stops_the_stream",
+        what: "MySQL binlog statements: dropping the database (or schema) that holds a captured table is refused with RIVET_SOURCE_CDC_TRUNCATED, also spelled in another case on a folding server.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_database_dropped_with_a_captured_table_stops_the_stream_mysql",
+        }),
+    };
+    CdcMysqlOnAServerThatKeepsCaseADatabaseSpelledInAnotherCaseIsAnotherDatabaseAndLeavesTheStreamRunning => {
+        matrix: Cdc,
+        id: "cdc_mysql_on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running",
+        what: "MySQL binlog statements: on a server that keeps case, a TRUNCATE, and dropping a database, spelled in another case leave the stream running.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql",
+        }),
+    };
+    CdcMysqlAPartitionRemovedFromACapturedTableStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream",
+        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_partition_removed_from_a_captured_table_stops_the_stream_mysql",
+        }),
+    };
+    CdcMysqlAPartitionedTableExchangedWithACapturedTableStopsTheStream => {
+        matrix: Cdc,
+        id: "cdc_mysql_a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream",
+        what: "MySQL binlog statements: an EXCHANGE PARTITION on another table that swaps a captured table in is refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql",
+        }),
+    };
+    CdcMysqlTheSameStatementsOnTablesTheExportDoesNotCaptureLeaveTheStreamRunning => {
+        matrix: Cdc,
+        id: "cdc_mysql_the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running",
+        what: "MySQL binlog statements: TRUNCATE, partition and DROP statements on tables the export does not capture leave the stream running.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql",
+        }),
+    };
+    CdcMysqlTheRebaselineAPartitionStopPrintsDeliversTheRowsTheSourceHolds => {
+        matrix: Cdc,
+        id: "cdc_mysql_the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds",
+        what: "MySQL binlog statements: the re-baseline a partition stop prints is followed and gets past the stop.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mysql_statement_seam.rs",
+            test: "the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mysql",
+        }),
+    };
+    CdcDrainReleasesPinnedWal => {
+        matrix: Cdc,
+        id: "cdc_drain_releases_pinned_wal",
+        what: "PostgreSQL slot retention: an un-consumed slot pins WAL, and a bounded drain advances `confirmed_flush_lsn` past the multi-MB backlog, read from the server's pg_replication_slots.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin",
+        }),
+    };
+    CdcNamesHoldingSeparators => {
+        matrix: Cdc,
+        id: "cdc_names_holding_separators",
+        what: "PostgreSQL text wire: a relation in a schema whose name holds `: ` delivers its inserts, update and delete, never cut at the first separator.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc.rs",
+            test: "pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped",
+        }),
+    };
+    CdcSteadyStateSourceConnections => {
+        matrix: Cdc,
+        id: "cdc_steady_state_source_connections",
+        what: "a steady-state CDC run opens at most two source connections, the run's own and the change stream's (MongoDB at most six).",
+        codes: &[],
+        needs: CDC,
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_cdc.rs",
+                "tests/live/live_cdc_oracledb.rs",
+            ],
+            stem: "cdc_steady_state_run_opens_no_extra_source_connection",
+        }),
+    };
+    CdcFlatIdLabel => {
+        matrix: Cdc,
+        id: "cdc_flat_id_label",
+        what: "MongoDB: the flat `_id` column is labelled by the BSON type the collection holds (ObjectId exact, numbers and strings as a logical string), not as an exact ObjectId.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mongo.rs",
+            test: "mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
+        }),
+    };
+    CdcSessionOpenCatalogCost => {
+        matrix: Cdc,
+        id: "cdc_session_open_catalog_cost",
+        what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
+            test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
+        }),
+    };
+    CliInitModeFull => {
+        matrix: CliFlag,
+        id: "init_mode_forced_full",
+        flag: "--mode",
+        what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_full",
+        }),
+    };
+    CliInitModeIncremental => {
+        matrix: CliFlag,
+        id: "init_mode_forced_incremental",
+        what: "The config `rivet init --mode incremental` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_incremental",
+        }),
+    };
+    CliInitModeChunked => {
+        matrix: CliFlag,
+        id: "init_mode_forced_chunked",
+        what: "The config `rivet init --mode chunked` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_chunked",
+        }),
+    };
+    CliInitModeCdc => {
+        matrix: CliFlag,
+        id: "init_mode_forced_cdc",
+        what: "The config `rivet init --mode cdc` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_cdc",
+        }),
+    };
+    CliInitModeTimeWindowScaffold => {
+        matrix: CliFlag,
+        id: "init_mode_forced_time_window__scaffold",
+        what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/yaml_scaffold.rs",
+            test: "time_window_mode_scaffolds_time_column_and_days_window",
+        }),
+    };
+    CliInitMongoRefusesSqlModes => {
+        matrix: CliFlag,
+        id: "init_mode_refused__mongo",
+        what: "MongoDB: `rivet init --mode` incremental, chunked or time_window is refused with the modes MongoDB supports, and no config is written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init.rs",
+            test: "init_mongo_refuses_a_forced_mode_mongo_cannot_run",
+        }),
+    };
+    CliStrategyOnDistilledCatalog => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile",
+        what: "The `mode` / `chunk_by_key` / `cursor_column` scaffold of `rivet init` is a PURE function of catalog shape, locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK -> keyset(id); PK beats a present timestamp cursor; small keyed table -> full below the 100k threshold) by the OFFLINE oracle. The decision does not read the engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/catalog_replay.rs",
+            test: "scaffold_strategy_matches_every_distilled_field_shape",
+        }),
+    };
+    CliStrategyOnDistilledCatalogOracle => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile__oracle_live_catalog",
+        what: "Oracle: every distilled GARBAGE shape created on the server, `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects, except the decimal-key shapes: `NUMBER(p,0)` is an integer key on Oracle, so they page by `keyset(ID)` where the fixture says `full`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "init_scaffolds_every_distilled_field_shape_oracle",
+        }),
+    };
+    CliNonIntegerChunkColumnBails => {
+        matrix: CliFlag,
+        id: "noninteger_chunk_column_bails",
+        what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_non_integer_chunk_column_bail",
+        }),
+    };
+    CliNondefaultSchemaProbeDegrades => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__postgres",
+        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+        }),
+    };
+    CliCurrentSchemaUnqualifiedOracle => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "chunked_over_an_unqualified_table_resolved_through_current_schema_oracle",
+        }),
+    };
+    CliWideTableIntrospectionMssql => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__mssql",
+        what: "GARBAGE, SQL Server: a table wide enough that STRING_AGG over its column names exceeds 8000 bytes (Msg 9829, #21) still plans and exports chunked. PostgreSQL and MySQL read catalog rows with no STRING_AGG, so they have no such cap.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_wide_table_introspection_mssql",
+        }),
+    };
+    CliWideTableOracle => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__oracle_thousand_columns",
+        what: "Oracle: a 1000-column table with a LOB pages by key, and the zero-length-as-NULL degradation is warned.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "a_thousand_column_table_with_a_lob_pages_by_key",
+        }),
+    };
+    CliTimeWindow => {
+        matrix: CliFlag,
+        id: "time_window_bounded_range",
+        what: "GOLDEN: `mode: time_window` with a 40-day window over rows dated today, 30 and 60 days ago exports the first two dates and none of the third.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::TimeWindow)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_time_window_exports_only_the_rows_inside_it",
+            stem: "stand_time_window",
+        }),
+    };
+    CliTimeWindowOracleColumnTypes => {
+        matrix: CliFlag,
+        id: "time_window_date_and_timestamp_columns__oracle",
+        what: "Oracle: `mode: time_window` on DATE and TIMESTAMP columns reads only the rows inside the window.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "time_window_on_date_and_timestamp_reads_only_the_window",
+        }),
+    };
+    CliTimeWindowNumericHint => {
+        matrix: CliFlag,
+        id: "time_window_numeric_from_the_catalog__postgres",
+        what: "PostgreSQL: a `mode: time_window` export over `query:` with an undeclared NUMERIC column takes its type from the catalog and succeeds with no override.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_catalog_hints.rs",
+            test: "time_window_resolves_numeric_via_base_catalog_hint",
+        }),
+    };
+    CliKeysetKeyTypeExtractable => {
+        matrix: CliFlag,
+        id: "keyset_key_type_extractable",
+        what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_keyset_decimal_key_bails",
+        }),
+    };
+    CliMongoParallelNeedsPageSize => {
+        matrix: CliFlag,
+        id: "mongo_parallel_needs_page_size",
+        what: "MongoDB: `parallel: N` on a `mode: full` export without `source.mongo.page_size` is planned as one snapshot; with it, as keyset pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-plan/src/plan/build.rs",
+            test: "full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns",
         }),
     };
 }

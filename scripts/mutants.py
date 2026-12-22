@@ -44,7 +44,7 @@ def main() -> int:
 
     with log.open("w") as fh:
         proc = subprocess.Popen(
-            ["cargo", "mutants", "--file", args.file, "-j", str(args.jobs),
+            ["cargo", "mutants", "--workspace", "--file", args.file, "-j", str(args.jobs),
              "--output", str(out), "--", "--lib"],
             stdout=fh, stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": str(tmp)},
         )

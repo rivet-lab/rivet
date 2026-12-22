@@ -47,7 +47,7 @@ pub const ZERO_DATE: &[u8] = b"0000-00-00";
 
 impl RivetValue {
     /// Map a MySQL driver value to `RivetValue` — structurally, no string reparse.
-    pub(crate) fn from_mysql(v: &mysql::Value) -> Self {
+    pub fn from_mysql(v: &mysql::Value) -> Self {
         use mysql::Value;
         match v {
             Value::NULL => RivetValue::Null,

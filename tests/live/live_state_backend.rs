@@ -4,6 +4,7 @@
 //!
 //! Oracles: DuckDB over the parts the manifests declare, the source's own count.
 
+use crate::common::need::{DuckDb, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
 
 const ROWS: i64 = 20_000;
@@ -34,15 +35,12 @@ fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// success over a dead ledger. Ignoring only the per-page cursor write stays green — the
 /// finalize-time writes still fail the run — so no single write is load-bearing here.
 #[test]
-#[ignore = "live: requires postgres + postgres-state + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_once() {
     let _lock = toxiproxy_guard();
-    ensure_toxi_proxy("postgres_state", 15433, "postgres-state:5432");
-    toxi_reset_toxics("postgres_state");
-    toxi_enable("postgres_state");
-    require_alive(LiveService::PostgresStateToxi);
+    let (state, toxi, _source) = needs::<(PostgresState, Toxiproxy, (Postgres, DuckDb))>();
+    let front = ensure_toxi_front(&toxi, &state);
     let pg = SqlEngine::Pg;
-    pg.alive();
     let (t, _guard) = pg.create("state_cut", "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, {ROWS}) g"
@@ -57,22 +55,23 @@ fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_
             "the state ledger is cut mid-run on purpose: the pages written before the cut stay, and the next run must deliver every row once",
         )
         .export_line("chunk_size: 500");
-    let toxi_url = postgres_state_toxi_url();
+    let toxi_url = postgres_state_toxi_url(&front);
     let env = [("RIVET_STATE_URL", toxi_url.as_str())];
     // Slow every ledger round-trip so the run is still paging when the first part lands.
-    toxi_add_latency("postgres_state", 40);
+    toxi_add_latency(&front, 40);
     let out_dir = rig.out_dir();
+    let cut = front.clone();
     let killer = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !has_a_part(&out_dir) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        toxi_disable("postgres_state");
+        toxi_disable(&cut);
     });
     let crashed = rig.run_args_env(&[], &env);
     killer.join().expect("the killer thread");
-    toxi_enable("postgres_state");
-    toxi_reset_toxics("postgres_state");
+    toxi_enable(&front);
+    toxi_reset_toxics(&front);
     let said = String::from_utf8_lossy(&crashed.stderr).to_string();
     assert!(
         !crashed.status.success(),
@@ -132,10 +131,12 @@ impl Drop for ScratchDb {
     }
 }
 
+/// The entries of a cell that keeps its state in a [`ScratchDb`] and reads its parts through DuckDB.
+type OnTheStateServer = (PostgresState, Postgres, DuckDb);
+
 /// A keyset-checkpointed PostgreSQL export of `rows` fresh rows (it takes the run lease).
 fn checkpointed(prefix: &str, rows: i64) -> (Rig, Box<dyn std::any::Any>) {
     let pg = SqlEngine::Pg;
-    pg.alive();
     let (t, guard) = pg.create(prefix, "id BIGINT PRIMARY KEY, v TEXT");
     pg.exec(&format!(
         "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, {rows}) g"
@@ -155,6 +156,7 @@ fn checkpointed(prefix: &str, rows: i64) -> (Rig, Box<dyn std::any::Any>) {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_least_privilege_role_keeps_the_whole_state_in_its_own_schema() {
+    let _stand = needs::<OnTheStateServer>();
     let db = ScratchDb::new("st_lp");
     let role = unique_name("st_lp_role");
     let mut c = db.client();
@@ -203,6 +205,7 @@ fn a_least_privilege_role_keeps_the_whole_state_in_its_own_schema() {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn thirty_two_concurrent_runs_on_one_postgres_state_all_finish() {
+    let _stand = needs::<OnTheStateServer>();
     let db = ScratchDb::new("st_32");
     let url = db.url();
     let rigs: Vec<_> = (0..32)
@@ -250,6 +253,7 @@ fn thirty_two_concurrent_runs_on_one_postgres_state_all_finish() {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_state_db_whose_timezone_is_not_utc_continues_the_cursor() {
+    let _stand = needs::<OnTheStateServer>();
     let db = ScratchDb::new("st_tz");
     db.client()
         .batch_execute(&format!(
@@ -258,7 +262,6 @@ fn a_state_db_whose_timezone_is_not_utc_continues_the_cursor() {
         ))
         .unwrap();
     let pg = SqlEngine::Pg;
-    pg.alive();
     let (t, _g) = pg.create(
         "st_tz",
         "id BIGINT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL",
@@ -305,6 +308,7 @@ fn a_state_db_whose_timezone_is_not_utc_continues_the_cursor() {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn moving_from_a_sqlite_state_to_a_postgres_state_loses_no_row() {
+    let _stand = needs::<OnTheStateServer>();
     let db = ScratchDb::new("st_move");
     let (rig, _t) = checkpointed("st_move", 3000);
     assert!(
@@ -321,7 +325,7 @@ fn moving_from_a_sqlite_state_to_a_postgres_state_loses_no_row() {
         String::from_utf8_lossy(&moved.stderr)
     );
     duckdb_declared_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         6000,
         3000,
@@ -336,6 +340,7 @@ fn moving_from_a_sqlite_state_to_a_postgres_state_loses_no_row() {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history() {
+    let _stand = needs::<OnTheStateServer>();
     let db = ScratchDb::new("st_big");
     let url = db.url();
     let (rig, _t) = checkpointed("st_big", 5000);

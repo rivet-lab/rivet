@@ -4,39 +4,31 @@
 //!   * Task 4.1 — retry contract at runtime (not just classifier-level)
 //!   * Task 4.2 — mid-stream transient failures, then recovery
 //!
-//! Every test that manipulates Toxiproxy registers the `postgres` proxy
-//! lazily via `ensure_toxi_proxy("postgres", 15432, "postgres:5432")` and
-//! clears leftover toxics at the start so the suite is resilient to
-//! interleaved reruns.
+//! Every test that manipulates Toxiproxy takes its route from `ensure_toxi_front`,
+//! which creates it on demand, enables it and clears leftover toxics, so the
+//! suite is resilient to interleaved reruns.
 
 use std::time::Duration;
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
-/// Idempotent setup: register the proxy and wipe any previous toxics.
-fn reset_postgres_proxy() {
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
-}
-
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
     // Negative control: without any toxic, routing through Toxiproxy must
     // behave identically to the direct postgres URL.  If this fails, the
     // subsequent fault-injection tests cannot be trusted.
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Toxiproxy);
-    reset_postgres_proxy();
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     // Seed on primary, export through toxi URL.
     let table = seed_pg_numeric_table(5);
     let export_name = unique_name("qa41_baseline");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -52,20 +44,19 @@ fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn export_survives_transient_latency_added_via_toxiproxy() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Toxiproxy);
-    reset_postgres_proxy();
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
-    let toxic = toxi_add_latency("postgres", 50);
+    let toxic = toxi_add_latency(&front, 50);
 
     let table = seed_pg_numeric_table(5);
     let export_name = unique_name("qa41_latency");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -78,7 +69,7 @@ fn export_survives_transient_latency_added_via_toxiproxy() {
     let out_run = rig.run_args(&["--export", &export_name]);
     let took = t0.elapsed();
     let _ = toxic;
-    toxi_reset_toxics("postgres");
+    toxi_reset_toxics(&front);
 
     assert!(
         out_run.status.success(),
@@ -95,19 +86,18 @@ fn export_survives_transient_latency_added_via_toxiproxy() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Toxiproxy);
-    reset_postgres_proxy();
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
-    toxi_disable("postgres");
+    toxi_disable(&front);
 
     let export_name = unique_name("qa42_disabled");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query("SELECT 1::int")
         .mode("full")
         .export_line("tuning:")
@@ -116,7 +106,7 @@ fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
     let out_run = rig.run_args(&["--export", &export_name]);
 
     // Re-enable before assertions so subsequent tests are not affected.
-    toxi_enable("postgres");
+    toxi_enable(&front);
 
     assert!(
         !out_run.status.success(),
@@ -135,19 +125,17 @@ fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn export_recovers_after_mid_stream_connection_reset_with_retries() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
-    require_alive(LiveService::Toxiproxy);
-    reset_postgres_proxy();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_numeric_table(50);
     let export_name = unique_name("qa42_midstream");
     let (out_host, out_container) = duckdb_shared_workdir("qa42_midstream_oracle");
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!(
             r#"SELECT id FROM {table_name}"#,
             table_name = table.name()
@@ -168,7 +156,7 @@ fn export_recovers_after_mid_stream_connection_reset_with_retries() {
             ("RIVET_TEST_PAUSE_MARKER", &marker_env),
         ],
     );
-    let reset = reset_peer_until("postgres", &marker, || {
+    let reset = reset_peer_until(&front, &marker, || {
         run.stderr_so_far().contains("retry 2/") || matches!(run.try_wait(), Ok(Some(_)))
     });
     let out_run = run.wait_with_output().expect("reap the run");
@@ -266,19 +254,17 @@ fn seed_pg_padded_table(rows: i64, pad_bytes: usize) -> PgTable {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
-    require_alive(LiveService::Toxiproxy);
-    reset_postgres_proxy();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());
     let export_name = unique_name("pg_cut_midrow");
     let (out_host, out_container) = duckdb_shared_workdir("pg_cut_midrow_oracle");
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!("SELECT id, pad FROM {}", table.name()))
         .mode("full")
         .export_line("tuning:")
@@ -288,7 +274,7 @@ fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_
     assert_midrow_cut_retried_and_delivered_exactly_once(
         &rig,
         &export_name,
-        "postgres",
+        &front,
         CUT_AFTER_BYTES,
         CUT_ROWS,
         usize::try_from(CUT_PAD_BYTES).unwrap(),

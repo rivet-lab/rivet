@@ -9,7 +9,7 @@
 //! keeps no mid-run checkpoint, so the re-run rescans and the orphaned crash
 //! page's rows survive as duplicates, deduped downstream by `_id`).
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{DuckDb, Mongo, needs};
 use crate::common::*;
 
 const PORT: u16 = 27017;
@@ -21,10 +21,9 @@ const PORT: u16 = 27017;
 /// not exercise the per-worker naming). (runner-coverage-matrix
 /// run_unique_part_naming: mongo_parallel cell.)
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mongo_par_clobber");
     MongoTest::connect(PORT, &db).seed_int_id("t", 100);
     let rig = Rig::mongo_batch("t")
@@ -40,7 +39,7 @@ fn mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber() {
     // 200 rows over 100 distinct is CORRECT here — two full
     // snapshots into one prefix — so neither "complete" nor "at least once" fits.
     duckdb_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "_id",
         200,
         100,
