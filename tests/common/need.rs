@@ -2,6 +2,7 @@
 
 use super::stand::readiness::{Down, Readiness};
 use super::stand::{Entry, Stand, stand};
+use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
 
@@ -45,24 +46,22 @@ pub struct Held<E: StandEntry> {
 impl<E: StandEntry> Held<E> {
     /// Probe the entry and hand back its handle.
     fn probe() -> Held<E> {
-        let entry = match stand().entry(E::SERVICE) {
-            Ok(entry) => entry,
-            Err(e) => panic!("{}: {e}", E::NAME),
-        };
-        let at = entry.published_at();
-        require_entry(
-            E::NAME,
-            entry,
-            at.as_ref().map(|(host, port)| (host.as_str(), *port)),
-        );
-        if E::SERVICE == "postgres"
-            && let Some(url) = entry.url()
-        {
-            require_no_shadowing_schema(&url);
-        }
         Held {
-            entry,
+            entry: probe_entry(E::NAME, E::SERVICE),
             marker: PhantomData,
+        }
+    }
+
+    /// The registry entry this handle was probed on.
+    pub fn entry(&self) -> &'static Entry {
+        self.entry
+    }
+
+    /// The `host:port` the entry is reached at, with the process's port override applied.
+    pub fn addr(&self) -> String {
+        match self.entry.published_at() {
+            Some((host, port)) => format!("{host}:{port}"),
+            None => panic!("{}: the stand entry publishes no port", E::SERVICE),
         }
     }
 
@@ -174,6 +173,16 @@ stand_entries! {
     OracleLatin1 => "oracle-latin1",
 }
 
+impl Needs for () {
+    type Held = ();
+
+    fn entries() -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
+
+    fn hold() -> Self::Held {}
+}
+
 impl<A: Needs, B: Needs> Needs for (A, B) {
     type Held = (A::Held, B::Held);
 
@@ -198,8 +207,54 @@ impl<A: Needs, B: Needs, C: Needs> Needs for (A, B, C) {
     }
 }
 
+/// Probe the entry `service` under the name `name`, stopping with its down text when it is not there.
+fn probe_entry(name: &str, service: &str) -> &'static Entry {
+    let entry = match stand().entry(service) {
+        Ok(entry) => entry,
+        Err(e) => panic!("{name}: {e}"),
+    };
+    let at = entry.published_at();
+    require_entry(
+        name,
+        entry,
+        at.as_ref().map(|(host, port)| (host.as_str(), *port)),
+    );
+    if service == "postgres"
+        && let Some(url) = entry.url()
+    {
+        require_no_shadowing_schema(&url);
+    }
+    entry
+}
+
+/// The (name, service) of the entry a batch cell of `engine` reads: its primary source.
+pub fn source_entry(engine: SourceType) -> (&'static str, &'static str) {
+    let service = match stand().primary_source(engine) {
+        Ok(entry) => entry.service.as_str(),
+        Err(e) => panic!("{e}"),
+    };
+    match ENTRIES.iter().find(|(_, s)| *s == service) {
+        Some(found) => *found,
+        None => panic!("{service}: no marker names the stand entry"),
+    }
+}
+
+/// [`needs`] of a body that takes its engine as a value: the engine's primary source, then `N`, in one declaration.
+pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
+    let (name, service) = source_entry(engine);
+    list_and_end(&[vec![(name, service)], N::entries()].concat());
+    probe_entry(name, service);
+    N::hold()
+}
+
 /// Declare the stand entries a cell needs: in list mode print them and end the cell, else stop with the down text of the first one not there and return the handles.
 pub fn needs<N: Needs>() -> N::Held {
+    list_and_end(&N::entries());
+    N::hold()
+}
+
+/// In list mode print `entries` as the needs of the running cell and end it; else do nothing.
+fn list_and_end(entries: &[(&str, &str)]) {
     if std::env::var(LIST_VAR).is_ok_and(|v| v == LIST_VALUE) {
         if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
             panic!("{}", list_refusal());
@@ -209,11 +264,10 @@ pub fn needs<N: Needs>() -> N::Held {
             .unwrap_or("<unnamed test>")
             .to_string();
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{}", list_line(&cell, &N::entries()));
+        let _ = writeln!(out, "{}", list_line(&cell, entries));
         let _ = out.flush();
         std::process::exit(0);
     }
-    N::hold()
 }
 
 /// Whether the `NEXTEST` value says one test per process.

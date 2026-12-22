@@ -291,15 +291,6 @@ impl Eng {
         }
     }
 
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
-        }
-    }
-
     fn rig(self, table: &str) -> Rig {
         match self {
             Eng::Mysql => Rig::mysql_batch(table),
@@ -552,7 +543,6 @@ fn matches_pin(pin: &str, got: &str) -> bool {
 }
 
 fn matrix(eng: Eng) {
-    require_alive(eng.live());
     let col = match eng {
         Eng::Mysql => 0,
         Eng::Postgres => 1,
@@ -576,27 +566,31 @@ fn matrix(eng: Eng) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_mysql() {
+    let _mysql = needs::<Mysql>();
     matrix(Eng::Mysql);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_postgres() {
+    let _pg = needs::<Postgres>();
     matrix(Eng::Postgres);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_mssql() {
+    let _mssql = needs::<Mssql>();
     matrix(Eng::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_oracle() {
+    let _oracle = needs::<crate::common::need::Oracle>();
     matrix(Eng::Oracle);
 }
 

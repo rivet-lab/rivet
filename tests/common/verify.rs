@@ -1310,13 +1310,7 @@ impl Case {
             }
             Some("gcs") => match s(dest, "endpoint") {
                 Some(ep) => {
-                    super::storage::gcs_pull_prefix(
-                        &ep.replace(":14443", ":4443"),
-                        bucket,
-                        &root,
-                        None,
-                        &into,
-                    );
+                    super::storage::gcs_pull_prefix(&unproxied(ep), bucket, &root, None, &into);
                 }
                 None => {
                     let vars = "real GCS destination: no host ADC (`gcloud auth application-default login`)";
@@ -1901,20 +1895,25 @@ fn success_manifests(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// `url` with a Toxiproxy port of the stand replaced by the port of the entry behind it.
+fn unproxied(url: &str) -> String {
+    super::stand::stand()
+        .fronted_ports()
+        .iter()
+        .fold(url.to_string(), |u, (front, own)| {
+            match u.strip_suffix(&format!(":{front}")) {
+                Some(rest) => format!("{rest}:{own}"),
+                None => u.replace(&format!(":{front}/"), &format!(":{own}/")),
+            }
+        })
+}
+
 /// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
     if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
-    [
-        (":15432/", ":5432/"),
-        (":6432/", ":5432/"),
-        (":13306/", ":3306/"),
-        (":13307/", ":3307/"),
-        (":27019/", ":27017/"),
-    ]
-    .iter()
-    .fold(url.to_string(), |u, (from, to)| u.replace(from, to))
+    unproxied(url).replace(":6432/", ":5432/")
 }
 
 #[test]

@@ -186,7 +186,8 @@ x-stand:
       role: proxy
       port: 8474
       stacks: [lean, full, mongo]
-      live: {Toxiproxy: 8474, PostgresToxi: 15432, PostgresStateToxi: 15433, MysqlToxi: 13306}
+      live: {Toxiproxy: 8474}
+      fronts: {postgres: 15432, postgres-state: 15433, mysql: 13306, mysql-cdc: 13307, mongo: 27019, fake-gcs: 14443}
     duckdb:
       role: validator
       stacks: [core, lean, full, mongo, reader]
