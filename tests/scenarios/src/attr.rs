@@ -2553,7 +2553,7 @@ define_scenarios! {
         what: "a wire value no override can read ends as an internal type-builder stop, never a NULL",
         codes: &[codes::INTERNAL_TYPE_BUILDER],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mssql/arrow_convert.rs",
+            file: "crates/rivet-source-mssql/src/mssql/arrow_convert.rs",
             test: "a_foreign_cell_in_a_native_column_is_an_internal_stop",
         }),
     };
@@ -3942,7 +3942,7 @@ define_scenarios! {
         what: "SQL Server change stream, read directly: the change table yields an INSERT, an update after-image and a DELETE as those three ops.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mssql/cdc.rs",
+            file: "crates/rivet-source-mssql/src/mssql/cdc.rs",
             test: "streams_change_operations",
         }),
     };

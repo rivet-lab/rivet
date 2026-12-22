@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
+import io
 import json
 import os
 import re
@@ -1018,6 +1020,11 @@ def self_test_loaders() -> None:
                     engines.rows("mssql", registry.url_of(entry), name)
                 parts = [len(re.search(r"FROM (\S+)", q).group(1).split(".")) for q in counted]
                 assert len(parts) == len(names) and max(parts) <= 2, f"RED: the count of a schema-qualified table of {service} is asked as a three-part name: {[q for q in counted if q.count('.') > 1][:2]}"
+        cdc._sqlcmd = lambda url, q=None, sql=None: Proc(("sqlcmd",), 1, "", "Login timeout expired")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            unread = engines.rows("mssql", "", "ext.heap_no_key")
+        assert unread is None and "ext.heap_no_key: count refused: exit 1: Login timeout expired" in said.getvalue(), f"RED: a refused count hides the client's reason: {said.getvalue()!r}"
     finally:
         cdc._sqlcmd = real_sqlcmd
     self_test_hooks(entries)

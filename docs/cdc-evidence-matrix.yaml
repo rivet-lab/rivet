@@ -230,7 +230,7 @@ shapes:
         captured database and partition TRUNCATE/DROP/EXCHANGE (query_refusal), graded by the
         statement-truth replay and the cells of cdc_mysql_no_policy_* in docs/cdc-matrix.yaml."
     mssql:
-      sound: "closed 2026-08-25 (crates/rivet-source/src/source/mssql/cdc.rs::resume_from_checkpoint). A
+      sound: "closed 2026-08-25 (crates/rivet-source-mssql/src/mssql/cdc.rs::resume_from_checkpoint). A
         checkpoint that PARSES but carries no 'lsn' yielded None via `.and_then`, which
         fill_sql turns into fn_cdc_get_min_lsn — the entire retained change table re-read
         and re-delivered under a green exit (MEASURED live: ids [1,2,3,4] where [4] was

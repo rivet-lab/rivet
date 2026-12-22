@@ -20,7 +20,7 @@
 
 - id: mssql-cdc-ignores-checkpoint-lsn
   class: "SQL Server CDC open() drops the checkpoint LSN -> every run re-reads the whole retained change table"
-  file: crates/rivet-source/src/source/mssql/cdc.rs
+  file: crates/rivet-source-mssql/src/mssql/cdc.rs
   old: |2-
                 from_lsn: cfg.from_lsn.clone(),
   new: |2-

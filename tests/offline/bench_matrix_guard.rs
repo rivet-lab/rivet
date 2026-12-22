@@ -5,6 +5,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 use rivet::config::SourceType;
+use rivet::config::capability::EngineCapabilities as _;
 use serde_yaml_ng::{Mapping, Value};
 
 /// The guarded file, repo-relative.
