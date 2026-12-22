@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
@@ -178,6 +179,25 @@ impl EngineInterface for OracleEngine {
             return Ok(());
         }
         super::cdc::refuse_uncapturable_tables(url, tls, tables)
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut src = super::OracleSource::connect_with_tls(url, tls)?;
+        crate::source::column_grants::readable_through_source(&mut src, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
     }
 }
 

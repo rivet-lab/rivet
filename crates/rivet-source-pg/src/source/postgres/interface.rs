@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun,
     opts_of_another_engine, spill_dir_for, with_setup_hint,
@@ -192,6 +193,25 @@ impl EngineInterface for PostgresEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut client = super::connect_client(url, tls)?;
+        super::column_grants::readable_columns_of(&mut client, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
     }
 }
 

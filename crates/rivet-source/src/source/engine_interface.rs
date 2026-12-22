@@ -152,6 +152,22 @@ pub trait EngineInterface: Sync {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<()>;
+
+    /// The readable columns of each named table, as this engine's own catalog answers them for a type report.
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>>;
+
+    /// The `schema.table` a change-capture instance emits, `None` when this engine names no capture instance.
+    fn capture_instance_relation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        capture_instance: &str,
+    ) -> Option<Result<Option<String>>>;
 }
 
 /// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
@@ -346,5 +362,23 @@ impl EngineInterface for ReadsNothing {
             return Ok(());
         }
         Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn readable_columns(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
     }
 }

@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, resolve_checkpoint, with_setup_hint,
@@ -215,6 +216,24 @@ impl EngineInterface for MongoEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        Ok(HashMap::new())
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
     }
 }
 

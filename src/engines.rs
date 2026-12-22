@@ -46,6 +46,7 @@ pub fn connect(
 
 #[cfg(not(feature = "oracle"))]
 mod without_oracle {
+    use crate::source::cdc::ReadableColumns;
     use crate::source::preflight::{ExportProbe, ProbedSource};
     use std::collections::HashMap;
     use std::path::Path;
@@ -202,6 +203,24 @@ mod without_oracle {
             _tables: &[String],
         ) -> Result<()> {
             Err(oracle_feature_missing())
+        }
+
+        fn readable_columns(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<HashMap<String, ReadableColumns>> {
+            Ok(HashMap::new())
+        }
+
+        fn capture_instance_relation(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _capture_instance: &str,
+        ) -> Option<Result<Option<String>>> {
+            None
         }
     }
 }

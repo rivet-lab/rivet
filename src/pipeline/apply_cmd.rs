@@ -242,7 +242,9 @@ pub fn run_apply_command(
         let cfg_dir = Path::new(cfg_path)
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        super::load_spec::record_after_run(config, export, &state, cfg_dir, None, &summary);
+        super::load_spec::record_after_run(
+            engines, config, export, &state, cfg_dir, None, &summary,
+        );
     }
 
     let entry = super::aggregate::entry_from_summary(&summary);
@@ -279,7 +281,7 @@ fn admitted_config(
                 .find(|e| e.name == artifact.export_name)
             {
                 super::load_spec::refuse_recorded_microseconds(
-                    &config, export, state, plan_dir, None, overrides,
+                    engines, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))

@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
@@ -197,5 +198,27 @@ impl EngineInterface for MssqlEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut src = super::MssqlSource::connect_with_tls(url, tls)?;
+        crate::source::column_grants::readable_through_source(&mut src, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        Some(
+            super::cdc::source_object_of_capture_instance(url, capture_instance, tls)
+                .map(|object| object.map(|(schema, table)| format!("{schema}.{table}"))),
+        )
     }
 }
