@@ -1942,8 +1942,7 @@ state_cells!(fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_
 /// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again, every id survives and the surplus is declared.
 fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = state.needs_source::<DuckDb>(kind);
     let columns = format!(
         "id {} PRIMARY KEY, name VARCHAR(20) NOT NULL",
         e.range_int()

@@ -11,9 +11,10 @@ use std::cell::OnceCell;
 use std::path::Path;
 
 use super::Rig;
-use super::need::{Needs, PostgresState, needs};
+use super::need::{Needs, PostgresState, needs, needs_source};
 use super::state::ScratchStateSchema;
 use super::state_db::{StateBackend, StateDb};
+use rivet::config::SourceType;
 
 /// The state one generated cell runs on: SQLite beside the rig's config, or a schema of its own on the state server.
 pub struct StateCell {
@@ -40,6 +41,14 @@ impl StateCell {
         match self.backend {
             StateBackend::Sqlite => needs::<N>(),
             StateBackend::Postgres => needs::<(N, PostgresState)>().0,
+        }
+    }
+
+    /// [`StateCell::needs`] of a body that takes its engine as a value: the engine's primary source comes first.
+    pub fn needs_source<N: Needs>(&self, engine: SourceType) -> N::Held {
+        match self.backend {
+            StateBackend::Sqlite => needs_source::<N>(engine),
+            StateBackend::Postgres => needs_source::<(N, PostgresState)>(engine).0,
         }
     }
 

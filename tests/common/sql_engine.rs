@@ -63,7 +63,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
     let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
     {
         LiveSource::Sql(e) => {
-            e.alive();
+            e.alive_with::<need::DuckDb>();
             let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
             let (table, guard) = e.create("seeded_full", &columns);
             e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
@@ -73,7 +73,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
             (rig, "id", Some(1), guard)
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            need::needs::<(need::Mongo, need::DuckDb)>();
             let db = unique_name("seeded_full");
             let url = mongo_url(kind, &db);
             let source = super::MongoTest::connect_url(&url, &db);

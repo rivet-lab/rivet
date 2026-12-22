@@ -2495,7 +2495,7 @@ fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
 /// `chunk_by_key` with `parallel: 4` delivers every key of `1..=3000` exactly once and fans out to at least two range workers.
 fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
+    let _duckdb = e.alive_with::<DuckDb>();
     let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
     let (table, _guard) = e.create("pk_par", &columns);
     e.insert_rows(&table, "id, payload", 1..=3000, |i| format!("({i}, {i})"));

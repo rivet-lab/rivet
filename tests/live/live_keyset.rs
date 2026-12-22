@@ -2276,8 +2276,7 @@ fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
 /// Three `keyset_incremental` runs over a text key and over an integer key: 1000 rows, nothing new, then only the 500 added keys, each key once.
 fn keyset_resume_reads_only_new_keys(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = e.alive_with::<DuckDb>();
     for (column, text) in [("VARCHAR(40)", true), (e.range_int(), false)] {
         let key = |n: i64| {
             if text {
