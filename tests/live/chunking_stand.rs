@@ -20,7 +20,6 @@ use crate::common::need::{
     Azurite, DuckDb, FakeGcs, Minio, Mongo, Mssql, Mysql, Needs, Postgres, needs, needs_source,
 };
 use crate::common::*;
-use rivet::config::SourceType;
 
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -3180,7 +3179,7 @@ fn keyset_key_with_no_unique_index_bails(kind: SourceType) {
 /// Range chunking over ids `1..=50` and `1001..=1050`: the empty middle windows lose no row and the run completes.
 fn range_over_a_gappy_key_loses_no_row(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
+    let _duckdb = e.alive_with::<DuckDb>();
     let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
     let (table, _guard) = e.create("stand_gappy", &columns);
     e.insert_rows(&table, "id, payload", 1..=100, |g| {
