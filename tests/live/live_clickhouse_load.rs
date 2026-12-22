@@ -639,6 +639,47 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
     );
 }
 
+/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts and after the whole prefix was deleted.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
+    let (clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_nostage", 5);
+    let db = Db::new("rivet_chtest");
+    let prefix = unique_name("chnostage");
+    let rig = Rig::pg_batch(&tbl)
+        .mode("full")
+        .dest_gcs(BUCKET, &prefix, &gcs.url())
+        .top_line(&load_line(&clickhouse.url(), &db, ", cleanup_source: true"));
+    let source = pg_rows(&mut c, &tbl);
+    let held = || {
+        clickhouse_rows(&format!(
+            "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
+            db.0
+        ))
+    };
+    let parts = || {
+        rig.fake_gcs_destination_names()
+            .into_iter()
+            .filter(|n| n.ends_with(".parquet"))
+            .count()
+    };
+
+    rig.run_ok();
+    assert_eq!(parts(), 1, "the run stages one part");
+    load(&rig);
+    assert_eq!(held(), source);
+    assert_eq!(parts(), 0, "cleanup_source removed the loaded part");
+    load(&rig);
+    assert_eq!(held(), source, "a load after the cleanup writes nothing");
+
+    rig.empty_fake_gcs_destination();
+    assert_eq!(rig.fake_gcs_destination_names(), Vec::<String>::new());
+    load(&rig);
+    assert_eq!(held(), source, "a load over an empty prefix writes nothing");
+}
+
 /// An incremental export: the first (cursor-less) run loads a table, the first
 /// delta renames it into the change log behind a view that picks the latest cursor.
 #[test]
