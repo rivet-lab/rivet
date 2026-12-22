@@ -68,7 +68,8 @@ const REQUIRE_ALIVE_PIN: usize = 12; // ratchet-pin: stand-require-alive-calls (
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
 // 2895 -> 2874 (2026-12-22): the generated chunking cells carry one derived reason each.
-const IGNORE_REASON_PIN: usize = 2340; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
+const IGNORE_REASON_PIN: usize = 2338; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
