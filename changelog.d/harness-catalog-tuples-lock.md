@@ -1,0 +1,1 @@
+- **Harness: the PostgreSQL cells that count the catalog tuples of one CDC session open measure one at a time.** Beside a neighbour creating a thousand tables a session re-reads its catalog, so a cell counted 749 to 1208 tuples where the open itself reads 140, and went red.

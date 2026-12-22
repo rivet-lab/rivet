@@ -7,9 +7,11 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod destination;
-pub mod format;
-pub mod manifest;
+pub mod facade;
+
+mod destination;
+mod format;
+mod manifest;
 
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;

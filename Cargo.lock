@@ -3920,6 +3920,7 @@ dependencies = [
  "rivet-plan",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-mongo",
  "rivet-source-mssql",
  "rivet-source-oracle",
  "rivet-source-pg",
@@ -3930,6 +3931,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "shlex",
  "simdutf8",
  "syn 3.0.9",
  "tempfile",
@@ -4163,10 +4165,8 @@ dependencies = [
  "byteorder",
  "chrono",
  "flate2",
- "futures-util",
  "libc",
  "log",
- "mongodb",
  "mysql",
  "mysql_common",
  "parquet",
@@ -4182,9 +4182,25 @@ dependencies = [
  "serde_yaml_ng",
  "simdutf8",
  "tempfile",
- "tokio",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-mongo"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "futures-util",
+ "log",
+ "mongodb",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

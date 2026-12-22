@@ -131,6 +131,7 @@ persists a resume position.
 ```bash
 rivet cdc --source-env DATABASE_URL --table orders                 # NDJSON to stdout
 rivet cdc --source-env DATABASE_URL --table orders --output ./cdc --format parquet --checkpoint ./o.ckpt
+rivet cdc --source-env DATABASE_URL --table dbo.orders --capture-instance dbo_orders   # SQL Server: the capture instance is required
 ```
 
 The full reference — per-engine prerequisites, `--slot` / `--capture-instance` /
@@ -234,7 +235,7 @@ For most real tables the actual per-row size falls between these two bounds. The
 
 **How to get a precise number:** run `rivet run` once with `RUST_LOG=info` against a representative sample, then check the `peak_rss` in the logged summary or in `rivet metrics`. That measured value from your actual data is more reliable than any pre-run estimate.
 
-**Planned enhancement:** a future `rivet plan --sample N` flag will query up to N rows to compute a data-driven row-width estimate. This will narrow the uncertainty for variable-width schemas without a full table scan.
+**Planned enhancement:** a future row-sampling flag of `rivet plan` will query up to a given number of rows to compute a data-driven row-width estimate. This will narrow the uncertainty for variable-width schemas without a full table scan.
 
 ### Plan artifact structure
 
@@ -746,6 +747,7 @@ rivet load --config <PATH> [OPTIONS]
 ```bash
 rivet load -c my_export.yaml
 rivet load -c my_export.yaml --table orders --json
+rivet load -c my_export.yaml --pool 4
 ```
 
 ---
@@ -767,6 +769,11 @@ rivet compact --config <PATH> [OPTIONS]
 | `--run-id` | | string | generated | Correlation id stamped on every warehouse job of this compaction (BigQuery `rivet_run` label); env `RIVET_RUN_ID` |
 | `--json` | | bool | off | Print the per-table result as JSON to stdout (the result lines go to stderr) |
 | `--summary-output` | | PATH | — | Write the per-table result as JSON to this file |
+
+```bash
+rivet compact -c my_export.yaml
+rivet compact -c my_export.yaml --pool 4
+```
 
 ---
 
@@ -953,7 +960,7 @@ Alias (same semantics — **checkpoint stuck**, not “last metric row failed”
 rivet state reset-chunks --config <PATH> --failed
 ```
 
-Then run `rivet run --config <PATH> --resume` (or a normal run without `--resume`) as needed.
+Then run `rivet run --config <PATH>` without `--resume`: the checkpoint is gone, so there is nothing to resume and `--resume` is refused.
 
 Both forms remove the checkpoints this config's source holds and no other source's, so the config's source URL must resolve; with the source unresolved the command stops with the coded error (`RIVET_CONFIG_SECRET_UNSET` for an unset `url_env`, `RIVET_CONFIG_SOURCE_CONNECTION_INVALID` otherwise) and removes nothing. An export of the same name that reads another source through the same state database keeps its checkpoint. A checkpoint written by a release before the source was recorded (state schema older than v34) belongs to no source and is removed by either form; one recorded under another spelling of this source (its default port left out) is this source's and is removed with its resume anchor. `--stuck-checkpoints` lists the stuck exports of this config's source only.
 

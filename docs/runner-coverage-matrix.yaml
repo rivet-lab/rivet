@@ -329,7 +329,7 @@ scenarios:
     keyset_sequential: { test: keyset_resume_two_run_mysql }
     keyset_parallel: { test: keyset_resume_two_run_mysql }
     mongo_parallel: { na: "no checkpoint/resume — run_mongo_parallel reads no checkpoint state; a crash re-runs the full quiescent scan" }
-    cdc:            { test: cdc_resume_captures_only_new_changes }
+    cdc:            { test: mysql_cdc_resume_captures_only_new_changes }
 
   - id: open_forensics
     what: "v18 failure forensics captured at run OPEN by capture_open_forensics — server_context_json (source version + limits, so a statement timeout / ERROR 3024 is explainable) + schema-at-open (columns/types via type_mappings LIMIT-0, so a run that fails BEFORE finalize still records its schema; export_schema was success-only, which left the field DB's 43 failures with none). Called once in run_export_job BEFORE the strategy branch, so all four runners share the seam; the runner-bypass risk was the SEPARATE apply entry point (run_export_job_with_chunk_source), now re-calling it explicitly."

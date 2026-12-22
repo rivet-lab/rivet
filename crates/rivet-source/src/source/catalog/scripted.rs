@@ -181,6 +181,7 @@ type IntrospectFn = Box<dyn FnMut(&str) -> Result<TableIntrospection> + Send>;
 type SlotFn = Box<dyn FnMut(&str) -> Result<bool> + Send>;
 type RefuseFn = Box<dyn FnMut(&str) -> Result<()> + Send>;
 type PressureFn = Box<dyn FnMut() -> Option<u64> + Send>;
+type HarmFn = Box<dyn FnMut() -> Option<Vec<(String, i64)>> + Send>;
 
 /// The one scriptable `Source` of the offline tests: a catalog and a closure for each other step.
 pub struct ScriptedSource {
@@ -191,6 +192,7 @@ pub struct ScriptedSource {
     introspect: Option<IntrospectFn>,
     slot: Option<SlotFn>,
     pressure: Option<PressureFn>,
+    harm: Option<HarmFn>,
     unstreamable: Option<RefuseFn>,
     context: Option<String>,
     /// Every SQL string the scalar probe was asked, in order.
@@ -218,6 +220,7 @@ impl Default for ScriptedSource {
             introspect: None,
             slot: None,
             pressure: None,
+            harm: None,
             unstreamable: None,
             context: None,
             seen_sql: Vec::new(),
@@ -283,6 +286,15 @@ impl ScriptedSource {
     /// Answer every governor pressure sample with `f`.
     pub fn pressure_with(mut self, f: impl FnMut() -> Option<u64> + Send + 'static) -> Self {
         self.pressure = Some(Box::new(f));
+        self
+    }
+
+    /// Answer every source-harm counter snapshot with `f`.
+    pub fn harm_with(
+        mut self,
+        f: impl FnMut() -> Option<Vec<(String, i64)>> + Send + 'static,
+    ) -> Self {
+        self.harm = Some(Box::new(f));
         self
     }
 
@@ -368,7 +380,7 @@ impl Source for ScriptedSource {
     }
 
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        None
+        self.harm.as_mut().and_then(|f| f())
     }
 
     fn server_context(&mut self) -> Option<String> {

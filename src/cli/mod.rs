@@ -1,10 +1,10 @@
 //! CLI surface for the `rivet` binary.
 
-mod args;
+pub(crate) mod args;
 mod dispatch;
 mod params;
-mod roles;
-mod validate;
+pub(crate) mod roles;
+pub(crate) mod validate;
 
 pub use args::parse_cli;
 pub use dispatch::dispatch;

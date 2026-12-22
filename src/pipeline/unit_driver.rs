@@ -10,7 +10,7 @@ use super::fan_in::{self, FanIn};
 use super::frame::RunnerFrame;
 use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
-use crate::config::capability::Capability;
+use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{ExportMode, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
@@ -146,10 +146,12 @@ impl BatchRunner {
                 }
             }
             ExtractionStrategy::Keyset(kp) => {
-                match (plan.source.source_type.is_sql(), kp.fans_out()) {
-                    (false, true) => BatchRunner::MongoParallel,
-                    (true, true) => BatchRunner::KeysetParallel,
-                    (_, false) => BatchRunner::KeysetSequential,
+                match (kp.fans_out(), plan.source.source_type.keyset_fan_out()) {
+                    (true, KeysetFanOut::IdRanges) => BatchRunner::MongoParallel,
+                    (true, KeysetFanOut::KeyRanges) => BatchRunner::KeysetParallel,
+                    (false, KeysetFanOut::KeyRanges | KeysetFanOut::IdRanges) => {
+                        BatchRunner::KeysetSequential
+                    }
                 }
             }
         }
@@ -186,8 +188,8 @@ impl BatchRunner {
     /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
     pub fn runs_on(self, source: SourceType) -> bool {
         match self {
-            BatchRunner::KeysetParallel => source.is_sql(),
-            BatchRunner::MongoParallel => !source.is_sql(),
+            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
+            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
             BatchRunner::Single
             | BatchRunner::KeysetSequential
             | BatchRunner::ChunkedSequential
@@ -1198,6 +1200,7 @@ mod tests {
 
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
+        let engines = crate::engines::ENGINES;
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -1207,7 +1210,10 @@ mod tests {
         let mut summary = RunSummary::new(plan);
         let _ = reached::take();
         super::super::single::run_export(
-            &mut streaming(3),
+            super::super::single::Reader {
+                engines,
+                src: &mut streaming(3),
+            },
             &state,
             &progress,
             plan,

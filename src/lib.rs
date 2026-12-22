@@ -40,12 +40,12 @@ pub(crate) mod connect {
 }
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
-pub use rivet_delivery::format;
+pub use rivet_delivery::facade::format;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::facade::journal;
-pub use rivet_delivery::manifest;
+pub use rivet_delivery::facade::manifest;
 pub use rivet_load::facade::load;
 pub mod pipeline;
 pub use rivet_config::facade::tuning;
@@ -54,6 +54,7 @@ pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::source::*;
+    pub use rivet_source_mongo::facade::source::mongo;
     pub use rivet_source_mssql::facade::mssql;
     #[cfg(feature = "oracle")]
     pub use rivet_source_oracle::facade::source::oracle;
@@ -66,7 +67,7 @@ pub use rivet_state::facade::state;
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) use rivet_delivery::destination;
+pub(crate) use rivet_delivery::facade::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///
@@ -81,6 +82,14 @@ pub(crate) use rivet_delivery::destination;
 #[doc(hidden)]
 pub mod destination_for_tests {
     pub use crate::destination::{Destination, ObjectMeta, create_destination};
+}
+/// The clap tree and its leaves, read by the operator-journey and documentation-command guards (not an API).
+#[cfg(not(doctest))]
+#[doc(hidden)]
+pub mod cli_for_tests {
+    pub use crate::cli::args::Cli;
+    pub use crate::cli::roles::Leaf;
+    pub use crate::cli::validate::validate_cli;
 }
 /// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
 #[doc(hidden)]

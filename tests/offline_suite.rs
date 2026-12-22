@@ -103,6 +103,8 @@ mod cross_crate_pub_guard;
 mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
+#[path = "offline/doc_commands_guard.rs"]
+mod doc_commands_guard;
 #[path = "offline/error_sites_guard.rs"]
 mod error_sites_guard;
 #[path = "offline/extension_seam.rs"]
@@ -119,6 +121,10 @@ mod harness_env_hygiene_guard;
 mod harness_metrics_guard;
 #[path = "offline/jemalloc_decay_guard.rs"]
 mod jemalloc_decay_guard;
+#[path = "common/journey/registry.rs"]
+mod journey_registry;
+#[path = "offline/journey_registry_guard.rs"]
+mod journey_registry_guard;
 #[path = "offline/keyword_value_credentials.rs"]
 mod keyword_value_credentials;
 #[path = "offline/live_clickhouse_endpoint_guard.rs"]

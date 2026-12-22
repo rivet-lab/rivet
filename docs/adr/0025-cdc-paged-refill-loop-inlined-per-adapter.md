@@ -67,7 +67,7 @@ unrepresentable" — was falsified by the open-bound work:
 rows too, so `PeekBound::Sized(rollover)` yielded fewer DATA rows than the
 sink's ack boundary per peek, the refill re-read the same window, and a bounded
 run exhausted with the backlog only partially drained (RED:
-`roast_pg_until_current_open_bound_two_runs_lose_nothing` — two runs captured
+`postgres_cdc_until_current_open_bound_two_runs_lose_nothing` — two runs captured
 4 of ~600 ids at rollover 5).
 
 `PeekBound` stays the correctness seam, carrying the sink's ACK CADENCE (the

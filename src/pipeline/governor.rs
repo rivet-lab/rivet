@@ -123,14 +123,18 @@ pub(crate) struct GovernorHarness {
 
 impl GovernorHarness {
     /// Arm the governor for `plan` at `parallel` slots.
-    pub(crate) fn arm(plan: &ResolvedRunPlan, parallel: usize) -> Self {
+    pub(crate) fn arm(
+        engines: crate::source::engine_interface::Engines,
+        plan: &ResolvedRunPlan,
+        parallel: usize,
+    ) -> Self {
         let floor = plan
             .tuning
             .min_parallel
             .unwrap_or(1)
             .clamp(1, parallel.max(1));
         let monitor: Option<Box<dyn Source>> = if should_arm(plan.tuning.adaptive, parallel) {
-            match crate::engines::create_source(&plan.source) {
+            match engines.create_source(&plan.source) {
                 Ok(s) => {
                     log::info!(
                         "export '{}': adaptive concurrency governor active (parallel {floor}..{parallel})",
@@ -582,7 +586,7 @@ mod tests {
     fn the_parallel_checkpoint_runner_arms_spawns_and_drains_the_governor() {
         let src = include_str!("chunked/parallel_checkpoint.rs");
         assert!(
-            src.contains("GovernorHarness::arm(plan, parallel)"),
+            src.contains("GovernorHarness::arm(meta.engines(), plan, parallel)"),
             "the resumable chunked runner must arm the governor — without it `adaptive: true` \
              is silent on the shape `rivet init` scaffolds"
         );

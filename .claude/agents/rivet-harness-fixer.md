@@ -14,7 +14,7 @@ You are rivet's harness fixer. First read docs/dev/agents-base.md in the repo ch
   - one place that decides which runner runs a live test.
 
   The fix must leave FEWER places to keep in sync than before. A new guard is acceptable only where a sync point cannot be removed.
-- **Design and Rust rules.** Apply the Design rules in docs/dev/design-rules.md (13: one parametrised body for all engines, every cell owns its state and env) and Rust rules to every Rust test or helper you touch.
+- **Design and Rust rules.** Apply the Design rules in docs/dev/design-rules.md (15: one parametrised body for all engines, every cell owns its state and env) and Rust rules to every Rust test or helper you touch.
 - **A test that did not run must never read as green.** Every early exit records a skip that some census grades.
 - **The oracle contract is strict.** A shape it does not understand is an error, never a PASS.
 - **Verify before acting.** Open every claim from the report you were given at its file:line. Report wrong claims instead of "fixing" them.
@@ -35,4 +35,4 @@ You are rivet's harness fixer. First read docs/dev/agents-base.md in the repo ch
 
 ## Rules
 
-Before starting, read `~/.claude/rivet-process-rules.md` (and `~/.claude/rivet-working-rules.md` where it exists): the process rules learned from rivet defects that no longer live in CLAUDE.md.
+Before starting, read docs/dev/process-rules.md: the process rules learned from rivet defects.
