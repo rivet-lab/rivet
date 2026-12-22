@@ -297,7 +297,7 @@ scenarios:
     oracle:   { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_oracle }
 
   - id: cdc_value_under_a_type_no_catalog_bears
-    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source"
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source"
     postgres: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
     mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }

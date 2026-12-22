@@ -18,21 +18,23 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
-/// The type a column holds now: its label, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
+/// The type a column holds now: its label, the label of the type under its domains, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnNow {
     label: String,
+    base: String,
     list: bool,
     text: bool,
     text_elems: bool,
 }
 
-/// What a session decodes a type label by: each domain at its base, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, and the slot its refusals name.
+/// What a session decodes a type label by: each domain at its base, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, the base of each domain name proven to mean what it meant at the write, and the slot its refusals name.
 #[derive(Default, Clone, Debug)]
 pub struct Domains {
     base: HashMap<String, String>,
     unresolved: std::collections::HashSet<String>,
     columns: HashMap<(String, String), HashMap<String, ColumnNow>>,
+    proven: HashMap<String, String>,
     slot: String,
 }
 
@@ -54,7 +56,7 @@ impl Domains {
     }
 
     fn reads_current(&self, label: &str) -> bool {
-        self.is_server_text_array(label) || self.unresolved.contains(label)
+        self.base.contains_key(label) || self.unresolved.contains(label)
     }
 
     fn current(&self, schema: &str, table: &str) -> Option<&HashMap<String, ColumnNow>> {
@@ -78,6 +80,10 @@ pub(crate) struct PgChangeStream {
     domains: Domains,
     /// The type labels the captured columns have shown, so a label met for the first time is asked of the catalog once.
     known_labels: std::collections::HashSet<String>,
+    /// The type names the changes of the batch in hand were written under, each with its schema; read when a domain name is in doubt.
+    written_names: Option<std::collections::HashSet<String>>,
+    /// The domain names the batch in hand has already asked the catalog about, so a name is asked once per batch, not per row.
+    asked_names: std::collections::HashSet<String>,
     /// The type oids the session has decided, so a later read adds only types it has not.
     decided_oids: std::collections::HashSet<u32>,
     slot: String,
@@ -756,6 +762,8 @@ impl PgChangeStream {
             client,
             domains,
             known_labels,
+            written_names: None,
+            asked_names: std::collections::HashSet::new(),
             decided_oids,
             slot: slot.to_string(),
             pending: VecDeque::new(),
@@ -781,6 +789,9 @@ impl PgChangeStream {
         if let Some(why) = self.pending_truncate_refusal.take() {
             return Err(crate::source::cdc::checkpoint_identity::truncated(why));
         }
+        self.written_names = None;
+        self.asked_names.clear();
+        self.domains.proven.clear();
         let rows = read_pinned_text(&mut self.client, |c| {
             c.query(
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
@@ -895,6 +906,7 @@ impl PgChangeStream {
         };
         self.learn_types(&line)?;
         self.learn_current_columns(&line)?;
+        self.prove_names(&line)?;
         let projected = self
             .readable
             .as_deref()
@@ -970,6 +982,32 @@ impl PgChangeStream {
             let (schema, table) = split_qualified_ident(line.relations);
             let now = read_column_types(&mut self.client, &schema, &table)?;
             self.domains.columns.insert((schema, table), now);
+        }
+        Ok(())
+    }
+
+    /// Prove that each domain name in doubt still means what it meant when the change was written, so its value is read by that domain.
+    fn prove_names(&mut self, line: &td_line::Line<'_>) -> Result<()> {
+        for label in names_in_doubt(
+            &self.domains,
+            &self.configured_tables,
+            &self.bare_schema,
+            line,
+        ) {
+            if !self.asked_names.insert(label.clone()) {
+                continue;
+            }
+            if self.written_names.is_none() {
+                self.written_names = Some(read_written_names(
+                    &mut self.client,
+                    &self.slot,
+                    self.batch_limit,
+                )?);
+            }
+            let names = written_as(&label, self.written_names.iter().flatten());
+            if let Some(base) = read_untouched_base(&mut self.client, &self.slot, &names)? {
+                self.domains.proven.insert(label, base);
+            }
         }
         Ok(())
     }
@@ -1671,7 +1709,9 @@ fn decode_line<'a>(
         })
     };
     let refused = |cols: &[ParsedColumn]| {
-        undecodable(cols).or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
+        undecodable(cols)
+            .or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
+            .or_else(|| shifted_label_refusal(&schema, &table, &domains.slot, cols))
     };
     let infinity_poison = refused(&named);
     let before_poison = old_named.as_deref().and_then(refused);
@@ -1861,6 +1901,40 @@ struct ParsedColumn {
     toast_unchanged: bool,
     unrepresentable: bool,
     unresolved: Option<String>,
+    shifted: Option<String>,
+}
+
+/// The re-baseline order a refusal prints, each step built by its own seeded switch.
+fn rebaseline_steps(slot: &str) -> String {
+    let drop_slot = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-slot-drop",
+        String::new(),
+        format!(
+            "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
+             a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+             re-baseline that keeps the slot reads the same log from the same position and \
+             refuses again; then "
+        )
+    );
+    let truncate = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-changes-truncate",
+        "",
+        "truncate its `<table>__changes` table if a warehouse load consumes the stream, "
+    );
+    let late = seeded!(
+        "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
+        "",
+        " If a re-baseline already ran before the slot was dropped, it wrote a snapshot into \
+         the destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
+         re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete \
+         those rows again first."
+    );
+    format!(
+        "Re-baseline the stream in this order: {drop_slot}move every file out of the export's \
+         destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
+         `cdc.initial: snapshot`, and re-run. The new baseline reads the table as it is now, \
+         under the column's current type.{late}"
+    )
 }
 
 /// Why a change that carries a value written under a type label no catalog type holds is refused, or `None` when it carries none.
@@ -1879,40 +1953,49 @@ fn unresolved_label_refusal(
         })
         .collect();
     (!bad.is_empty()).then(|| {
-        let drop_slot = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-slot-drop",
-            String::new(),
-            format!(
-                "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
-                 a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
-                 re-baseline that keeps the slot reads the same log from the same position and \
-                 refuses again; then "
-            )
-        );
-        let truncate = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-changes-truncate",
-            "",
-            "truncate its `<table>__changes` table if a warehouse load consumes the stream, "
-        );
-        let late = seeded!(
-            "pg-cdc-refusal-remedy-omits-the-late-drop-recovery",
-            "",
-            " If a re-baseline already ran before the slot was dropped, it wrote a snapshot into \
-             the destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
-             re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete \
-             those rows again first."
-        );
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type that no \
              catalog type bears under that name now: it was dropped, renamed or moved to another \
              schema after the change was written. The log records only a type's name, never its \
              definition, so rivet cannot tell how the value is to be read, and refuses rather \
-             than reading it as text, which delivers wrong bytes for a binary type. Re-baseline the \
-             stream in this order: {drop_slot}move every file out of the export's destination, \
-             delete the export's `cdc_snapshot` rows, {truncate}give it `cdc.initial: snapshot`, \
-             and re-run. The new baseline reads the table as it is now, under the column's current \
-             type.{late}",
-            bad.join(", ")
+             than reading it as text, which delivers wrong bytes for a binary type. {}",
+            bad.join(", "),
+            rebaseline_steps(slot)
+        )
+    })
+}
+
+/// Why a change that carries a value whose type name may have been taken by another type since is refused, or `None` when it carries none.
+fn shifted_label_refusal(
+    schema: &str,
+    table: &str,
+    slot: &str,
+    cols: &[ParsedColumn],
+) -> Option<String> {
+    let bad: Vec<String> = cols
+        .iter()
+        .filter_map(|c| {
+            c.shifted
+                .as_ref()
+                .map(|label| format!("{} (type {label})", c.name))
+        })
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "pg cdc: {schema}.{table}: column(s) [{}] hold a value written under a type name \
+             that may mean another type now: a type or schema of that name was created, altered, \
+             renamed or dropped since, and the type it means now does not read the value as the \
+             column's own type does. The log records only a type's name, never its definition, so \
+             rivet refuses rather than writing a value the source may never have held. \
+             No change is lost: they stay in the slot. To deliver every one of them, \
+             make the name mean its old type for one run: rename the type that bears \
+             it now away, create a domain of that name over the type it stood for, \
+             re-run, then drop that domain and give the name back. If the column has \
+             since been given a type that reads the value otherwise, only a \
+             re-baseline is left, and it delivers the rows as they are now, without the \
+             changes between. {}",
+            bad.join(", "),
+            rebaseline_steps(slot)
         )
     })
 }
@@ -2054,9 +2137,113 @@ const COLUMN_TYPES_SQL: &str = "\
         SELECT col.name, col.top, t.typbasetype \
           FROM col JOIN pg_type t ON t.oid = col.oid AND t.typtype = 'd') \
     SELECT col.name, pg_catalog.format_type(col.top, NULL), b.oid, \
-           CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN e.typtype::pg_catalog.text END \
+           CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN e.typtype::pg_catalog.text END, \
+           pg_catalog.format_type(b.oid, NULL) \
       FROM col JOIN pg_type b ON b.oid = col.oid AND b.typtype <> 'd' \
       LEFT JOIN pg_type e ON e.oid = b.typelem";
+
+/// The base type of each named domain, and whether neither its row nor its schema's changed since the slot's catalog horizon, which no unread change precedes.
+const UNTOUCHED_DOMAINS_SQL: &str = "\
+    WITH RECURSIVE d AS ( \
+        SELECT t.oid AS top, t.oid, t.typtype, t.typbasetype, \
+               pg_catalog.age(t.xmin) > pg_catalog.age(s.catalog_xmin) \
+               AND pg_catalog.age(n.xmin) > pg_catalog.age(s.catalog_xmin) AS untouched \
+          FROM pg_catalog.pg_type t \
+          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+          JOIN pg_catalog.pg_replication_slots s ON s.slot_name = $1::pg_catalog.text::pg_catalog.name \
+         WHERE t.typtype = 'd' AND pg_catalog.format_type(t.oid, NULL) = ANY($2::pg_catalog.text[]) \
+        UNION ALL \
+        SELECT d.top, b.oid, b.typtype, b.typbasetype, d.untouched \
+          FROM d JOIN pg_catalog.pg_type b ON b.oid = d.typbasetype AND d.typtype = 'd') \
+    SELECT pg_catalog.format_type(oid, NULL), untouched FROM d WHERE typtype <> 'd'";
+
+/// The one base type the named domains read by when the catalog holds every one of them untouched since the unread changes began; `None` leaves the name in doubt.
+fn read_untouched_base(
+    client: &mut Client,
+    slot: &str,
+    names: &[String],
+) -> Result<Option<String>> {
+    let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
+        c.query(UNTOUCHED_DOMAINS_SQL, &[&slot, &names])
+    })?;
+    let found: Vec<(String, Option<bool>)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    Ok(untouched_base(names.len(), &found))
+}
+
+/// The base every one of `asked` names shares, when each was found and untouched.
+fn untouched_base(asked: usize, found: &[(String, Option<bool>)]) -> Option<String> {
+    let (first, _) = found.first()?;
+    (found.len() == asked
+        && found
+            .iter()
+            .all(|(base, untouched)| base == first && *untouched == Some(true)))
+    .then(|| first.clone())
+}
+
+/// The type names of the batch the slot holds next, as the server spells them with only `pg_catalog` on the path.
+fn read_written_names(
+    client: &mut Client,
+    slot: &str,
+    batch_limit: i32,
+) -> Result<std::collections::HashSet<String>> {
+    let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
+        c.query(
+            "SELECT data FROM pg_catalog.pg_logical_slot_peek_changes($1, NULL, $2)",
+            &[&slot, &batch_limit],
+        )
+    })?;
+    let mut names = std::collections::HashSet::new();
+    for r in &rows {
+        let Some(line) = td_line::tokenize(r.get(0)) else {
+            continue;
+        };
+        for c in line.new.into_iter().chain(line.old.into_iter().flatten()) {
+            if !names.contains(&c.typ) {
+                names.insert(c.typ);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The names with a schema that the session's own path may have printed as `label`.
+fn written_as<'a>(label: &str, names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    names
+        .filter(|n| {
+            n.strip_suffix(label)
+                .is_some_and(|schema| schema.is_empty() || schema.ends_with('.'))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The domain names of a captured change that may have been taken since it was written and are not proven yet.
+fn names_in_doubt(
+    domains: &Domains,
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+    line: &td_line::Line<'_>,
+) -> std::collections::BTreeSet<String> {
+    let (schema, table) = split_qualified_ident(line.relations);
+    let Some(current) = domains
+        .current(&schema, &table)
+        .filter(|_| routes(configured, bare_schema, &schema, &table))
+    else {
+        return std::collections::BTreeSet::new();
+    };
+    line.new
+        .iter()
+        .chain(line.old.iter().flatten())
+        .filter(|c| {
+            let mapped = map_pg_value(domain_base(domains, &c.typ), &c.value, c.quoted);
+            c.value != "unchanged-toast-datum"
+                && !domains.proven.contains_key(&c.typ)
+                && unresolved_as_text(c, current.get(&c.name)).is_none()
+                && name_may_be_taken(domains, c, current.get(&c.name), mapped.as_ref())
+        })
+        .map(|c| c.typ.clone())
+        .collect()
+}
 
 /// What a column of this label, wire type and element kind (set for an array) is delivered as: a list, the server's text, or neither.
 fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow {
@@ -2083,6 +2270,7 @@ fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) -> ColumnNow 
             None => elem_typtype == Some("e"),
         };
     ColumnNow {
+        base: label.clone(),
         label,
         list,
         text,
@@ -2101,7 +2289,11 @@ fn read_column_types(
         .iter()
         .map(|r| {
             let elem: Option<String> = r.get(3);
-            (r.get(0), column_now(r.get(1), r.get(2), elem.as_deref()))
+            let now = ColumnNow {
+                base: r.get(4),
+                ..column_now(r.get(1), r.get(2), elem.as_deref())
+            };
+            (r.get(0), now)
         })
         .collect())
 }
@@ -2213,6 +2405,9 @@ struct TypeKnowledge {
 
 /// The built-in type a (possibly nested) domain label decodes as; any other label as is.
 fn domain_base<'a>(domains: &'a Domains, mut typ: &'a str) -> &'a str {
+    if let Some(base) = domains.proven.get(typ) {
+        return base;
+    }
     while let Some(base) = domains.get(typ) {
         typ = base;
     }
@@ -2271,6 +2466,23 @@ fn left_array_elem<'a>(
         .then(|| domain_base(domains, elem))
 }
 
+/// Whether a value under a domain name its column does not hold now reads otherwise under the type the column holds: the name may since have been taken by another type, and the log cannot tell.
+fn name_may_be_taken(
+    domains: &Domains,
+    c: &td_line::RawColumn,
+    now: Option<&ColumnNow>,
+    mapped: Option<&RivetValue>,
+) -> bool {
+    let Some(now) = now else { return false };
+    let base = domain_base(domains, &c.typ);
+    base != c.typ
+        && !domains.is_server_text_array(&c.typ)
+        && now.label != c.typ
+        && now.base != base
+        && !seeded!("pg-cdc-taken-domain-name-decoded-by-name", true, false)
+        && map_pg_value(&now.base, &c.value, c.quoted).as_ref() != mapped
+}
+
 /// Type each tokenized cell: a typed value, the unchanged-TOAST marker, an unrepresentable value, a value under a label no type bears, or a refused type.
 fn map_columns(
     raw: Vec<td_line::RawColumn>,
@@ -2289,18 +2501,47 @@ fn map_columns(
                     value: text.unwrap_or(RivetValue::Null),
                     toast_unchanged,
                     unrepresentable: false,
+                    shifted: None,
                 };
             }
-            let mapped = match left_array_elem(domains, &c.typ, now) {
-                Some(elem) => map_pg_value(&format!("{elem}[]"), &c.value, c.quoted),
-                None => map_pg_value(domain_base(domains, &c.typ), &c.value, c.quoted),
+            let (mapped, base) = match left_array_elem(domains, &c.typ, now) {
+                Some(elem) => (map_pg_value(&format!("{elem}[]"), &c.value, c.quoted), None),
+                None => {
+                    let base = domain_base(domains, &c.typ);
+                    let mapped = map_pg_value(base, &c.value, c.quoted);
+                    if !toast_unchanged && name_may_be_taken(domains, &c, now, mapped.as_ref()) {
+                        let (value, shifted) = match unresolved_as_text(&c, now) {
+                            Some(text) => (Some(text), None),
+                            None if domains.proven.contains_key(&c.typ) => (None, None),
+                            None => (Some(RivetValue::Null), Some(c.typ.clone())),
+                        };
+                        if let Some(value) = value {
+                            return ParsedColumn {
+                                shifted,
+                                name: c.name,
+                                value,
+                                toast_unchanged,
+                                unrepresentable: false,
+                                unresolved: None,
+                            };
+                        }
+                    }
+                    (mapped, Some(base))
+                }
             };
-            let unrepresentable = mapped.is_none() && !toast_unchanged;
+            let refused = mapped.is_none() && !toast_unchanged;
+            let shifted = refused
+                && seeded!(
+                    "cdc-label-shift-stop-prints-the-generic-text",
+                    false,
+                    base.is_some_and(spells_only_its_own_text)
+                );
             ParsedColumn {
+                shifted: shifted.then(|| c.typ.clone()),
                 name: c.name,
                 value: mapped.unwrap_or(RivetValue::Null),
                 toast_unchanged,
-                unrepresentable,
+                unrepresentable: refused && !shifted,
                 unresolved: None,
             }
         })
@@ -2352,7 +2593,11 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         return val.parse::<i64>().ok().map(RivetValue::Int);
     }
     if t == "boolean" {
-        return Some(RivetValue::Bool(val == "t" || val == "true"));
+        return seeded!(
+            "cdc-boolean-text-defaults-to-false",
+            Some(RivetValue::Bool(val == "t" || val == "true")),
+            pg_bool_text(val).map(RivetValue::Bool)
+        );
     }
     if t == "double precision" || t == "real" {
         return val.parse::<f64>().ok().map(RivetValue::Float);
@@ -2395,14 +2640,29 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         .map(|bits| RivetValue::Bytes(bits.as_bytes().to_vec()));
     }
     if t == "bytea" {
-        if let Some(hex) = val.strip_prefix("\\x")
-            && let Some(b) = decode_hex(hex)
-        {
-            return Some(RivetValue::Bytes(b));
-        }
-        return Some(RivetValue::Bytes(val.as_bytes().to_vec()));
+        let hex = val.strip_prefix("\\x").and_then(decode_hex);
+        return seeded!(
+            "cdc-bytea-non-hex-delivered-as-text",
+            Some(RivetValue::Bytes(
+                hex.unwrap_or_else(|| val.as_bytes().to_vec())
+            )),
+            hex.map(RivetValue::Bytes)
+        );
     }
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
+}
+
+/// Whether a type's cells are exactly the server's own text for it, so a cell that is not that text came from another type that bore the same name.
+fn spells_only_its_own_text(base: &str) -> bool {
+    matches!(base, "boolean" | "bytea")
+}
+
+/// The boolean a `test_decoding` boolean cell spells: the decoder's `true`/`false` or the server's `t`/`f`; any other text is not a boolean.
+fn pg_bool_text(val: &str) -> Option<bool> {
+    ["t", "true"]
+        .contains(&val)
+        .then_some(true)
+        .or_else(|| ["f", "false"].contains(&val).then_some(false))
 }
 
 /// True when an array of `inner` becomes a CDC list column; a `numeric` array travels as the server's own literal text.
@@ -2822,6 +3082,266 @@ mod tests {
             !cols[1].unrepresentable,
             "an unchanged-TOAST marker is recovered elsewhere, not refused as unreadable"
         );
+    }
+
+    /// A boolean cell is the server's boolean text; any other text is unrepresentable, never `false`, under the label itself and under a domain over it.
+    #[test]
+    fn a_boolean_cell_is_the_servers_boolean_text_and_no_other_text_is_false() {
+        for (val, want) in [("t", true), ("true", true), ("f", false), ("false", false)] {
+            for quoted in [false, true] {
+                assert_eq!(
+                    map_pg_value("boolean", val, quoted),
+                    Some(RivetValue::Bool(want)),
+                    "{val}"
+                );
+            }
+        }
+        for val in [
+            "2024-01-02",
+            "42",
+            "hello",
+            "",
+            "T",
+            "TRUE",
+            "F",
+            "0",
+            "1",
+            "yes",
+            "tr",
+            "trueish",
+            "\u{1F600}",
+        ] {
+            for quoted in [false, true] {
+                assert_eq!(map_pg_value("boolean", val, quoted), None, "{val:?}");
+            }
+        }
+        assert_eq!(
+            map_pg_value("boolean", "null", false),
+            Some(RivetValue::Null)
+        );
+        assert_eq!(
+            map_pg_value("boolean[]", "{t,f,NULL}", false),
+            Some(RivetValue::Array(vec![
+                RivetValue::Bool(true),
+                RivetValue::Bool(false),
+                RivetValue::Null
+            ]))
+        );
+        assert!(!matches!(
+            map_pg_value("boolean[]", "{2024-01-02,2024-02-03}", false),
+            Some(RivetValue::Array(_))
+        ));
+        let shadow: Domains = [("d".to_string(), "boolean".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'2024-01-02' w[d]:42 x[d]:true y[d]:null").0,
+            &shadow,
+            None,
+        );
+        for c in &cols[..2] {
+            assert!(c.shifted.as_deref() == Some("d") && !c.unrepresentable);
+            assert_eq!(c.value, RivetValue::Null);
+        }
+        assert!(cols[2].shifted.is_none() && !cols[2].unrepresentable);
+        assert_eq!(cols[2].value, RivetValue::Bool(true));
+        assert!(cols[3].shifted.is_none() && !cols[3].unrepresentable);
+        assert_eq!(cols[3].value, RivetValue::Null);
+    }
+
+    /// A bytea cell is the server's hex text; any other text is unrepresentable, never the text's own bytes.
+    #[test]
+    fn a_bytea_cell_is_the_servers_hex_text_and_no_other_text_is_its_bytes() {
+        for (val, want) in [
+            ("\\x0102ff", vec![1, 2, 255]),
+            ("\\x", vec![]),
+            ("\\xAB", vec![0xab]),
+        ] {
+            assert_eq!(
+                map_pg_value("bytea", val, true),
+                Some(RivetValue::Bytes(want)),
+                "{val}"
+            );
+        }
+        for val in [
+            "42",
+            "hello",
+            "",
+            "\\x0",
+            "\\xzz",
+            "x0102",
+            "\\\\x01",
+            "2024-01-02",
+        ] {
+            assert_eq!(map_pg_value("bytea", val, true), None, "{val:?}");
+        }
+        let shadow: Domains = [("d".to_string(), "bytea".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'hello' w[d]:'\\x0102ff'").0,
+            &shadow,
+            None,
+        );
+        assert!(cols[0].shifted.as_deref() == Some("d") && !cols[0].unrepresentable);
+        assert_eq!(cols[0].value, RivetValue::Null);
+        assert!(cols[1].shifted.is_none() && !cols[1].unrepresentable);
+        assert_eq!(cols[1].value, RivetValue::Bytes(vec![1, 2, 255]));
+    }
+
+    /// A value under a domain name its column does not hold is delivered when both types read it alike, as text under a text column, and refused otherwise; a column that holds the name, or is not known, keeps the domain's reading.
+    #[test]
+    fn a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree() {
+        let line = |v: &str| format!("table public.t: INSERT: id[integer]:1 b[d]:{v}");
+        let read = |base: &str, v: &str, now: Option<ColumnNow>| {
+            let mut d: Domains = [("d".to_string(), base.to_string())].into();
+            if let Some(now) = now {
+                d.columns.insert(
+                    ("public".to_string(), "t".to_string()),
+                    HashMap::from([("b".to_string(), now)]),
+                );
+            }
+            let ev = parse_test_decoding("0/1", &line(v), &d).unwrap().unwrap();
+            (ev.poison.is_some(), ev.after.unwrap().remove(1))
+        };
+        let own = |base: &str| {
+            column("d", false, false).map(|c| ColumnNow {
+                base: base.to_string(),
+                ..c
+            })
+        };
+        let bytes = |b: &[u8]| (false, RivetValue::Bytes(b.to_vec()));
+        let refused = (true, RivetValue::Null);
+        let hex = r"'\x0102ff'";
+        for (base, v, now, want) in [
+            ("text", hex, column("bytea", false, false), &refused),
+            (
+                "bytea",
+                hex,
+                column("bytea", false, false),
+                &bytes(&[1, 2, 255]),
+            ),
+            (
+                "integer",
+                "42",
+                column("bigint", false, false),
+                &(false, RivetValue::Int(42)),
+            ),
+            (
+                "integer",
+                "null",
+                column("bytea", false, false),
+                &(false, RivetValue::Null),
+            ),
+            (
+                "integer",
+                "007",
+                column("text", false, true),
+                &bytes(b"007"),
+            ),
+            ("text", hex, own("bytea"), &bytes(br"\x0102ff")),
+            ("text", hex, None, &bytes(br"\x0102ff")),
+        ] {
+            assert_eq!(&read(base, v, now.clone()), want, "{base} {v} {now:?}");
+        }
+    }
+
+    /// A proven name is read by the base it was proven under; a name is proven only when every spelling of it was found untouched with one base.
+    #[test]
+    fn a_name_is_proven_only_by_untouched_domains_of_one_base() {
+        let found = |rows: &[(&str, Option<bool>)]| -> Vec<(String, Option<bool>)> {
+            rows.iter().map(|(b, u)| ((*b).to_string(), *u)).collect()
+        };
+        for (asked, rows, want) in [
+            (1, found(&[("date", Some(true))]), Some("date")),
+            (
+                2,
+                found(&[("date", Some(true)), ("date", Some(true))]),
+                Some("date"),
+            ),
+            (2, found(&[("date", Some(true))]), None),
+            (
+                2,
+                found(&[("date", Some(true)), ("text", Some(true))]),
+                None,
+            ),
+            (
+                2,
+                found(&[("date", Some(true)), ("date", Some(false))]),
+                None,
+            ),
+            (1, found(&[("date", None)]), None),
+            (0, found(&[]), None),
+        ] {
+            assert_eq!(untouched_base(asked, &rows).as_deref(), want, "{rows:?}");
+        }
+        let names = ["a.d", "public.xd", "d", "a.e"].map(String::from);
+        assert_eq!(written_as("d", names.iter()), ["a.d", "d"]);
+        assert_eq!(written_as("a.d", names.iter()), ["a.d"]);
+        let line = "table public.t: INSERT: id[integer]:1 b[d]:'2024-01-02'";
+        let mut d: Domains = [("d".to_string(), "date".to_string())].into();
+        d.columns.insert(
+            ("public".to_string(), "t".to_string()),
+            HashMap::from([("b".to_string(), column("integer", false, false).unwrap())]),
+        );
+        let doubt = |d: &Domains, tables: &[&str]| {
+            let tables: Vec<String> = tables.iter().map(|t| (*t).to_string()).collect();
+            names_in_doubt(d, &tables, &HashMap::new(), &tokenized(line)).len()
+        };
+        assert_eq!((doubt(&d, &["public.t"]), doubt(&d, &["public.o"])), (1, 0));
+        d.proven.insert("d".to_string(), "date".to_string());
+        assert_eq!(doubt(&d, &["public.t"]), 0);
+        assert!(matches!(after_of(&d, line)[1], RivetValue::DateTime(_)));
+    }
+
+    /// Only a type whose cell is the server's own text is a label shift when its cell is not that text; `infinity` under a date stays the undecodable value.
+    #[test]
+    fn a_label_shift_is_only_a_type_that_spells_its_own_text() {
+        for (base, val, quoted) in [("boolean", "x", false), ("bytea", "x", true)] {
+            assert!(spells_only_its_own_text(base) && map_pg_value(base, val, quoted).is_none());
+        }
+        assert!(!spells_only_its_own_text("date"));
+        let cols = map_columns(
+            td_line::columns("v[date]:'infinity'").0,
+            &Domains::default(),
+            None,
+        );
+        assert!(cols[0].unrepresentable && cols[0].shifted.is_none());
+    }
+
+    /// The label-shift stop names the column and its label, why the log cannot tell, and the re-baseline order from the slot drop on; the generic stop does not.
+    #[test]
+    fn a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not() {
+        let shadow: Domains = [("d".to_string(), "boolean".to_string())].into();
+        let cols = map_columns(
+            td_line::columns("v[d]:'2024-01-02' w[date]:'infinity'").0,
+            &shadow,
+            None,
+        );
+        let said = shifted_label_refusal("public", "t", "the_slot", &cols).expect("a shifted cell");
+        let want = "pg cdc: public.t: column(s) [v (type d)] hold a value written under a type \
+            name that may mean another type now: a type or schema of that name was created, \
+            altered, renamed or dropped since, and the type it means now does not read the value \
+            as the column's own type does. The log records only a type's name, never its \
+            definition, so rivet refuses rather than writing a value the source may never have \
+            held. \
+            No change is lost: they stay in the slot. To deliver every one of them, \
+            make the name mean its old type for one run: rename the type that bears \
+            it now away, create a domain of that name over the type it stood for, \
+            re-run, then drop that domain and give the name back. If the column has \
+            since been given a type that reads the value otherwise, only a \
+            re-baseline is left, and it delivers the rows as they are now, without the \
+            changes between. \
+            Re-baseline the stream in this \
+            order: first drop its slot (`SELECT pg_drop_replication_slot('the_slot')` on the \
+            source): a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+            re-baseline that keeps the slot reads the same log from the same position and \
+            refuses again; then move every file out of the export's destination, delete the \
+            export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
+            load consumes the stream, give it `cdc.initial: snapshot`, and re-run. The new \
+            baseline reads the table as it is now, under the column's current type. If a \
+            re-baseline already ran before the slot was dropped, it wrote a snapshot into the \
+            destination and `cdc_snapshot` rows and then refused: dropping the slot now and \
+            re-running ends in RIVET_SOURCE_CDC_LOG_GAP, so move those files out and delete those \
+            rows again first.";
+        assert_eq!(said, want);
+        assert!(unresolved_label_refusal("public", "t", "the_slot", &cols).is_none());
     }
 
     #[test]
@@ -3411,7 +3931,7 @@ mod tests {
         td_line::tokenize(line).expect("a line")
     }
 
-    /// A table's column types are read once, when a column bears a server-text array or unresolved label.
+    /// A table's column types are read once, when a column bears a domain, server-text array or unresolved label.
     #[test]
     fn column_types_are_read_for_a_label_read_by_its_column() {
         let mut domains = Domains::from([
@@ -3425,9 +3945,11 @@ mod tests {
         };
         let ips = "table public.t: INSERT: id[integer]:1 b[inet[]]:'{1.1.1.1}'";
         let ghost = "table public.t: INSERT: id[integer]:1 b[ghost]:'x'";
-        let plain = "table public.t: INSERT: id[integer]:1 b[d_bin]:'\\x01'";
+        let domain = "table public.t: INSERT: id[integer]:1 b[d_bin]:'\\x01'";
+        let plain = "table public.t: INSERT: id[integer]:1 b[bytea]:'\\x01'";
         assert!(wanted(&domains, &[], ips));
         assert!(wanted(&domains, &["public.t"], ghost));
+        assert!(wanted(&domains, &["public.t"], domain));
         assert!(!wanted(&domains, &["public.t"], plain));
         assert!(!wanted(&domains, &["public.other"], ips));
         let mut read = domains.clone();
@@ -3680,6 +4202,7 @@ mod tests {
     fn column(label: &str, list: bool, text: bool) -> Option<ColumnNow> {
         Some(ColumnNow {
             label: label.to_string(),
+            base: label.to_string(),
             list,
             text,
             text_elems: false,
@@ -3810,6 +4333,7 @@ mod tests {
         };
         let text_list = ColumnNow {
             label: "text[]".to_string(),
+            base: "text[]".to_string(),
             list: true,
             text: false,
             text_elems: true,
@@ -3826,6 +4350,7 @@ mod tests {
         );
         let int_list = ColumnNow {
             label: "integer[]".to_string(),
+            base: "integer[]".to_string(),
             text_elems: false,
             ..text_list
         };
@@ -4332,6 +4857,8 @@ mod tests {
             client,
             domains: Domains::new(),
             known_labels: std::collections::HashSet::new(),
+            written_names: None,
+            asked_names: std::collections::HashSet::new(),
             decided_oids: std::collections::HashSet::new(),
             slot: "s".into(),
             pending: VecDeque::new(),
@@ -5700,6 +6227,32 @@ mod tests {
         assert_eq!(diverged, Vec::<String>::new());
     }
 
+    /// Move the slot's catalog horizon past every domain the setup made, which another session's open transaction or slot may hold back.
+    fn settle_the_horizon(c: &mut Client, slot: &str) {
+        for _ in 0..100 {
+            let settled: bool = c
+                .query_one(
+                    "SELECT coalesce(bool_and(age(t.xmin) > age(s.catalog_xmin)), true) \
+                       FROM pg_type t, pg_replication_slots s \
+                      WHERE t.typtype = 'd' AND t.oid >= 16384 AND s.slot_name = $1::pg_catalog.text::pg_catalog.name",
+                    &[&slot],
+                )
+                .unwrap()
+                .get(0);
+            if settled {
+                return;
+            }
+            c.batch_execute("SELECT txid_current(); CHECKPOINT")
+                .unwrap();
+            c.batch_execute(&format!(
+                "SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())"
+            ))
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("fixture: the slot's catalog horizon never passed the domains");
+    }
+
     /// One scratch database: `setup`, a stream open, `after`, then a second stream that reads every change of `t` since.
     fn events_after(tag: &str, db_set: &str, setup: &str, after: &str) -> Vec<ChangeEvent> {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
@@ -5735,6 +6288,7 @@ mod tests {
             .unwrap()
         };
         drop(open());
+        settle_the_horizon(&mut c, &slot);
         c.batch_execute(after).unwrap();
         let mut stream = open();
         let mut got = Vec::new();
@@ -5956,6 +6510,129 @@ mod tests {
             );
         }
         assert_eq!(diverged, Vec::<String>::new());
+    }
+
+    /// Live: a value written under a domain name another domain now bears is the server's text under a text column and refused under any other, never read by the new domain; a real boolean column and a real bytea column are delivered as before.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one() {
+        let taken = |base: &str, value: &str, by: &str, retype: &str| -> (String, String) {
+            (
+                format!(
+                    "CREATE DOMAIN d AS {base}; CREATE TABLE t (id int PRIMARY KEY, b d); {RF}"
+                ),
+                format!(
+                    "INSERT INTO t VALUES (1, {value}); {retype}; ALTER DOMAIN d RENAME TO d_old; CREATE DOMAIN d AS {by}"
+                ),
+            )
+        };
+        let to_text = "ALTER TABLE t ALTER COLUMN b TYPE text";
+        let date_as_time = || map_pg_value("date", "2024-01-02", true);
+        let retyped = |base: &str, value: &str, to: &str| {
+            let (setup, _) = taken(base, value, "", "");
+            (
+                setup,
+                format!(
+                    "INSERT INTO t VALUES (1, {value}); ALTER TABLE t ALTER COLUMN b TYPE {to}"
+                ),
+            )
+        };
+        let bytes = r"'\x0102ff'";
+        let text = |t: &str| Some(RivetValue::Bytes(t.as_bytes().to_vec()));
+        let scenarios = [
+            (
+                "date_bool",
+                taken("date", "'2024-01-02'", "boolean", ""),
+                None,
+            ),
+            ("int_bool", taken("int", "42", "boolean", ""), None),
+            ("bytea_text", taken("bytea", bytes, "text", ""), None),
+            (
+                "int_bigint",
+                taken("int", "42", "bigint", ""),
+                Some(RivetValue::Int(42)),
+            ),
+            (
+                "text_bool",
+                taken("text", "'hello'", "boolean", ""),
+                text("hello"),
+            ),
+            (
+                "text_bytea",
+                taken("text", "'hello'", "bytea", ""),
+                text("hello"),
+            ),
+            ("text_int", taken("text", "'007'", "int", ""), text("007")),
+            (
+                "date_retyped",
+                taken("date", "'2024-01-02'", "boolean", to_text),
+                text("2024-01-02"),
+            ),
+            (
+                "date_kept",
+                retyped("date", "'2024-01-02'", "timestamp"),
+                date_as_time(),
+            ),
+            (
+                "text_kept",
+                retyped("text", "'42'", "int USING b::int"),
+                text("42"),
+            ),
+        ];
+        let mut diverged = Vec::new();
+        for (tag, (setup, after), want) in &scenarios {
+            let got = events_after(tag, "", setup, after);
+            let first = got.first().map(|e| (e.poison.clone(), last_cell(e)));
+            let ok = match (&first, want) {
+                (Some((None, cell)), Some(want)) => cell == want,
+                (Some((Some(why), RivetValue::Null)), None) => {
+                    why.contains("public.t: column(s) [b (type d)] hold a value written under a type name")
+                        && why.contains("Re-baseline the stream in this order: first drop its slot (`SELECT pg_drop_replication_slot('")
+                }
+                _ => false,
+            };
+            if got.len() != 1 || !ok {
+                diverged.push(format!("{tag}: got {first:?} of {} events", got.len()));
+            }
+        }
+        assert_eq!(diverged, Vec::<String>::new());
+
+        let real_bool = events_after(
+            "bool_real",
+            "",
+            &format!("CREATE TABLE t (id int PRIMARY KEY, b boolean); {RF}"),
+            "INSERT INTO t VALUES (1, true), (2, false), (3, NULL)",
+        );
+        let cells: Vec<_> = real_bool
+            .iter()
+            .map(|e| (e.poison.is_none(), last_cell(e)))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![
+                (true, RivetValue::Bool(true)),
+                (true, RivetValue::Bool(false)),
+                (true, RivetValue::Null)
+            ]
+        );
+        let real_bytea = events_after(
+            "bytea_real",
+            "",
+            &format!("CREATE TABLE t (id int PRIMARY KEY, b bytea); {RF}"),
+            "INSERT INTO t VALUES (1, '\\x0102ff'), (2, '\\x'), (3, NULL)",
+        );
+        let cells: Vec<_> = real_bytea
+            .iter()
+            .map(|e| (e.poison.is_none(), last_cell(e)))
+            .collect();
+        assert_eq!(
+            cells,
+            vec![
+                (true, RivetValue::Bytes(vec![1, 2, 255])),
+                (true, RivetValue::Bytes(vec![])),
+                (true, RivetValue::Null)
+            ]
+        );
     }
 
     /// Live: a value under a label no catalog type bears, whose column now holds text, is delivered as the server's text, as before.
