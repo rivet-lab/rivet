@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod engine_types;
 mod interface;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -699,8 +700,8 @@ impl Source for MssqlSource {
         Ok(())
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Mssql)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &MssqlEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

@@ -20,6 +20,10 @@ impl EngineInterface for MysqlEngine {
         SourceType::Mysql
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MysqlEngine
+    }
+
     fn connect(
         &self,
         url: &str,

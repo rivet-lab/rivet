@@ -39,12 +39,7 @@ pub fn refuse_override_wire_mismatch_on(
     for (table, query) in report_units(export, config_dir, params)? {
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
-            source::cdc::stream_override_refusal(
-                config.source.source_type,
-                src,
-                &query,
-                &overrides,
-            )?;
+            source::cdc::stream_override_refusal(src, &query, &overrides)?;
             continue;
         }
         source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;

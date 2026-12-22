@@ -20,6 +20,10 @@ impl EngineInterface for MssqlEngine {
         SourceType::Mssql
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MssqlEngine
+    }
+
     fn connect(
         &self,
         url: &str,

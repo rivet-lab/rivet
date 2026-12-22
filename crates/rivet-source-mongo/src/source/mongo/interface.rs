@@ -20,6 +20,10 @@ impl EngineInterface for MongoEngine {
         SourceType::Mongo
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MongoEngine
+    }
+
     fn connect(
         &self,
         url: &str,

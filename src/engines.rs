@@ -57,6 +57,7 @@ mod without_oracle {
     };
     use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
     use crate::source::oracle_feature_missing;
+    use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub(super) struct OracleFeatureMissing;
@@ -64,6 +65,10 @@ mod without_oracle {
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
             SourceType::Oracle
+        }
+
+        fn types(&self) -> &dyn EngineTypes {
+            &UnreadTypes(SourceType::Oracle)
         }
 
         fn connect(
@@ -131,6 +136,10 @@ mod without_oracle {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "oracle")]
+mod override_table_tests;
 
 #[cfg(test)]
 mod column_grants_dispatch_tests {

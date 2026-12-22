@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::SourceType;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::types::{EngineTypes, UnreadTypes};
 use std::collections::HashMap;
 
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
@@ -181,7 +182,7 @@ type HarmFn = Box<dyn FnMut() -> Option<Vec<(String, i64)>> + Send>;
 /// The one scriptable `Source` of the offline tests: a catalog and a closure for each other step.
 pub struct ScriptedSource {
     pub catalog: ScriptedCatalog,
-    engine: Option<SourceType>,
+    types: &'static dyn EngineTypes,
     export: ExportFn,
     scalar: ScalarFn,
     introspect: Option<IntrospectFn>,
@@ -205,7 +206,7 @@ impl Default for ScriptedSource {
     fn default() -> Self {
         Self {
             catalog: ScriptedCatalog::default(),
-            engine: None,
+            types: &UnreadTypes(SourceType::Mongo),
             export: Box::new(|_, _| Err(anyhow::Error::msg("the scripted source has no export"))),
             scalar: Box::new(|_| Ok(None)),
             introspect: None,
@@ -230,9 +231,9 @@ impl ScriptedSource {
         }
     }
 
-    /// The engine the source reports.
-    pub fn engine(mut self, engine: SourceType) -> Self {
-        self.engine = Some(engine);
+    /// The engine type facts the source reports.
+    pub fn typed(mut self, types: &'static dyn EngineTypes) -> Self {
+        self.types = types;
         self
     }
 
@@ -311,8 +312,8 @@ impl ScriptedSource {
 impl Source for ScriptedSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
-    fn source_type(&self) -> Option<SourceType> {
-        self.engine
+    fn types(&self) -> &'static dyn EngineTypes {
+        self.types
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

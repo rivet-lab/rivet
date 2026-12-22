@@ -4702,7 +4702,7 @@ mod harm_bracket_tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     static TEMP_FILES: AtomicI64 = AtomicI64::new(0);
-    const NOTHING: ReadsNothing = ReadsNothing(SourceType::Postgres);
+    const NOTHING: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
 
     /// A PostgreSQL engine whose every connect reports 500 more temp files than the one before.
     struct Spilling;
@@ -4710,6 +4710,10 @@ mod harm_bracket_tests {
     impl EngineInterface for Spilling {
         fn source_type(&self) -> SourceType {
             SourceType::Postgres
+        }
+
+        fn types(&self) -> &dyn crate::types::EngineTypes {
+            &crate::types::UnreadTypes(SourceType::Postgres)
         }
 
         fn connect(

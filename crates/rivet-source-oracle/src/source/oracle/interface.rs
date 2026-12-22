@@ -20,6 +20,10 @@ impl EngineInterface for OracleEngine {
         SourceType::Oracle
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &OracleEngine
+    }
+
     fn connect(
         &self,
         url: &str,

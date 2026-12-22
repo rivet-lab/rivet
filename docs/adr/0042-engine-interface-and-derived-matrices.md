@@ -130,6 +130,8 @@ What this leaves is a bound, not a defect to close. On wide rows the peak RSS of
 - engine-only type tables (`CommonKind` in ADR-0038 decides the common types; the engine-only types stay in that engine's own table);
 - the catalog SQL text.
 
+Amendment 2026-12-22 (type step T1): what the override table asks of an engine is `EngineTypes` (`crates/rivet-core/src/types/engine_types.rs`): which pairs it reads, whether an unmapped column passes and a time over a time is refused, its decimal ceiling, its never-JSON bytes, its XML document types, its own refusal text and the label of a native type. Each engine implements it in its own crate beside its read table; `EngineInterface::types()` and `Source::types()` hand it out, and `override_is_read`, `resolve_column`, `refusal_message`, `is_never_json_mapping` and `refuse_cdc_text_declaration` take it instead of a `SourceType`. `UnreadTypes` answers for an engine whose reader the build does not hold (`source.type: oracle` without the `oracle` feature) and reads no pair. The CDC text questions (T2) and `NanosSource` (T3) still branch in `rivet-core`: 27 rows of `tests/offline/ledgers/engine-branches.txt` are gone, the decisions moved into the engines rather than removed.
+
 ### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
 
 Every matrix axis comes from a type in the code, never from a hand list (ADR-0040 D2). Three axes are derived:

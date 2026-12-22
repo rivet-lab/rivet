@@ -10,6 +10,9 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::types::EngineTypes;
+#[cfg(any(test, feature = "testkit"))]
+use crate::types::UnreadTypes;
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -42,6 +45,9 @@ impl Engines {
 pub trait EngineInterface: Sync {
     /// The engine this interface answers for.
     fn source_type(&self) -> SourceType;
+
+    /// What this engine knows about its own column types, as the override table asks it.
+    fn types(&self) -> &dyn EngineTypes;
 
     /// A reader connected to a source of this engine at a resolved `url`.
     fn connect(
@@ -110,12 +116,16 @@ pub struct CdcAnchor<'a> {
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
 #[cfg(any(test, feature = "testkit"))]
-pub struct ReadsNothing(pub SourceType);
+pub struct ReadsNothing(pub UnreadTypes);
 
 #[cfg(any(test, feature = "testkit"))]
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
-        self.0
+        self.0.0
+    }
+
+    fn types(&self) -> &dyn EngineTypes {
+        &self.0
     }
 
     fn connect(

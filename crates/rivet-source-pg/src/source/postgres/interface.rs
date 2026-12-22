@@ -20,6 +20,10 @@ impl EngineInterface for PostgresEngine {
         SourceType::Postgres
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &PostgresEngine
+    }
+
     fn connect(
         &self,
         url: &str,

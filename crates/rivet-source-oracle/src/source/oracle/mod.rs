@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod engine_types;
 mod interface;
 pub use interface::OracleEngine;
 mod kind;
@@ -948,8 +949,8 @@ impl Source for OracleSource {
         )
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Oracle)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &OracleEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {
