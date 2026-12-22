@@ -196,6 +196,11 @@ pub mod test_stub {
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
         };
     }
+    pub mod pg_wire {
+        pub use crate::test_stub::pg_wire::{
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
+        };
+    }
     pub mod warn_log {
         pub use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     }

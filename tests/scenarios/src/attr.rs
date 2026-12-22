@@ -2523,7 +2523,7 @@ define_scenarios! {
         what: "a replication protocol invariant or a poisoned transaction stops as an internal source invariant",
         codes: &[codes::INTERNAL_SOURCE_INVARIANT],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/postgres/pgoutput.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/pgoutput.rs",
             test: "protocol_invariants_and_a_poisoned_transaction_carry_their_codes",
         }),
     };
@@ -3922,7 +3922,7 @@ define_scenarios! {
         what: "PostgreSQL change stream, read directly: an INSERT, an UPDATE and a DELETE of one row decode as those three ops in commit order.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
             test: "streams_insert_update_delete",
         }),
     };
@@ -4871,7 +4871,7 @@ define_scenarios! {
         what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/postgres/cdc.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
         }),
     };

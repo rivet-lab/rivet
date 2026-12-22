@@ -16,11 +16,7 @@ pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::host_env;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::object_name;
 pub(crate) use rivet_core::facade::secret;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::skip_log;
 pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_arrow;
