@@ -44,7 +44,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | R5 | `pub(crate)` by default | rustc `unreachable_pub` in a crate with a facade, `cross_crate_pub_guard.rs` in the others |
 | R7 | `unsafe` is denied and documented | rustc `unsafe_code`, clippy `undocumented_unsafe_blocks` |
 | R9 | No new `#[allow]` or `#[expect]` | pr-ready row `added lines`, `make lint-ast` `no-disallowed-lint-escape` |
-| | A credential is a `Secret` | `make lint-ast` `credential-field-is-secret`, `secret_expose_ratchet.rs` |
+| | A credential is a `Secret` | `make lint-ast` `credential-field-is-secret` and `secret-named-field-is-secret`, `secret_expose_ratchet.rs` |
 | | The product does not write its environment | `clippy.toml`, `make lint-ast` `no-process-env-write` |
 | | A test that did not run is a skip | `skip_is_not_a_pass_guard.rs`, `live_skip_policy_guard.rs`, `test_checks_guard.rs` |
 | | Live tests use the Rig and the stand registry | `rig_adoption_guard.rs`, `stand_registry_guard.rs`, `stand_census_ratchet.rs` |
