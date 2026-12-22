@@ -42,9 +42,16 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     };
 
     if scale < 0 {
+        // Negative scale: the stored integer represents multiples of 10^|scale|.
+        // E.g. scale=-2 means the column stores whole hundreds: "1200" → 12.
         #[expect(clippy::as_conversions)]
         let divisor = 10i128.pow(scale.unsigned_abs() as u32);
         let int_val: i128 = s.split('.').next()?.trim().parse().ok()?;
+        // A negative scale stores multiples of 10^|scale|; a value not divisible
+        // by the divisor cannot be represented at this scale WITHOUT loss. Refuse
+        // (return None) rather than silently drop the remainder — mirrors the
+        // positive-scale keep/dropped split (bug hunt 2026-08-09: decimal(5,-2)
+        // over "1250" returned 12, dropping "50" — wrong money).
         if int_val % divisor != 0 {
             return None;
         }
