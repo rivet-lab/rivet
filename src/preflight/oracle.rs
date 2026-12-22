@@ -3,7 +3,6 @@
 use super::ExportDiagnostic;
 use super::analysis::*;
 use super::cursor_expr::incremental_key_expr;
-use super::postgres::table_from_simple_query;
 use super::schema_error::PreflightSchemaError;
 use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::error::Result;
@@ -11,6 +10,7 @@ use crate::source::Source;
 use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 use crate::sql::strip_select_star_from;
+use crate::sql::table_from_simple_query;
 
 /// The diagnostics of the planned `described` exports, then the refusal `run` raises for a `mode: cdc` table of them that LogMiner cannot mine.
 pub(super) fn check_oracle(
@@ -54,7 +54,7 @@ fn refuse_uncapturable_cdc_tables(
 fn cdc_tables_of(exports: &[&ExportConfig]) -> Vec<String> {
     exports
         .iter()
-        .filter(|e| super::type_report::is_stream(e))
+        .filter(|e| crate::plan::type_probe::is_stream(e))
         .flat_map(|e| crate::config::cdc_captured_tables(e))
         .collect()
 }
