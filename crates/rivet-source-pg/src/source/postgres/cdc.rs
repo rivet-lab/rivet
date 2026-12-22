@@ -3389,8 +3389,9 @@ mod tests {
             No change is lost: they stay in the slot. To deliver every one of them, \
             make the name mean its old type for one run: rename the type that bears \
             it now away, create a domain of that name over the type it stood for, \
-            re-run, then drop that domain and give the name back. If the column has \
-            since been given a type that reads the value otherwise, only a \
+            re-run, then drop that domain and give the name back. If the table no longer \
+            has a column of the name above, add one of that old type for the same run. \
+            If the column has since been given a type that reads the value otherwise, only a \
             re-baseline is left, and it delivers the rows as they are now, without the \
             changes between. \
             Re-baseline the stream in this \
