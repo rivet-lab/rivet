@@ -7035,6 +7035,24 @@ mod engine_interface_tests {
     use crate::source::cdc::*;
 
     #[test]
+    fn each_read_before_the_first_write_names_the_refused_port() {
+        let (url, tables) = ("postgresql://u:p@127.0.0.1:1/db", ["s.t".to_string()]);
+        for asked in [
+            super::PgChangeStream::refuse_unmet_prerequisites(
+                url,
+                None,
+                &tables,
+                DrainMode::Continuous,
+                false,
+            ),
+            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
+                .map(drop),
+        ] {
+            assert_names_refused_port(asked, PG_CDC_HINT);
+        }
+    }
+
+    #[test]
     fn pg_cdc_open_names_the_refused_port() {
         let open = super::PgChangeStream::open(
             "postgresql://u:p@127.0.0.1:1/db",
