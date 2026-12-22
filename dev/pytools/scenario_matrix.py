@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools import contract_cells, generated_regions  # noqa: E402
+from dev.pytools import contract_cells, generated_regions, scenario_artifacts  # noqa: E402
 from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 
 BEGIN = generated_regions.SCENARIO
@@ -20,6 +20,7 @@ STATE_PARAM = "&StateCell"
 CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
 MAX_WIDTH = 100
 SUITE = "tests/offline_suite.rs"
+ARTIFACTS = "docs/scenario-artifact-matrix.yaml"
 MOD_LINE = '#[path = "offline/scenario_cells.rs"]\nmod scenario_cells;\n'
 
 
@@ -52,6 +53,26 @@ def matrix_text(matrix: dict) -> str:
             if columns != whole:
                 raise AxisError(f"{name}/{row['id']}: cells {columns} are not the columns {matrix['columns']}")
             out.extend(f"    {c['column']}: {{ test: {c['test']} }}\n" for c in row["cells"])
+        out.append("\n")
+    return "".join(out).rstrip("\n") + "\n"
+
+
+def artifact_text(artifacts: dict) -> str:
+    """The scenario-artifact matrix the artifact registry makes, in the shape dev/pytools/scenario_artifacts.py reads."""
+    out = [artifacts["header"], "version: 1\n\n", f"engines: [{', '.join(artifacts['engines'])}]\n", "\nartifact_classes:\n"]
+    for c in artifacts["classes"]:
+        out.append(f"  - id: {c['id']}\n    what: {json.dumps(c['what'], ensure_ascii=False)}\n")
+    out.append("\nscenarios:\n")
+    for row in artifacts["rows"]:
+        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"    engines: [{', '.join(row['engines'])}]\n")
+        if row["refused"]:
+            out.append(f"    refused: {{ {', '.join(f'{engine}: {need}' for engine, need in row['refused'])} }}\n")
+        if row["gaps"]:
+            out.append("    gaps:\n")
+            out.extend(f"      {engine}: {json.dumps(why, ensure_ascii=False)}\n" for engine, why in row["gaps"])
+        out.append("    expect:\n")
+        out.extend(f"      {key}: {value}\n" for key, value in row["expect"])
         out.append("\n")
     return "".join(out).rstrip("\n") + "\n"
 
@@ -147,6 +168,8 @@ def wanted(root: Path, registry: dict) -> dict[str, str | None]:
     matrices = registry["matrices"]
     cells = root / CELLS
     out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
+    if "artifacts" in registry:
+        out[ARTIFACTS] = artifact_text(registry["artifacts"])
     out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
     return out | live_files(root, registry)
 
@@ -288,6 +311,37 @@ def live_self_test() -> None:
             raise AssertionError(f"{case}: generated without a refusal")
 
 
+ARTIFACT_FIXTURE = {
+    "header": "# header\n\n",
+    "engines": ["postgres", "oracle"],
+    "classes": [{"id": "parts_on_disk", "what": "the parts"}, {"id": "success_marker", "what": "the marker"}],
+    "rows": [
+        {"id": "a_clean", "what": "one: \"run\"", "refused": [], "engines": ["postgres"], "gaps": [["oracle", "no: driver"]], "expect": [["parts_on_disk", '">0"'], ["success_marker", "1"]]},
+        {"id": "a_needing", "what": "a refused engine", "refused": [["oracle", "cdc_load"]], "engines": ["postgres"], "gaps": [], "expect": [["parts_on_disk", "[]"]]},
+    ],
+}
+
+
+def artifact_self_test() -> None:
+    """The artifact matrix over a fixture, read back by the runner that executes it."""
+    text = artifact_text(ARTIFACT_FIXTURE)
+    declared, classes, (clean, needing) = scenario_artifacts.parse_matrix(text)
+    assert (declared, classes) == (["postgres", "oracle"], ["parts_on_disk", "success_marker"]), text
+    assert (clean.engines, clean.gaps, clean.expect) == (["postgres"], {"oracle": "no: driver"}, {"parts_on_disk": ">0", "success_marker": "1"}), clean
+    assert (needing.engines, needing.gaps, needing.expect) == (["postgres"], {}, {"parts_on_disk": "[]"}), needing
+    assert "    engines: [postgres]\n    refused: { oracle: cdc_load }\n    expect:\n" in text, text
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "docs").mkdir()
+        (root / "tests/offline").mkdir(parents=True)
+        (root / SUITE).write_text("// suite\n")
+        registry = {"matrices": [], "artifacts": ARTIFACT_FIXTURE}
+        write(root, registry)
+        assert stale(root, registry) == [], stale(root, registry)
+        (root / ARTIFACTS).write_text(text.replace("success_marker: 1", "success_marker: 0"))
+        assert "(row `a_clean`)" in stale(root, registry)[0], stale(root, registry)
+
+
 def self_test() -> None:
     """The generator over a fixture: what it writes, the stale file it names and each registry it refuses."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -350,6 +404,7 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["--self-test"]:
             self_test()
+            artifact_self_test()
             return 0
         if argv not in ([], ["--write"]):
             print(__doc__, file=sys.stderr)

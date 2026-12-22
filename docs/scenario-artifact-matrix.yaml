@@ -1,64 +1,18 @@
-# Scenario × artifact matrix — what rivet LEAVES BEHIND after each lifecycle event.
+# Scenario x artifact matrix: what rivet leaves behind after each lifecycle event.
 #
-# The other ledgers answer different questions. `runner-coverage-matrix` asks
-# whether a FEATURE reached every runner. `release-gate-matrix` lists the gate's
-# cells. The release oracle proves DATA ARRIVES, on 12 engine-versions, verified
-# by a third-party client. None of them asks:
+# Generated from the registry in tests/scenarios/src/artifact.rs, do not edit:
+# RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite the_scenario_matrices_are
 #
-#     after this scenario, what is on disk and in the meta-DB — and is it right?
-#
-# That is where four defects found on 2026-08-01 lived, every one of them
-# invisible to a data-arrival check because the DATA was fine:
-#
-#   * a resumed run left its `run_status` row `running` FOREVER (the ledger was
-#     opened under a fresh id, then the run adopted the prior one, and
-#     `finish_run` is a bare UPDATE). gc deferred cleanup indefinitely and the
-#     load stopped recording progress on that prefix;
-#   * one `Failed` manifest under a prefix made every LATER successful run
-#     unloadable, permanently, because nothing ever deletes a terminal manifest;
-#   * a load that raced an in-flight CDC run recorded the whole run consumed, so
-#     every part that run wrote afterwards was skipped forever;
-#   * a parallel-keyset abort left durable parts uncounted, so the retry guard
-#     read zero and retried over them.
-#
-# Each is an ARTIFACT invariant: a row that must not survive, a file that must
-# not block, a counter that must match what is on disk. This ledger states them
-# per scenario so they are a standing obligation rather than a test someone
-# remembered to write.
-#
-# Snapshot covers, after every scenario, without exception:
-#   meta-DB     run_status, export_metrics, chunk_run, chunk_task, file_log,
-#               load_run, loaded_source_run
-#   prefix      *.parquet, manifest-<run_id>.json (by status), manifest.json,
-#               _SUCCESS
-#   sidecar     checkpoint files
-#
-# Snapshotting EVERYTHING is the point: a scenario that asserts only the artifact
-# class it was written about is how three of the four defects above stayed
-# invisible while their own subsystem's tests passed.
-#
-# ── Cell grammar ─────────────────────────────────────────────────────────────
-#
-# Each scenario carries an `expect` mapping. A key is an artifact query; a value
-# is the expected result. Supported values:
-#
-#   <int>           exact count
-#   ">0" / ">=N"    a bound, for counts that legitimately vary with timing
-#   []              MUST BE EMPTY — the strongest and most-used assertion here,
-#                   because the defects above are all "something survived that
-#                   should not have"
-#
-# `engines` names the engines a scenario runs on. Full coverage is the goal; a
-# scenario restricted to fewer engines states WHY on the row, and the guard
-# (`scenario_artifact_matrix_guard`) refuses a silent omission.
+# dev/pytools/scenario_artifacts.py runs each scenario on each of its `engines`, snapshots every
+# artifact class and compares the snapshot with `expect`: a count, a bound (">0", ">=2"), or
+# `[]`, must be empty. An engine under `gaps:` could run the scenario and has no driver in the
+# runner yet; the runner prints and counts these. An engine under `refused:` is one the product
+# refuses the named capability.
 
 version: 1
 
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
-# Artifact classes every snapshot collects. The guard asserts each scenario's
-# `expect` keys resolve to one of these, so a typo cannot silently assert
-# nothing — the failure mode this whole ledger exists to prevent.
 artifact_classes:
   - id: run_status_running
     what: "run_status rows still marked `running`. A COMPLETED run must leave none — a survivor makes `has_active_run_on_prefix` answer true forever, which defers gc and (since the load excludes active runs from its consumed set) stops the load recording progress on that prefix."
@@ -97,7 +51,8 @@ scenarios:
   - id: clean_full
     what: "a plain `mode: full` export against the golden seed, no checkpoint, no load."
     engines: [postgres, mysql, mssql, mongo]
-    note: "oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       run_status_terminal: 1
@@ -112,7 +67,9 @@ scenarios:
   - id: clean_chunked
     what: "range-chunked export over the seed's integer PK, no checkpoint."
     engines: [postgres, mysql, mssql]
-    note: "mongo has no range-chunked runner — it uses mongo_parallel; covered by clean_mongo_parallel. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    refused: { mongo: mode_chunked }
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       parts_on_disk: ">0"
@@ -124,8 +81,10 @@ scenarios:
 
   - id: clean_chunked_checkpoint
     what: "chunk-checkpoint export, clean. The checkpoint plan is recorded and every task completes."
-    note: "chunk_checkpoint is a SQL-runner feature: mongo exports through mongo_parallel, which has no chunk_run/chunk_task plan to record. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     engines: [postgres, mysql, mssql]
+    refused: { mongo: mode_chunked }
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       chunk_run_rows: 1
@@ -137,7 +96,10 @@ scenarios:
   - id: crash_then_resume
     what: "crash mid-chunk (`RIVET_TEST_PANIC_AT=after_chunk_file:0`), then `run --resume`. THE scenario that caught the ledger leak: the resume opens a row under a fresh id, adopts the prior one, and must close BOTH."
     engines: [postgres, mysql]
-    note: "mssql/mongo crash-resume live tests exist separately; wiring them here is tracked — the guard counts this row as engine-incomplete rather than letting the omission pass silently. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    refused: { mongo: mode_chunked }
+    gaps:
+      mssql: "the crash and resume is not wired for SQL Server in the runner"
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       chunk_task_running: []
@@ -146,8 +108,11 @@ scenarios:
 
   - id: keyset_parallel_clean
     what: "parallel keyset over the seed's unique key."
-    note: "keyset needs a unique ORDERABLE indexed key the planner can verify; mssql's seed table has no such key wired here yet (tracked), and mongo uses its own _id paginator with a separate heterogeneous-key guard. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     engines: [postgres, mysql]
+    refused: { mongo: mode_chunked }
+    gaps:
+      mssql: "the runner's keyset key is not wired for the SQL Server seed table"
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       parts_on_disk: ">0"
@@ -158,8 +123,12 @@ scenarios:
 
   - id: keyset_parallel_worker_error
     what: "one worker errors (`RIVET_TEST_ERROR_AT=keyset_parallel_worker:2`). The successful ranges' parts are durable and MUST be counted — the retry guard reads files_committed and nothing else."
-    note: "the fault hook `keyset_parallel_worker` is engine-agnostic, but the assertion is about files_committed on ONE runner; postgres is the reference. Widening is tracked — the defect it guards was found on the shared runner, not a per-engine path. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     engines: [postgres]
+    refused: { mongo: mode_chunked }
+    gaps:
+      mysql: "the injected worker error is wired for PostgreSQL only"
+      mssql: "the runner's keyset key is not wired for the SQL Server seed table"
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       parts_on_disk: ">0"
@@ -169,8 +138,9 @@ scenarios:
 
   - id: incremental_twice
     what: "two incremental runs over a cursor column, the second after new rows."
-    note: "mongo runs its delta export, `source.mongo` page_size + resume (continues past the last `_id`). oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     engines: [postgres, mysql, mssql, mongo]
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       export_metrics_rows: 2
@@ -179,8 +149,10 @@ scenarios:
 
   - id: cdc_until_current_twice
     what: "two bounded CDC cycles into one prefix. Both runs' parts must survive — the sink names parts run-uniquely so cycle 2 cannot clobber cycle 1."
-    engines: [postgres, mysql, mssql, mongo]
-    note: "oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked). Oracle CDC itself ships as a bounded drain to files (#324), covered live by tests/live/live_cdc_oracledb.rs."
+    engines: [postgres, mysql, mssql]
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
+      mongo: "the runner has no MongoDB change-stream driver"
     expect:
       run_status_running: []
       checkpoint_file: 1
@@ -189,75 +161,61 @@ scenarios:
 
   - id: cdc_initial_snapshot
     what: "`initial: snapshot` — the synthesized leg plus the drain, sharing a prefix by design. The leg's family must be its PARENT export, or the load refuses rivet's own output."
-    note: "mongo's `initial: snapshot` leg exists but seeds through a different path (collection copy, no SQL leg); wiring it here is tracked. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked). Oracle CDC itself ships as a bounded drain to files (#324), covered live by tests/live/live_cdc_oracledb.rs."
     engines: [postgres, mysql, mssql]
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
+      mongo: "the runner has no MongoDB change-stream driver"
     expect:
       run_status_running: []
       checkpoint_file: 1
       manifests_success: ">=2"
 
   - id: load_full_replace
-    what: "export then load into the warehouse, replace semantics."
+    what: "export then load into the warehouse, replace semantics. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql, mongo]
-    note: "warehouse-bound: BigQuery credentials required, SKIP (never a silent pass) otherwise. Runs on every engine because the artifact the load reads — the manifest — is written by the ENGINE's runner, not by the loader. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       load_run_rows: 1
       loaded_source_run_ids: 1
 
   - id: load_cdc_append_twice
-    what: "two CDC load cycles. Each terminal source run is recorded consumed exactly once — the second load must not re-append the first cycle."
-    note: "warehouse-bound. Every CDC-capable SQL engine: the skip set is keyed on run ids, but the MANIFESTS it selects over are written per engine, and a CDC manifest grows under one id — the shape this scenario exists for. Mongo's CDC driver is not wired yet. oracle is excluded by config: an Oracle `mode: cdc` export under a `load:` block is refused when the config is read (the preview drains to files only)."
+    what: "two CDC load cycles. Each terminal source run is recorded consumed exactly once — the second load must not re-append the first cycle. `loaded_source_run_ids` is a bound because the first, anchoring run captures nothing on SQL Server, and a run with no files is not recorded as consumed. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql]
+    refused: { oracle: cdc_load }
+    gaps:
+      mongo: "the runner has no MongoDB change-stream driver"
     expect:
       run_status_running: []
       load_run_rows: 2
-      # At least the two data-bearing cycles, and every run recorded AT MOST
-      # once — the property this scenario guards (the table's primary key makes
-      # double-recording impossible, so a bound cannot hide a duplicate).
-      #
-      # Why a bound and not an exact 3: the cycle opens with an ANCHOR run,
-      # because no engine sees rows written before its first checkpointed open
-      # (MySQL has no server-side anchor at all). Whether that anchor run YIELDS
-      # anything is engine-specific — PostgreSQL and MySQL capture into it, SQL
-      # Server's asynchronous Agent typically has not copied yet — and a run that
-      # produced no files is skipped as "nothing to load" without being recorded
-      # consumed. So 3 on PG/MySQL, 2 on SQL Server, both correct.
-      #
-      # Follow-up, deliberately not done under time pressure: recording an
-      # empty run as consumed would make this exact again AND stop the empty
-      # cycle being re-selected on every later load.
       loaded_source_run_ids: ">=2"
 
   - id: load_racing_an_active_run
-    what: "a load fired while a source run is still `running` on the prefix. The in-flight run must NOT enter the skip set — its manifest can still grow, and recording it strands every part written afterwards."
-    note: "warehouse-bound. The assertion is about the LEDGER (an in-flight run must not enter the skip set), which is engine-independent — but the run that must be in flight is the engine's, so each is driven for real. Mongo pending its CDC driver. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    what: "a load fired while a source run is still `running` on the prefix. The in-flight run must NOT enter the skip set — its manifest can still grow, and recording it strands every part written afterwards. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql]
+    refused: { oracle: cdc_load }
+    gaps:
+      mongo: "the runner has no MongoDB change-stream driver"
     expect:
       loaded_source_run_ids: 0
       load_run_rows: 1
 
   - id: load_after_a_failed_run
-    what: "a Failed manifest sits under the prefix beside successful runs. The successful ones must still load — nothing ever deletes a terminal manifest, so a blocking check is a permanent stall. MUST be driven in an APPEND mode: in `full` the loader takes `latest_full` (the newest manifest only), so the Failed one never reaches `reconcile` and the scenario grades nothing — verified by re-introducing the defect against a `full` fixture and watching the cell stay GREEN."
-    note: "warehouse-bound. The Failed manifest comes from the shared batch finalizer, so the blocking behaviour is engine-independent — but the surrounding successful runs are the engine's, and those are what must still load. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    what: "a Failed manifest sits under the prefix beside successful runs. The successful ones must still load — nothing ever deletes a terminal manifest, so a blocking check is a permanent stall. MUST be driven in an APPEND mode: in `full` the loader takes `latest_full` (the newest manifest only), so the Failed one never reaches `reconcile` and the scenario grades nothing — verified by re-introducing the defect against a `full` fixture and watching the cell stay GREEN. The aborted export runs twice, and the first of the two loads creates the append target. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql, mongo]
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
-      # TWO aborted manifests, because the scenario runs the aborted export
-      # twice: once to poison the prefix and once more after the target exists.
-      # What matters is that they survive (nothing deletes a terminal manifest)
-      # and do not block — not their count.
       manifests_non_success: ">0"
-      # TWO loads: one seeds the append target (the same mode throughout — `full`
-      # would materialise the name as a TABLE where the append modes need a
-      # VIEW), one lands the delta AFTER the prefix was poisoned. The second is
-      # the assertion: it must succeed.
       load_run_rows: 2
       loaded_source_run_ids: ">0"
 
   - id: gc_orphans_after_crash
-    what: "gc with a crash orphan and a live run present: the orphan goes, the live run's parts stay."
-    note: "warehouse-bound (gc runs during a load). gc classifies by manifest status and the run-status ledger — shared code — but the debris is the engine's own. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    what: "gc with a crash orphan and a live run present: the orphan goes, the live run's parts stay. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql, mongo]
+    gaps:
+      oracle: "the runner has no Oracle golden-seed mapping"
     expect:
       run_status_running: []
       manifests_success: ">0"

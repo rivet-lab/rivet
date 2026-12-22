@@ -123,6 +123,7 @@ class Scenario:
     id: str
     engines: list[str]
     expect: dict[str, str] = field(default_factory=dict)
+    gaps: dict[str, str] = field(default_factory=dict)
 
 
 def parse_matrix(text: str) -> tuple[list[str], list[str], list[Scenario]]:
@@ -145,24 +146,29 @@ def parse_matrix(text: str) -> tuple[list[str], list[str], list[Scenario]]:
 
     scenarios: list[Scenario] = []
     cur: Scenario | None = None
-    in_expect = False
+    in_expect = in_gaps = False
     for line in text[sc_start:].splitlines():
         t = line.strip()
         if t.startswith("- id: "):
             if cur:
                 scenarios.append(cur)
             cur = Scenario(id=t[len("- id: "):].strip(), engines=[])
-            in_expect = False
+            in_expect = in_gaps = False
             continue
         if cur is None:
             continue
         if t.startswith("engines: ["):
             cur.engines = [e.strip() for e in t[len("engines: ["):].rstrip("]").split(",") if e.strip()]
             in_expect = False
+        elif t == "gaps:":
+            in_gaps = True
         elif t == "expect:":
-            in_expect = True
-        elif t.startswith(("what:", "note:")):
+            in_expect, in_gaps = True, False
+        elif t.startswith(("what:", "refused:")):
             in_expect = False
+        elif in_gaps and t:
+            k, _, v = t.partition(": ")
+            cur.gaps[k] = json.loads(v)
         elif in_expect and ":" in t and not t.startswith("#"):
             k, _, v = t.partition(":")
             # YAML quotes bounds like ">0"; strip them so the comparator sees
@@ -1010,6 +1016,7 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
     for sc in scenarios:
         if only and sc.id != only:
             continue
+        rows += [(sc.id, eng, "GAP", why) for eng, why in sc.gaps.items() if only_engine in (None, eng)]
         for eng in sc.engines:
             if only_engine and eng != only_engine:
                 continue
@@ -1072,19 +1079,20 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
 
     width = max((len(r[0]) for r in rows), default=10)
     for sid, eng, st, detail in rows:
-        mark = {"PASS": "✓", "FAIL": "✗", "SKIP": "⊘"}[st]
+        mark = {"PASS": "✓", "FAIL": "✗", "SKIP": "⊘", "GAP": "○"}[st]
         print(f"  {mark} {sid:<{width}} {eng:<9} {detail}")
     failed = [r for r in rows if r[2] == "FAIL"]
     skipped = [r for r in rows if r[2] == "SKIP"]
     passed = [r for r in rows if r[2] == "PASS"]
-    print(f"\nscenario-artifacts: {len(passed)} pass, {len(failed)} fail, {len(skipped)} skip")
+    gaps = [r for r in rows if r[2] == "GAP"]
+    print(f"\nscenario-artifacts: {len(passed)} pass, {len(failed)} fail, {len(skipped)} skip, {len(gaps)} gap")
     if failed:
         print("\nA mismatch is an ARTIFACT the scenario left in the wrong state — the")
         print("class every other gate is blind to. Fix the product, or correct the")
         print(f"expectation in {MATRIX.relative_to(REPO_ROOT)} with the reason.")
         return 1
     if not passed:
-        print("scenario-artifacts: no scenario was graded (every row skipped); this is not a pass")
+        print("scenario-artifacts: no scenario was graded (every row a skip or a gap); this is not a pass")
         return 2
     return 0
 
