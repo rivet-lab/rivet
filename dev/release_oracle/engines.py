@@ -101,7 +101,7 @@ def stored_text_read(engine: str, cells: list) -> str | None:
 
 
 def rows(engine: str, url: str, table: str) -> int | None:
-    """`table`'s row count, read by the engine's own client; None when it could not be read."""
+    """`table`'s row count, read by the engine's own client; None when it could not be read, with the client's refusal printed."""
     from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
     if engine == "oracle":
@@ -109,7 +109,8 @@ def rows(engine: str, url: str, table: str) -> int | None:
 
         try:
             return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
-        except Exception:
+        except Exception as e:
+            print(f"{engine}: {table}: count refused: {type(e).__name__}: {str(e)[:400]}")
             return None
     if engine == "postgres":
         p = _psql(url, "-Atc", f"SELECT count(*) FROM {table}")
@@ -120,6 +121,8 @@ def rows(engine: str, url: str, table: str) -> int | None:
     else:
         p = _mongosh(url, f"db.{table}.countDocuments({{}})")
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
+    if not nums:
+        print(f"{engine}: {table}: count refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
     return int(nums[-1]) if nums else None
 
 
