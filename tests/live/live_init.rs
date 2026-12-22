@@ -10,7 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -180,13 +180,13 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 // ─── I4: schema-wide MySQL init → seeded table appears in YAML ────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(10);
 
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
     assert!(
         yaml.contains("type: mysql"),
         "emitted YAML must contain 'type: mysql'; got:\n{yaml}"
@@ -254,9 +254,9 @@ fn init_unreachable_url_exits_nonzero_with_actionable_message() {
 /// RED against the pre-fix arm: exit non-zero with "not found or has no
 /// columns" before the seeded table is ever reached.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_survives_a_broken_view() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(10);
     // A view over a base table that then disappears — listed, zero columns.
@@ -277,7 +277,7 @@ fn init_mysql_schema_wide_survives_a_broken_view() {
     }
     let _cleanup = MysqlViewGuard(view.clone());
 
-    let yaml = scaffold_that_runs(MYSQL_URL, table.name()).yaml();
+    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
     assert!(
         yaml.contains(table.name()),
         "the seeded table must still be discovered around the broken view; got:\n{yaml}"
