@@ -25,3 +25,6 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_source::facade::source;
+pub(crate) use rivet_source::facade::source::{
+    BatchSink, ExportRequest, Source, StatementDurationTimeout, keyset_keys_primary_first,
+};
