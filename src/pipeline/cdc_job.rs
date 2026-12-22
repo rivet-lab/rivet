@@ -88,10 +88,11 @@ pub(super) fn run_cdc_export(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
-    strict: bool,
+    opts: &super::RunOptions<'_>,
     grants: Option<RunGrants>,
     meta: Option<Box<dyn crate::source::Source>>,
 ) -> (Result<()>, RunSummary) {
+    let (engines, strict) = (opts.engines, opts.strict);
     for msg in [
         cdc_ignored_meta_warning(export),
         cdc_ignored_knobs_warning(export),
@@ -143,10 +144,11 @@ pub(super) fn run_cdc_export(
         .unwrap_or_else(|| std::path::Path::new("."));
     let rss_before = crate::resource::get_rss_mb();
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
-    let mut meta = meta.or_else(|| crate::engines::create_source(&config.source).ok());
+    let mut meta = meta.or_else(|| engines.create_source(&config.source).ok());
     let server_context = meta.as_mut().and_then(|s| s.server_context());
     let harm = super::job::HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
+        engines,
         config,
         export,
         &run_id,
@@ -388,7 +390,11 @@ fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
 }
 
 /// Read the account's grants once for a `columns_from: grants` MySQL, PostgreSQL, SQL Server, Oracle or MongoDB CDC run.
-pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<Option<RunGrants>> {
+pub(super) fn resolve_grants(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+) -> Result<Option<RunGrants>> {
     if !config.source.columns_from_grants() {
         return Ok(None);
     }
@@ -400,7 +406,7 @@ pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<O
     if seeded!("column-grants-boundary-unsaid", false, true) {
         log::info!(
             "{}",
-            crate::engines::of(config.source.source_type).columns_from_grants_boundary()
+            (engines.of)(config.source.source_type).columns_from_grants_boundary()
         );
     }
     let declared = tables
@@ -412,7 +418,7 @@ pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<O
         })
         .collect();
     let secret = config.source.resolve_url()?;
-    crate::engines::of(config.source.source_type)
+    (engines.of)(config.source.source_type)
         .resolve_column_grants(
             secret.expose(),
             config.source.tls.as_ref(),
@@ -553,11 +559,15 @@ fn snapshot_leg(
 }
 
 /// Refuse a source the capture open of `export` would refuse, asked by `run`, `check`, `plan` and `doctor` through this one function.
-pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig) -> Result<()> {
+pub(crate) fn refuse_unmet_prerequisites(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+) -> Result<()> {
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    crate::engines::of(config.source.source_type).refuse_unmet_cdc_prerequisites(
+    (engines.of)(config.source.source_type).refuse_unmet_cdc_prerequisites(
         url.expose(),
         config.source.tls.as_ref(),
         &tables,
@@ -573,6 +583,7 @@ pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig)
 
 /// The baseline legs `run` would execute, read from the destination's `_SUCCESS` marker alone, with no state opened.
 pub(crate) fn pending_snapshot_legs(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
 ) -> Result<Vec<ExportConfig>> {
@@ -584,7 +595,7 @@ pub(crate) fn pending_snapshot_legs(
     let targets = snapshot_targets(config, export, &tables, multi)?;
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
-    let grants = resolve_grants(config, export)?;
+    let grants = resolve_grants(engines, config, export)?;
     let mut legs = Vec::new();
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
@@ -610,8 +621,9 @@ pub(super) fn initial_snapshot_pending(
     state: &StateStore,
     config_dir: &std::path::Path,
     grants: Option<&RunGrants>,
-    validated: bool,
+    opts: &super::RunOptions<'_>,
 ) -> Result<Vec<ExportConfig>> {
+    let (engines, validated) = (opts.engines, opts.validate || opts.reconcile);
     let cdc = export.cdc.clone().unwrap_or_default();
     if cdc.captures_changes_only() {
         return Ok(Vec::new());
@@ -680,13 +692,13 @@ pub(super) fn initial_snapshot_pending(
         if validated {
             super::planning::refuse_unvalidatable_export(export)?;
         }
-        refuse_unmet_prerequisites(config, export)?;
+        refuse_unmet_prerequisites(engines, config, export)?;
     }
 
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
 
-    crate::engines::of(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
+    (engines.of)(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
         url: url.expose(),
         slot: &slot,
         capture_instance: cdc.capture_instance.as_deref(),
@@ -875,6 +887,7 @@ fn cdc_engine_opts(
 
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     run_id: &str,
@@ -982,6 +995,7 @@ fn run_cdc_inner(
         )
     };
     let captured = run_capture(
+        engines,
         CdcCapture {
             export_name: export.name.clone(),
             cdc_cfg: CdcConfig {
@@ -1013,7 +1027,7 @@ fn run_cdc_inner(
             state: Some(state),
             schema_gate: Some(&schema_gate),
             meta: meta.map_or(
-                CaptureMeta::Open(crate::engines::of(config.source.source_type)),
+                CaptureMeta::Open((engines.of)(config.source.source_type)),
                 CaptureMeta::Lent,
             ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
@@ -1460,10 +1474,30 @@ mod tests {
         state
             .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
             .unwrap();
-        let err =
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
-                .expect_err("the capture-instance lookup dials the server before the baseline");
+        let err = super::initial_snapshot_pending(
+            &config,
+            &export,
+            &state,
+            dir.path(),
+            None,
+            &run_opts(false),
+        )
+        .expect_err("the capture-instance lookup dials the server before the baseline");
         assert!(format!("{err:#}").contains("TCP connect failed"), "{err:#}");
+    }
+
+    /// The options of a run that validates when `validated`.
+    fn run_opts(validated: bool) -> super::super::RunOptions<'static> {
+        super::super::RunOptions {
+            validate: validated,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::engines::ENGINES,
+        }
     }
 
     fn mongo_baseline_scenario(
@@ -1494,9 +1528,15 @@ mod tests {
         state
             .mark_snapshot_done("o", "orders", &key, "run-1")
             .unwrap();
-        let pending =
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
-                .unwrap();
+        let pending = super::initial_snapshot_pending(
+            &config,
+            &export,
+            &state,
+            dir.path(),
+            None,
+            &run_opts(false),
+        )
+        .unwrap();
         let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(legs, Vec::<&str>::new());
     }
@@ -1507,9 +1547,15 @@ mod tests {
         let (config, export, state, _) = mongo_baseline_scenario(&dir);
         let marker = dir.path().join("out").join("snapshot");
         std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
-        let pending =
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, false)
-                .unwrap();
+        let pending = super::initial_snapshot_pending(
+            &config,
+            &export,
+            &state,
+            dir.path(),
+            None,
+            &run_opts(false),
+        )
+        .unwrap();
         let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(legs, Vec::<&str>::new());
     }
@@ -1521,7 +1567,14 @@ mod tests {
         let (config, mut export, state, _) = mongo_baseline_scenario(&dir);
         export.verify = crate::config::VerifyMode::Content;
         let pending = |validated| {
-            super::initial_snapshot_pending(&config, &export, &state, dir.path(), None, validated)
+            super::initial_snapshot_pending(
+                &config,
+                &export,
+                &state,
+                dir.path(),
+                None,
+                &run_opts(validated),
+            )
         };
         let refused = pending(true).expect_err("a validated baseline `content` cannot pass");
         assert!(
@@ -2115,7 +2168,7 @@ mod tests {
     fn no_grants_are_resolved_unless_the_source_asks_for_them() {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, false);
-            let grants = super::resolve_grants(&config, &export).unwrap();
+            let grants = super::resolve_grants(crate::engines::ENGINES, &config, &export).unwrap();
             assert!(grants.is_none(), "{engine}");
         }
     }
@@ -2125,7 +2178,7 @@ mod tests {
     fn grants_are_read_from_the_source_and_an_unreachable_one_stops_the_run() {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, true);
-            let err = super::resolve_grants(&config, &export)
+            let err = super::resolve_grants(crate::engines::ENGINES, &config, &export)
                 .err()
                 .unwrap_or_else(|| panic!("{engine}: grants resolved without a source"));
             assert!(!format!("{err:#}").is_empty(), "{engine}");
@@ -2153,7 +2206,7 @@ mod tests {
     fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let (config, export) = pending_config(dir.path(), "      initial: snapshot\n");
-        let legs = super::pending_snapshot_legs(&config, &export).unwrap();
+        let legs = super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export).unwrap();
         assert_eq!(legs.len(), 1);
         assert_eq!(legs[0].name, "o__snapshot_orders");
         assert_eq!(legs[0].mode, crate::config::ExportMode::Full);
@@ -2161,13 +2214,13 @@ mod tests {
         std::fs::create_dir_all(&snapshot).unwrap();
         std::fs::write(snapshot.join("_SUCCESS"), b"{}").unwrap();
         assert!(
-            super::pending_snapshot_legs(&config, &export)
+            super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
                 .unwrap()
                 .is_empty()
         );
         let (config, export) = pending_config(dir.path(), "      slot: s\n");
         assert!(
-            super::pending_snapshot_legs(&config, &export)
+            super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
                 .unwrap()
                 .is_empty()
         );
@@ -2200,10 +2253,14 @@ mod grants_tests {
     #[test]
     fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy() {
         let (config, export) = dead("mongo", DEAD_MONGO, "  columns_from: grants\n");
-        let err = resolve_grants(&config, &export).unwrap_err();
+        let err = resolve_grants(crate::engines::ENGINES, &config, &export).unwrap_err();
         let said = format!("{err:#}").to_lowercase();
         assert!(said.contains("server selection"), "{said}");
         let (config, export) = dead("mongo", DEAD_MONGO, "");
-        assert!(resolve_grants(&config, &export).unwrap().is_none());
+        assert!(
+            resolve_grants(crate::engines::ENGINES, &config, &export)
+                .unwrap()
+                .is_none()
+        );
     }
 }
