@@ -11,6 +11,7 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
 };
 use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The Oracle engine, as the shared source code asks it.
 pub struct OracleEngine;
@@ -109,5 +110,40 @@ impl EngineInterface for OracleEngine {
         _collection: &str,
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        super::preflight::open(source)
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<()> {
+        if tables.is_empty() {
+            return Ok(());
+        }
+        super::cdc::refuse_uncapturable_tables(url, tls, tables)
+    }
+}
+
+#[cfg(test)]
+mod capture_vetting_tests {
+    use super::*;
+
+    /// No captured table reads no catalog; one captured table connects.
+    #[test]
+    fn the_catalog_is_read_only_when_a_table_is_captured() {
+        let vet = |tables: &[String]| {
+            OracleEngine.refuse_uncapturable_cdc_tables("oracle://u:p@127.0.0.1:1/XE", None, tables)
+        };
+        vet(&[]).expect("no captured table reads no catalog");
+        let err = vet(&["orders".to_string()]).expect_err("a captured table connects");
+        assert!(
+            format!("{err:#}").to_lowercase().contains("oracle"),
+            "{err:#}"
+        );
     }
 }
