@@ -183,7 +183,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | resilience | 4 of 14 from `UnitPhase::ALL` (`guarantee_cells.rs`), 10 hand | `SourceType`, text; `runners:` keys from `BatchRunner::ALL` | 32 / 3 / 16 / 19 guarantee | fully generated for the crash rows, semi for the rest | the crash rows are guarantee x phase x runner x engine (D8) |
 | runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | semi-generated | most `na` say a runner has no such step |
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
-| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `Leftover::ALL` (ADR-0043 H8) |
+| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows become `CommonKind` |
@@ -221,7 +221,7 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - fuzz: a fuzz-target enum for its rows (the entry fns of `src/fuzz.rs`).
 - source-conformance: a `Source` method enum for its rows.
 - release-gate: a typed gate-check id for its rows.
-- scenario-artifact: a scenario enum for its rows and an artifact-class enum (`Leftover::ALL`) for its expectations.
+- scenario-artifact: a scenario registry for its rows and an artifact-class enum (`ArtifactClass::ALL`, `tests/scenarios/src/artifact.rs`) for its expectations. Not `Leftover::ALL`: that enum names what the rig oracle may find after a failed run, and the matrix counts the state rows, files and markers every scenario leaves.
 - cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
 
 #### Amendment 2026-12-13 (owner) - Duplicates, vacuous tests, typed outcome, candidates, decisions
@@ -301,7 +301,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
-| scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |
+| scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine the runner does not drive is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
 | type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
 | type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
