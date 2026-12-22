@@ -220,14 +220,9 @@ fn mysql_row_get_string(row: &mysql::Row, col: &str) -> Option<String> {
     }
 }
 
-/// The first column of the first row of `sql`; a failed catalog read is logged and answers nothing.
-fn first_name(
-    conn: &mut mysql::PooledConn,
-    sql: &str,
-    params: impl Into<mysql::Params>,
-) -> Option<String> {
-    use mysql::prelude::Queryable;
-    match conn.exec_first::<Option<String>, _, _>(sql, params.into()) {
+/// The name a catalog read answered; a failed read is logged and answers nothing.
+fn answered(read: mysql::Result<Option<Option<String>>>) -> Option<String> {
+    match read {
         Ok(name) => name.flatten(),
         Err(e) => {
             log::debug!(target: "rivet::preflight::mysql", "preflight: catalog name probe failed: {e}");
@@ -238,35 +233,33 @@ fn first_name(
 
 /// The single-integer primary key `build_plan` auto-resolves an unset chunked `chunk_column` to.
 fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> Option<String> {
+    use mysql::prelude::Queryable;
     let (schema, table) = match qualified_table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
         None => (
-            first_name(conn, "SELECT DATABASE()", ()).unwrap_or_default(),
+            answered(conn.query_first("SELECT DATABASE()")).unwrap_or_default(),
             qualified_table.to_string(),
         ),
     };
-    let col = first_name(
-        conn,
+    let col = answered(conn.exec_first(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
         (&schema, &table),
-    )?;
-    let composite = first_name(
-        conn,
+    ))?;
+    let composite = answered(conn.exec_first(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
          LIMIT 1",
         (&schema, &table),
-    );
+    ));
     if composite.is_some() {
         return None;
     }
-    let ty = first_name(
-        conn,
+    let ty = answered(conn.exec_first(
         "SELECT DATA_TYPE FROM information_schema.COLUMNS \
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
         (&schema, &table, &col),
-    )?;
+    ))?;
     matches!(
         ty.to_ascii_lowercase().as_str(),
         "tinyint" | "smallint" | "mediumint" | "int" | "bigint"
