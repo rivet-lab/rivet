@@ -665,14 +665,9 @@ mod tests {
 
     #[test]
     fn an_at_sign_after_the_authority_does_not_make_two_hosts_one_source() {
-        use super::{SourceType::*, source_state_key};
-        for (engine, scheme) in [
-            (Postgres, "postgresql"),
-            (Mysql, "mysql"),
-            (Mssql, "sqlserver"),
-            (Oracle, "oracle"),
-            (Mongo, "mongodb"),
-        ] {
+        use super::{SourceType, source_state_key, url_form};
+        for engine in SourceType::ALL {
+            let scheme = url_form(engine).scheme;
             for tail in [
                 "/a?application_name=svc@corp",
                 "/a?x=u:p@corp",

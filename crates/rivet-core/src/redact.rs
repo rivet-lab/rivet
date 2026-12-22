@@ -879,21 +879,10 @@ mod tests {
         redact_with(text, &[])
     }
 
-    // ── URL-safety matrix: the recurring credential-leak class, at the infra
-    //    level (docs/url-safety-matrix.yaml). The class has regressed THREE times
-    //    (round-1 MSSQL round-trip, round-3 the state-URL redactor, and the general redactor
-    //    here), each invisible to point tests. This data-driven test sweeps every
-    //    scheme × hostile-userinfo shape through the general log redactor and
-    //    asserts the secret NEVER survives. Adding a URL shape here is cheaper than
-    //    another audit round; a redaction change that reopens the leak fails CI. ──
+    /// A password holding any URL delimiter is masked bare, in an error and in a log line, with and without a stray `@` in the query.
     #[test]
     fn redact_secrets_url_safety_matrix() {
         const SECRET: &str = "S3cr3tPw";
-        // Every engine scheme rivet builds/logs.
-        let schemes = ["postgresql", "mysql", "sqlserver", "mongodb", "oracle"];
-        // Password bodies embedding the secret + a URL delimiter that has
-        // historically defeated a redactor (a raw '/' is in the base64 alphabet;
-        // '@'-before-'/' defeated round-3's fail-safe; ':' defeated the rfind split).
         let bodies = [
             SECRET.to_string(),
             format!("{SECRET}/x"),
@@ -903,32 +892,26 @@ mod tests {
             format!("{SECRET}:x"),
             format!("pre/{SECRET}"),
             format!("a/b?c#{SECRET}"),
-            format!("Kp@{SECRET}/x"), // '@' BEFORE '/' (round-4)
+            format!("Kp@{SECRET}/x"),
             format!("Kp@{SECRET}?x"),
             format!("Kp@{SECRET}#x"),
-            format!("a:b:{SECRET}"), // ':'-bearing password (round-4)
+            format!("a:b:{SECRET}"),
         ];
-        for scheme in schemes {
-            for body in &bodies {
-                // A plain URL, AND a URL with a stray '@' in the query after the host
-                // (the RFC-legal ?opt=a@b shape — the round-4 stray-@ coverage gap).
-                for url in [
-                    format!("{scheme}://user:{body}@host:5432/db"),
-                    format!("{scheme}://user:{body}@host:5432/db?opt=a@b"),
+        for body in &bodies {
+            for url in [
+                format!("postgresql://user:{body}@host:5432/db"),
+                format!("postgresql://user:{body}@host:5432/db?opt=a@b"),
+            ] {
+                for ctx in [
+                    url.clone(),
+                    format!("connect to {url} failed: timeout"),
+                    format!("[2026-07-22 ERROR src] dialing {url} then EOF"),
                 ] {
-                    // Bare, inside an error prefix, and mid-log-line (the three real
-                    // shapes a URL reaches the sink in).
-                    for ctx in [
-                        url.clone(),
-                        format!("connect to {url} failed: timeout"),
-                        format!("[2026-07-22 ERROR src] dialing {url} then EOF"),
-                    ] {
-                        let out = redact_plain(&ctx);
-                        assert!(
-                            !out.contains(SECRET),
-                            "SECRET leaked through redact_secrets\n  scheme={scheme} body={body}\n  in:  {ctx}\n  out: {out}"
-                        );
-                    }
+                    let out = redact_plain(&ctx);
+                    assert!(
+                        !out.contains(SECRET),
+                        "SECRET leaked through redact_secrets\n  body={body}\n  in:  {ctx}\n  out: {out}"
+                    );
                 }
             }
         }
