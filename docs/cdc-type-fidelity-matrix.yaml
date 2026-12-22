@@ -6,7 +6,7 @@
 # (BIT(64) bit 63) lived: the batch path was correct, the CDC/edge sibling was not.
 # Same shape + drift-guard as the other ledgers. Cell = { test } | { gap } | { na }.
 #
-# The workhorse cells cite each engine's `<engine>_batch_and_cdc_deliver_every_ledger_row_alike`
+# The workhorse cells cite each engine's `<engine>_cdc_delivers_values_as_batch_does`
 # (tests/live/live_cdc_type_parity.rs): one table per engine built from the rows of
 # docs/type-capability-matrix.yaml, exported both ways, each column compared across
 # modes and against the source's own rendering through DuckDB. The edge scenarios
@@ -42,43 +42,43 @@ engines: [postgres, mysql, mssql, mongo, oracle]
 scenarios:
   - id: type_boolean
     what: "boolean rides through the change stream as the same Arrow Boolean as batch"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:   { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:   { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "boolean rides the verbatim document blob, not a typed column" }
     oracle:   { na: "Oracle CDC captures an allow-list of column kinds (ColKind::of, crates/rivet-source-oracle/src/source/oracle/cdc.rs: NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, the character types, RAW, TIMESTAMP [WITH TIME ZONE]); a BOOLEAN column is refused by name at open, so no value of it reaches the stream (column_kinds_cover_the_preview_types_and_refuse_the_rest)" }
 
   - id: type_integer_families
     what: "int16/32/64 + unsigned 64 (incl. BIGINT UNSIGNED > i64::MAX) survive CDC. MySQL cell is INDEPENDENT (DuckDB re-read vs the source literal), not a batch-differential"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:    { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:    { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mongo:    { test: mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch, oracle: independent }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:    { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:    { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mongo:    { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_float
     what: "real/double through CDC — hostile floats (NaN/Inf) match batch or fail loud"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:   { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:   { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "float rides the verbatim document blob, not a typed column" }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_decimal
     what: "decimal(p,s) precision + scale through CDC (MySQL cell INDEPENDENT: DuckDB re-read vs source literal); MSSQL MONEY and SMALLMONEY are carried exact over their whole range (finding #2)"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:    { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:    { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
     mssql:    { test: mssql_money_values_survive_batch_and_cdc, oracle: independent }
-    mongo:    { test: mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch, oracle: independent }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    mongo:    { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_date_time
     what: "date + time-of-day survive the change stream with the batch Arrow types"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:    { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:    { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "BSON dates ride the verbatim document blob; the extJSON test pins the mechanism" }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_time_negative_fraction
     what: "a negative TIME(1)/TIME(2) with a fraction is the stored duration on the stream leg: MySQL's own text, in a default column and in a string one"
@@ -122,33 +122,33 @@ scenarios:
 
   - id: type_text
     what: "varchar/char/text through CDC — value + encoding verbatim"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:    { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mongo:    { test: mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch, oracle: independent }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:    { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mongo:    { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_binary
     what: "bytea/varbinary/binary through CDC as the same bytes"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:    { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:    { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "binary rides the verbatim document blob (BSON Binary → extJSON)" }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    oracle:   { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: type_json
     what: "json/jsonb content fidelity through the change stream"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
     mssql:    { na: "SQL Server has no native JSON type; the CDC matrix fixture omits it by design" }
-    mongo:    { test: mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch, oracle: independent }
+    mongo:    { test: mongo_cdc_delivers_values_as_batch_does, oracle: independent }
     oracle:   { na: "Oracle CDC captures an allow-list of column kinds (ColKind::of, crates/rivet-source-oracle/src/source/oracle/cdc.rs: NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, the character types, RAW, TIMESTAMP [WITH TIME ZONE]); a JSON column is refused by name at open, so no value of it reaches the stream (column_kinds_cover_the_preview_types_and_refuse_the_rest)" }
 
   - id: type_uuid
     what: "uuid — PG uuid / MySQL CHAR(36) / MSSQL uniqueidentifier → canonical value through CDC"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mysql:    { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
-    mssql:   { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    mysql:    { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
+    mssql:   { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "a BSON uuid rides the verbatim document blob, not a typed column" }
     oracle:   { na: "Oracle has no UUID type (SYS_GUID() is RAW(16) — type_binary)" }
 
@@ -178,7 +178,7 @@ scenarios:
 
   - id: type_enum
     what: "enum label (not the wire index) through CDC — incl. a CROSS-DATABASE MySQL capture enriched from the table's own schema (finding #3)"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
     mysql:    { test: cdc_cross_database_enum_enriches_from_the_tables_own_schema, oracle: independent }
     mssql:    { na: "SQL Server has no ENUM type" }
     mongo:    { na: "no enum type; a string rides the document blob" }
@@ -187,7 +187,7 @@ scenarios:
   - id: type_set
     what: "MySQL SET — the comma-joined labels (not the raw bitmask) through CDC"
     postgres: { na: "PostgreSQL has no SET type" }
-    mysql:   { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    mysql:   { test: mysql_cdc_delivers_values_as_batch_does, oracle: independent }
     mssql:    { na: "SQL Server has no SET type" }
     mongo:    { na: "no SET type" }
     oracle:   { na: "Oracle has no SET type" }
@@ -204,13 +204,13 @@ scenarios:
     what: "BIT(n) through CDC — PostgreSQL bit and bit varying (and their arrays) as the server's text, BIT(1) boolean, BIT(2..63) Int64, BIT(64) UInt64 so a value with bit 63 set is delivered whole (finding #4)"
     postgres: { test: postgres_batch_and_cdc_deliver_bit_strings_alike, oracle: independent }
     mysql:    { test: a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column, oracle: independent }
-    mssql:   { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    mssql:   { test: mssql_cdc_delivers_values_as_batch_does, oracle: independent }
     mongo:    { na: "no BIT type" }
     oracle:   { na: "Oracle has no BIT type" }
 
   - id: type_money
     what: "MSSQL MONEY/SMALLMONEY — the exact scaled value through CDC over the whole range, past 2^53 scaled units included (finding #2)"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
     mysql:    { na: "MySQL has no MONEY type" }
     mssql:    { test: mssql_money_values_survive_batch_and_cdc, oracle: independent }
     mongo:    { na: "no MONEY type" }
@@ -218,7 +218,7 @@ scenarios:
 
   - id: type_interval
     what: "PostgreSQL interval — canonical ISO-8601 text through CDC, identical to batch"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
     mysql:    { na: "MySQL has no INTERVAL column type" }
     mssql:    { na: "SQL Server has no INTERVAL type" }
     mongo:    { na: "no interval type" }
@@ -234,7 +234,7 @@ scenarios:
 
   - id: type_network
     what: "PostgreSQL inet/cidr through CDC as the server's own address text"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike, oracle: independent }
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
     mysql:    { na: "MySQL has no network address type" }
     mssql:    { na: "SQL Server has no network address type" }
     mongo:    { na: "no network address type" }

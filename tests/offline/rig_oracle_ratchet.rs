@@ -98,7 +98,7 @@ fn duckdb_helper_names(srcs: &[(String, String)]) -> Vec<String> {
         "row_census",
         "duckdb_oracle",
         "assert_complete",
-        "oracle_dir",
+        "duckdb_dir",
         "oracle_container_out",
     ]
     .iter()
@@ -282,7 +282,7 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "known defect: a PostgreSQL CDC failover without `cdc.checkpoint` creates a new slot",
     ),
     (
-        "pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_gone",
+        "postgres_cdc_rebaseline_remedy_recovers_the_lost_rows",
         "undelivered rows",
         "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline",
     ),
