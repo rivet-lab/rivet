@@ -8,9 +8,6 @@ use crate::source::engine_interface::EngineInterface;
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 
-/// The engine that answers for a `SourceType`, as the bin assembles it.
-type Engines = fn(SourceType) -> &'static dyn EngineInterface;
-
 /// The `(table, query)` units one export resolves to for type resolution.
 pub fn report_units(
     export: &ExportConfig,
@@ -308,7 +305,7 @@ pub fn connect_source(reach: SourceReach<'_>, config: &Config) -> Result<Box<dyn
 /// Where a probe reaches its source: the engine assembly, the resolved URL and the TLS settings.
 #[derive(Clone, Copy)]
 pub struct SourceReach<'a> {
-    pub engines: Engines,
+    pub engines: fn(SourceType) -> &'static dyn EngineInterface,
     pub url: &'a str,
     pub tls: Option<&'a crate::config::TlsConfig>,
 }
@@ -323,7 +320,7 @@ pub struct CapturedUnit {
 
 /// Capture from the source, at run time, everything `rivet load` later plans from without it.
 pub fn capture_load_units(
-    engines: Engines,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,

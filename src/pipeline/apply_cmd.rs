@@ -8,6 +8,7 @@ use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use super::chunked::ChunkSource;
+use super::load_spec::record_after_run;
 use super::summary::ApplyContext;
 
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
@@ -242,9 +243,7 @@ pub fn run_apply_command(
         let cfg_dir = Path::new(cfg_path)
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        super::load_spec::record_after_run(
-            engines, config, export, &state, cfg_dir, None, &summary,
-        );
+        record_after_run(engines, config, export, &state, cfg_dir, None, &summary);
     }
 
     let entry = super::aggregate::entry_from_summary(&summary);
