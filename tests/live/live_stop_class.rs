@@ -4,7 +4,7 @@
 //!
 //! Oracles: the exit and `Error:` line of the real binary; the relation names are the operator's.
 
-use crate::common::need::{ClickHouse, FakeGcs, Mongo, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
 use rivet::config::SourceType;
@@ -320,8 +320,9 @@ fn a_missing_column_named_plainly_exits_by_its_code_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
+    let _mssql = needs::<Mssql>();
     let table = format!("rivet.dbo.{}", unique_name("sc_lock"));
     mssql_exec(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL);\nINSERT INTO {table} VALUES (1,1);"
@@ -397,7 +398,7 @@ fn an_unresolvable_source_host_exits_retryable(kind: SourceType) {
 /// A good ClickHouse load of one Postgres row, then the `load:` url swapped for `url`: the exit and text of the next `rivet load`.
 fn clickhouse_load_after_swapping_url(label: &str, url: &str) -> (Option<i32>, String) {
     let e = SqlEngine::Pg;
-    e.alive();
+    WarehouseKind::ClickHouse.needs_source::<()>(e.source_type());
     let w = Warehouse::of(WarehouseKind::ClickHouse, label).expect("the stand's ClickHouse");
     let (table, _guard) = e.create(label, "id INT PRIMARY KEY, v INT NOT NULL");
     e.exec(&format!("INSERT INTO {table} VALUES (1, 1)"));

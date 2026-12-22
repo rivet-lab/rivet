@@ -94,7 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mutants_exclusions import _plain as strip_ansi  # noqa: E402
 
-# The vocabulary this script's callers publish. `.github/workflows/ci.yml` must
+# The vocabulary this script's callers publish. `.github/workflows/mutants.yml` must
 # handle every one of them; `tests/offline/mutation_gate_priority_guard.rs`
 # DERIVES the list from here rather than re-typing it, so a new state cannot be
 # added without the workflow learning it.
@@ -289,7 +289,7 @@ def decide_graded(
     diff: list[str], p1: list[str], p2: list[str], drop_p2: list[str], budget: int
 ) -> tuple[str, list[str], list[str]]:
     """`(state, graded set, exclusions the shards apply)`, decided in one place."""
-    if p2 and len(p1) + len(p2) <= budget:
+    if len(p1) + len(p2) <= budget:
         return "whole", list(diff), []
     return "p1", list(p1), list(drop_p2) if p2 else []
 
@@ -582,8 +582,9 @@ def self_test() -> int:
     for name, args, want in (
         ("fits the budget", (mut, mut[:2], mut[2:], pats, 4), ("whole", mut, [])),
         ("over the budget", (mut, mut[:2], mut[2:], pats, 3), ("p1", mut[:2], pats)),
-        ("P2 discarded", (mut, mut, [], pats, 4), ("p1", mut, [])),
-        ("nothing deprioritised", (mut, mut, [], [], 4), ("p1", mut, [])),
+        ("P2 discarded", (mut, mut, [], pats, 4), ("whole", mut, [])),
+        ("nothing deprioritised", (mut, mut, [], [], 4), ("whole", mut, [])),
+        ("P2 discarded over the budget", (mut, mut, [], pats, 3), ("p1", mut, [])),
     ):
         got = decide_graded(*args)
         assert got == want, (name, got, want)

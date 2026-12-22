@@ -20,7 +20,7 @@
 //! Oracles: the source (`COUNT`/`SUM`) and `bq` — never rivet's own report. Needs
 //! the MySQL CDC stand and the warehouse env; SKIPS without them.
 
-use crate::common::need::{MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 fn load_ok(rig: &Rig) -> String {
@@ -72,6 +72,7 @@ fn base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags() {
     let Some(bq) = BqLive::from_env("compact") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql_with("compact", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         r.cdc("backfill: auto")
             .also_batch_export("baseline", t, "chunked")
@@ -354,6 +355,7 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_postgres() {
     let Some(bq) = BqLive::from_env("compact_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("compact_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         tombstone_shape(r, t, "id", &bq)
     });
@@ -366,6 +368,7 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mssql() {
     let Some(bq) = BqLive::from_env("compact_ms") else {
         return;
     };
+    let _mssql_cdc = needs::<MssqlCdc>();
     let scn = CdcScenario::mssql_with("compact_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         tombstone_shape(r, t, "id", &bq)
     });
@@ -420,6 +423,7 @@ fn a_key_changed_across_the_partition_split_ends_at_its_latest_change() {
     let Some(bq) = BqLive::from_env("compact_split") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with(
             "compact_split",
@@ -491,6 +495,7 @@ fn an_hourly_base_with_an_end_of_time_sentinel_compacts_in_a_window_per_side() {
     let Some(bq) = BqLive::from_env("compact_eot") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with(
             "compact_eot",
@@ -560,6 +565,7 @@ fn a_change_that_moves_a_row_to_another_partition_lands_in_its_new_day() {
     let Some(bq) = BqLive::from_env("compact_move") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with(
             "compact_move",
@@ -677,6 +683,7 @@ fn a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_mysql() {
     let Some(bq) = BqLive::from_env("compact_kmv_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with(
         "compact_kmv_my",
         "id BIGINT PRIMARY KEY, v INT, created_at DATETIME NULL",
@@ -692,6 +699,7 @@ fn a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres() {
     let Some(bq) = BqLive::from_env("compact_kmv_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with(
         "compact_kmv_pg",
         "id BIGINT PRIMARY KEY, v INT, created_at TIMESTAMP NULL",
@@ -708,6 +716,7 @@ fn an_update_of_a_replica_identity_index_reaches_the_base_as_one_update_postgres
     let Some(bq) = BqLive::from_env("compact_idx_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut scn = CdcScenario::pg_with(
         "compact_idx_pg",
         "id BIGINT PRIMARY KEY, email TEXT NOT NULL, v INT",
@@ -753,6 +762,7 @@ fn two_compacts_at_once_admit_one_and_apply_each_change_once() {
     let Some(bq) = BqLive::from_env("compact_race") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with("compact_race", "id BIGINT PRIMARY KEY, v INT", |r, t| {
             r.cdc("backfill: auto")
@@ -836,6 +846,7 @@ fn a_base_table_rivet_never_loaded_is_refused_before_any_write() {
     let Some(bq) = BqLive::from_env("compact_foreign") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with("compact_foreign", "id BIGINT PRIMARY KEY, v INT", |r, t| {
             r.cdc("backfill: auto")
@@ -891,6 +902,7 @@ fn a_missing_base_refuses_the_compaction_and_keeps_the_buffer() {
     let Some(bq) = BqLive::from_env("compact_nobase") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn =
         CdcScenario::mysql_with("compact_nobase", "id BIGINT PRIMARY KEY, v INT", |r, t| {
             r.cdc("backfill: auto")
@@ -959,6 +971,7 @@ fn a_table_empty_at_baseline_gets_an_empty_base_and_compact_says_the_no_op() {
     let Some(bq) = BqLive::from_env("compact_never") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("compact_never", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         r.cdc("backfill: auto")
             .also_batch_export("baseline", t, "full")
@@ -1006,6 +1019,7 @@ fn a_compaction_that_dies_before_its_merge_leaves_the_buffer_whole() {
     let Some(bq) = BqLive::from_env("compact_precrash") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql_with(
         "compact_precrash",
         "id BIGINT PRIMARY KEY, v INT",
@@ -1155,6 +1169,7 @@ fn a_bigquery_load_and_compact_digest_is_what_bq_reads_back() {
     let Some(bq) = BqLive::from_env("digest") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql_with("digest", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         r.cdc("backfill: auto")
             .also_batch_export("baseline", t, "chunked")

@@ -1,6 +1,7 @@
 //! The `rivet cdc` subcommand's flags on PostgreSQL, SQL Server and MongoDB
 //! (docs/cdc-cli-surface-matrix.yaml); MySQL and Oracle keep their own cells.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// A fresh `--output` directory the rig oracle can read, as `(path, its text)`.
@@ -101,54 +102,62 @@ fn mssql(label: &str) -> CdcScenario {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_resolves_the_source_from_env_and_file_alike() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     source_env_and_file_resolve_the_stream(pg("cli_src"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     source_env_and_file_resolve_the_stream(mssql("cli_src"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_cli_resolves_the_source_from_env_and_file_alike() {
+    let _mongo_rs = needs::<MongoRs>();
     source_env_and_file_resolve_the_stream(CdcScenario::mongo_with("cli_src", |r, _| r));
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     capped_csv_drain_defers_the_rest(pg("cli_csv"), None);
 }
 
 /// The same drain at `--rollover 1`: the pending commits must still be delivered.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_rollover_1_delivers_the_pending_changes() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     capped_csv_drain_defers_the_rest(pg("cli_roll1"), Some("1"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     capped_csv_drain_defers_the_rest(mssql("cli_csv"), Some("1"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
+    let _mongo_rs = needs::<MongoRs>();
     capped_csv_drain_defers_the_rest(CdcScenario::mongo_with("cli_csv", |r, _| r), Some("1"));
 }
 
 /// PostgreSQL anchors on the slot; `--checkpoint` is the prior-run evidence that turns a dropped slot into a refusal instead of a fresh anchor.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_checkpoint_file_turns_a_dropped_slot_into_a_refusal() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut s = pg("cli_ckpt");
     let (host, out) = shared_out("cli_ckpt");
     let sink = ["--output", out.as_str()];

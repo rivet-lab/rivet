@@ -3923,8 +3923,11 @@ fn drop_named(src: &NamedSource, tbl: &str) {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + postgres + postgres-cdc + mysql + mysql-cdc + mssql + RIVET_TEST_STATE_URL"]
 fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    needs::<(
+        (ClickHouse, FakeGcs, PostgresState),
+        (Postgres, PostgresCdc),
+        ((Mysql, MysqlCdc), Mssql),
+    )>();
     ensure_gcs_bucket(BUCKET);
     // A database of its own on the state server: this cell migrates it to this tree's schema.
     let scratch_state = ScratchStateDb::new("rivet_spec_state");

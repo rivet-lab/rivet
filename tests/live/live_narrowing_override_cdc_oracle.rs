@@ -1,5 +1,6 @@
 //! The Oracle CDC side of `live_narrowing_override`: the stream grades a time override over `TIMESTAMP(9)` and `TIMESTAMP(9) WITH TIME ZONE` as batch does.
 
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 use crate::live_narrowing_override::*;
@@ -17,8 +18,9 @@ pub type CdcCase<'a> = (
 
 /// An Oracle CDC `timestamp` / `timestamp_tz` over `TIMESTAMP(9)` [WITH TIME ZONE] is lossy and refused by `--strict`, a `timestamp_ns` / `timestamp_tz_ns` or an override over `TIMESTAMP(3)` is exact; the change row holds the digits the verdict says.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_time_override_is_graded_as_the_batch_override() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let cases: &[CdcCase] = &[
         (

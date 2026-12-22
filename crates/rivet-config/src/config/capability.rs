@@ -4,6 +4,7 @@ use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
+use crate::runner::{BatchRunner, UnitPhase};
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
@@ -257,6 +258,9 @@ pub trait EngineCapabilities {
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
 
+    /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
+    fn partition_move_without_old_value(self) -> Answer;
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
     where
@@ -441,6 +445,19 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn partition_move_without_old_value(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Answer::Supported
+            }
+            SourceType::Mysql => Answer::Refused(Refusal::new(
+                codes::SOURCE_CDC_PREREQUISITE,
+                "The server needs `binlog_row_image = FULL` \
+                 (`SET PERSIST binlog_row_image = FULL;`).",
+            )),
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -451,9 +468,135 @@ impl EngineCapabilities for SourceType {
     }
 }
 
+/// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
+pub trait RunnerCapabilities {
+    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
+    fn needs(self) -> Option<Capability>;
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    fn runs_on(self, source: SourceType) -> bool;
+
+    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool;
+}
+
+impl RunnerCapabilities for BatchRunner {
+    fn needs(self) -> Option<Capability> {
+        match self {
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                Some(Capability::Mode(ExportMode::Full))
+            }
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
+            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+        }
+    }
+
+    fn runs_on(self, source: SourceType) -> bool {
+        match self {
+            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
+            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
+            BatchRunner::Single
+            | BatchRunner::KeysetSequential
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => self
+                .needs()
+                .is_some_and(|capability| source.refusal(capability).is_none()),
+        }
+    }
+
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
+        match phase {
+            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
+            UnitPhase::CursorCommit => commits_cursor(self, mode),
+        }
+    }
+}
+
+/// Whether a successful run of `runner` in `mode` leaves a high-water the job commits as its cursor.
+fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
+    match runner {
+        BatchRunner::Single => match mode {
+            ExportMode::Incremental => true,
+            ExportMode::Full | ExportMode::Chunked | ExportMode::TimeWindow | ExportMode::Cdc => {
+                false
+            }
+        },
+        BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
+        BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedParallel
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::ChunkedParallelCheckpoint
+        | BatchRunner::MongoParallel => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_have_its_loop() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert_eq!(
+                    runner.runs_on(kind),
+                    runner != BatchRunner::MongoParallel,
+                    "{kind:?} {runner:?}"
+                );
+            }
+        }
+        for &runner in BatchRunner::ALL {
+            let on_mongo = matches!(
+                runner,
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+            );
+            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
+        }
+    }
+
+    /// The log redactor masks a password holding any URL delimiter under every scheme an engine's URL may carry.
+    #[test]
+    fn every_engine_scheme_hides_a_password_with_a_delimiter_in_it() {
+        const SECRET: &str = "S3cr3tPw";
+        for engine in SourceType::ALL {
+            let form = url_form(engine);
+            for scheme in std::iter::once(&form.scheme).chain(form.aliases) {
+                for password in [
+                    SECRET.to_string(),
+                    format!("{SECRET}/x"),
+                    format!("{SECRET}?x"),
+                    format!("{SECRET}#x"),
+                    format!("{SECRET}@x"),
+                    format!("{SECRET}:x"),
+                    format!("pre/{SECRET}"),
+                    format!("a/b?c#{SECRET}"),
+                    format!("Kp@{SECRET}/x"),
+                    format!("Kp@{SECRET}?x"),
+                    format!("Kp@{SECRET}#x"),
+                    format!("a:b:{SECRET}"),
+                ] {
+                    for query in ["", "?opt=a@b"] {
+                        let line = format!(
+                            "connect to {scheme}://user:{password}@host:1/db{query} failed"
+                        );
+                        let out = crate::redact::redact_secrets(&line);
+                        assert!(!out.contains(SECRET), "{line}\n{out}");
+                        assert!(out.contains("REDACTED@"), "{line}\n{out}");
+                    }
+                }
+            }
+        }
+    }
 
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]
@@ -554,6 +697,13 @@ mod tests {
             vec![Mysql, Mssql, Oracle, Mongo]
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
+        assert_eq!(
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| e.partition_move_without_old_value() != Answer::Supported)
+                .collect::<Vec<_>>(),
+            vec![Mysql]
+        );
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 

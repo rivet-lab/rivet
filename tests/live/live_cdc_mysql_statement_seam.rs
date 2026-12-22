@@ -2,24 +2,42 @@
 
 use std::path::Path;
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
-const STAND_VAR: &str = "RIVET_TEST_MYSQL_STMT_URL";
+const STAND_VAR: &str = "RIVET_TEST_MYSQL_STMT_STAND";
 const KELVIN: &str = "\u{212A}";
 const DOTTED_I: &str = "\u{0130}";
 
-/// The stand under test: `RIVET_TEST_MYSQL_STMT_URL` when set, else the CDC server (keeps case) or the gate's folding `mysql-stmt` stand.
-fn base_url(folding: bool) -> String {
-    std::env::var(STAND_VAR).unwrap_or_else(|_| {
-        if folding {
-            gate_profile_url("mysql-stmt").to_string()
-        } else {
-            mysql_cdc_url()
-                .replace("rivet:rivet@", "root:rivet@")
-                .replace("/rivet", "")
+/// Declare `N`, or the one statement-truth entry `RIVET_TEST_MYSQL_STMT_STAND` names, on which the whole cell then runs.
+fn declare<N: Needs>() {
+    match std::env::var(STAND_VAR).as_deref() {
+        Err(_) => {
+            needs::<N>();
         }
-    })
+        Ok("mysql-stmt-80") => {
+            needs::<MysqlStmt80>();
+        }
+        Ok("mysql-stmt-84") => {
+            needs::<MysqlStmt84>();
+        }
+        Ok("mysql-stmt-84-lctn1") => {
+            needs::<MysqlStmt84Lctn1>();
+        }
+        Ok(other) => panic!("{STAND_VAR}={other} names no statement-truth stand entry"),
+    }
+}
+
+/// The stand under test: the entry `RIVET_TEST_MYSQL_STMT_STAND` names when set, else the CDC server (keeps case) or the gate's folding `mysql-stmt` stand.
+fn base_url(folding: bool) -> String {
+    match std::env::var(STAND_VAR) {
+        Ok(service) => stand_url(&service),
+        Err(_) if folding => gate_profile_url("mysql-stmt"),
+        Err(_) => mysql_cdc_url()
+            .replace("rivet:rivet@", "root:rivet@")
+            .replace("/rivet", ""),
+    }
 }
 
 fn admin(base: &str) -> mysql::Conn {
@@ -245,8 +263,9 @@ const TRUNCATED: &str = "RIVET_SOURCE_CDC_TRUNCATED";
 const UNDECODABLE: &str = "RIVET_SOURCE_CDC_UNDECODABLE";
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql() {
+    declare::<MysqlStmt84Lctn1>();
     let s = Seam::folding("seam_tc");
     if !needs_a_folding_server(&s) {
         return;
@@ -270,8 +289,9 @@ fn a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql() {
+    declare::<MysqlStmt84Lctn1>();
     let s = Seam::folding("seam_tk");
     if !needs_a_folding_server(&s) {
         return;
@@ -294,8 +314,9 @@ fn a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql()
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql() {
+    declare::<MysqlStmt84Lctn1>();
     let s = Seam::folding("seam_dc");
     if !needs_a_folding_server(&s) {
         return;
@@ -313,8 +334,9 @@ fn a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql() {
+    declare::<MysqlStmt84Lctn1>();
     let s = Seam::folding("seam_wc");
     if !needs_a_folding_server(&s) {
         return;
@@ -332,8 +354,9 @@ fn a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_database_dropped_with_a_captured_table_stops_the_stream_mysql() {
+    declare::<(MysqlCdc, MysqlStmt84Lctn1)>();
     for (label, verb) in [("seam_d1", "DATABASE"), ("seam_d2", "SCHEMA")] {
         let s = Seam::new(label);
         stops(
@@ -360,8 +383,9 @@ fn a_database_dropped_with_a_captured_table_stops_the_stream_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_partition_removed_from_a_captured_table_stops_the_stream_mysql() {
+    declare::<MysqlCdc>();
     for (label, op) in [
         ("seam_p1", "TRUNCATE PARTITION p0"),
         ("seam_p2", "DROP PARTITION p0"),
@@ -383,8 +407,9 @@ fn a_partition_removed_from_a_captured_table_stops_the_stream_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql() {
+    declare::<MysqlCdc>();
     let s = Seam::new("seam_px");
     stops(
         &s,
@@ -396,8 +421,9 @@ fn a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql() {
+    declare::<(MysqlCdc, MysqlStmt84Lctn1)>();
     for s in [Seam::new("seam_n1"), Seam::folding("seam_n5")] {
         let mut steps = vec![
             "TRUNCATE TABLE other".to_string(),
@@ -418,9 +444,10 @@ fn the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_ru
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql()
  {
+    declare::<MysqlCdc>();
     let s = Seam::new("seam_n4");
     if s.folds() {
         skip_live(&format!(
@@ -443,8 +470,9 @@ fn on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_dat
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_URL at a statement-truth stand"]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
 fn the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mysql() {
+    declare::<MysqlCdc>();
     let s = Seam::new("seam_rb");
     stops_then(
         &s,
