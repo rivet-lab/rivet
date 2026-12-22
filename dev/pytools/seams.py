@@ -48,6 +48,9 @@ OPTIONAL = {"source": {"clickhouse", "duckdb"}, "store": {"stdout"}}
 STATE_TABLES = r"(?:cdc_snapshot|chunk_run|chunk_task|export_harm|export_load_spec(?:_run)?|export_metrics|export_progression|export_schema|export_shape|export_state|file_manifest|keyset_range|load_run|load_spec_version|loaded_source_run|rivet_schema_version|run_aggregate|run_journal|run_shape|run_status|schema_version|state_lease|strategy_snapshot)\b"
 STATE_NOUNS = r"(?:chunk|cursor|progress|progression|state|resume|journal|run|lease|spec|snapshot|shape|schema|manifest|metrics|harm|aggregate|status|checkpoint|keyset|committed|verified|export_names)"
 
+SOURCE_MODULES = "crates/rivet-source/src/source/*"
+ENGINE_CRATES = "crates/rivet-source-*/src/*"
+
 
 class Seam(NamedTuple):
     """One row of the map: what to find, where, how to group it, the rules it serves and the incident line it must find."""
@@ -198,11 +201,16 @@ class Tree:
         return {"path": path, "line": line, "kind": self.kind(path, line), "text": text[:160], "changed": False}
 
 
+def globs_read(seam: Seam) -> tuple[str, ...]:
+    """The seam's globs; a row that reads `rivet-source`'s engine modules also reads the engine crates split out of it (ADR-0044)."""
+    return (*seam.globs, ENGINE_CRATES) if SOURCE_MODULES in seam.globs else seam.globs
+
+
 def selected(tree: Tree, seam: Seam) -> list[str]:
     """Paths matching any glob of the seam and none of its excludes, minus files that match its `unless`."""
     out = []
     for p in tree.files:
-        if any(fnmatch.fnmatchcase(p, g) for g in seam.globs) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
+        if any(fnmatch.fnmatchcase(p, g) for g in globs_read(seam)) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
             if not seam.unless or not re.search(seam.unless, tree.files[p]):
                 out.append(p)
     return out
@@ -519,6 +527,8 @@ def self_test() -> int:
     assert any("no line of src/a.rs matches" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/a.rs", "gone"),)),)))
     assert any("names no witness line" in p for p in witness_problems(seen, (ok[0]._replace(witness=()),)))
     assert any("not in the scanned tree" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/b.rs", "x"),)),)))
+    split = Tree({"crates/rivet-source-mssql/src/mssql/cdc.rs": "fn start() {}\n"})
+    assert [selected(split, ok[0]._replace(globs=(g,))) for g in (SOURCE_MODULES, "src/*")] == [["crates/rivet-source-mssql/src/mssql/cdc.rs"], []]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for rel, text in files.items():

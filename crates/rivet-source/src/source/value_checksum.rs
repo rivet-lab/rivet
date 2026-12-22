@@ -77,7 +77,7 @@ fn list_elem_covered(dt: &DataType) -> bool {
 }
 
 /// One element of a list cell, as its source pass hands it over.
-pub(crate) enum ListElem {
+pub enum ListElem {
     Null,
     Bool(bool),
     I16(i16),
@@ -278,7 +278,7 @@ fn with_cell_bytes<R>(arr: &dyn Array, r: usize, f: impl FnOnce(&[u8]) -> R) -> 
 }
 
 /// A per-engine source of typed cell values.
-pub(crate) trait CellSource {
+pub trait CellSource {
     fn num_rows(&self) -> usize;
     fn int16(&self, col: usize, row: usize) -> Option<i16>;
     fn int32(&self, col: usize, row: usize) -> Option<i32>;
@@ -303,7 +303,7 @@ pub(crate) trait CellSource {
 }
 
 /// Side A — the per-column checksum computed from a [`CellSource`] (the raw driver values), the single dispatch behind every engine's source pass.
-pub(crate) fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> {
+pub fn source_checksums<S: CellSource>(schema: &SchemaRef, src: &S) -> Vec<u64> {
     schema
         .fields()
         .iter()
