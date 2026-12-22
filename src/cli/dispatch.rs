@@ -8,6 +8,7 @@ use super::args::{
 use super::params::{parse_params, resolve_init_source};
 use super::validate::validate_cli;
 use crate::config::{Config, SourceType};
+use crate::engines::ENGINES;
 use crate::error::Result;
 use crate::state::StateStore;
 use crate::{init, load, pipeline, preflight};
@@ -64,6 +65,7 @@ fn doctor_run_plan(
     dir: &std::path::Path,
 ) -> Result<Vec<(String, Result<()>)>> {
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
+        ENGINES,
         config,
         dir,
         None,
@@ -245,9 +247,8 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             json,
         } => pipeline::run_apply_command(
             &plan_file,
-            force,
+            pipeline::RunOptions::apply(ENGINES, force, resume),
             parallel_export_processes,
-            resume,
             pool,
             split,
             summary_output.as_deref().map(std::path::Path::new),
@@ -426,6 +427,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let __cdc_read_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     crate::pipeline::cdc::run_capture(
+        ENGINES,
         crate::pipeline::cdc::CdcCapture {
             export_name: a.table.join("+"),
             cdc_cfg,
@@ -478,6 +480,7 @@ fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
     }
     let summary_output_path = summary_output.as_ref().map(std::path::PathBuf::from);
     pipeline::run(
+        ENGINES,
         &config,
         export.as_deref(),
         validate,
@@ -601,6 +604,7 @@ fn batch_plans(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     crate::pipeline::planning::plan_run(
+        ENGINES,
         &config,
         config_dir,
         export_name,
@@ -896,6 +900,7 @@ fn dispatch_plan(args: crate::cli::args::PlanArgs) -> Result<()> {
         PlanFormat::Json => pipeline::PlanOutputFormat::Json(output),
     };
     pipeline::run_plan_command(
+        ENGINES,
         &config,
         export.as_deref(),
         p.as_ref(),
@@ -941,7 +946,7 @@ fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
         prefix_override: prefix,
         depth,
     };
-    pipeline::run_validate_command(&config, export.as_deref(), fmt, target)
+    pipeline::run_validate_command(ENGINES, &config, export.as_deref(), fmt, target)
 }
 
 fn dispatch_reconcile(
@@ -961,7 +966,7 @@ fn dispatch_reconcile(
         ReconcileFormat::Pretty => pipeline::ReconcileOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::ReconcileOutputFormat::Json(output),
     };
-    pipeline::run_reconcile_command(&config, &export, p.as_ref(), fmt)
+    pipeline::run_reconcile_command(ENGINES, &config, &export, p.as_ref(), fmt)
 }
 
 fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
@@ -988,7 +993,7 @@ fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
         ReconcileFormat::Pretty => pipeline::RepairOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::RepairOutputFormat::Json(output),
     };
-    pipeline::run_repair_command(&config, &export, p.as_ref(), source, execute, fmt)
+    pipeline::run_repair_command(ENGINES, &config, &export, p.as_ref(), source, execute, fmt)
 }
 
 fn dispatch_state(action: StateAction) -> Result<()> {
@@ -1002,7 +1007,7 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         } => {
             let p = parse_params(&params)?;
             let p = if p.is_empty() { None } else { Some(p) };
-            pipeline::accept_state(&config, &export, p.as_ref())
+            pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
         StateAction::Files {
             config,
@@ -1604,6 +1609,7 @@ mod subcommand_error_tests {
         assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
+            crate::engines::ENGINES,
             &config,
             dir.path(),
             None,
