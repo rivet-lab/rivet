@@ -25,6 +25,18 @@ pub(crate) struct PlanFlags {
     pub strict: bool,
 }
 
+impl PlanFlags {
+    /// The flags of a `run`: its validate, reconcile, resume and strict switches.
+    pub(crate) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+        Self {
+            validate: opts.validate,
+            reconcile: opts.reconcile,
+            resume: opts.resume,
+            strict: opts.strict,
+        }
+    }
+}
+
 /// One batch export as run would plan it: its plan and the non-refusing diagnostics.
 pub(crate) struct PlannedExport {
     pub plan: ResolvedRunPlan,
@@ -502,6 +514,26 @@ mod tests {
         );
         let other = missing_relation_of(&export)(test_anyhow!("connection reset by peer"));
         assert_eq!(crate::error::code_of(&other), None);
+    }
+
+    /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
+    #[test]
+    fn plan_flags_of_a_run_carry_each_switch() {
+        let base = crate::pipeline::RunOptions::apply(crate::engines::ENGINES, true, false);
+        let flags = |opts: &crate::pipeline::RunOptions<'_>| {
+            let f = PlanFlags::of_run(opts);
+            (f.validate, f.reconcile, f.resume, f.strict)
+        };
+        assert_eq!(flags(&base), (false, false, false, false));
+        let on = |set: fn(&mut crate::pipeline::RunOptions<'_>)| {
+            let mut opts = base;
+            set(&mut opts);
+            flags(&opts)
+        };
+        assert_eq!(on(|o| o.validate = true), (true, false, false, false));
+        assert_eq!(on(|o| o.reconcile = true), (false, true, false, false));
+        assert_eq!(on(|o| o.resume = true), (false, false, true, false));
+        assert_eq!(on(|o| o.strict = true), (false, false, false, true));
     }
 
     use super::*;

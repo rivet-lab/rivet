@@ -1912,12 +1912,7 @@ fn run_export_job_inner(
         config,
         export,
         config_dir,
-        super::planning::PlanFlags {
-            validate: opts.validate,
-            reconcile: opts.reconcile,
-            resume: opts.resume,
-            strict: opts.strict,
-        },
+        super::planning::PlanFlags::of_run(opts),
         opts.params,
     ) {
         Ok(p) => p,

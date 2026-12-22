@@ -59,7 +59,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 193),
+    ("src/cli/dispatch.rs::dispatch#1", 192),
     (
         "crates/rivet-core/src/error/retry.rs::classify_error#1",
         187,
@@ -94,7 +94,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
     ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
-    ("src/pipeline/job.rs::run_export_job_inner#1", 204),
+    ("src/pipeline/job.rs::run_export_job_inner#1", 200),
     ("src/pipeline/keyset.rs::run_keyset#1", 165),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 306),
     (
