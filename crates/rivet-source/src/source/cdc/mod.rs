@@ -867,7 +867,7 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 }
 
 /// Setup/permission hints appended to a CDC start-up error.
-pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
+pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
 pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
@@ -1179,7 +1179,7 @@ pub(crate) fn plan_cdc_delivery(
 }
 
 /// Split a possibly-qualified `db.table` into the `(schema, bare_table)` the MySQL `information_schema.COLUMNS` enrichment query needs.
-pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> (String, String) {
+pub fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> (String, String) {
     match table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
         None => (
@@ -1190,7 +1190,7 @@ pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> 
 }
 
 /// Single-table convenience over [`CdcSchemaResolver`] (CLI path + tests).
-pub(crate) fn resolve_cdc_columns(
+pub fn resolve_cdc_columns(
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
     denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     url: &str,
@@ -1219,7 +1219,7 @@ pub fn validate_table_ident(table: &str) -> Result<()> {
 }
 
 /// The error of a schema read: a column refused while the run projects is a grant change, any other stays as it came.
-pub(crate) fn schema_read_error(
+pub fn schema_read_error(
     denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     table: &str,
@@ -1278,7 +1278,7 @@ fn grants_moved_under_a_failed_read(
 }
 
 /// A schema read refused by the server's privilege check while the run projects.
-pub(crate) fn grants_moved_mid_resolve(
+pub fn grants_moved_mid_resolve(
     denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     err: &anyhow::Error,
@@ -2121,6 +2121,19 @@ mod engine_identity {
 
 #[cfg(test)]
 mod tests {
+    /// A successful open against a refused port is itself a failure of the assertion.
+    #[test]
+    #[should_panic(expected = "yet the open succeeded")]
+    fn assert_names_refused_port_rejects_an_open_that_succeeded() {
+        super::assert_names_refused_port(Ok(()), "h");
+    }
+
+    /// An error that does not lead with the refused port fails the assertion.
+    #[test]
+    #[should_panic(expected = "a refused port must be named first")]
+    fn assert_names_refused_port_rejects_an_error_that_does_not_lead_with_the_port() {
+        super::assert_names_refused_port(Err(test_anyhow!("boom")), "setup hint");
+    }
 
     /// `--max-events` must not be able to WEDGE a checkpointed NDJSON run, and must still CAP.
     #[test]

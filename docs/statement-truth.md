@@ -5,7 +5,7 @@ test author thought the server does. Each engine has a stand (servers that run t
 generator (sends them and records what changed) and a fixture (the recording, committed). An offline
 Rust test replays every recorded statement through the reader and compares the two verdicts.
 
-MySQL is the first engine: the binlog reader's QUERY-event verdict (`crates/rivet-source/src/source/mysql/cdc.rs`).
+MySQL is the first engine: the binlog reader's QUERY-event verdict (`crates/rivet-source-mysql/src/mysql/cdc.rs`).
 Another engine adds a `dev/pytools/statement_truth_<engine>.py` module, a fixture directory and an
 adapter next to its reader, and one row in the `ENGINES` table of `dev/pytools/statement_truth.py` (its `--self-test` fails on a row without a module or a fixture); `crates/rivet-source/src/source/statement_truth.rs` does not change.
 
@@ -93,7 +93,7 @@ whether `sql` is the logged event or, when the server logged nothing, the bytes 
 reader and sorts each disagreement: `missed` (the server changed what the reader captures and the
 reader passed it), `over` (the reader refused a statement that touched nothing it captures) and `wrong`
 (both refused, differently). An adapter is a function from a row to a class; the MySQL one is
-`crates/rivet-source/src/source/mysql/statement_truth.rs`. A row the server did not log never reaches a reader and is not graded.
+`crates/rivet-source-mysql/src/mysql/statement_truth.rs`. A row the server did not log never reaches a reader and is not graded.
 
 The MySQL adapter calls the binlog reader's own `query_refusal` and `statement_frame`, the way the event loop does, twice:
 
