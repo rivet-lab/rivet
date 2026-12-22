@@ -652,22 +652,17 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
     let _serial = quiet_window_guard();
     let mut c = mysql_connect();
-    let orig: String = c.query_first("SELECT @@global.sql_mode").unwrap().unwrap();
-    // The hostile sql_mode must be the SERVER default so rivet's OWN connections inherit
-    // it — that needs SUPER / SYSTEM_VARIABLES_ADMIN. Skip where the test user lacks it
-    // (the dev stack); this is a real guard on a server the tester controls.
-    if c.query_drop("SET GLOBAL sql_mode = CONCAT(@@global.sql_mode, ',NO_BACKSLASH_ESCAPES')")
-        .is_err()
-    {
-        skip_live("setting @@global.sql_mode needs SUPER (unavailable for the test user)");
-        return;
-    }
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
     ))
     .unwrap();
+    let _g = MysqlTable::adopt(table.clone());
+    let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
+    let _mode = MysqlGlobal::set("sql_mode", &mode);
+    assert!(
+        MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
+        "the flip landed"
+    );
     c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
         .unwrap();
     // 1000 text keys each containing a backslash (CHAR(92)): 'p\000001'..'p\001000'.
@@ -696,13 +691,6 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     .unwrap();
     rig.run_ok();
     let r2 = count_rows(&rig.out_dir());
-
-    // Restore the global sql_mode + drop BEFORE asserting.
-    let _ = c.query_drop(format!(
-        "SET GLOBAL sql_mode = '{}'",
-        orig.replace('\'', "''")
-    ));
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
 
     assert_eq!(r1, 1000, "run 1 exports all 1000 backslash-keyed rows");
     assert_eq!(
