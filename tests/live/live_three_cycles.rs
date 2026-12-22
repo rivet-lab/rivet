@@ -5,7 +5,6 @@
 //! metadata only; its values are read once, after the last cycle, through a client the loader does
 //! not use.
 
-use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
@@ -87,7 +86,7 @@ fn fixture_pairs(ids: std::ops::RangeInclusive<i64>) -> Vec<(i64, i64)> {
 
 /// One batch export of `e`, three cycles into `kind`.
 fn three_batch_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind) {
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "cyc") else {
         return;
     };
@@ -190,7 +189,7 @@ fn batch_cycles(mode: ExportMode, target: ExportTarget, kind: SourceType) {
 
 /// MongoDB's whole-table export, three cycles into `kind`.
 fn three_mongo_full_cycles(kind: WarehouseKind) {
-    let _mongo = needs::<Mongo>();
+    kind.needs_source::<()>(SourceType::Mongo);
     let Some(mut w) = Warehouse::of(kind, "cyc_mongo") else {
         return;
     };
@@ -278,6 +277,7 @@ fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenar
 /// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles, under the cross-process lock the engine's CDC stand needs.
 fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
+    warehouse.needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => three_cdc_cycles(kind, warehouse),
         LiveSource::Sql(SqlEngine::Mysql) => three_cdc_cycles(kind, warehouse),
@@ -389,7 +389,9 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
 #[cfg(feature = "oracle")]
 /// The body of a fail-loud CDC cell: `load:` into `target` over a stream of `kind` is refused when the config is read, with the code and reason main graded (a preview until ADR-0037), on every attempt, with no part, no run and no warehouse object written.
 fn cdc_load_refused(target: ExportTarget, kind: SourceType) {
-    let Some(mut w) = Warehouse::of(WarehouseKind::from(target), "cyc_cdc") else {
+    let target = WarehouseKind::from(target);
+    target.needs_stream::<()>(kind);
+    let Some(mut w) = Warehouse::of(target, "cyc_cdc") else {
         return;
     };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);

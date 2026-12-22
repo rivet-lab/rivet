@@ -1,5 +1,6 @@
 //! Live cells: a part a published manifest names survives the next run, whatever the state recorded about the run that wrote it.
 
+use crate::common::need::{PostgresState, needs_source};
 use crate::common::*;
 use crate::property_no_debris_after_stop::{Src, delivered_ids};
 use crate::property_no_debris_after_stop_axes as axes;
@@ -77,7 +78,7 @@ fn a_finished_run_recorded_running_keeps_its_parts(src: Src) {
 
 /// A run stalled past its lease TTL while another run took the export over refuses to publish, and the manifest left names only parts that exist.
 fn a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole(src: Src) {
-    src.alive();
+    needs_source::<PostgresState>(src.kind());
     let (rig, _table, ids, _guard) = src.seed();
     let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
     let db = ScratchStateDb::new("run_lease_lost");
@@ -180,7 +181,7 @@ fn wait_parked_in_the_count(table: &str) {
 /// A run stalled in its `--reconcile` count past the lease TTL, after its first lease check, publishes nothing once another run took the export over.
 fn a_lease_lost_while_the_run_counts_its_source_publishes_nothing() {
     let src = Src::Sql(SqlEngine::Pg);
-    src.alive();
+    needs_source::<PostgresState>(src.kind());
     let (rig, table, ids, _guard) = src.seed();
     let rig = src.staged(rig, axes::Shape::Full, &[MANY_PARTS]);
     let db = ScratchStateDb::new("run_lease_lost_late");

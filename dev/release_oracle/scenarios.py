@@ -2309,7 +2309,7 @@ def _run_pool_module(
 # live_pool_safety.rs, which CI already runs nightly (nightly-live.yml brings up
 # `--profile pool` for it). Re-running a CI-owned correctness suite here adds no
 # coverage AND is a noise source: it reddens on a missing pool backend
-# (`require_alive(Mysql)` panics when the compose `mysql` :3306 is down), drowning
+# (`needs::<Mysql>()` panics when the compose `mysql` :3306 is down), drowning
 # the real go/no-go signal. This gate's job is the SHIPPING-ARTIFACT checks CI
 # cannot do — the release build path, regression against the previous release,
 # flat RSS at scale — plus the independent-oracle scenarios above.

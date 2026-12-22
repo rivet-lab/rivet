@@ -2,11 +2,11 @@
 
 use super::need::{
     ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, down_text, list_line, list_refusal, source_entry,
-    under_nextest,
+    stream_entry, under_nextest,
 };
 use super::nonvacuity::require_enumerated;
 use super::stand::readiness::Down;
-use super::stand::stand;
+use super::stand::{Role, Subject, stand};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -152,5 +152,25 @@ fn an_engine_value_names_the_marker_of_its_primary_source() {
         let entry = stand().primary_source(engine).expect("a primary source");
         assert_eq!(entry.service, service, "{engine:?}");
         assert!(ENTRIES.contains(&(name, service)), "{engine:?}: {name}");
+    }
+}
+
+/// The engine a stream body takes as a value names its cdc source entry, under the marker's own name; an engine without one names its primary source.
+#[test]
+fn an_engine_value_names_the_marker_of_its_stream_source() {
+    for engine in rivet::config::SourceType::ALL {
+        let (name, service) = stream_entry(engine);
+        let entry = stand().stream_source(engine).expect("a stream source");
+        let sources = stand()
+            .entries()
+            .iter()
+            .filter(|e| e.source && e.role == Role::Cdc && e.subject == Subject::Engine(engine));
+        assert_eq!(entry.service, service, "{engine:?}");
+        assert!(ENTRIES.contains(&(name, service)), "{engine:?}: {name}");
+        assert_eq!(
+            entry.role == Role::Cdc,
+            sources.count() > 0,
+            "{engine:?}: {service} is not a cdc source though the stand holds one"
+        );
     }
 }

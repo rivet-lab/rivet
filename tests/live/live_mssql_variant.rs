@@ -7,7 +7,7 @@
 //! `hierarchyid` / `geometry` / `geography`. Also pins the one tiberius 0.13 default
 //! rivet overrides: no 30 s bound on a server round-trip.
 
-use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Mssql, needs};
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_value_refusal_text_remedy_load::{ChDb, clickhouse_rows_json, json_text};
 
@@ -92,8 +92,9 @@ fn a_batch_export_delivers_sql_variant_and_udt_columns_as_the_source_renders_the
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_delivers_sql_variant_and_udt_columns_as_the_source_renders_them() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant", COLS, |r, _| variant_oracle_off(r));
     sc.rig.run_ok(); // pin
     let table = sc.table.clone();
@@ -267,8 +268,9 @@ fn a_batch_export_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_labels_geometry_and_geography_hex_bytes_and_keeps_the_clr_hex_of_every_value() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_geo", GEO_COLS, |r, _| r);
     sc.rig.run_ok();
     let table = sc.table.clone();
@@ -853,8 +855,9 @@ fn a_batch_export_labels_sql_variant_server_text_and_keeps_the_text_of_every_bas
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base_type() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_lbl", VARIANT_COLS, |r, _| {
         variant_oracle_off(r)
     });
@@ -872,8 +875,9 @@ fn a_cdc_capture_labels_sql_variant_server_text_and_keeps_the_text_of_every_base
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_snapshot_of_rows_present_before_the_first_run_labels_sql_variant_on_both_legs() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_variant_snap", VARIANT_COLS, |r, _| {
         variant_oracle_off(r)
     });

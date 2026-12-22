@@ -59,7 +59,7 @@ Runs the full pipeline against the docker-compose stack.  Every test carries
 `#[ignore = "live: ..."]` so the default offline run ignores them; invoking
 with `--ignored` activates them.  If any service is unreachable, live tests
 fail with an actionable message naming the missing container and port
-(`require_alive` helper in `tests/common/mod.rs`).
+(the `needs` declaration of `tests/common/need.rs`).
 
 ```bash
 docker compose up -d
@@ -128,8 +128,7 @@ a nanosecond.
 
 | Helper | Purpose |
 |--------|---------|
-| `needs::<(A, B)>()` / `needs_source::<N>(engine)` | The cell's one declaration of the stand entries it reaches; returns their handles, or a clear message when one is down |
-| `require_alive(service)` | The probe of the cells not yet moved to a declaration |
+| `needs::<(A, B)>()` / `needs_source::<N>(engine)` / `needs_stream::<N>(engine)` | The cell's one declaration of the stand entries it reaches; returns their handles, or a clear message when one is down |
 | `unique_name(prefix)` | PID + atomic counter → race-free table / export / prefix names for parallel test-threads |
 | `pg_connect` / `seed_pg_numeric_table` / `PgTable` | Postgres client + seeded table + RAII `DROP TABLE` on scope exit |
 | `mysql_connect` / `seed_mysql_numeric_table` / `MysqlTable` | MySQL analogue |
@@ -240,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde

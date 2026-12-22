@@ -20,6 +20,7 @@ use arrow::record_batch::RecordBatch;
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
@@ -233,8 +234,9 @@ fn manifest_rows(out: &std::path::Path) -> i64 {
 const T0: &str = "2026-01-15 12:00:00";
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_golden_fixture_tables_calculated_metrics() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let uniq = unique_name("g");
     let mut c = conn();
 
@@ -619,8 +621,9 @@ fn cdc_golden_fixture_tables_calculated_metrics() {
 // in exactly commit order, so "latest by (__pos, file, row_number)" yields
 // the true final image.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_event_order_within_and_across_transactions_is_commit_order() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     use arrow::array::Int32Array;
     let tbl = unique_name("cdc_order");
     let mut c = conn();

@@ -23,7 +23,7 @@ fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
 
 /// The config's `url_file` names the stand; the working directory holds a same-named file naming a second database with 30 rows.
 fn url_file_follows_the_config(engine: SqlEngine) {
-    engine.alive();
+    engine.alive_with_second_database();
     let other = engine.second_database("url_file_other");
     let (table, _guard) = engine.range_table("url_file_t");
     engine.insert(&table, 1..=10, 180, Some(10));
@@ -127,7 +127,7 @@ fn url_file_only_the_working_directory_holds(
 
 /// A relative `url_file` run from the config's own directory, and an absolute one run from a directory holding a decoy `db.url`, read the file they name.
 fn url_file_resolved_as_before(engine: SqlEngine) {
-    engine.alive();
+    engine.alive_with_second_database();
     let other = engine.second_database("url_file_decoy");
     let (table, _guard) = engine.range_table("url_file_same");
     engine.insert(&table, 1..=10, 180, Some(10));

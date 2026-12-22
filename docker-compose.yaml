@@ -129,6 +129,7 @@ x-stand:
       role: scratch
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/LATIN1PDB"
+      url_env: RIVET_TEST_ORACLE_LATIN1_URL
     minio:
       role: store
       destination: s3
