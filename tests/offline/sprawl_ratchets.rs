@@ -60,10 +60,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
     ("src/cli/dispatch.rs::dispatch#1", 194),
-    (
-        "crates/rivet-core/src/error/retry.rs::classify_error#1",
-        187,
-    ),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-load/src/load/orchestrate.rs::load_incremental_job#1",
