@@ -1198,6 +1198,7 @@ mod tests {
 
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
+        let engines = crate::engines::ENGINES;
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -1207,7 +1208,10 @@ mod tests {
         let mut summary = RunSummary::new(plan);
         let _ = reached::take();
         super::super::single::run_export(
-            &mut streaming(3),
+            super::super::single::Reader {
+                engines,
+                src: &mut streaming(3),
+            },
             &state,
             &progress,
             plan,
