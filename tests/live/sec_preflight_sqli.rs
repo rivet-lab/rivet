@@ -6,7 +6,7 @@
 //!
 //! - Postgres — `crates/rivet-source-pg/src/source/postgres/preflight.rs:242` (`get_cursor_range_pg`):
 //!   `format!("SELECT min({cursor_col})::text, max({cursor_col})::text FROM {tbl}")`
-//! - MySQL — `crates/rivet-source/src/source/mysql/preflight.rs:137`:
+//! - MySQL — `crates/rivet-source-mysql/src/mysql/preflight.rs:137`:
 //!   `format!("SELECT CAST(min({col}) AS CHAR), CAST(max({col}) AS CHAR) FROM ({base}) AS _rivet")`
 //!
 //! The MSSQL sibling (`crates/rivet-source-mssql/src/mssql/preflight.rs:137`) is already fixed — it passes
@@ -129,7 +129,7 @@ fn sec_pg_chunk_column_quoted_not_injected() {
 
 // ── V1 (MySQL) ───────────────────────────────────────────────────────────────
 
-// SEC-RED V1: preflight raw-interpolates chunk_column into the MySQL range probe (crates/rivet-source/src/source/mysql/preflight.rs:137) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
+// SEC-RED V1: preflight raw-interpolates chunk_column into the MySQL range probe (crates/rivet-source-mysql/src/mysql/preflight.rs:137) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn sec_mysql_chunk_column_quoted_not_injected() {
