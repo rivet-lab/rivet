@@ -25,6 +25,7 @@ use arrow::array::{Array, Int64Array, StringArray};
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::{FakeGcs, MysqlCdc, needs};
 use crate::common::read_all_parts;
 use crate::common::*;
 
@@ -833,8 +834,10 @@ fn cdc_manifest_records_form_b_checksums_and_validate_verifies_them() {
 // feature of the branch enabled at once. The initial-snapshot markers on GCS
 // were the one leg never live-tested (head("_SUCCESS") over the emulator).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_all_features_combined_on_gcs() {
+    let (_mysql_cdc, gcs) = needs::<(MysqlCdc, FakeGcs)>();
+    let gcs_url = gcs.url();
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_all_a");
     let tb = unique_name("cdc_all_b");
@@ -866,7 +869,7 @@ fn cdc_all_features_combined_on_gcs() {
         .cdc_line("initial: snapshot")
         .export_line(&format!("columns: {{ \"{tb}.v\": \"decimal(20,0)\" }}"))
         .checkpoint_path(ckpt.clone())
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs_url);
     let run = || {
         let st = rig.run_args(&[]).status;
         assert!(st.success());
@@ -874,12 +877,11 @@ fn cdc_all_features_combined_on_gcs() {
     run(); // anchor → per-table snapshots on GCS → drain(0)
 
     let list = || -> Vec<String> {
-        let body = reqwest::blocking::get(format!(
-            "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-        ))
-        .unwrap()
-        .text()
-        .unwrap();
+        let body =
+            reqwest::blocking::get(format!("{gcs_url}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+                .unwrap()
+                .text()
+                .unwrap();
         let j: serde_json::Value = serde_json::from_str(&body).unwrap();
         j["items"]
             .as_array()

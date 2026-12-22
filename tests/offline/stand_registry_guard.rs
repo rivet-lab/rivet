@@ -404,6 +404,33 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
     );
 }
 
+/// A set `url_env` moves the DSN and the probed address to the server it names, an empty one moves neither, and one without a port is refused.
+#[test]
+fn a_url_override_moves_the_dsn_and_the_probed_address_together() {
+    let entry = stand::stand().entry("clickhouse").expect("entry");
+    let at = |host: &str, port: u16| Some((host.to_string(), port));
+    let (_, own) = entry.published_with(&|_| None).unwrap().expect("published");
+    let own_url = format!("http://127.0.0.1:{own}");
+    for (set, url, addr) in [
+        (None, own_url.as_str(), at("127.0.0.1", own)),
+        (Some(""), own_url.as_str(), at("127.0.0.1", own)),
+        (
+            Some("http://10.0.0.7:18123/?x=1"),
+            "http://10.0.0.7:18123/?x=1",
+            at("10.0.0.7", 18123),
+        ),
+    ] {
+        let process = |var: &str| {
+            set.filter(|_| var == "RIVET_TEST_CLICKHOUSE_URL")
+                .map(str::to_string)
+        };
+        assert_eq!(entry.url_with(&process).unwrap().as_deref(), Some(url));
+        assert_eq!(entry.published_with(&process).unwrap(), addr);
+    }
+    let portless = |_: &str| Some("http://ch.example".to_string());
+    assert!(entry.published_with(&portless).is_err());
+}
+
 /// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
 #[test]
 fn every_stream_source_is_in_every_live_stack() {

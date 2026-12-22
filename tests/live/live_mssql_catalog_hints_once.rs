@@ -1,5 +1,6 @@
 //! SQL Server reads each relation's catalog hints once per connection, not once per chunk or page.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 const PORT: u16 = 1433;
@@ -300,23 +301,23 @@ impl Drop for DeniedTypesLogin {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_catalog_hints_are_read_once_however_many_chunks() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     assert_flat(&["chunk_column: id"], "chunk");
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_catalog_hints_are_read_once_however_many_keyset_pages() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     assert_flat(&["chunk_by_key: id"], "page");
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_a_failed_catalog_lookup_is_retried_by_every_chunk() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let login = DeniedTypesLogin::create();
     let (_, counts) = whole_and_split_counts(&login.url(), &["chunk_column: id"]);
     let totals = counts.map(|c| c.hints.iter().sum::<i64>());

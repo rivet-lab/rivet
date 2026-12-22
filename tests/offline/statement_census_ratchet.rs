@@ -60,8 +60,8 @@ const CREATE_TABLE_PIN: usize = 1020; // ratchet-pin: statement-create-table (re
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
-// 1482 -> 1480 (2026-12-22): the update and delete cells of PostgreSQL, MySQL and SQL Server call one body.
-const INSERT_PIN: usize = 1480; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1480 -> 1478 (2026-12-22): the update and delete cells of PostgreSQL, MySQL and SQL Server call one body.
+const INSERT_PIN: usize = 1478; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.

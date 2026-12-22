@@ -674,7 +674,6 @@ fn a_batch_export_records_the_table_it_read_in_its_manifest() {
 
 /// Two full runs into one prefix: each writes its own files, both hold every key and the manifest copies sum both runs.
 fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
-    require_alive(LiveService::DuckDb);
     let seeded = seeded_full(kind, 100);
     let (rig, key) = (&seeded.rig, seeded.key);
     rig.run_ok();
@@ -711,8 +710,7 @@ fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
 /// The third incremental run delivers exactly the rows inserted after the first, and the unchanged second run adds no file.
 fn incremental_third_run_delivers_only_the_new_rows(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = e.alive_with::<DuckDb>();
     let (table, _guard) = e.table("qa12_inc2");
     e.insert(&table, 1..=5, 10, None);
     let stages = Stages::fresh();

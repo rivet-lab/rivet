@@ -31,6 +31,7 @@
 //! see `src/pipeline/chunked/mod.rs` and `crates/rivet-core/src/test_hook.rs`), so C3 exercises
 //! recovery semantics across both paths with a single matrix.
 
+use crate::common::need::{DuckDb, Minio, Postgres};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -66,8 +67,7 @@ fn chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &State
     // Crash after `complete_chunk_task` marks chunk 0 as done, before the loop
     // advances to chunk 1.  On resume, chunk 0 must NOT re-run; total row count
     // must equal the seeded count with no duplicates.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("c1_crash_complete");
@@ -149,7 +149,7 @@ fn chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &State
 /// destination manifest.json. RED before rehydrate_manifest_parts_from_completed_
 /// chunks (the resume manifest omitted chunk 0 → a silent ~33% loss under load).
 fn chunked_crash_resume_writes_a_complete_destination_manifest(state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("c1_manifest_complete");
     let out = tempfile::tempdir().unwrap();
@@ -229,7 +229,7 @@ fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened(state: &StateCell) {
     // Observes the LEDGER after the resume, not the id-handling logic: the leak
     // is exactly a value one layer hands another, which a test that supplies its
     // own ids cannot see.
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
     let table = seed_pg_numeric_table(200);
     let export = unique_name("ckpt_ledger");
     let out = tempfile::tempdir().unwrap();
@@ -304,7 +304,7 @@ fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicate
     // The decisive invariant lives on the *resume* side: the resume must
     // finalize the run and produce a manifest whose row total exactly equals
     // the seeded count, with no double-counted completed chunks.
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     const ROW_COUNT: i64 = 400;
     const CHUNK_SIZE: i64 = 50;
@@ -422,7 +422,7 @@ fn parallel_chunked_resume_reports_cumulative_total_rows_not_just_this_run(state
     // often 0 when the surviving workers had already drained every chunk). The
     // manifest's own row_count (sum of parts) stayed correct — this is the SUMMARY
     // total, recorded to export_metrics. The fix accumulates onto the base.
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     const ROW_COUNT: i64 = 400;
     const CHUNK_SIZE: i64 = 50;
@@ -484,7 +484,7 @@ fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail(s
     // `rivet validate` (Full) re-reads and reports as a FALSE mismatch. The fix
     // suppresses Form B entirely on such a resume (absent, not partial), so
     // validate size-verifies the parts and skips only the value re-read.
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     const ROW_COUNT: i64 = 400;
     const CHUNK_SIZE: i64 = 50;
@@ -658,7 +658,7 @@ fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(sta
     //   * At-least-once semantics: chunk 0's pre-crash manifest entry is
     //     preserved AND the resumed write produces a fresh manifest entry, so
     //     row totals grow by exactly one chunk's worth of rows.
-    require_alive(LiveService::Postgres);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
 
     const ROW_COUNT: i64 = 150;
     const CHUNK_SIZE: i64 = 50;
@@ -797,7 +797,7 @@ fn chunked_sequential_checkpoint_validate_records_validated_metric(state: &State
     // summary block dropped the `validated: pass` line — even though every chunk
     // file was validated.  The other three chunked paths (exec, parallel
     // checkpoint) set the flag; this pins the sequential one to match.
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("c5_seq_validated");
@@ -847,7 +847,7 @@ fn chunked_sequential_checkpoint_validate_records_validated_metric(state: &State
 /// exiting non-zero for some other reason would satisfy a status-only assertion
 /// without the guard existing at all.
 fn a_failed_chunk_must_fail_the_run_not_ship_a_short_export(state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("chunk_fail_guard");
@@ -907,7 +907,7 @@ fn a_failed_chunk_must_fail_the_run_not_ship_a_short_export(state: &StateCell) {
 /// exiting non-zero for some other reason would satisfy a status-only assertion
 /// without the guard existing at all.
 fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export(state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("chunk_fail_guard_par");
@@ -1019,7 +1019,7 @@ fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export(state: &Sta
 /// so what a downstream reader would trust (`files_committed` on the run's own
 /// metrics row) is what this asserts.
 fn a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export(state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("chunk_fail_guard_plain_par");
@@ -1081,8 +1081,7 @@ fn a_failed_chunk_must_fail_the_plain_parallel_run_not_ship_a_short_export(state
 /// `_SUCCESS` naming the deleted file, and the chunk's 50 rows were silently
 /// absent from the destination (RED-proven against the unprobed rehydrate).
 fn chunked_resume_reexports_a_chunk_whose_part_was_deleted_between_attempts(state: &StateCell) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("r5_gc_between");
@@ -1156,8 +1155,7 @@ fn chunked_resume_reexports_a_chunk_whose_part_was_deleted_between_attempts(stat
 /// and the retry must not add those rows twice. Observed at the seam: the run's own
 /// `export_metrics.total_rows`, against the destination read by DuckDB.
 fn a_retried_chunk_write_does_not_count_its_rows_twice(state: &StateCell) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("p1_retry_count");
     let rig = state
@@ -1193,8 +1191,7 @@ fn a_retried_chunk_write_does_not_count_its_rows_twice(state: &StateCell) {
 /// P2: on a checkpoint resume, a transient error before the first NEW part is a retry,
 /// not a duplicate-guard stop — the parts it adopted were written by the crashed run.
 fn a_transient_error_after_resume_adopts_parts_is_retried_not_refused(state: &StateCell) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("p2_resume_retry");
     let rig = state
@@ -1239,8 +1236,7 @@ fn a_transient_error_after_resume_adopts_parts_is_retried_not_refused(state: &St
 /// adopted from it, not from file_log. The run's reported total must still be the
 /// cumulative one — export_metrics, the run card and the row-count gate read it.
 fn a_resume_after_a_failed_run_reports_the_rows_it_adopted(state: &StateCell) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("m8_skip_count");
     let rig = state
@@ -1470,8 +1466,7 @@ fn a_crashed_checkpoint_run_recovers_on_a_plain_rerun(
     key_lines: &[&str],
     point: &str,
 ) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("crash_plain");
     let rig = checkpointed_rig(state, table.name(), &export, key_lines, false);
@@ -1507,8 +1502,7 @@ fn a_crashed_keyset_checkpoint_run_recovers_on_a_plain_rerun(state: &StateCell) 
 }
 
 fn a_live_checkpoint_run_refuses_a_concurrent_run(state: &StateCell, key_lines: &[&str]) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(150);
     let export = unique_name("live_owner");
     let rig = checkpointed_rig(state, table.name(), &export, key_lines, true);
@@ -1593,8 +1587,7 @@ fn a_failed_runs_durable_parts_are_counted(
     runner: &[&str],
     err_at: &str,
 ) {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let _stand = state.needs::<(Postgres, DuckDb)>();
     let table = seed_rolling_table();
     let mut rig = state
         .rig(Rig::pg_batch(table.name()))
@@ -1725,7 +1718,13 @@ fn a_part_write_failing_mid_page_counts_the_earlier_parts_sequential_keyset(stat
 /// three chunks fails; the other two land); return the prefix's `_SUCCESS` presence and canonical
 /// `manifest.json` status after each run.
 fn success_marker_after_a_failed_rerun(state: &StateCell, s3: bool) -> [(bool, String); 2] {
-    require_alive(LiveService::Postgres);
+    let minio = if s3 {
+        let (_pg, minio) = state.needs::<(Postgres, Minio)>();
+        Some(minio)
+    } else {
+        let _pg = state.needs::<Postgres>();
+        None
+    };
     let table = seed_pg_numeric_table(150);
     let mut rig = state
         .rig(Rig::pg_batch(table.name()))
@@ -1735,10 +1734,9 @@ fn success_marker_after_a_failed_rerun(state: &StateCell, s3: bool) -> [(bool, S
         .export_line("parallel: 2");
     let prefix = unique_name("stale_success");
     let bucket = "rivet-qa-stale-success";
-    if s3 {
-        require_alive(LiveService::Minio);
+    if let Some(minio) = &minio {
         ensure_minio_bucket(bucket);
-        rig = rig.dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        rig = rig.dest_s3(bucket, &prefix, &minio.url());
     }
     let env = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -1798,7 +1796,7 @@ fn a_failed_rerun_retires_the_prior_success_marker_s3(state: &StateCell) {
 /// A chunk run whose task list never landed is not resumed as a zero-chunk success:
 /// the open fails, and the next plain run plans afresh; the rig oracle grades its delivery against the source.
 fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success(state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let _pg = state.needs::<Postgres>();
 
     let table = seed_pg_numeric_table(150);
     let export = unique_name("chunk_open_fault");
@@ -1831,12 +1829,12 @@ fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success(state
 
 /// A chunk whose connection is cut is failed, re-claimed in the same run and completed: the run exits 0 and its manifest declares the source.
 fn a_chunk_reclaimed_in_the_run_completes_it(parallel: u32, state: &StateCell) {
-    require_alive(LiveService::Postgres);
+    let (pg, _duckdb) = state.needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(40);
     let export_name = unique_name("reclaim_chunk");
     let rig = state
         .rig(Rig::pg_batch(&export_name))
-        .source_url(&format!("{POSTGRES_URL}?application_name={export_name}"))
+        .source_url(&format!("{}?application_name={export_name}", pg.url()))
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -1944,8 +1942,7 @@ state_cells!(fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_
 /// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again, every id survives and the surplus is declared.
 fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = state.needs_source::<DuckDb>(kind);
     let columns = format!(
         "id {} PRIMARY KEY, name VARCHAR(20) NOT NULL",
         e.range_int()

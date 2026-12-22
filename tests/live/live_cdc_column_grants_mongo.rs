@@ -4,7 +4,7 @@ use std::path::Path;
 
 use mongodb::bson::{Document, doc};
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{Mongo, MongoAuthRs, needs};
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
@@ -26,7 +26,7 @@ impl ViewAccount {
     }
 
     fn new(db: &str, base: &str) -> Self {
-        require_alive(LiveService::MongoAuthRs);
+        let _mongo = needs::<MongoAuthRs>();
         let admin = MongoTest::connect_url(&Self::admin_url(db), db);
         let account = Self {
             admin,
@@ -184,7 +184,7 @@ fn cdc_rig(account: &ViewAccount) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
     let account = ViewAccount::new(&unique_name("cgb"), "people");
     seed_people(&account);
@@ -258,7 +258,7 @@ fn refused_batch(account: &ViewAccount, url: &str, words: &[&str]) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_the_account_can_read_the_collection_itself_mongo() {
     let account = ViewAccount::new(&unique_name("cgr"), "people");
     seed_people(&account);
@@ -279,7 +279,7 @@ fn a_batch_read_is_refused_when_the_account_can_read_the_collection_itself_mongo
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_the_account_holds_a_database_wide_read_mongo() {
     let account = ViewAccount::new(&unique_name("cgw"), "people");
     seed_people(&account);
@@ -296,7 +296,7 @@ fn a_batch_read_is_refused_when_the_account_holds_a_database_wide_read_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_no_view_exposes_the_collection_mongo() {
     let account = ViewAccount::new(&unique_name("cgn"), "people");
     seed_people(&account);
@@ -309,7 +309,7 @@ fn a_batch_read_is_refused_when_no_view_exposes_the_collection_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_two_views_expose_the_collection_mongo() {
     let account = ViewAccount::new(&unique_name("cgt"), "people");
     seed_people(&account);
@@ -320,7 +320,7 @@ fn a_batch_read_is_refused_when_two_views_expose_the_collection_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_the_view_hides_the_key_mongo() {
     let account = ViewAccount::new(&unique_name("cgk"), "people");
     seed_people(&account);
@@ -333,7 +333,7 @@ fn a_batch_read_is_refused_when_the_view_hides_the_key_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_when_the_view_is_not_a_single_project_mongo() {
     for (label, pipeline) in [
         ("exclusion", vec![doc! { "$project": { "pass": 0 } }]),
@@ -388,7 +388,7 @@ fn a_batch_read_is_refused_without_credentials_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
     let account = ViewAccount::new(&unique_name("cgp"), "people");
     seed_people(&account);
@@ -408,7 +408,7 @@ fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
     let account = ViewAccount::new(&unique_name("cgc"), "people");
     seed_people(&account);
@@ -477,7 +477,7 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_fields_only_advances_the_checkpoint_mongo() {
     let account = ViewAccount::new(&unique_name("cgh"), "people");
     seed_people(&account);
@@ -520,7 +520,7 @@ fn an_update_of_hidden_fields_only_advances_the_checkpoint_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_is_refused_when_no_view_exposes_the_collection_mongo() {
     let account = ViewAccount::new(&unique_name("cgq"), "people");
     seed_people(&account);
@@ -545,7 +545,7 @@ fn a_cdc_run_is_refused_when_no_view_exposes_the_collection_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_without_the_policy_delivers_every_field_as_before_mongo() {
     let account = ViewAccount::new(&unique_name("cgn2"), "people");
     seed_people(&account);
