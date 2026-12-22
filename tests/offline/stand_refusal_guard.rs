@@ -104,6 +104,8 @@ fn a_value_of_the_wrong_type_or_shape_is_refused_by_its_key() {
             bad("port_env"),
         ),
         ("port_env a number", add("port_env: 5"), bad("port_env")),
+        ("url_env lowercase", add("url_env: ch_url"), bad("url_env")),
+        ("url_env a number", add("url_env: 5"), bad("url_env")),
     ]);
 }
 

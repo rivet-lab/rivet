@@ -9,7 +9,7 @@ use std::path::Path;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, TimeUnit};
 
-use crate::common::need::{DuckDb, Mysql, Oracle, needs};
+use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Mysql, Oracle, needs};
 use crate::common::*;
 
 /// The `rivet.text_form` label on a column of the first part under `dir`.
@@ -2288,7 +2288,6 @@ const TS9_ROWS: &[(&str, &str)] = &[
 
 /// An undeclared TIMESTAMP(9) loads into `kind` and a second client reads back the nine-digit text of each source literal, years 0001 and 9999 included.
 fn timestamp9_loads_into(kind: WarehouseKind) {
-    require_alive(LiveService::Oracle);
     let Some(mut w) = Warehouse::of(kind, "orats9") else {
         return;
     };
@@ -2326,20 +2325,23 @@ fn timestamp9_loads_into(kind: WarehouseKind) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_undeclared_timestamp9_loads_into_clickhouse_as_nanosecond_text() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     timestamp9_loads_into(WarehouseKind::ClickHouse);
 }
 
 #[test]
 #[ignore = "live: requires docker compose oracle + BigQuery creds"]
 fn an_undeclared_timestamp9_loads_into_bigquery_as_nanosecond_text() {
+    let _oracle = needs::<Oracle>();
     timestamp9_loads_into(WarehouseKind::BigQuery);
 }
 
 #[test]
 #[ignore = "live: requires docker compose oracle + Snowflake creds"]
 fn an_undeclared_timestamp9_loads_into_snowflake_as_nanosecond_text() {
+    let _oracle = needs::<Oracle>();
     timestamp9_loads_into(WarehouseKind::Snowflake);
 }
 

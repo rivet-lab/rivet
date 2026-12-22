@@ -7,7 +7,7 @@
 //! `hierarchyid` / `geometry` / `geography`. Also pins the one tiberius 0.13 default
 //! rivet overrides: no 30 s bound on a server round-trip.
 
-use crate::common::need::{DuckDb, Mssql, needs};
+use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Mssql, needs};
 use crate::common::*;
 use crate::live_value_refusal_text_remedy_load::{ChDb, clickhouse_rows_json, json_text};
 
@@ -487,23 +487,18 @@ fn id_pipe(rows: &[Vec<Option<String>>]) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_labelled_geometry_column_loads_into_clickhouse_and_unhex_recovers_the_clr_bytes() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_mssql, clickhouse, gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(GEO_WAREHOUSE_BUCKET);
     let (table, _guard) = geo_table();
     let want = geo_source("rivet-mssql-1", &table, &clr_hex("g"), &clr_hex("gg"));
     let db = ChDb::new();
     let rig = Rig::mssql_batch(&table)
-        .dest_gcs(
-            GEO_WAREHOUSE_BUCKET,
-            &unique_name("geoch"),
-            FAKE_GCS_ENDPOINT,
-        )
+        .dest_gcs(GEO_WAREHOUSE_BUCKET, &unique_name("geoch"), &gcs.url())
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {GEO_CH_PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
@@ -993,12 +988,11 @@ fn variant_expected() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_of_every_base_type()
 {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_mssql, clickhouse, gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(VARIANT_WAREHOUSE_BUCKET);
     let (table, _guard) = variant_table();
     let db = ChDb::new();
@@ -1006,10 +1000,10 @@ fn a_labelled_sql_variant_column_loads_into_clickhouse_with_the_delivered_text_o
         .dest_gcs(
             VARIANT_WAREHOUSE_BUCKET,
             &unique_name("variantch"),
-            FAKE_GCS_ENDPOINT,
+            &gcs.url(),
         )
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {VARIANT_CH_PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
