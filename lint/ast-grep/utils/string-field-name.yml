@@ -1,0 +1,91 @@
+id: string-field-name
+language: rust
+utils:
+  path-step:
+    any:
+      - kind: identifier
+      - regex: '^::$'
+      - matches: rust-trivia
+  field-end:
+    regex: '^[,}]$'
+  string-token:
+    kind: identifier
+    regex: '^String$'
+    inside:
+      kind: token_tree
+      regex: '^\{'
+      stopBy: neighbor
+    any:
+      - precedes:
+          matches: field-end
+          stopBy:
+            not:
+              matches: rust-trivia
+        follows:
+          regex: '^:$'
+          stopBy:
+            not:
+              matches: path-step
+      - precedes:
+          regex: '^>$'
+          stopBy:
+            not:
+              matches: rust-trivia
+          precedes:
+            matches: field-end
+            stopBy:
+              not:
+                matches: rust-trivia
+        follows:
+          regex: '^<$'
+          stopBy:
+            not:
+              matches: path-step
+          follows:
+            kind: identifier
+            regex: '^Option$'
+            stopBy:
+              not:
+                matches: rust-trivia
+            follows:
+              regex: '^:$'
+              stopBy:
+                not:
+                  matches: path-step
+  test-item:
+    follows:
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - matches: rust-trivia
+      kind: attribute_item
+      regex: '^#\[\s*cfg\s*\(\s*test\s*\)\s*\]$'
+rule:
+  any:
+    - kind: field_identifier
+      inside:
+        kind: field_declaration
+        stopBy: neighbor
+        has:
+          field: type
+          any:
+            - matches: rust-string-type
+            - matches: rust-option-of-string
+    - kind: identifier
+      precedes:
+        regex: '^:$'
+        stopBy:
+          not:
+            matches: rust-trivia
+        precedes:
+          matches: string-token
+          stopBy:
+            not:
+              any:
+                - matches: path-step
+                - regex: '^<$'
+  not:
+    inside:
+      stopBy: end
+      matches: test-item

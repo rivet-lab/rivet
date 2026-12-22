@@ -154,8 +154,8 @@ rivet state reset-chunks --config rivet.yaml --export big_table
 # --export and --stuck-checkpoints are mutually exclusive.
 rivet state reset-chunks --config rivet.yaml --stuck-checkpoints
 
-# Then resume
-rivet run --config rivet.yaml --export big_table --resume
+# Then run WITHOUT --resume: the checkpoint is gone, so there is nothing to resume
+rivet run --config rivet.yaml --export big_table
 ```
 
 `rivet state reset-chunks` is targeted on purpose: it does **not** wipe
@@ -177,8 +177,9 @@ for the flag matrix.
 - **Recovering after the source schema drifted.**  See `on_schema_drift`
   in [docs/reference/config.md](../reference/config.md) and the
   `live_schema_drift` test suite for the policy hook.
-- **Multi-export campaign recovery.**  `rivet apply --plan plan.json`
-  re-runs the full sealed plan idempotently; per-export recovery falls
+- **Multi-export campaign recovery.**  `rivet apply rivet.yaml --resume`
+  skips the exports that already finished and continues the rest; a sealed
+  plan (`rivet apply plan.json`) holds one export. Per-export recovery falls
   back to the recipes above.
 
 ---

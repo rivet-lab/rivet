@@ -709,6 +709,23 @@ fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
     }
 }
 
+/// A `source.mongo:` block MongoDB refuses is ignored on every engine that does not honour it.
+#[test]
+fn a_mongo_block_is_read_only_by_the_engine_that_honours_it() {
+    let refused: Vec<SourceType> = SourceType::ALL
+        .into_iter()
+        .filter(|engine| {
+            let yaml = format!(
+                "source: {{ type: {}, host: h, user: u, password: p, database: d, mongo: {{ resume: true, page_size: 0 }} }}\n\
+                 exports:\n  - {{ name: t, table: t, mode: full, parallel: 2, format: parquet, destination: {{ type: local, path: ./out }} }}\n",
+                engine.label()
+            );
+            Config::from_yaml(&yaml).is_err()
+        })
+        .collect();
+    assert_eq!(refused, [SourceType::Mongo]);
+}
+
 #[test]
 fn mongo_parallel_plus_resume_is_rejected() {
     let yaml = r#"
