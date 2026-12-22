@@ -70,9 +70,9 @@ pub mod plan {
     }
     pub mod type_probe {
         pub use crate::plan::type_probe::{
-            CapturedUnit, OnUnresolvedCapture, ReportUnit, capture_load_units, connect_source,
-            finer_than_microsecond_of, is_stream, probe_mappings, refuse_override_wire_mismatch_on,
-            report_units, resolved_units, unit_overrides,
+            CapturedUnit, OnUnresolvedCapture, ReportUnit, SourceReach, capture_load_units,
+            connect_source, finer_than_microsecond_of, is_stream, probe_mappings,
+            refuse_override_wire_mismatch_on, report_units, resolved_units, unit_overrides,
         };
     }
     pub mod validate {

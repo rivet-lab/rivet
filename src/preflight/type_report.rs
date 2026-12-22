@@ -9,8 +9,8 @@ pub use crate::plan::type_probe::OnUnresolvedCapture;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::type_probe::{
-    CapturedUnit, ReportUnit, capture_load_units, connect_source, is_stream, probe_mappings,
-    refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
+    CapturedUnit, ReportUnit, SourceReach, capture_load_units, connect_source, is_stream,
+    probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
 };
 use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
 
@@ -27,7 +27,14 @@ pub(crate) fn refuse_override_wire_mismatch(
     }
     let url = config.source.resolve_url()?;
     let url = url.expose();
-    let mut src = connect_source(crate::engines::of, config, url, config.source.tls.as_ref())?;
+    let mut src = connect_source(
+        SourceReach {
+            engines: crate::engines::of,
+            url,
+            tls: config.source.tls.as_ref(),
+        },
+        config,
+    )?;
     refuse_override_wire_mismatch_on(
         src.as_mut(),
         config,
@@ -63,17 +70,13 @@ pub fn collect_reports(
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
-    let units = resolved_units(
-        crate::engines::of,
-        config,
-        export,
+    let reach = SourceReach {
+        engines: crate::engines::of,
         url,
         tls,
-        config_dir,
-        params,
-        on_unresolved,
-    )?;
-    let mut src = connect_source(crate::engines::of, config, url, tls)?;
+    };
+    let units = resolved_units(reach, config, export, config_dir, params, on_unresolved)?;
+    let mut src = connect_source(reach, config)?;
     reports_through(
         src.as_mut(),
         export,
@@ -879,12 +882,15 @@ exports:
     type UnitRow = (Option<String>, String, Option<String>);
 
     fn units_of(config: &Config, url: &str) -> Result<Vec<UnitRow>> {
+        let reach = SourceReach {
+            engines: crate::engines::of,
+            url,
+            tls: None,
+        };
         let units = resolved_units(
-            crate::engines::of,
+            reach,
             config,
             &config.exports[0],
-            url,
-            None,
             std::path::Path::new("."),
             None,
             OnUnresolvedCapture::Degrade,

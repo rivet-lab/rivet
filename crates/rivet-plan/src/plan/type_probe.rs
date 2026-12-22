@@ -196,15 +196,14 @@ pub struct ReportUnit {
 
 /// The export's resolver units, a SQL Server capture instance resolved to the relation it captures.
 pub fn resolved_units(
-    engines: Engines,
+    reach: SourceReach<'_>,
     config: &Config,
     export: &ExportConfig,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
     config_dir: &std::path::Path,
     params: Option<&std::collections::HashMap<String, String>>,
     on_unresolved: OnUnresolvedCapture,
 ) -> Result<Vec<ReportUnit>> {
+    let SourceReach { engines, url, tls } = reach;
     let mut units: Vec<ReportUnit> = report_units(export, config_dir, params)?
         .into_iter()
         .map(|(table, query)| ReportUnit {
@@ -298,13 +297,20 @@ pub fn resolved_units(
 }
 
 /// Open the configured source for scan-free probes.
-pub fn connect_source(
-    engines: Engines,
-    config: &Config,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-) -> Result<Box<dyn source::Source>> {
-    engines(config.source.source_type).connect(url, tls, config.source.mongo.as_ref())
+pub fn connect_source(reach: SourceReach<'_>, config: &Config) -> Result<Box<dyn source::Source>> {
+    (reach.engines)(config.source.source_type).connect(
+        reach.url,
+        reach.tls,
+        config.source.mongo.as_ref(),
+    )
+}
+
+/// Where a probe reaches its source: the engine assembly, the resolved URL and the TLS settings.
+#[derive(Clone, Copy)]
+pub struct SourceReach<'a> {
+    pub engines: Engines,
+    pub url: &'a str,
+    pub tls: Option<&'a crate::config::TlsConfig>,
 }
 
 /// What a successful run records for the load about one unit.
@@ -327,17 +333,16 @@ pub fn capture_load_units(
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
+    let reach = SourceReach { engines, url, tls };
     let units = resolved_units(
-        engines,
+        reach,
         config,
         export,
-        url,
-        tls,
         config_dir,
         params,
         OnUnresolvedCapture::Fail,
     )?;
-    let mut src = connect_source(engines, config, url, tls)?;
+    let mut src = connect_source(reach, config)?;
     let stream = is_stream(export);
     units
         .into_iter()
