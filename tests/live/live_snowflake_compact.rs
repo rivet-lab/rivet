@@ -1,5 +1,6 @@
 //! `rivet compact` on Snowflake: the buffer folds into the base inside one transaction, graded by the rig's DuckDB reader and the source, never by rivet's counters.
 
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 
 fn said_of(out: &std::process::Output) -> String {
@@ -276,7 +277,7 @@ fn snowflake_baseline_without_the_flag_lands_live_mongo() {
     let Some(sf) = SfLive::from_env("sfb_mg") else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("sfb_mg", |r, t| shape(r, t, "_id", &sf));
     a_baseline_staged_without_the_flag_lands_live(scn, "_id", "CAST(_id AS INT)", &sf);
 }
@@ -323,7 +324,7 @@ fn snowflake_compact_cycle_mongo() {
     let Some(sf) = SfLive::from_env("sfc_mg") else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("sfc_mg", |r, t| shape(r, t, "_id", &sf));
     snowflake_compact_cycle(scn, "CAST(_id AS INT)", "CAST(document:v AS INT)", &sf);
 }
