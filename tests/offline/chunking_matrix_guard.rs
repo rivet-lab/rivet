@@ -385,11 +385,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
     // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
     ("docs/sabotage-matrix.yaml", 108),
-    // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
-    // scheduler layer above the runners (each unit runs through chunked/keyset), so its
-    // per-engine behaviour (boundary probe, crash-recovery, finding-2 exact-partition
-    // resume) is proven on every SQL engine via the Rig stand + a DuckDB manifest oracle;
-    // Mongo is `na` (no inline SQL range literal → left whole). 0 gaps.
+    // Pool-split — `apply --pool --split` per (strategy × source engine), generated from the scenario
+    // registry: a live row `needs: [range_split]`, the rest run once. 0 gaps.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): the three Oracle split stand cells.
     ("docs/pool-split-matrix.yaml", 0),
@@ -635,7 +632,7 @@ fn load_matrix(rel: &str) -> Matrix {
 
 /// Every `fn <name>` defined anywhere under src/ or tests/. Built once so the
 /// per-cell existence check is a set lookup, not a re-scan.
-fn all_fn_names() -> HashSet<String> {
+pub(super) fn all_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
     for dir in ["src", "crates", "tests"] {
         collect_fn_names(&repo_root().join(dir), &mut names);
@@ -686,35 +683,40 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
         let Some(text) = super::source_tree::text(&path) else {
             continue;
         };
-        let mut armed = false;
-        for line in text.lines() {
-            let t = line.trim_start();
-            if is_test_attr(t) {
-                armed = true;
-                continue;
-            }
-            if t.starts_with("#[") || t.starts_with("//") || t.is_empty() {
-                continue; // #[ignore]/#[should_panic]/docs sit between the attr and the fn
-            }
-            let mut rest = t;
-            for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe "] {
-                if let Some(r) = rest.strip_prefix(prefix) {
-                    rest = r;
-                }
-            }
-            if armed
-                && let Some(rest) = rest.strip_prefix("fn ")
-                && let Some(name) = rest
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .next()
-                && !name.is_empty()
-            {
-                out.insert(name.to_string());
-            }
-            armed = false;
-        }
-        out.extend(generated_cell_bodies(text));
+        test_fns_of(text, out);
     }
+}
+
+/// Add the fns of one source text that the test runner executes to `out`.
+pub(super) fn test_fns_of(text: &str, out: &mut HashSet<String>) {
+    let mut armed = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if is_test_attr(t) {
+            armed = true;
+            continue;
+        }
+        if t.starts_with("#[") || t.starts_with("//") || t.is_empty() {
+            continue; // #[ignore]/#[should_panic]/docs sit between the attr and the fn
+        }
+        let mut rest = t;
+        for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe "] {
+            if let Some(r) = rest.strip_prefix(prefix) {
+                rest = r;
+            }
+        }
+        if armed
+            && let Some(rest) = rest.strip_prefix("fn ")
+            && let Some(name) = rest
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+            && !name.is_empty()
+        {
+            out.insert(name.to_string());
+        }
+        armed = false;
+    }
+    out.extend(generated_cell_bodies(text));
 }
 
 /// The plain fns a `state_cells!(fn <body>)` invocation expands into `#[test]` cells, as `dev/pytools/test_checks.py` reads them.
