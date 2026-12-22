@@ -1,6 +1,6 @@
 //! An integer column under a `float4`/`float8` override is delivered as the same numbers, refused by code, or never written as NULL.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 const NOT_EXACT: &str = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
@@ -602,9 +602,9 @@ fn a_declared_override_delivers_the_source_or_refuses_by_code_oracle() {
 
 /// MongoDB has no per-field typing: a `columns:` override on a numeric field is refused by code or leaves the document untouched, never a NULL column.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_columns_override_on_a_numeric_field_never_nulls_it_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("ovf_mg");
     let m = MongoTest::connect(27017, &db);
     m.drop_collection("c");

@@ -1946,8 +1946,8 @@ mod setup_hint_doc_pointers {
             let (section, path) = tail.split_once("' section of ").expect(hint);
             let doc = std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
-                    .join(path),
+                    .join("../../docs")
+                    .join(path.strip_prefix("docs/").expect(path)),
             )
             .unwrap_or_else(|e| panic!("{path}: {e}"));
             assert!(
