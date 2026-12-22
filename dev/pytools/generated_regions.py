@@ -23,7 +23,9 @@ CYCLE = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offli
 CYCLE_FILE = "tests/live/live_three_cycles.rs"
 RULE = "// @generated begin: RIVET_RULE_MATRIX_WRITE=1 cargo test --test offline_suite rule_matrix"
 RULE_FILE = "crates/rivet-config/src/config/tests/rules.rs"
-MARKERS = (CONTRACT, CYCLE, RULE)
+SCENARIO = "// @generated begin: RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix"
+SCENARIO_FILE = "tests/offline/scenario_cells.rs"
+MARKERS = (CONTRACT, CYCLE, RULE, SCENARIO)
 SKIP_DIRS = frozenset({"target", ".git", ".claude", ".venv", "node_modules"})
 
 

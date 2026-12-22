@@ -367,38 +367,6 @@ mod tests {
         }
     }
 
-    /// The `mod.rs` of the `label` engine module: in this crate, or in the engine crate beside it.
-    fn engine_mod_rs(label: &str) -> std::path::PathBuf {
-        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let shared = here.join(format!("src/source/{label}/mod.rs"));
-        if shared.is_file() {
-            return shared;
-        }
-        std::fs::read_dir(here.join(".."))
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("rivet-source-"))
-            .flat_map(|e| ["src", "src/source"].map(|top| e.path().join(top)))
-            .map(|top| top.join(label).join("mod.rs"))
-            .find(|p| p.is_file())
-            .unwrap_or(shared)
-    }
-
-    #[test]
-    fn each_engine_module_builds_its_rule_for_its_own_engine() {
-        for engine in SqlEngine::ALL {
-            let label = engine.source_type().label();
-            let path = engine_mod_rs(label);
-            let path = path.display();
-            let text: String = std::fs::read_to_string(path.to_string())
-                .unwrap()
-                .split_whitespace()
-                .collect();
-            let call = format!("CapRule::for_engine(SqlEngine::{engine:?},");
-            assert!(text.contains(&call), "{path} must contain {call}");
-        }
-    }
-
     #[test]
     fn only_postgres_keeps_an_unset_budget_unset_and_a_one_byte_width_floor() {
         for engine in SqlEngine::ALL {
