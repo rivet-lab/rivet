@@ -197,7 +197,7 @@ fn stop_text(out: &std::process::Output) -> String {
 
 /// The value is refused by code with the override named as the remedy, and that override delivers the server's text for every row.
 fn remedy_delivers() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let mut bad = Vec::new();
     for case in POSTGRES {
         let (table, _guard) = case_table(case);
@@ -244,7 +244,7 @@ fn remedy_delivers() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedy_of_a_value_refusal_delivers_the_server_text_postgres() {
     remedy_delivers();
 }

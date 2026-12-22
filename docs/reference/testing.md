@@ -128,12 +128,13 @@ a nanosecond.
 
 | Helper | Purpose |
 |--------|---------|
-| `require_alive(service)` | Fast reachability probe; clear message if the service is down |
+| `needs::<(A, B)>()` / `needs_source::<N>(engine)` | The cell's one declaration of the stand entries it reaches; returns their handles, or a clear message when one is down |
+| `require_alive(service)` | The probe of the cells not yet moved to a declaration |
 | `unique_name(prefix)` | PID + atomic counter → race-free table / export / prefix names for parallel test-threads |
 | `pg_connect` / `seed_pg_numeric_table` / `PgTable` | Postgres client + seeded table + RAII `DROP TABLE` on scope exit |
 | `mysql_connect` / `seed_mysql_numeric_table` / `MysqlTable` | MySQL analogue |
 | `write_config` / `run_rivet` / `run_rivet_export` | Spawn the freshly-built `rivet` binary (`CARGO_BIN_EXE_rivet`) with a temp YAML config |
-| `ensure_toxi_proxy` / `toxi_add_latency` / `toxi_disable` / `toxi_enable` / `toxi_reset_toxics` | Minimal Toxiproxy admin client over raw `TcpStream` (no `reqwest` blocking runtime) |
+| `ensure_toxi_front` / `toxi_add_latency` / `toxi_disable` / `toxi_enable` / `toxi_reset_toxics` | Minimal Toxiproxy admin client over raw `TcpStream` (no `reqwest` blocking runtime) |
 | `toxiproxy_guard` | Cross-process `flock(2)` lock on `$TMPDIR/rivet_qa_toxiproxy.lock` — serialises Toxiproxy mutations across cargo's parallel integration test binaries |
 | `ensure_minio_bucket` / `ensure_gcs_bucket` | Idempotent bucket creation via `docker compose exec minio mc` and fake-gcs HTTP API |
 | `files_with_extension` | Enumerate files produced by rivet under a test's tempdir |

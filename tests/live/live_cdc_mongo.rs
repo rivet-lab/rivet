@@ -1138,8 +1138,7 @@ fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
 /// Documents `{_id: null}` and `{_id: "null"}`, with pre-images when asked.
 fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard, Rig)> {
     use mongodb::bson::{Bson, doc};
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_nullid");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let g = MongoDbGuard {
@@ -1170,7 +1169,7 @@ fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard
 /// A delete of `_id: null` and a delete of `_id: "null"` must be distinguishable in the change log.
 #[test]
 /// Strict known defect (Mongo engine step).
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "cannot tell which document was deleted")]
 fn roast_mongo_cdc_deletes_of_null_and_string_null_id_are_distinguishable() {
     use mongodb::bson::Bson;

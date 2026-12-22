@@ -7,7 +7,7 @@
 //! source, and the engine's own catalog. Refusals with a remedy go through `Rig::refuses_twice_then`;
 //! a CDC stream that cannot continue goes through `Rig::refuses_twice_and_walks_out`.
 
-use crate::common::need::{Azurite, FakeGcs, Minio, Postgres, needs};
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -45,7 +45,7 @@ fn keyed_table(
 
 /// A fresh database on the standalone MongoDB with `n` int-`_id` documents in `t`: its URL, handle and drop guard.
 fn mongo_db(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -1353,7 +1353,7 @@ fn with_a_corrupt_checkpoint(mut s: CdcScenario) -> (CdcScenario, Vec<u8>) {
 
 /// RESULTS 14: the heterogeneous-`_id` refusal of a resumed keyset run names "Remove `page_size`"; without it the export runs.
 fn mongo_heterogeneous_resume_remedy() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("oc_mhet");
     let m = MongoTest::connect(MONGO_PORT, &db);
     let _guard = MongoDbGuard {
@@ -1890,7 +1890,7 @@ fn plan_refused_and_unsealed(rig: Rig, want: Refused) {
 
 /// Mac report E: `doctor` is not green for a CDC export on a server whose `wal_level` the run refuses.
 fn doctor_agrees_on_a_server_without_logical_wal() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
@@ -3270,7 +3270,7 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo() {
     mongo_heterogeneous_resume_remedy();
 }
@@ -3519,7 +3519,7 @@ fn a_keyless_table_is_refused_whatever_the_row_estimate(kind: SourceType) {
 
 /// 2026-10-14 sweep P6: a `mode: cdc` export over a standalone MongoDB is refused by code, twice, before any checkpoint.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
     let (url, _m, _guard) = mongo_db("oc_cdcstand", 3);
     let rig = Rig::mongo_cdc("t").source_url(&url);
@@ -3540,7 +3540,7 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_collection_that_does_not_exist_as_run_does_mongo() {
     let (url, _m, _guard) = mongo_db("oc_checkabsent", 1);
     let rig = Rig::mongo_batch("absent").source_url(&url);
@@ -3925,7 +3925,7 @@ fn a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_oracle
 
 /// MongoDB: a coded failure in one `_id`-range worker (the test hook's `RIVET_CLI_TEST_FAULT_INJECTED`) is the run's code and exit, not the aggregate's `RIVET_RUN_UNITS_FAILED`; the run still names its runner's failure line.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_coded_failure_in_one_worker_keeps_its_code_mongo() {
     let (url, _m, _guard) = mongo_db("oc_wref", 4000);
     let rig = Rig::mongo_batch("t")
@@ -5702,13 +5702,13 @@ fn resume_over_a_lost_delivery_is_refused_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_lost_delivery_is_refused_mongo() {
     resume_lost_mongo();
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_cursor_export_delivers_the_delta_mongo() {
     resume_mongo_cursor_delivers_the_delta();
 }
@@ -5739,7 +5739,7 @@ fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
     resume_killed_mongo();
 }
@@ -5770,7 +5770,7 @@ fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
     resume_wrote_and_failed_mongo();
 }
@@ -5826,13 +5826,13 @@ fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_oracle() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
     resume_empty_run_mongo(false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mongo() {
     resume_empty_run_mongo(true);
 }
@@ -5863,7 +5863,7 @@ fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_oracle() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mongo() {
     resume_empty_then_failed_mongo();
 }
@@ -5894,7 +5894,7 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }

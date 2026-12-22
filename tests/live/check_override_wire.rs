@@ -1,7 +1,8 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs, needs_source};
 use crate::common::*;
+use rivet::config::SourceType;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
 
@@ -893,7 +894,7 @@ type CollisionTable = dyn Fn(&Collision) -> (String, Box<dyn std::any::Any>);
 
 /// One engine's shape of the partition-child collision: its rig, the column, a declaration it accepts, one it refuses and how.
 struct Collision {
-    service: LiveService,
+    engine: SourceType,
     date_column: &'static str,
     rig: fn(&str) -> Rig,
     column_type: &'static str,
@@ -905,7 +906,7 @@ struct Collision {
 }
 
 const POSTGRES_COLLISION: Collision = Collision {
-    service: LiveService::Postgres,
+    engine: SourceType::Postgres,
     date_column: "d",
     rig: Rig::pg_batch,
     column_type: "DOUBLE PRECISION",
@@ -917,7 +918,7 @@ const POSTGRES_COLLISION: Collision = Collision {
 };
 
 const MYSQL_COLLISION: Collision = Collision {
-    service: LiveService::Mysql,
+    engine: SourceType::Mysql,
     date_column: "d",
     rig: Rig::mysql_batch,
     column_type: "VARCHAR(20)",
@@ -929,7 +930,7 @@ const MYSQL_COLLISION: Collision = Collision {
 };
 
 const MSSQL_COLLISION: Collision = Collision {
-    service: LiveService::Mssql,
+    engine: SourceType::Mssql,
     date_column: "d",
     rig: Rig::mssql_batch,
     column_type: "FLOAT",
@@ -942,7 +943,7 @@ const MSSQL_COLLISION: Collision = Collision {
 
 #[cfg(feature = "oracle")]
 const ORACLE_COLLISION: Collision = Collision {
-    service: LiveService::Oracle,
+    engine: SourceType::Oracle,
     date_column: "D",
     rig: Rig::oracle_batch,
     column_type: "TIMESTAMP",
@@ -1000,7 +1001,7 @@ fn check_probes_a_declared_export_named_like_a_partition_child(
     create: &CollisionTable,
     shape: (bool, bool),
 ) {
-    require_alive(c.service);
+    needs_source::<()>(c.engine);
     let name = unique_name("ovw_pchild");
     let (table, _guard) = create(c);
     let out = tempfile::tempdir().unwrap();
@@ -1100,101 +1101,101 @@ fn collision_on_oracle(shape: (bool, bool)) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_postgres() {
     collision_on_postgres((false, false));
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_postgres() {
     collision_on_postgres((true, false));
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_postgres() {
     collision_on_postgres((false, true));
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_postgres() {
     collision_on_postgres((true, true));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_mysql() {
     collision_on_mysql((false, false));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mysql() {
     collision_on_mysql((true, false));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_mysql() {
     collision_on_mysql((false, true));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mysql() {
     collision_on_mysql((true, true));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_mssql() {
     collision_on_mssql((false, false));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_mssql() {
     collision_on_mssql((true, false));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_mssql() {
     collision_on_mssql((false, true));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_mssql() {
     collision_on_mssql((true, true));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_oracle() {
     collision_on_oracle((false, false));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle() {
     collision_on_oracle((true, false));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_oracle() {
     collision_on_oracle((false, true));
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle() {
     collision_on_oracle((true, true));
 }
