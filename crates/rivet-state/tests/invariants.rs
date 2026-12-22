@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet::state::{FilePart, StateStore};
+use rivet_state::facade::state::{FilePart, StateStore};
 
 /// File-backed store for tests that use `claim_next_chunk_task`.
 /// Workers reopen the DB path via `open_at_ref`;
@@ -237,7 +237,7 @@ fn i3_state_store_does_not_enforce_cursor_monotonicity() {
 fn i4_metric_records_terminal_status_success() {
     let state = StateStore::open_in_memory().unwrap();
     state
-        .record_metric_full(&rivet::state::MetricRow {
+        .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "exp".to_string(),
             run_id: "run-a".to_string(),
             duration_ms: 1000,
@@ -271,7 +271,7 @@ fn i4_metric_records_terminal_status_success() {
 fn i4_metric_records_terminal_status_failed() {
     let state = StateStore::open_in_memory().unwrap();
     state
-        .record_metric_full(&rivet::state::MetricRow {
+        .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "exp".to_string(),
             run_id: "run-b".to_string(),
             duration_ms: 200,
