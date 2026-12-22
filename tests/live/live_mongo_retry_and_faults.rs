@@ -17,42 +17,33 @@
 //! Reads cross Toxiproxy (`:27019` → `mongo:27017`); the collection is seeded
 //! over the DIRECT `:27017` driver so the fault only ever hits rivet's reads.
 
+use crate::common::need::{DuckDb, Mongo, Toxiproxy, needs};
 use crate::common::*;
 use std::time::Duration;
 
 const DIRECT_PORT: u16 = 27017; // seed here; rivet reads through :27019
 
-/// Register the `mongo` toxi proxy (listen :27019 → `mongo:27017`) and wipe any
-/// leftover toxics — idempotent, mirrors `reset_mysql_proxy`.
-fn reset_mongo_proxy() {
-    ensure_toxi_proxy("mongo", 27019, "mongo:27017");
-    toxi_reset_toxics("mongo");
-    // A prior `..._fails_cleanly..` test disables the proxy and does not restore
-    // it; re-enable so each test starts from a healthy link regardless of order.
-    toxi_enable("mongo");
-}
-
 /// A batch Rig whose reads cross the toxi proxy, with a bounded retry budget.
-fn proxied(db: &str) -> Rig {
+fn rig_through_toxi(front: &Front, db: &str) -> Rig {
     Rig::mongo_batch("t")
-        .source_url(&mongo_toxi_url(db))
+        .source_url(&mongo_toxi_url(front, db))
         .mongo("page_size: 2000")
         .export_line("tuning: { max_retries: 4, retry_backoff_ms: 200 }")
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_export_survives_transient_latency_added_via_toxiproxy() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Toxiproxy);
-    reset_mongo_proxy();
+    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_lat");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 8000);
 
     // A per-read delay slows the scan but must not fail it.
-    toxi_add_latency("mongo", 25);
+    toxi_add_latency(&front, 25);
 
-    let rig = proxied(&db);
+    let rig = rig_through_toxi(&front, &db);
     let t0 = std::time::Instant::now();
     rig.run_ok();
     let took = t0.elapsed();
@@ -71,19 +62,19 @@ fn mongo_export_survives_transient_latency_added_via_toxiproxy() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Toxiproxy);
-    reset_mongo_proxy();
+    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_mid");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 100_000);
 
     let rig = Rig::mongo_batch("t")
-        .source_url(&mongo_toxi_url(&db))
+        .source_url(&mongo_toxi_url(&front, &db))
         .mongo("page_size: 2000")
         .export_line("tuning: { max_retries: 4, retry_backoff_ms: 1500 }");
-    let cut = toxi_add_limit_data("mongo", 30_000, "downstream");
+    let cut = toxi_add_limit_data(&front, 30_000, "downstream");
     let mut run = rig.spawn_args_env(&[], &[]);
     let t0 = std::time::Instant::now();
     while !run.stderr_so_far().contains("retry 1/")
@@ -92,7 +83,7 @@ fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
     {
         std::thread::sleep(Duration::from_millis(25));
     }
-    toxi_remove_toxic("mongo", &cut);
+    toxi_remove_toxic(&front, &cut);
     let out = run.wait_with_output().expect("reap the run");
 
     assert!(
@@ -122,19 +113,19 @@ fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_export_fails_cleanly_when_proxy_is_disabled_before_run() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Toxiproxy);
-    reset_mongo_proxy();
+    let (mongo, toxi) = needs::<(Mongo, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_dead");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 100);
 
-    toxi_disable("mongo"); // upstream unreachable for the whole run
+    toxi_disable(&front); // upstream unreachable for the whole run
 
-    let rig = proxied(&db);
+    let rig = rig_through_toxi(&front, &db);
     let _stderr = rig.run_expect_fail();
-    toxi_enable("mongo");
+    toxi_enable(&front);
     assert_recorded_failure(
         &rig.config_path(),
         rig.export_name(),

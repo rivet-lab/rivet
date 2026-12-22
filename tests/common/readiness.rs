@@ -226,7 +226,7 @@ impl Entry {
         })
     }
 
-    /// Ready at the published primary port (with its `port_env` override), or by container health when it publishes none.
+    /// Ready at the published primary port (with its `url_env` or `port_env` override), or by container health when it publishes none.
     pub fn readiness(&self) -> Readiness {
         match self.published_at() {
             Some((host, port)) => self.readiness_at(&host, port),
@@ -234,9 +234,12 @@ impl Entry {
         }
     }
 
-    /// The host and the port (with its `port_env` override) the primary endpoint is published on; `None` when it publishes none.
+    /// The host and the port (with its `url_env` or `port_env` override) the primary endpoint is reached at; `None` when it publishes none.
     pub fn published_at(&self) -> Option<(String, u16)> {
-        Some((self.primary.as_ref()?.host_ip.clone(), self.host_port()?))
+        match self.published_with(&|v| std::env::var(v).ok()) {
+            Ok(at) => at,
+            Err(e) => panic!("{e}"),
+        }
     }
 
     /// Ready at `host:port`: the port accepts and the server on it answers as this entry.

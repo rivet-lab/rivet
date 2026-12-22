@@ -3,7 +3,7 @@
 //! The oracle is the server's own `HEX(ST_AsBinary(col))` read through a second client, never
 //! rivet's counters. A non-zero SRID is refused per value with its coded remedy.
 
-use crate::common::need::{Mysql, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -464,7 +464,7 @@ fn geometry_by_id(
 const SPATIAL_DELIVERED_FROM: [u64; 3] = [0, 34, 0];
 
 fn upgrade_over_a_refused_baseline(policy: &str) {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name(&format!("mysql_spatial_up_{policy}"));
     let _guard = create_and_seed(&table);
     let want: Vec<_> = source_wkb_hex(&table)
@@ -1101,7 +1101,6 @@ fn warehouse_hex_of(kind: WarehouseKind, col: &str) -> String {
 
 /// The 8 spatial types, undeclared, declared `text` and declared `binary`, loaded into `kind`: a second client reads back the server's WKB hex, or its internal bytes under `binary`.
 fn spatial_loads_into(kind: WarehouseKind) {
-    require_alive(LiveService::Mysql);
     let Some(mut w) = Warehouse::of(kind, "mysqlspatial") else {
         return;
     };
@@ -1144,19 +1143,22 @@ fn spatial_loads_into(kind: WarehouseKind) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spatial_column_loads_into_clickhouse_as_the_servers_wkb_hex() {
+    let (_mysql, _clickhouse, _gcs) = needs::<(Mysql, ClickHouse, FakeGcs)>();
     spatial_loads_into(WarehouseKind::ClickHouse);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql + BigQuery creds"]
 fn a_spatial_column_loads_into_bigquery_as_the_servers_wkb_hex() {
+    let _mysql = needs::<Mysql>();
     spatial_loads_into(WarehouseKind::BigQuery);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql + Snowflake creds"]
 fn a_spatial_column_loads_into_snowflake_as_the_servers_wkb_hex() {
+    let _mysql = needs::<Mysql>();
     spatial_loads_into(WarehouseKind::Snowflake);
 }

@@ -3,7 +3,7 @@
 //! `rivet check --type-report --strict` gives. The oracle for delivered rows is DuckDB.
 #![cfg(feature = "oracle")]
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Oracle, Postgres, needs};
 use crate::common::*;
 
 /// Parquet files anywhere under `dir`.
@@ -118,9 +118,9 @@ fn oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestam
 
 /// An undeclared Oracle batch `TIMESTAMP(9)` is delivered as nanosecond text under every policy; declared `timestamp` it is delivered lossy without `--strict` and refused under it; declared `timestamp_ns` it runs under both.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_batch_timestamp9_is_delivered_as_text_undeclared_under_every_policy() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = oracle_ts9_table();
     let d = tempfile::tempdir().unwrap();
 
@@ -201,10 +201,10 @@ fn oracle_batch_timestamp9_is_delivered_as_text_undeclared_under_every_policy() 
 
 /// `check --strict` and `run --strict` agree on an undeclared TIMESTAMP(9): both pass and the run delivers the text, and the declared lossy `timestamp` is refused by both with one code.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one()
 {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = oracle_ts9_table();
     let d = tempfile::tempdir().unwrap();
     let out = d.path().join("out");
@@ -332,9 +332,9 @@ fn oracle_export(
 
 /// An Oracle NUMBER infinity or an exact 1E125 is refused with a code, the column and the `TO_CHAR` remedy, which then delivers the server's own text; finite values are delivered as before.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_infinity_is_refused_by_code_and_to_char_delivers_the_server_text() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let cols = "id NUMBER(10) PRIMARY KEY, v FLOAT(10), n NUMBER";
     let inf = "1, 9.9999999999999999999999999999999999999E125, 1";
@@ -369,9 +369,9 @@ fn an_oracle_number_infinity_is_refused_by_code_and_to_char_delivers_the_server_
 
 /// An Oracle NUMBER infinity read through a declared `float64` column is refused by code, and a finite value in the same column is delivered.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_infinity_in_a_float64_override_is_refused_and_finite_is_delivered() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let d = tempfile::tempdir().unwrap();
     let run_with = |tag: &str, row: &str| {
         let t = OracleTable::create("tp_f64", "id NUMBER(10) PRIMARY KEY, n FLOAT(10)");
@@ -401,9 +401,9 @@ fn an_oracle_number_infinity_in_a_float64_override_is_refused_and_finite_is_deli
 
 /// An Oracle INTERVAL DAY TO SECOND with a sub-microsecond fraction is refused with a code, the column and the `TO_CHAR` remedy, which delivers the server's text.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_the_text() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let cols = "id NUMBER(10) PRIMARY KEY, iv INTERVAL DAY(9) TO SECOND(9)";
     let ns = "1, INTERVAL '1 02:03:04.000000005' DAY(9) TO SECOND(9)";
@@ -442,9 +442,9 @@ fn an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_t
 
 /// Finite Oracle NUMBER and FLOAT values (also the largest 38-digit one) and a microsecond-exact INTERVAL DAY TO SECOND are delivered unchanged.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn finite_oracle_numbers_and_a_microsecond_interval_are_delivered_unchanged() {
-    require_alive(LiveService::Oracle);
+    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let cols = "id NUMBER(10) PRIMARY KEY, v FLOAT(10), n NUMBER";
     let fin = "3, 1.5, 123.456";
