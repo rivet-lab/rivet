@@ -40,6 +40,7 @@ mod tls_stub;
 mod toxi;
 pub mod type_legs;
 mod verify;
+pub use verify::Watch;
 mod warehouse;
 
 pub use bigquery::*;

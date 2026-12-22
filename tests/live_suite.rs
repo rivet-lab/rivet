@@ -22,6 +22,9 @@
 #![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 mod common;
+#[allow(dead_code)]
+#[path = "common/journey/registry.rs"]
+mod journey_registry;
 
 #[path = "live/audit_cli_dispatch.rs"]
 mod audit_cli_dispatch;
@@ -69,6 +72,8 @@ mod gremlin;
 mod gremlin_cdc;
 #[path = "live/journal_manifest_gap.rs"]
 mod journal_manifest_gap;
+#[path = "live/journeys.rs"]
+mod journeys;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]

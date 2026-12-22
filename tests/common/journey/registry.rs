@@ -119,17 +119,32 @@ pub struct Cmd {
     pub parsed: Parsed,
 }
 
+/// The words of `text`, each `{slot}` replaced by `value` of it.
+fn filled(text: &str, value: impl Fn(Slot) -> String) -> Result<Vec<String>, String> {
+    let words = shlex::split(text).ok_or_else(|| format!("`{text}`: no shell line"))?;
+    words
+        .into_iter()
+        .map(|word| match word.strip_prefix('{') {
+            None if word.contains(['{', '}']) => Err(format!("`{text}`: a slot inside a word")),
+            None => Ok(word),
+            Some(name) => Slot::ALL
+                .iter()
+                .find(|slot| name.strip_suffix('}') == Some(slot.name()))
+                .map(|slot| value(*slot))
+                .ok_or_else(|| format!("`{text}`: a slot no `Slot` names")),
+        })
+        .collect()
+}
+
 impl Cmd {
+    /// The words after `rivet` with the cell's own value in each slot.
+    pub fn argv(&self, value: impl Fn(Slot) -> String) -> Vec<String> {
+        filled(&self.text, value).unwrap_or_else(|e| panic!("a command read before: {e}"))
+    }
+
     /// Reads the words after `rivet`, every `{slot}` a known one, through clap.
     fn read(text: &str) -> Result<Self, String> {
-        let mut filled = text.to_string();
-        for slot in Slot::ALL {
-            filled = filled.replace(&format!("{{{}}}", slot.name()), slot.sample());
-        }
-        if filled.contains(['{', '}']) {
-            return Err(format!("`{text}`: a slot no `Slot` names"));
-        }
-        let words = shlex::split(&filled).ok_or_else(|| format!("`{text}`: no shell line"))?;
+        let words = filled(text, |slot| slot.sample().to_string())?;
         let argv: Vec<String> = std::iter::once("rivet".to_string()).chain(words).collect();
         let parsed = parse(&argv).map_err(|e| format!("`{text}`: {e}"))?;
         Ok(Self {
@@ -233,7 +248,31 @@ pub struct Journey {
     pub unhappy: Vec<Unhappy>,
 }
 
+/// The config a walked journey starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// None: its first step has `rivet init` write one.
+    Init,
+    /// One `mode: full` export.
+    Full,
+    /// One `mode: incremental` export of a filtered query.
+    Incremental,
+    /// Three snapshot exports, one of them far larger than the others and chunked where the engine can.
+    Several,
+}
+
 impl Journey {
+    /// The config this journey's live walk starts from, or `None` while it has no walk (ADR-0043 H15 PR 3).
+    pub fn start(&self) -> Option<Start> {
+        match self.id.as_str() {
+            "j01_quickstart" => Some(Start::Init),
+            "j02_readiness" | "j03_observe" => Some(Start::Full),
+            "j04_incremental" => Some(Start::Incremental),
+            "j05_plan_apply" => Some(Start::Several),
+            _ => None,
+        }
+    }
+
     /// Every way through the journey, named: its own steps, and per branch the steps before it and its own.
     pub fn walks(&self) -> Vec<(String, Vec<&Step>)> {
         let branched = self.branches.iter().map(|b| {
