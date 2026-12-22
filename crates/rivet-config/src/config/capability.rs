@@ -258,6 +258,9 @@ pub trait EngineCapabilities {
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
 
+    /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
+    fn partition_move_without_old_value(self) -> Answer;
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
     where
@@ -442,6 +445,19 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn partition_move_without_old_value(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Answer::Supported
+            }
+            SourceType::Mysql => Answer::Refused(Refusal::new(
+                codes::SOURCE_CDC_PREREQUISITE,
+                "The server needs `binlog_row_image = FULL` \
+                 (`SET PERSIST binlog_row_image = FULL;`).",
+            )),
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -548,6 +564,40 @@ mod tests {
         }
     }
 
+    /// The log redactor masks a password holding any URL delimiter under every scheme an engine's URL may carry.
+    #[test]
+    fn every_engine_scheme_hides_a_password_with_a_delimiter_in_it() {
+        const SECRET: &str = "S3cr3tPw";
+        for engine in SourceType::ALL {
+            let form = url_form(engine);
+            for scheme in std::iter::once(&form.scheme).chain(form.aliases) {
+                for password in [
+                    SECRET.to_string(),
+                    format!("{SECRET}/x"),
+                    format!("{SECRET}?x"),
+                    format!("{SECRET}#x"),
+                    format!("{SECRET}@x"),
+                    format!("{SECRET}:x"),
+                    format!("pre/{SECRET}"),
+                    format!("a/b?c#{SECRET}"),
+                    format!("Kp@{SECRET}/x"),
+                    format!("Kp@{SECRET}?x"),
+                    format!("Kp@{SECRET}#x"),
+                    format!("a:b:{SECRET}"),
+                ] {
+                    for query in ["", "?opt=a@b"] {
+                        let line = format!(
+                            "connect to {scheme}://user:{password}@host:1/db{query} failed"
+                        );
+                        let out = crate::redact::redact_secrets(&line);
+                        assert!(!out.contains(SECRET), "{line}\n{out}");
+                        assert!(out.contains("REDACTED@"), "{line}\n{out}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]
     fn each_capability_id_is_its_needs_spelling() {
@@ -647,6 +697,13 @@ mod tests {
             vec![Mysql, Mssql, Oracle, Mongo]
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
+        assert_eq!(
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| e.partition_move_without_old_value() != Answer::Supported)
+                .collect::<Vec<_>>(),
+            vec![Mysql]
+        );
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 

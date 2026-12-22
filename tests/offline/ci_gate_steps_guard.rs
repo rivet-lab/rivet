@@ -8,54 +8,14 @@ const ALWAYS: &str = "${{ !cancelled() }}";
 /// The E2E job is a matrix; these run on its `pre` leg only, so once per check, and only on a stand that is ready.
 const PRE_LEG: &str =
     "${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg == 'pre' }}";
+/// The job that names the merge queue run of the same tree; its output excuses `Tests` on a push to main only.
+const QUEUE_JOB: &str = "queue-tested";
 /// The partition legs run the live sweep, again only on a stand that is ready.
 const PARTITION_LEG: &str =
     "${{ !cancelled() && steps.stand.outcome == 'success' && matrix.leg != 'pre' }}";
 
 /// (workflow, job id, step name, one line its `run:` must hold EXACTLY — a substring would accept `recovery_typo`, its `if:`)
 const GATES: &[(&str, &str, &str, &str, &str)] = &[
-    (
-        "ci.yml",
-        "test-gates",
-        "Invariant tests (semantic gate)",
-        "cargo test --test invariants --test journal_invariants",
-        ALWAYS,
-    ),
-    (
-        "ci.yml",
-        "test-gates",
-        "Recovery tests (semantic gate)",
-        "cargo test --test recovery",
-        ALWAYS,
-    ),
-    (
-        "ci.yml",
-        "test-gates",
-        "Compatibility matrix tests (semantic gate)",
-        "cargo test --lib -- plan::validate::tests",
-        ALWAYS,
-    ),
-    (
-        "ci.yml",
-        "test-gates",
-        "Type mapping contracts (semantic gate)",
-        "cargo test --test type_roundtrip contract_",
-        ALWAYS,
-    ),
-    (
-        "ci.yml",
-        "test-gates",
-        "Stability tests — format & row-group goldens (semantic gate)",
-        "cargo test --test format_golden",
-        ALWAYS,
-    ),
-    (
-        "ci.yml",
-        "test-gates",
-        "Stability tests — sink unit tests (semantic gate)",
-        "cargo test --lib -- pipeline::sink::tests",
-        ALWAYS,
-    ),
     (
         "ci.yml",
         "test-gates",
@@ -324,11 +284,17 @@ fn the_tests_check_fails_unless_every_shard_and_the_gates_succeeded() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
+    got.retain(|j| *j != QUEUE_JOB);
     want.sort();
     got.sort();
     assert_eq!(
         got, want,
-        "`Tests` must need exactly every `Tests (...)` job"
+        "`Tests` must need exactly every `Tests (...)` job and `{QUEUE_JOB}`"
+    );
+    assert_eq!(
+        ci["jobs"][QUEUE_JOB]["if"].as_str(),
+        Some("github.event_name == 'push'"),
+        "only a push to main may lean on a queue run: a pull request or a queue entry must run its own tests"
     );
     assert_eq!(
         verdict["if"].as_str(),

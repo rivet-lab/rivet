@@ -44,7 +44,7 @@
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CI: &str = ".github/workflows/ci.yml";
+const CI: &str = ".github/workflows/mutants.yml";
 const EMITTER: &str = ".github/scripts/harness_metrics.py";
 const JOB: &str = "harness-metrics";
 
@@ -390,7 +390,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
     let text = super::nonvacuity::subject_text(CI);
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("parse {CI}: {e}"));
-    let jobs = doc["jobs"].as_mapping().expect("ci.yml has jobs");
+    let jobs = doc["jobs"].as_mapping().expect("mutants.yml has jobs");
     let job = jobs
         .get(serde_yaml_ng::Value::from(JOB))
         .unwrap_or_else(|| {
@@ -412,7 +412,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
     super::nonvacuity::require_enumerated(
         shell.lines().count(),
         3,
-        &format!("non-comment shell lines in ci.yml's `{JOB}` job"),
+        &format!("non-comment shell lines in mutants.yml's `{JOB}` job"),
         "The job parsed but its scripts did not — this guard is reading the workflow wrong, \
          and every needle below would miss against an empty haystack.",
     );
@@ -430,7 +430,7 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
     ] {
         super::nonvacuity::require_needle(
             &shell,
-            &format!("ci.yml's `{JOB}` shell"),
+            &format!("mutants.yml's `{JOB}` shell"),
             needle,
             1,
             &format!("The metrics job must run `{needle}` — it is {why}."),
@@ -443,26 +443,16 @@ fn the_workflow_emits_the_metrics_and_never_gates_on_them() {
     });
     assert!(
         uploads,
-        "ci.yml's `{JOB}` job does not upload its JSON — a metrics file that lives and dies \
+        "mutants.yml's `{JOB}` job does not upload its JSON — a metrics file that lives and dies \
          inside one runner is not a trend anybody can read across runs"
     );
-    let gate_shell: String = jobs
-        .get(serde_yaml_ng::Value::from("gate-scripts"))
-        .and_then(|j| j["steps"].as_sequence())
-        .expect("ci.yml has a `gate-scripts` job with steps")
-        .iter()
-        .filter_map(|s| s.get("run").and_then(|r| r.as_str()))
-        .flat_map(|s| s.lines())
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    super::nonvacuity::require_gate_self_test(&gate_shell, ".github/scripts/harness_metrics.py");
+    super::nonvacuity::require_gate_self_test(".github/scripts/harness_metrics.py");
 
     // …and the half that keeps it a thermometer.
     assert_eq!(
         job.get("continue-on-error").and_then(|v| v.as_bool()),
         Some(true),
-        "ci.yml's `{JOB}` job is not `continue-on-error: true` — a broken thermometer must \
+        "mutants.yml's `{JOB}` job is not `continue-on-error: true` — a broken thermometer must \
          never hold a merge. The numbers here are a trend, and the moment they can fail a PR \
          people start managing the number instead of the harness."
     );
