@@ -1949,6 +1949,26 @@ impl Stand {
             })
     }
 
+    /// The entry a stream cell of an engine reads: its cdc source, the marked one where it holds several, its primary source where it holds none.
+    pub fn stream_source(&self, engine: SourceType) -> Result<&Entry, StandError> {
+        let cdc: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.source && e.role == Role::Cdc && e.subject == Subject::Engine(engine))
+            .collect();
+        match cdc.as_slice() {
+            [] => self.primary_source(engine),
+            [only] => Ok(only),
+            several => several
+                .iter()
+                .copied()
+                .find(|e| e.stream_source)
+                .ok_or_else(|| StandError::NotInStand {
+                    name: format!("stream source of {}", engine.label()),
+                }),
+        }
+    }
+
     /// Every proxied service as (the host port of its front, its own host port).
     pub fn fronted_ports(&self) -> Vec<(u16, u16)> {
         self.entries
@@ -1959,38 +1979,6 @@ impl Stand {
                 Some((front.host_port, own))
             })
             .collect()
-    }
-
-    /// The entry and the probe a `LiveService` variant names, by the variant's name.
-    pub fn live(&self, variant: &str) -> Result<(&Entry, &Probe), StandError> {
-        self.entries
-            .iter()
-            .flat_map(|e| e.live.iter().map(move |(v, p)| (e, v, p)))
-            .find(|(_, v, _)| v.as_str() == variant)
-            .map(|(e, _, p)| (e, p))
-            .ok_or_else(|| StandError::NotInStand {
-                name: variant.to_string(),
-            })
-    }
-
-    /// The host and port a live cell connects to, with the entry's `url_env` or `port_env` override on its primary port; `None` for a health probe.
-    pub fn live_addr(&self, variant: &str) -> Result<Option<(String, u16)>, StandError> {
-        let (entry, probe) = self.live(variant)?;
-        Ok(match probe {
-            Probe::Health => None,
-            Probe::Tcp(ep) => {
-                let on_primary = entry
-                    .primary
-                    .as_ref()
-                    .is_some_and(|p| p.container_port == ep.container_port);
-                let primary = if on_primary {
-                    entry.published_at()
-                } else {
-                    None
-                };
-                primary.or_else(|| Some((ep.host_ip.clone(), ep.host_port)))
-            }
-        })
     }
 
     /// The JSON view Python reads: every entry at the ports and credentials this stand resolved.

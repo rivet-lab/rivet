@@ -1,7 +1,7 @@
 //! Live CDC regression — locks the invariants the CDC build kept getting wrong.
 
 use crate::common::MysqlCdcTable as Table;
-use crate::common::need::{DuckDb, FakeGcs, MysqlCdc, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -111,6 +111,7 @@ fn full_rig(tbl: &str, out: &std::path::Path, format: &'static str) -> Rig {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn cdc_column_types_match_a_batch_full_export() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_types");
     let _drop = Table(tbl.clone());
@@ -156,6 +157,7 @@ fn cdc_column_types_match_a_batch_full_export() {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn cdc_captures_json_as_valid_json() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_json");
     let _drop = Table(tbl.clone());
@@ -185,8 +187,9 @@ fn cdc_captures_json_as_valid_json() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_delivers_a_column_added_to_the_source() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_drift");
     let _drop = Table(tbl.clone());
@@ -223,8 +226,9 @@ fn mysql_cdc_delivers_a_column_added_to_the_source() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_throughput_drains_a_large_backlog() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     const N: i64 = 5_000;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_bench");
@@ -270,8 +274,9 @@ fn cdc_throughput_drains_a_large_backlog() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_orders_the_changes_of_one_transaction() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     const N: i64 = 200;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_seq");
@@ -303,8 +308,9 @@ fn mysql_cdc_orders_the_changes_of_one_transaction() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_sum_reconciles_across_intra_txn_updates() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_sum");
     let _drop = Table(tbl.clone());
@@ -347,8 +353,9 @@ fn cdc_sum_reconciles_across_intra_txn_updates() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_idle_first_run_then_change_is_captured() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_idle_bin");
     let mut c = conn();
@@ -388,6 +395,7 @@ fn mysql_cdc_idle_first_run_then_change_is_captured() {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_crash");
     let _drop = Table(tbl.clone());
@@ -439,19 +447,20 @@ fn pg_cdc_config(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_resume_captures_only_new_changes() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pg");
     let slot = unique_name("rivet_regr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -484,9 +493,10 @@ fn postgres_cdc_resume_captures_only_new_changes() {
 
 /// A steady-state PostgreSQL CDC run opens at most two source connections: the run's own and the change stream's.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let (forward, via) = respelled_source(postgres_cdc_url());
+    let postgres_cdc = needs::<PostgresCdc>();
+    let (forward, via) = respelled_source(&postgres_cdc.url());
     let mut scn = CdcScenario::pg_with("conns_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -499,9 +509,10 @@ fn postgres_cdc_steady_state_run_opens_no_extra_source_connection() {
 
 /// A steady-state MySQL CDC run opens at most the two source connections the release before it opened.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let (forward, via) = respelled_source(mysql_cdc_url());
+    let mysql_cdc = needs::<MysqlCdc>();
+    let (forward, via) = respelled_source(&mysql_cdc.url());
     let mut scn = CdcScenario::mysql_with("conns_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -514,10 +525,11 @@ fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
 
 /// A steady-state SQL Server CDC run opens at most the two source connections the release before it opened.
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
-    let (forward, via) = respelled_source(mssql_cdc_url());
+    let (forward, via) = respelled_source(&mssql_cdc.url());
     let mut scn = CdcScenario::mssql_with("conns_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -530,8 +542,9 @@ fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
 
 /// A steady-state MongoDB CDC run opens at most the six source connections the release before it opened.
 #[test]
-#[ignore = "live: requires docker compose mongo replica set"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _mongo_rs = needs::<MongoRs>();
     let (forward, _) = respelled_source(&mongo_rs_url());
     let mut scn = CdcScenario::mongo_with("conns_mg", |r, _| r.source_url_through(&forward));
     let opened = scn.steady_state_connections(&forward);
@@ -542,21 +555,22 @@ fn mongo_cdc_steady_state_run_opens_no_extra_source_connection() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_orders_the_changes_of_one_transaction() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     const N: i64 = 200;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pg_seq");
     let slot = unique_name("rivet_seq_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, counter BIGINT); \
          ALTER TABLE {tbl} REPLICA IDENTITY FULL; INSERT INTO {tbl} VALUES (1, 0)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -576,20 +590,21 @@ fn postgres_cdc_orders_the_changes_of_one_transaction() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_sum_reconciles_across_intra_txn_updates() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pg_sum");
     let slot = unique_name("rivet_sum_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL); \
          ALTER TABLE {tbl} REPLICA IDENTITY FULL"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -644,8 +659,9 @@ fn assert_cdc_matches_batch(cdc_out: &std::path::Path, batch_out: &std::path::Pa
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_csv_rendering_matches_batch_csv() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_csv_my");
     let mut c = conn();
@@ -711,11 +727,12 @@ fn cdc_csv_rendering_matches_batch_csv() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_non_utc_server_timezone_matches_batch_and_utc_instant() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_tz_my");
-    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
     let mut admin = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     use mysql::prelude::Queryable as _;
     let old_tz: String = admin
@@ -780,8 +797,9 @@ fn cdc_non_utc_server_timezone_matches_batch_and_utc_instant() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_non_utc_database_timezone_matches_batch() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let cdc_db = CdcDb::new("cdc_tz");
     let tbl = unique_name("cdc_tz_pg");
@@ -844,14 +862,15 @@ fn pg_cdc_non_utc_database_timezone_matches_batch() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_toast_full");
     let slot = unique_name("rivet_toast_full_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, small TEXT, big TEXT); \
@@ -864,7 +883,7 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
         &[&slot],
     )
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
            (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
@@ -907,14 +926,15 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_toast_default");
     let slot = unique_name("rivet_toast_default_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, small TEXT, big TEXT); \
@@ -926,7 +946,7 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
         &[&slot],
     )
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
            (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
@@ -949,8 +969,9 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_non_iso_datestyle_and_escape_bytea_match_batch() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let cdc_db = CdcDb::new("cdc_fmt");
     let tbl = unique_name("cdc_fmt_pg");
@@ -991,8 +1012,9 @@ fn pg_cdc_non_iso_datestyle_and_escape_bytea_match_batch() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_lmt_timestamptz_under_a_named_zone_matches_batch() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let cdc_db = CdcDb::new("cdc_lmt");
     let tbl = unique_name("cdc_lmt_pg");
@@ -1032,8 +1054,9 @@ fn pg_cdc_lmt_timestamptz_under_a_named_zone_matches_batch() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_domain_columns_decode_as_their_base_type_and_match_batch() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let cdc_db = CdcDb::new("cdc_domain");
     let tbl = unique_name("cdc_domain_pg");
@@ -1072,8 +1095,9 @@ fn pg_cdc_domain_columns_decode_as_their_base_type_and_match_batch() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_update_and_delete_carry_the_row() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     CdcScenario::mysql(
         "cdc_updel_my",
         "id INT PRIMARY KEY, amount DECIMAL(18,4), dt DATETIME(6), \
@@ -1091,8 +1115,9 @@ fn mysql_cdc_update_and_delete_carry_the_row() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_update_and_delete_carry_the_row() {
+    let postgres_cdc = needs::<PostgresCdc>();
     CdcScenario::pg_with(
         "cdc_updel_pg",
         "id BIGINT PRIMARY KEY, amount NUMERIC(18,2), ts TIMESTAMPTZ, u UUID, \
@@ -1107,25 +1132,26 @@ fn postgres_cdc_update_and_delete_carry_the_row() {
          tags=ARRAY['with,comma', NULL], nums=ARRAY[7, NULL, 9], \
          iv=INTERVAL '1 year 2 mons 3 days', note='üñíçødé v2'",
         arrow::array::Int64Array::from(vec![1]),
-        |tbl, out| pg_full_rig(tbl, postgres_cdc_url(), out),
+        |tbl, out| pg_full_rig(tbl, &postgres_cdc.url(), out),
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_hostile_pg");
     let slot = unique_name("rivet_hostile_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (
            id INT PRIMARY KEY, f8 FLOAT8, f4 REAL, n NUMERIC(18,2))"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -1145,7 +1171,7 @@ fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
     std::fs::create_dir_all(&cdc_out).unwrap();
     std::fs::create_dir_all(&batch_out).unwrap();
     run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &cdc_out));
-    let batch_rig = pg_full_rig(&tbl, postgres_cdc_url(), &batch_out);
+    let batch_rig = pg_full_rig(&tbl, &postgres_cdc.url(), &batch_out);
     run_rivet_ok(&batch_rig.config_path());
     assert_cdc_matches_batch(&cdc_out, &batch_out);
 
@@ -1177,8 +1203,9 @@ fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_hostile_zero_date_and_nul_string_match_batch() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_hostile_my");
     let mut c = conn();
@@ -1230,8 +1257,9 @@ fn cdc_hostile_zero_date_and_nul_string_match_batch() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_zero_date_is_null_and_the_run_warns_with_the_count_batch_and_cdc_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_zero_warn_my");
     let mut c = conn();
@@ -1302,8 +1330,9 @@ fn a_zero_date_is_null_and_the_run_warns_with_the_count_batch_and_cdc_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_qualified_overrides_target_one_table_bare_applies_to_the_rest() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     use arrow::datatypes::DataType;
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_qo_a");
@@ -1361,8 +1390,9 @@ fn cdc_qualified_overrides_target_one_table_bare_applies_to_the_rest() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_multi_table_same_column_name_different_types_resolve_per_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     use arrow::datatypes::DataType;
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_nm_int");
@@ -1428,8 +1458,9 @@ fn cdc_multi_table_same_column_name_different_types_resolve_per_table() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_initial_snapshot_covers_preexisting_rows() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_my");
     let mut c = conn();
@@ -1491,8 +1522,9 @@ fn mysql_cdc_initial_snapshot_covers_preexisting_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_meta");
     let mut c = conn();
@@ -1547,20 +1579,21 @@ fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_vslot");
     let slot = unique_name("rivet_initv_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1,10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -1599,16 +1632,17 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn postgres_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_slotgap");
     let slot = unique_name("rivet_slotgap");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot);
     rig.run_ok();
     c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"))
@@ -1641,17 +1675,18 @@ fn postgres_cdc_rebaseline_remedy_recovers_the_lost_rows() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn postgres_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_slotref");
     let slot = unique_name("rivet_slotref");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1, 10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
     rig.run_ok();
     c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
@@ -1676,11 +1711,12 @@ fn postgres_cdc_log_gone_before_the_first_changes_run_is_refused() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let (ta, tb) = (unique_name("cdc_mrb_a"), unique_name("cdc_mrb_b"));
     let slot = unique_name("rivet_mrb_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
@@ -1689,8 +1725,8 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
         .unwrap();
     }
     let _guards = (
-        PgTable::adopt_on(postgres_cdc_url(), ta.clone()),
-        PgTable::adopt_on(postgres_cdc_url(), tb.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), ta.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), tb.clone()),
     );
     let mut rig = Rig::pg_cdc(&ta, &slot)
         .tables(&[&ta, &tb])
@@ -1722,16 +1758,17 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_trrb");
     let slot = unique_name("rivet_trrb");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot);
     rig.run_ok();
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
@@ -1773,11 +1810,12 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skipped() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let (ta, tb) = (unique_name("cdc_mtr_a"), unique_name("cdc_mtr_b"));
     let slot = unique_name("rivet_mtr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
@@ -1786,8 +1824,8 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
         .unwrap();
     }
     let _guards = (
-        PgTable::adopt_on(postgres_cdc_url(), ta.clone()),
-        PgTable::adopt_on(postgres_cdc_url(), tb.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), ta.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), tb.clone()),
     );
     let mut rig = Rig::pg_cdc(&ta, &slot)
         .tables(&[&ta, &tb])
@@ -1927,6 +1965,7 @@ fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
 
 /// RIVET_STATE_CDC_TABLE_REJOINED: a table of a stream of the source `kind` removed from `tables:` and put back is refused until it is re-baselined.
 fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: SourceType) {
+    needs_stream::<()>(kind);
     let mut trio = cdc_trio(kind, "cdc_rejoin");
     let [a, b, c] = &trio.names;
     a_table_put_back_is_refused_until_rebaselined(trio.rig, [a, b, c], &mut *trio.exec);
@@ -1935,6 +1974,7 @@ fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: S
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (t, _guards, mut c) = pg_trio("cdc_switch");
     let slot = unique_name("rivet_switch_slot");
     let _slot = Slot::new(slot.clone());
@@ -1949,6 +1989,7 @@ fn postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
 fn mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (t, _guards, mut c) = mysql_trio("cdc_switch");
     a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
         Rig::mysql_cdc(&t[0]),
@@ -1962,6 +2003,7 @@ fn mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_table_added_to_tables_mid_stream_is_baselined() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let ([ta, tb, tc], _guards, mut c) = pg_trio("cdc_join");
     let slot = unique_name("rivet_join_slot");
     let _slot = Slot::new(slot.clone());
@@ -1986,6 +2028,7 @@ fn pg_table_added_to_tables_mid_stream_is_baselined() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut s = CdcScenario::pg_with("cdc_roll1", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("rollover: 1")
     });
@@ -2002,36 +2045,38 @@ fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
     );
 }
 
-/// The printed re-baseline remedy for a lost changes-only checkpoint re-reads the missed row.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_row_written_while_it_was_gone()
- {
-    let mut s = CdcScenario::mysql_with("cdc_ckgap", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
+/// A changes-only stream `s` whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
+pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> Rig {
     s.rig.run_ok();
     s.insert(1);
     s.rig.run_ok();
     std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
     s.insert(2);
+    let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
     let out = s.rig.run_args(&[]);
-    assert_refused(
-        &out,
-        Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5),
-    );
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_refused(&out, want);
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
         said.contains("is missing, but the state DB records that export")
             && said.contains("rivet state reset -c")
             && said.contains(REBASELINE_REMEDY),
         "the refusal names the state record and both remedies:\n{said}"
     );
+    assert_refused(&s.rig.run_args(&[]), want);
     follow_rebaseline_remedy(&mut s.rig, false);
+    s.rig
+}
+
+/// The printed re-baseline remedy for a lost changes-only checkpoint re-reads the missed row.
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
+fn mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_row_written_while_it_was_gone()
+ {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let s = CdcScenario::mysql_with("cdc_ckgap", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
+    let rig = missing_checkpoint_remedy_rebaselines(s);
     assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
+        dir_parquet_id_set(&rig.out_dir().join("snapshot")),
         [1, 2].into(),
         "the remedy's baseline holds the row written while the checkpoint was gone"
     );
@@ -2040,6 +2085,7 @@ fn mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
 fn mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("cdc_ckno", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
     assert_a_lost_checkpoint_is_refused_not_reanchored(&mut s, false);
 }
@@ -2047,6 +2093,7 @@ fn mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
 fn mysql_lost_checkpoint_under_a_baseline_stream_is_refused_not_reanchored() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("cdc_cksn", "id INT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc_line("initial: snapshot")
     });
@@ -2056,6 +2103,7 @@ fn mysql_lost_checkpoint_under_a_baseline_stream_is_refused_not_reanchored() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
 fn mysql_state_reset_lifts_a_lost_checkpoint_refusal() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("cdc_ckrst", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
@@ -2064,6 +2112,7 @@ fn mysql_state_reset_lifts_a_lost_checkpoint_refusal() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
 fn mysql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("cdc_ckref", "id INT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc_line("initial: snapshot")
     });
@@ -2086,8 +2135,9 @@ fn mysql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let orders = unique_name("cdc_mix_orders");
     let audit = unique_name("cdc_mix_audit");
@@ -2129,15 +2179,16 @@ fn cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let orders = unique_name("cdc_mixp_o");
     let audit = unique_name("cdc_mixp_a");
     let slot = unique_name("rivet_mixp_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {orders}; DROP TABLE IF EXISTS {audit}; \
          CREATE TABLE {orders} (id INT PRIMARY KEY, v INT); \
@@ -2145,8 +2196,8 @@ fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
     ))
     .unwrap();
     let (_t1, _t2) = (
-        PgTable::adopt_on(postgres_cdc_url(), orders.clone()),
-        PgTable::adopt_on(postgres_cdc_url(), audit.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), orders.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), audit.clone()),
     );
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -2177,8 +2228,9 @@ fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_schema_qualified_table_config_captures_events() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_qual_my");
     let mut c = conn();
@@ -2203,19 +2255,20 @@ fn cdc_schema_qualified_table_config_captures_events() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_schema_qualified_table_config_captures_events() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_qual_pg");
     let slot = unique_name("rivet_qual_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -2236,8 +2289,9 @@ fn pg_cdc_schema_qualified_table_config_captures_events() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_initial_snapshot_of_an_empty_table_converges_despite_skip_empty() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_empty");
     let mut c = conn();
@@ -2276,20 +2330,21 @@ fn cdc_initial_snapshot_of_an_empty_table_converges_despite_skip_empty() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_initial_snapshot_covers_preexisting_rows() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_pg");
     let slot = unique_name("rivet_init_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1,10),(2,20)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -2321,8 +2376,9 @@ fn postgres_cdc_initial_snapshot_covers_preexisting_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_column_overrides_apply_like_batch() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_ovr");
     let mut c = conn();
@@ -2352,7 +2408,7 @@ fn cdc_column_overrides_apply_like_batch() {
         .dest_path(cdc_out.clone());
     let batch_rig = Rig::mysql_batch(&tbl)
         .export_named(&format!("{tbl}_batch"))
-        .source_url(mysql_cdc_url())
+        .source_url(&mysql_cdc.url())
         .export_line("columns: { bigu: \"decimal(20,0)\" }")
         .dest_path(batch_out.clone());
     run_rivet_ok(&cdc_rig.config_path());
@@ -2369,8 +2425,9 @@ fn cdc_column_overrides_apply_like_batch() {
 
 /// A `float64` override on a MySQL DECIMAL reads the binlog's decimal text as the server's own DOUBLE, in CDC and batch alike.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_float_override_on_a_decimal_matches_the_servers_double_and_batch() {
+    let mysql_cdc = needs::<MysqlCdc>();
     use arrow::array::{Array, Float64Array, Int32Array};
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_f64dec");
@@ -2405,7 +2462,7 @@ fn mysql_cdc_float_override_on_a_decimal_matches_the_servers_double_and_batch() 
         .run_ok();
     Rig::mysql_batch(&tbl)
         .export_named(&format!("{tbl}_batch"))
-        .source_url(mysql_cdc_url())
+        .source_url(&mysql_cdc.url())
         .export_line("columns: { amount: float64 }")
         .dest_path(batch_out.clone())
         .run_ok();
@@ -2441,20 +2498,21 @@ fn mysql_cdc_float_override_on_a_decimal_matches_the_servers_double_and_batch() 
 
 /// A bare PostgreSQL `numeric` arrives on CDC as the server's exact text, labelled server_text.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use arrow::array::{Array, Int64Array, StringArray};
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_bare_num");
     let slot = unique_name("rivet_bare_num_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -2519,20 +2577,21 @@ fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
 
 /// A PostgreSQL numeric declared `text` on a CDC export reads the same string in the snapshot leg and the stream leg.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_num_text");
     let slot = unique_name("rivet_num_text_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC(18,2)); \
          INSERT INTO {tbl} VALUES (1, 1.50), (2, 0), (3, 10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = Rig::pg_cdc(&tbl, &slot)
@@ -2573,15 +2632,16 @@ fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream()
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_multi_table_stream_uses_one_slot_and_resumes() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let t1 = unique_name("rivet_cdc_ma");
     let t2 = unique_name("rivet_cdc_mb");
     let slot = unique_name("rivet_multi_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     for t in [&t1, &t2] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"
@@ -2589,8 +2649,8 @@ fn pg_cdc_multi_table_stream_uses_one_slot_and_resumes() {
         .unwrap();
     }
     let (_g1, _g2) = (
-        PgTable::adopt_on(postgres_cdc_url(), t1.clone()),
-        PgTable::adopt_on(postgres_cdc_url(), t2.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), t1.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), t2.clone()),
     );
 
     let out = d.path().join("out");
@@ -2635,14 +2695,15 @@ fn pg_cdc_multi_table_stream_uses_one_slot_and_resumes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_multi_table_check_target_emits_one_resolver_document_per_table() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let t1 = unique_name("rivet_cdc_tr_a");
     let t2 = unique_name("rivet_cdc_tr_b");
     let slot = unique_name("rivet_tr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     for t in [&t1, &t2] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"
@@ -2650,8 +2711,8 @@ fn pg_cdc_multi_table_check_target_emits_one_resolver_document_per_table() {
         .unwrap();
     }
     let (_g1, _g2) = (
-        PgTable::adopt_on(postgres_cdc_url(), t1.clone()),
-        PgTable::adopt_on(postgres_cdc_url(), t2.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), t1.clone()),
+        PgTable::adopt_on(&postgres_cdc.url(), t2.clone()),
     );
 
     let rig = Rig::pg_cdc(&t1, &slot)
@@ -2713,8 +2774,9 @@ fn pg_cdc_multi_table_check_target_emits_one_resolver_document_per_table() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_multi_table_stream_one_binlog_connection_and_resumes() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_multi_a");
     let tb = unique_name("cdc_multi_b");
@@ -2832,8 +2894,9 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_1236");
     let mut c = conn();
@@ -2862,8 +2925,9 @@ fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_corrupt_bin");
     let mut c = conn();
@@ -2916,19 +2980,20 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_gone");
     let slot = unique_name("rivet_gone_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
@@ -2975,19 +3040,20 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcorrupt");
     let slot = unique_name("rivet_corrupt_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let ckpt = d.path().join("cdc.ckpt");
     let rig_for = |out: &std::path::Path| {
@@ -3038,8 +3104,9 @@ fn pg_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_doc");
@@ -3047,12 +3114,12 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
     let _own_slot = Slot::new(own_slot.clone());
     let foreign_slot = unique_name("abandoned_tool_slot");
     let _foreign = Slot::new(foreign_slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&foreign_slot],
@@ -3096,19 +3163,20 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_idle_first_run_then_change_is_captured() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgidle");
     let slot = unique_name("rivet_idle_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
@@ -3134,19 +3202,20 @@ fn postgres_cdc_idle_first_run_then_change_is_captured() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcrash");
     let slot = unique_name("rivet_crash_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3186,23 +3255,24 @@ fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let a = unique_name("rivet_cdc_rdcap");
     let b = unique_name("rivet_cdc_rdforgn");
     let slot = unique_name("rivet_rd_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {a}; DROP TABLE IF EXISTS {b}; \
          CREATE TABLE {a} (id BIGINT PRIMARY KEY, v INT); \
          CREATE TABLE {b} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _ta = PgTable::adopt_on(postgres_cdc_url(), a.clone());
-    let _tb = PgTable::adopt_on(postgres_cdc_url(), b.clone());
+    let _ta = PgTable::adopt_on(&postgres_cdc.url(), a.clone());
+    let _tb = PgTable::adopt_on(&postgres_cdc.url(), b.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3251,19 +3321,20 @@ fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgatomic");
     let slot = unique_name("rivet_atomic_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3302,8 +3373,9 @@ fn roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_myatomic");
     let mut c = conn();
@@ -3387,19 +3459,20 @@ fn assert_spilled_transaction_whole_once(ids: &[i64]) {
 
 /// A crash while a spilled PostgreSQL transaction is replayed must lose none of it on resume.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_spillcrash_pg");
     let slot = unique_name("rivet_spillcrash_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3432,8 +3505,9 @@ fn roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
 
 /// A crash while a spilled MySQL transaction is replayed must lose none of it on resume.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_spillcrash_my");
     let mut c = conn();
@@ -3475,20 +3549,21 @@ fn pg_full_config(d: &tempfile::TempDir, tbl: &str, out: &std::path::Path) -> st
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_column_types_match_batch_export() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgtypes");
     let slot = unique_name("rivet_types_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int, amount numeric(10,2), \
          meta jsonb, label text, ts timestamp, tstz timestamptz, u uuid)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3524,6 +3599,7 @@ fn pg_cdc_column_types_match_batch_export() {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_resume_captures_only_new_changes() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_regr");
     let _drop = Table(tbl.clone());
@@ -3567,6 +3643,7 @@ fn mysql_cdc_resume_captures_only_new_changes() {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn cdc_run_is_recorded_in_state_db() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("rivet_cdc_regr");
     let _drop = Table(tbl.clone());
     let mut c = conn();
@@ -3626,19 +3703,20 @@ fn cdc_run_is_recorded_in_state_db() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_delivers_a_column_added_to_the_source() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgdrift");
     let slot = unique_name("rivet_drift_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3671,19 +3749,20 @@ fn postgres_cdc_delivers_a_column_added_to_the_source() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_until_current_terminates_under_sustained_writes() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pghb");
     let slot = unique_name("rivet_hb_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3697,7 +3776,7 @@ fn pg_cdc_until_current_terminates_under_sustained_writes() {
 
     let tbl_bg = tbl.clone();
     let _bg = BgWriter::spawn(move |stop| {
-        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = w.execute(&format!("INSERT INTO {tbl_bg} VALUES ({i},{i})"), &[]);
@@ -3729,8 +3808,9 @@ fn pg_cdc_until_current_terminates_under_sustained_writes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_until_current_terminates_under_sustained_writes() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_myhb");
     let _drop = Table(tbl.clone());
@@ -3781,18 +3861,19 @@ fn cdc_until_current_terminates_under_sustained_writes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_pgob");
     let slot = unique_name("rivet_ob_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3805,8 +3886,9 @@ fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
     }
 
     let tbl_bg = tbl.clone();
+    let bg_url = postgres_cdc.url();
     let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(&bg_url, NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
             let vals: Vec<String> = (i..i + 10).map(|k| format!("({k},{k})")).collect();
@@ -3850,8 +3932,9 @@ fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("rivet_cdc_myob");
     let _drop = Table(tbl.clone());
     let mut c = conn();
@@ -3906,8 +3989,9 @@ fn mysql_cdc_until_current_open_bound_two_runs_lose_nothing() {
 
 /// A throwaway PostgreSQL database on the CDC server.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_part");
     let slot = unique_name("rivet_part_slot");
     let _slot = Slot::new(slot.clone());
@@ -4008,8 +4092,9 @@ fn roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot() {
 
 /// The manifest-scoped read-back must disagree with a glob.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn the_cdc_reader_reads_the_manifest_declared_parts_not_the_directory() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_declared");
     let tbl = unique_name("rivet_cdc_decl").to_lowercase();
     let slot = unique_name("rivet_decl_slot").to_lowercase();
@@ -4082,8 +4167,9 @@ fn the_cdc_reader_reads_the_manifest_declared_parts_not_the_directory() {
 
 /// A configured MySQL VIEW must be refused at open — the binlog can never name it.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let base = unique_name("cdc_vbase");
     let view = format!("{base}_v");
@@ -4148,8 +4234,9 @@ fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
 
 /// The three routing hazards an adversarial pass found in the FIRST version of this guard.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_refuses_a_config_whose_resolved_identity_routing_cannot_match() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_ident");
     let slot = unique_name("rivet_ident_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -4210,8 +4297,9 @@ fn roast_pg_cdc_refuses_a_config_whose_resolved_identity_routing_cannot_match() 
 
 /// A dotted `table:` is read as `schema.table` everywhere.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followed() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_dotted");
     let slot = unique_name("rivet_dotted_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -4268,8 +4356,9 @@ fn pg_cdc_a_relation_named_with_a_dot_is_refused_by_a_remedy_that_can_be_followe
 
 /// A TRUNCATE on a captured table must FAIL the run, not vanish.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_trunc");
     let tbl = unique_name("rivet_cdc_tr").to_lowercase();
     let other = unique_name("rivet_cdc_trother").to_lowercase();
@@ -4405,8 +4494,9 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
 
 /// MySQL peer of `roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging`.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_mtr");
     let other = unique_name("cdc_mtrother");
@@ -4467,8 +4557,9 @@ fn roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging() {
 
 /// An unqualified `table:` means the relation the search_path resolves.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_bare");
     let tbl = unique_name("rivet_cdc_bare").to_lowercase();
     let slot = unique_name("rivet_bare_slot").to_lowercase();
@@ -4562,8 +4653,9 @@ impl Drop for CdcDb {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span() {
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     let cdc_db = CdcDb::new("cdc_ddlspan");
     let a = unique_name("rivet_cdc_ddlspan");
     let slot = unique_name("rivet_ddl_slot");
@@ -4610,8 +4702,9 @@ fn roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_empty");
     let tbl = unique_name("rivet_cdc_pgempty");
     let slot = unique_name("rivet_empty_slot");
@@ -4665,8 +4758,9 @@ fn roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot() {
 
 /// `rivet cdc --max-events` must not be able to WEDGE a checkpointed CLI run.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_cli_max_events_below_a_transaction_still_advances_the_checkpoint() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_cap");
     c.query_drop(format!(
@@ -4694,7 +4788,7 @@ fn roast_mysql_cdc_cli_max_events_below_a_transaction_still_advances_the_checkpo
             &[
                 "cdc",
                 "--source",
-                mysql_cdc_url(),
+                &mysql_cdc.url(),
                 "--server-id",
                 &sid,
                 "--table",
@@ -4727,18 +4821,19 @@ fn roast_mysql_cdc_cli_max_events_below_a_transaction_still_advances_the_checkpo
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_pgnd");
     let slot = unique_name("rivet_nd_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -4751,8 +4846,9 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
     }
 
     let tbl_bg = tbl.clone();
+    let bg_url = postgres_cdc.url();
     let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(&bg_url, NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
             let vals: Vec<String> = (i..i + 10).map(|k| format!("({k},{k})")).collect();
@@ -4766,7 +4862,7 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
         &[
             "cdc",
             "--source",
-            postgres_cdc_url(),
+            &postgres_cdc.url(),
             "--slot",
             &slot,
             "--table",
@@ -4788,8 +4884,9 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction() {
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     let cdc_db = CdcDb::new("cdc_dens");
     let a = unique_name("rivet_cdc_capa");
     let b = unique_name("rivet_cdc_forgnb");
@@ -4837,8 +4934,9 @@ fn roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let cdc_db = CdcDb::new("cdc_walret");
     let tbl = unique_name("rivet_cdc_walret");
@@ -4912,20 +5010,21 @@ fn roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_silent");
     let slot = unique_name("rivet_silent_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id bigint primary key, v bigint, updated_at timestamptz)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -4972,19 +5071,20 @@ fn roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_bigtx");
     let slot = unique_name("rivet_bigtx_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id bigint primary key, v bigint)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -5056,10 +5156,9 @@ fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
+    let (_pg_cdc_primary, _pg_cdc_standby, _duckdb) =
+        needs::<(PgCdcPrimary, PgCdcStandby, DuckDb)>();
     let (primary_url, standby_url) = (PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL);
-    for port in [5436, 5437] {
-        require_open(port, "the cdc-standby pair");
-    }
     let mut p = postgres::Client::connect(primary_url, postgres::NoTls).expect("connect primary");
     let mut sb = postgres::Client::connect(standby_url, postgres::NoTls).expect("connect standby");
     let tbl = unique_name("t_standby_stream");
@@ -5147,9 +5246,6 @@ fn run_on(rig: &Rig, url: &str) -> std::process::Output {
 
 /// The capture before the switch, and the rows the standby holds after it.
 fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) -> PgFailover {
-    for port in [5436, 5437] {
-        require_open(port, "the cdc-standby pair");
-    }
     let mut p = postgres::Client::connect(PG_FAILOVER_PRIMARY, postgres::NoTls).unwrap();
     let mut sb = postgres::Client::connect(PG_FAILOVER_STANDBY, postgres::NoTls).unwrap();
     let tbl = unique_name(tag);
@@ -5207,6 +5303,7 @@ fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) 
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot() {
+    let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     let f = pg_failover("pg_fo_ckpt", true, |r| r);
     let parts_before = read_all_parts(&f.rig.out_dir()).len();
     let out = run_on(&f.rig, PG_FAILOVER_STANDBY);
@@ -5227,6 +5324,7 @@ fn a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_ne
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch() {
+    let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     let f = pg_failover("pg_fo_nockpt", false, |r| {
         r.oracle_known_defect(
             "undelivered rows",
@@ -5253,6 +5351,7 @@ fn a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_duri
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 #[should_panic(expected = "rivet did not follow the failover")]
 fn pg_cdc_follows_a_failover_to_the_standby() {
+    let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     let f = pg_failover("pg_fo_follow", true, |r| r);
     let out = run_on(&f.rig, PG_FAILOVER_STANDBY);
     assert!(
@@ -5271,13 +5370,14 @@ fn pg_cdc_follows_a_failover_to_the_standby() {
 
 /// Finding #3: MySQL CDC enriches ENUM/SET labels from information_schema.COLUMNS.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_cross_database_enum_enriches_from_the_tables_own_schema() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let dbname = unique_name("rivet_xdb").to_lowercase();
     let qualified = format!("{dbname}.orders");
 
-    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
     let mut admin = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     admin
         .query_drop(format!("CREATE DATABASE {dbname}"))
@@ -5323,8 +5423,9 @@ fn cdc_cross_database_enum_enriches_from_the_tables_own_schema() {
 
 /// Closes the CDC/incremental → warehouse LOAD quadrant.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_changes_parquet_loads_into_a_warehouse_and_dedups_to_current_state() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let (host_dir, container_dir) = duckdb_shared_workdir(&unique_name("cdc_load"));
     let tbl = unique_name("cdc_load");
@@ -5409,8 +5510,9 @@ fn cdc_changes_parquet_loads_into_a_warehouse_and_dedups_to_current_state() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn both_legs_of_an_initial_snapshot_export_claim_one_source_identity() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_ident");
     let mut c = conn();
@@ -5429,7 +5531,7 @@ fn both_legs_of_an_initial_snapshot_export_claim_one_source_identity() {
         .cdc_line("initial: snapshot")
         .checkpoint_path(ckpt.clone())
         .dest_path(out.clone());
-    let out_run = rig.run_args_env(&[], &[("MYSQL_CDC_URL", mysql_cdc_url())]);
+    let out_run = rig.run_args_env(&[], &[("MYSQL_CDC_URL", &mysql_cdc.url())]);
     assert!(
         out_run.status.success(),
         "the snapshot+cdc run must succeed; stderr:\n{}",
@@ -5469,14 +5571,15 @@ fn both_legs_of_an_initial_snapshot_export_claim_one_source_identity() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_placeholder");
     let slot = unique_name("rivet_placeholder_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, v TEXT);"
@@ -5917,8 +6020,9 @@ fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
 
 /// `rivet cdc --stream` and `--server-id`.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_stream");
     c.query_drop(format!(
@@ -5941,7 +6045,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            mysql_cdc_url(),
+            &mysql_cdc.url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -5970,7 +6074,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            mysql_cdc_url(),
+            &mysql_cdc.url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -5990,7 +6094,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            mysql_cdc_url(),
+            &mysql_cdc.url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -6011,22 +6115,24 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
 
 /// The PostgreSQL `--output` leg of the capped-run cell below.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_pgdefer");
     let slot = unique_name("rivet_defer_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let out = tempfile::tempdir().unwrap();
     let dir = out.path().to_str().unwrap().to_string();
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", postgres_cdc_url(), "--slot", &slot];
+        let url = postgres_cdc.url();
+        let mut args = vec!["cdc", "--source", &url, "--slot", &slot];
         args.extend(["--table", &tbl, "--output", &dir]);
         args.extend(cap);
         run_rivet_args_bounded(&args, std::time::Duration::from_secs(60))
@@ -6046,8 +6152,9 @@ fn pg_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
 
 /// A `--max-events` run that stops at its cap owes the rest to the stream's next run.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_defer");
     c.query_drop(format!(
@@ -6058,7 +6165,8 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let d = tempfile::tempdir().unwrap();
     let ckpt = d.path().join("ck").to_str().unwrap().to_string();
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", mysql_cdc_url(), "--table", &tbl];
+        let url = mysql_cdc.url();
+        let mut args = vec!["cdc", "--source", &url, "--table", &tbl];
         args.extend(["--checkpoint", &ckpt]);
         args.extend(cap);
         run_rivet_args_bounded(&args, std::time::Duration::from_secs(60))
@@ -6077,8 +6185,9 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
 
 /// `rivet cdc --source-env` / `--source-file`, and the ArgGroup that keeps them mutually exclusive.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_src");
     c.query_drop(format!(
@@ -6089,7 +6198,7 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
 
     let d = tempfile::tempdir().unwrap();
     let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, mysql_cdc_url()).expect("write url file");
+    std::fs::write(&url_file, mysql_cdc.url()).expect("write url file");
 
     let capture = |form: &[&str], envs: &[(&str, &str)]| -> std::collections::BTreeSet<i64> {
         let ckpt = d
@@ -6113,14 +6222,14 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
         ndjson_after_ids(&out, &tbl)
     };
 
-    let inline = capture(&["--source", mysql_cdc_url()], &[]);
+    let inline = capture(&["--source", &mysql_cdc.url()], &[]);
     assert!(
         inline.contains(&7),
         "the inline form must capture the seeded change — the fixture is inert otherwise: {inline:?}"
     );
     let from_env = capture(
         &["--source-env", "RIVET_TEST_CDC_URL"],
-        &[("RIVET_TEST_CDC_URL", mysql_cdc_url())],
+        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
     );
     assert_eq!(
         from_env, inline,
@@ -6137,13 +6246,13 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
         &[
             "cdc",
             "--source",
-            mysql_cdc_url(),
+            &mysql_cdc.url(),
             "--source-env",
             "RIVET_TEST_CDC_URL",
             "--table",
             &tbl,
         ],
-        &[("RIVET_TEST_CDC_URL", mysql_cdc_url())],
+        &[("RIVET_TEST_CDC_URL", &mysql_cdc.url())],
     );
     assert!(
         !both.status.success(),
@@ -6153,11 +6262,12 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
 
 /// A PARTIAL_JSON binlog must be REFUSED, not silently skipped.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_pj");
-    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
     let mut writer = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     use mysql::prelude::Queryable as _;
     writer
@@ -6357,6 +6467,7 @@ fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_p
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_refuses_minimal_row_metadata_at_open() {
+    let _mysql = needs::<Mysql>();
     let _serial = quiet_window_guard();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_min");
     let _meta = RowMetadata::set(&root_url, "MINIMAL");
@@ -6425,6 +6536,7 @@ fn mysql_cdc_refuses_minimal_row_metadata_at_open() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_initial_snapshot_is_refused_before_any_write() {
+    let _mysql = needs::<Mysql>();
     let _serial = quiet_window_guard();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_minsnap");
     let _meta = RowMetadata::set(&root_url, "MINIMAL");
@@ -6444,8 +6556,9 @@ fn mysql_cdc_initial_snapshot_is_refused_before_any_write() {
 
 /// A PostgreSQL routing refusal.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_initial_snapshot_is_refused_before_any_write() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_refsnap");
     let slot = unique_name("rivet_refsnap_slot");
     let _slot = Slot::new(slot.clone());
@@ -6479,8 +6592,9 @@ fn pg_cdc_initial_snapshot_is_refused_before_any_write() {
 
 /// ...and under the FULL the stack pins, a reorder across the resume boundary maps BY NAME.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_full_row_metadata_maps_a_reorder_by_name_and_stays_quiet() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let table = unique_name("rivet_cdc_full");
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -6518,19 +6632,20 @@ fn mysql_cdc_full_row_metadata_maps_a_reorder_by_name_and_stays_quiet() {
 
 /// PostgreSQL crash between the checkpoint write and the slot ack.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgckpt");
     let slot = unique_name("rivet_ckpt_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -6612,20 +6727,21 @@ fn roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot(
 
 /// A slot nobody is draining pins WAL forever, and `run` used to say nothing.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_slotwarn");
     let slot = unique_name("rivet_warn_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
     let orphan = unique_name("rivet_orphan_slot").to_lowercase();
     let _orphan_guard = Slot::new(orphan.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     for s in [&slot, &orphan] {
         c.execute(
             "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -6679,22 +6795,23 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
 
 /// The TRUNCATE refusal must not throw away what it has already read.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let ta = unique_name("rivet_cdc_trka").to_lowercase();
     let tb = unique_name("rivet_cdc_trkb").to_lowercase();
     let slot = unique_name("rivet_trk_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {ta}; DROP TABLE IF EXISTS {tb}; \
          CREATE TABLE {ta}(id int PRIMARY KEY, v text); \
          CREATE TABLE {tb}(id int PRIMARY KEY, v text)"
     ))
     .unwrap();
-    let _ta = PgTable::adopt_on(postgres_cdc_url(), ta.clone());
-    let _tb = PgTable::adopt_on(postgres_cdc_url(), tb.clone());
+    let _ta = PgTable::adopt_on(&postgres_cdc.url(), ta.clone());
+    let _tb = PgTable::adopt_on(&postgres_cdc.url(), tb.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -6759,6 +6876,7 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full() {
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let _serial = quiet_window_guard();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_wire");
     let table = t.1.clone();
@@ -6829,8 +6947,9 @@ fn mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full() {
 
 /// A folded-twin refusal must name BOTH relations — resolution-first.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_folded_twin_refusal_names_both_relations() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_twin");
     let slot = unique_name("rivet_twin_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -6933,8 +7052,9 @@ fn ids_read_all(dir: &std::path::Path) -> Vec<i64> {
 
 /// #675: a bare name means the connection's own database when that database holds it.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let _serial = cross_process_serial("mysql_cdc_ambiguity");
     let table = unique_name("rivet_cdc_amb").to_lowercase();
     let mut c = conn();
@@ -6970,8 +7090,9 @@ fn mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table() {
 
 /// #675, as `rivet init --mode cdc` writes it.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let _serial = cross_process_serial("mysql_cdc_ambiguity");
     let table = unique_name("rivet_cdc_init_amb").to_lowercase();
     let mut c = conn();
@@ -6989,7 +7110,8 @@ fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
     let other = OtherDb::with(&format!("amb_init_{}", std::process::id()), &table, &[101]);
     let d = tempfile::tempdir().unwrap();
     let cfg = d.path().join("cdc.yaml");
-    let env = [("RIVET_AMB_URL", mysql_cdc_url())];
+    let url = mysql_cdc.url();
+    let env = [("RIVET_AMB_URL", url.as_str())];
     let init = run_rivet_env(
         &[
             "init",
@@ -7035,6 +7157,7 @@ fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_PREV_RELEASE_BIN"]
 fn mysql_cdc_a_previous_release_stream_continues_beside_a_same_named_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let _serial = cross_process_serial("mysql_cdc_ambiguity");
     let table = unique_name("rivet_cdc_amb_up").to_lowercase();
     let mut c = conn();
@@ -7075,8 +7198,9 @@ fn mysql_cdc_a_previous_release_stream_continues_beside_a_same_named_table() {
 
 /// #675, kept: a bare name the connection's database does not hold.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_only_another_database_holds_is_still_captured() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let _serial = cross_process_serial("mysql_cdc_ambiguity");
     let table = unique_name("rivet_cdc_elsewhere").to_lowercase();
     let other = OtherDb::with(&format!("amb_else_{}", std::process::id()), &table, &[]);
@@ -7094,8 +7218,9 @@ fn mysql_cdc_a_bare_name_only_another_database_holds_is_still_captured() {
 
 /// #675: a bare name and its qualified twin in ONE stream are refused by code at config load.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_beside_its_qualified_twin_is_refused() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let _serial = cross_process_serial("mysql_cdc_ambiguity");
     let table = unique_name("rivet_cdc_twin").to_lowercase();
     let mut c = conn();
@@ -7122,18 +7247,19 @@ fn mysql_cdc_a_bare_name_beside_its_qualified_twin_is_refused() {
 
 /// A TRUNCATE in the SAME transaction as a row change must still refuse.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_truncate_inside_a_transaction_with_rows_still_refuses() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_wedge").to_lowercase();
     let slot = unique_name("rivet_wedge_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl}(id int PRIMARY KEY, v text)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -7167,8 +7293,9 @@ fn roast_pg_cdc_truncate_inside_a_transaction_with_rows_still_refuses() {
 
 /// Classification must ask about the relation RESOLUTION elected.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_one() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_resolved");
     let slot = unique_name("rivet_resolved_slot");
     let _slot = Slot::new(slot.clone());
@@ -7222,8 +7349,9 @@ fn pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_on
 
 /// A MATERIALIZED VIEW is not a guaranteed zero — refuse it and you refuse a capture that works.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_matview_is_a_loud_partial_not_a_refusal() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_matview");
     let slot = unique_name("rivet_mv_slot");
     let _slot = Slot::new(slot.clone());
@@ -7279,8 +7407,9 @@ fn pg_cdc_matview_is_a_loud_partial_not_a_refusal() {
 
 /// The routing WARNING must print once per run, like the note beside it.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_says_the_inheritance_gap_once_per_run_not_twice() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_partial_once");
     let slot = unique_name("rivet_partial_slot");
     let _slot = Slot::new(slot.clone());
@@ -7338,8 +7467,9 @@ fn pg_cdc_says_the_inheritance_gap_once_per_run_not_twice() {
 
 /// A relative `cdc.checkpoint:` must resolve against the CONFIG's directory.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_ckcwd").to_lowercase();
     c.query_drop(format!(
@@ -7391,8 +7521,9 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
 
 /// The re-anchor warning must name the place rivet actually looked.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn the_reanchor_warning_names_the_config_relative_path_it_looked_at() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_anchorwarn").to_lowercase();
     c.query_drop(format!(
@@ -7560,8 +7691,9 @@ fn a_bounded_run_emits_a_distinct_barrier_per_cycle() {
 
 /// A MySQL checkpoint from ANOTHER server must be refused, not resumed from.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mysql_checkpoint_from_another_server_is_refused() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_srvid").to_lowercase();
     c.query_drop(format!(
@@ -7620,8 +7752,9 @@ fn a_mysql_checkpoint_from_another_server_is_refused() {
 
 /// The identity the anchor records must SURVIVE the first captured transaction.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mysql_checkpoint_keeps_the_server_identity_after_a_captured_transaction() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_srvid_keep").to_lowercase();
     c.query_drop(format!(
@@ -7862,18 +7995,19 @@ fn a_rolled_back_prepared_transaction_is_never_published_postgres() {
 
 /// PostgreSQL's slot must stay NON-two-phase.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn the_pg_slot_is_not_two_phase_so_a_prepared_transaction_cannot_be_published_early() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_2pc").to_lowercase();
     let slot = unique_name("rivet_2pc_slot").to_lowercase();
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .expect("create table");
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let _slot = Slot::new(slot.clone());
 
     let out = tempfile::tempdir().expect("out dir");
@@ -7921,8 +8055,9 @@ fn the_pg_slot_is_not_two_phase_so_a_prepared_transaction_cannot_be_published_ea
 
 /// A PREPARED XA branch must never be published by another transaction's commit.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_xa").to_lowercase();
     c.query_drop(format!(
@@ -7982,8 +8117,9 @@ fn a_prepared_xa_branch_is_never_published_by_another_transactions_commit() {
 
 /// `rivet doctor` must grade the checkpoint the RUN will open.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_grades_the_checkpoint_the_run_opens_not_one_relative_to_the_shell() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_ckdoctor").to_lowercase();
     c.query_drop(format!(
@@ -8058,8 +8194,9 @@ fn doctor_grades_the_checkpoint_the_run_opens_not_one_relative_to_the_shell() {
 
 /// An existing CWD-relative checkpoint must keep working.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_existing_working_directory_checkpoint_is_not_stranded_by_the_new_resolution() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_ckcompat").to_lowercase();
     c.query_drop(format!(
@@ -8124,8 +8261,9 @@ fn an_existing_working_directory_checkpoint_is_not_stranded_by_the_new_resolutio
 
 /// One opaque leaf must not discard the whole JSON document.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_opaque_leaf_is_refused_loudly_and_only_for_the_captured_table() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_jsop").to_lowercase();
     let bystander = format!("{tbl}_other");
@@ -8179,8 +8317,9 @@ fn a_json_opaque_leaf_is_refused_loudly_and_only_for_the_captured_table() {
 
 /// An idle cycle must not blind `validate --depth full`.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc (binlog)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_idle_cycle_does_not_blind_validate_to_a_missing_part() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_vblind").to_lowercase();
     c.query_drop(format!(
@@ -8232,8 +8371,9 @@ fn an_idle_cycle_does_not_blind_validate_to_a_missing_part() {
 
 /// A bounded run must reach its OPEN-TIME bound across an empty-transaction span.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bounded_run_reaches_its_bound_across_an_empty_transaction_span() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_empty_span");
     let slot = unique_name("rivet_espan_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -8286,8 +8426,9 @@ fn a_bounded_run_reaches_its_bound_across_an_empty_transaction_span() {
 
 /// After a mid-window roll, a failed final part must leave the slot at the last WRITTEN commit.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     use std::collections::BTreeSet;
     let cdc_db = CdcDb::new("cdc_ack_write");
     let slot = unique_name("rivet_ackw_slot").to_lowercase();
@@ -8386,8 +8527,9 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
 
 /// A transaction past the memory cap SPILLS to disk and delivers exactly the rows a transaction under the cap delivers.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     const ROWS: usize = 400;
     const CAP: usize = 50;
@@ -8400,12 +8542,12 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     let _slot_spill = Slot::new(slot_spill.clone());
     let slot_plain = unique_name("rivet_plain_slot");
     let _slot_plain = Slot::new(slot_plain.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     for slot in [&slot_spill, &slot_plain] {
         c.execute(
             "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -8519,6 +8661,7 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     const ROWS: usize = 400;
     const CAP: usize = 50;
     /// The transaction that FOLLOWS the spilled one.
@@ -8583,6 +8726,7 @@ fn mysql_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_anchor_refuses_to_write_an_unverifiable_checkpoint() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_anchor_id");
     let mut c = conn();
     use mysql::prelude::Queryable;
@@ -8614,6 +8758,7 @@ fn mysql_anchor_refuses_to_write_an_unverifiable_checkpoint() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn roast_mysql_cdc_a_rolled_back_myisam_statement_is_framed_as_its_own_transaction() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable;
     const KEPT_BY_MYISAM: usize = 6;
     const COMMITTED: usize = 3;
@@ -8667,6 +8812,7 @@ fn roast_mysql_cdc_a_rolled_back_myisam_statement_is_framed_as_its_own_transacti
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + uv"]
 fn cdc_drain_row_hash_matches_the_independent_implementation() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_rowhash_val");
     let mut c = conn();
@@ -8810,8 +8956,9 @@ fn pg_wire_row(op: &str, cells: &[Option<&str>]) -> (String, Vec<Option<String>>
 
 /// A schema whose name holds `: ` delivers its changes: the relation is cut at the operation, not at the first `: `.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_wire_rel");
     let slot = unique_name("rivet_wire_rel_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -8857,8 +9004,9 @@ fn pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped() {
 
 /// Column names holding `[`, `]:` and quotes come back as the names the table has, with their own values.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_column_names_holding_brackets_are_delivered_under_their_own_names() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_wire_col");
     let slot = unique_name("rivet_wire_col_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -8901,8 +9049,9 @@ fn pg_cdc_column_names_holding_brackets_are_delivered_under_their_own_names() {
 
 /// Types whose test_decoding text IS the server's text keep arriving as that text, beside names and values that hold the wire's separators.
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_server_text_types_and_separator_values_are_delivered_unchanged() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_wire_text");
     let slot = unique_name("rivet_wire_text_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -8989,8 +9138,9 @@ const MYSQL_STAMP_CHANGES: [&str; 5] = [
 
 /// A MySQL datetime and timestamp column declared `text` carries the same bytes on the batch export, the CDC snapshot and the change stream.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
+    let mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable as _;
     let d = tempfile::tempdir().unwrap();
     let t = unique_name("my_stamp_text");
@@ -9016,7 +9166,7 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
         std::fs::create_dir_all(&out).unwrap();
         leg(
             Rig::mysql_batch(&t)
-                .source_url(mysql_cdc_url())
+                .source_url(&mysql_cdc.url())
                 .dest_path(out.clone()),
             Side::Batch,
             &out,
@@ -9069,6 +9219,7 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
 #[test]
 #[ignore = "live+gate-only: requires docker compose --profile cdc mysql-cdc"]
 fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
+    let mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable as _;
     let d = tempfile::tempdir().unwrap();
     let t = unique_name("my_zero_text");
@@ -9110,7 +9261,7 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
         Rig::mysql_batch(&t)
-            .source_url(mysql_cdc_url())
+            .source_url(&mysql_cdc.url())
             .dest_path(batch.clone())
             .no_oracle(
                 "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",
@@ -9130,6 +9281,7 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
 #[test]
 #[ignore = "live+gate-only: requires docker compose postgres (wal_level=logical)"]
 fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_ts_text");
     let slot = unique_name("rivet_ts_text_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
@@ -9181,8 +9333,9 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (t, _guards, mut c) = pg_trio("cdc_vfirst");
     let slot = unique_name("rivet_vfirst_slot");
     let _slot = Slot::new(slot.clone());
@@ -9194,8 +9347,9 @@ fn pg_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (t, _guards, mut c) = pg_trio("cdc_vadd");
     let slot = unique_name("rivet_vadd_slot");
     let _slot = Slot::new(slot.clone());
@@ -9208,8 +9362,9 @@ fn pg_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (t, _guards, mut c) = mysql_trio("cdc_vfirst");
     crate::live_operator_contract::failed_validate_first_snapshot_is_taken_again(
         Rig::mysql_cdc(&t[0]),
@@ -9219,8 +9374,9 @@ fn mysql_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (t, _guards, mut c) = mysql_trio("cdc_vadd");
     crate::live_operator_contract::failed_validate_added_table_snapshot_is_taken_again(
         Rig::mysql_cdc(&t[0]),

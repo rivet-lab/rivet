@@ -3,7 +3,7 @@
 //! `initial: snapshot` stream from the cdc-standby replica. Oracles: the rig oracle on every run
 //! (source against the declared parts), the manifests, and the standby's own catalog.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Doctor is green on a fresh stream and the run it predicts succeeds (its rows graded by the rig oracle).
@@ -19,8 +19,9 @@ fn doctor_green_then_run_ok(rig: &Rig) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_postgres_stream() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut s = CdcScenario::pg_with("seam_doc_pg", "id INT PRIMARY KEY, v INT", |r, _| r);
     s.insert(1);
     doctor_green_then_run_ok(&s.rig);
@@ -32,8 +33,9 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_postgres_stream() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_mysql_stream() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("seam_doc_my", "id INT PRIMARY KEY, v INT", |r, _| r);
     s.rig.run_ok();
     s.insert(1);
@@ -46,8 +48,9 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_mysql_stream() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc with SQL Server Agent"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_sql_server_stream() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let mut s = CdcScenario::mssql_with("seam_doc_ms", "id INT PRIMARY KEY, v INT", |r, _| r);
     s.rig.run_ok();
     s.insert(1);
@@ -63,6 +66,7 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_sql_server_stream() {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_mongo_stream() {
+    let _mongo_rs = needs::<MongoRs>();
     let mut s = CdcScenario::mongo_with("seam_doc_mg", |r, _| r);
     s.rig.run_ok();
     s.insert(1);
@@ -76,8 +80,9 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_mongo_stream() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_oracle_stream() {
+    let _oracle = needs::<Oracle>();
     let t = crate::live_cdc_oracledb::cdc_table(
         "seam_doc_or",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18)",
@@ -98,6 +103,7 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_oracle_stream() {
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn an_initial_snapshot_stream_runs_continuously_from_a_standby() {
+    let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     let mut p = postgres::Client::connect(PG_STANDBY_PRIMARY_URL, postgres::NoTls)
         .expect("fixture: the cdc-standby primary (:5437) is up");
     let mut sb = postgres::Client::connect(PG_STANDBY_URL, postgres::NoTls)

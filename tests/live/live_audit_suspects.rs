@@ -2,7 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
-use crate::common::need::{DuckDb, MongoRs, Mssql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -27,8 +27,9 @@ fn mysql_cdc_conn(url: &str) -> mysql::PooledConn {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("aud_stmt");
-    let mut c = mysql_cdc_conn(mysql_cdc_url());
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -103,8 +104,9 @@ fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("aud_drop");
-    let mut c = mysql_cdc_conn(mysql_cdc_url());
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -257,8 +259,9 @@ fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_dropped_and_recreated_captured_table_is_refused_not_merged() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("aud_recreate");
-    let mut c = mysql_cdc_conn(mysql_cdc_url());
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -535,9 +538,10 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("aud_stmt_ours");
     let other = unique_name("aud_stmt_other");
-    let mut c = mysql_cdc_conn(mysql_cdc_url());
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))
@@ -566,9 +570,10 @@ fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture(
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("aud_drop_ours");
     let other = unique_name("aud_drop_other");
-    let mut c = mysql_cdc_conn(mysql_cdc_url());
+    let mut c = mysql_cdc_conn(&mysql_cdc.url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))
@@ -613,8 +618,9 @@ fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
 
 /// Keyset over a DATETIME2(7) primary key declared microsecond `timestamp` is refused by code before any read.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_datetime2_7_key_declared_timestamp_is_refused_before_any_read() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("dt2_key");
     mssql_exec(&format!(
         "IF OBJECT_ID('dbo.{table}') IS NOT NULL DROP TABLE dbo.{table}; \
@@ -675,8 +681,9 @@ fn mssql_varchar_key_insert(table: &str, keys: &[&str]) {
 /// an `N'…'` literal compares by Unicode rules and skips keys (`'a-b' < 'ab'` in varchar,
 /// `N'a-b' > N'ab'` in nvarchar). The rig oracle grades every key against the source.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_varchar_key_reads_every_key_under_the_default_sql_collation() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_vc");
     let keys: Vec<String> = (0..60)
         .flat_map(|i| [format!("x-{i:02}"), format!("x{i:02}"), format!("x'{i:02}")])
@@ -696,8 +703,9 @@ fn keyset_over_an_mssql_varchar_key_reads_every_key_under_the_default_sql_collat
 
 /// Parallel range keyset over a non-ASCII `varchar` key: the boundary ceilings seek in the key's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_over_an_mssql_varchar_key_reads_every_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_vcp");
     let keys: Vec<String> = MSSQL_HOSTILE_KEYS.iter().map(|k| k.to_string()).collect();
     mssql_varchar_key_table(&table, &keys);
@@ -713,8 +721,9 @@ fn parallel_keyset_over_an_mssql_varchar_key_reads_every_non_ascii_key_once() {
 
 /// Incremental over a non-ASCII `varchar` cursor: the saved boundary seeks in the cursor's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_over_an_mssql_varchar_cursor_takes_every_later_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("inc_vc");
     mssql_varchar_key_table(&table, &["a".to_string(), "é'z".to_string()]);
     let _drop = MssqlTable::adopt(table.clone());
@@ -729,8 +738,9 @@ fn incremental_over_an_mssql_varchar_cursor_takes_every_later_non_ascii_key_once
 
 /// Keyset-incremental over a non-ASCII `varchar` key: the anchor seeks in the key's own order.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_incremental_over_an_mssql_varchar_key_takes_every_later_non_ascii_key_once() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("kinc_vc");
     mssql_varchar_key_table(&table, &["a".to_string(), "é'z".to_string()]);
     let _drop = MssqlTable::adopt(table.clone());
@@ -749,8 +759,9 @@ fn keyset_incremental_over_an_mssql_varchar_key_takes_every_later_non_ascii_key_
 /// Parallel keyset over a legacy `DATETIME` key for a login whose language reads dates
 /// day-first: every seek and range-bound literal must parse the same instant under any `DATEFORMAT`.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("ks_dmy");
     let login = unique_name("rivet_dmy");
     let pw = "Rivet_Passw0rd!";
@@ -862,8 +873,9 @@ fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tok
 
 /// Parallel keyset incremental over an MSSQL datetime key whose newest row has a sub-second part: the open-time ceiling includes it, so run 1 exports every row; a `datetime2(7)` key does so under `timestamp_ns`.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     for (ty, base, overrides) in [
         ("DATETIME2(6)", "2024-01-01 00:00:00.5", None),
         (
@@ -909,8 +921,9 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
 
 /// Parallel keyset incremental over a `datetime2(7)` key declared microsecond `timestamp` is refused by code before any read.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is_refused() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ks_dt7ref");
     let values = (1..=200)
         .map(|i| {
@@ -941,8 +954,9 @@ fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is
 /// `rivet check` under a `db_datareader` login still reports the MSSQL row estimate: it
 /// reads the `sys.partitions` catalog, not a DMV that needs VIEW DATABASE STATE.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_check_reports_a_row_estimate_for_a_read_only_login() {
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ro_est");
     let login = unique_name("rivet_ro");
     let pw = "Rivet_Passw0rd!";
@@ -995,8 +1009,9 @@ fn assert_int_decimals_delivered(rig: &Rig) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_decimal_override_on_an_integer_column_keeps_its_values() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let rig = Rig::pg_batch(&unique_name("aud_pgdec"))
         .query("SELECT 1::int8 AS v, 7::int4 AS w")
         .export_line("columns:")
@@ -1017,8 +1032,9 @@ fn pg_batch_decimal_override_on_an_integer_column_keeps_its_values() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let rig = Rig::mssql_batch(&unique_name("aud_msdec"))
         .query("SELECT CAST(1 AS bigint) AS v, CAST(7 AS int) AS w")
         .export_line("columns:")
@@ -1039,8 +1055,9 @@ fn mssql_batch_decimal_and_uuid_overrides_on_other_wire_types_keep_their_values(
 
 /// A `string` override on a SQL Server int delivers the server's text of the value.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_a_string_override_on_an_int_column_is_delivered_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     let rig = Rig::mssql_batch(&unique_name("aud_msstr"))
         .query("SELECT 1 AS id, CAST(7 AS int) AS n")
         .export_line("columns:")
@@ -1075,14 +1092,16 @@ fn pg_value_refused(label: &str, select: &str, column: &str) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_time_24_00_is_refused_not_written_as_midnight() {
+    let _postgres = needs::<Postgres>();
     pg_value_refused("aud_t24", "SELECT 1 AS id, '24:00:00'::time AS t", "t");
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_batch_plain_timestamp_infinity_is_refused_not_a_panic() {
+    let _postgres = needs::<Postgres>();
     pg_value_refused(
         "aud_tsinf",
         "SELECT 1 AS id, 'infinity'::timestamp AS v",
@@ -1097,8 +1116,9 @@ fn pg_batch_plain_timestamp_infinity_is_refused_not_a_panic() {
 
 /// A `format: csv` export of a PostgreSQL temporal value chrono cannot name stops by code at the source and writes no csv part.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty_cell() {
+    let _postgres = needs::<Postgres>();
     for (label, select) in [
         ("aud_csv_dinf", "SELECT 1 AS id, 'infinity'::date AS v"),
         ("aud_csv_dfar", "SELECT 1 AS id, '300000-01-01'::date AS v"),

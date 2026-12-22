@@ -468,8 +468,8 @@ jobs:
         run: python3 dev/pytools/statement_truth.py mysql check
       - name: Run the statement-seam cells against each stand
         run: |
-          for port in 3331 3332 3333; do
-            RIVET_TEST_MYSQL_STMT_URL="mysql://root@127.0.0.1:$port" \
+          for stand in mysql-stmt-80 mysql-stmt-84 mysql-stmt-84-lctn1; do
+            RIVET_TEST_MYSQL_STMT_STAND="$stand" \
               cargo nextest run --run-ignored ignored-only --no-fail-fast \
               -E 'binary(live_suite) and test(live_cdc_mysql_statement_seam::)'
           done

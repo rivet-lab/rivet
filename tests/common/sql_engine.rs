@@ -215,7 +215,7 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
 
 impl SqlEngine {
     /// The source engine this driver opens.
-    fn source_type(self) -> SourceType {
+    pub fn source_type(self) -> SourceType {
         match self {
             SqlEngine::Mysql => SourceType::Mysql,
             SqlEngine::Pg => SourceType::Postgres,

@@ -216,8 +216,9 @@ fn mssql_dt_table(prefix: &str, n: i64) -> (String, MssqlTable) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_datetime_cursor_reads_each_row_once_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let (t, _g) = mssql_dt_table("ss_minc", 200);
     let login = DayFirstLogin::create();
     let rig = Rig::mssql_batch(&t)
@@ -234,8 +235,9 @@ fn mssql_incremental_on_a_datetime_cursor_reads_each_row_once_for_a_day_first_lo
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_date_window_chunks_read_each_row_once_for_a_day_first_login() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let (t, _g) = mssql_dt_table("ss_mdays", 300);
     let login = DayFirstLogin::create();
     let rig = Rig::mssql_batch(&t)

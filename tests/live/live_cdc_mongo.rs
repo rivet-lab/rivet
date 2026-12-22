@@ -1,6 +1,6 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
-use crate::common::need::{DuckDb, Mongo, MongoRs, MongoRs2A, MongoRs2B, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -240,26 +240,10 @@ fn mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
 #[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
-    let mut s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
-    s.rig.run_ok();
-    s.insert(1);
-    s.rig.run_ok();
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
-    s.insert(2);
-    let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
-    let out = s.rig.run_args(&[]);
-    assert_refused(&out, want);
-    let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        said.contains("is missing, but the state DB records that export")
-            && said.contains("rivet state reset -c")
-            && said.contains(REBASELINE_REMEDY),
-        "the refusal names the state record and both remedies:\n{said}"
-    );
-    assert_refused(&s.rig.run_args(&[]), want);
-    follow_rebaseline_remedy(&mut s.rig, false);
+    let s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
+    let rig = crate::live_cdc::missing_checkpoint_remedy_rebaselines(s);
     assert_eq!(
-        walkdir_parquet_ids(&s.rig.out_dir(), "snapshot"),
+        walkdir_parquet_ids(&rig.out_dir(), "snapshot"),
         ["1".to_string(), "2".to_string()].into(),
         "the remedy's baseline holds the document written while the checkpoint was gone"
     );
@@ -1086,9 +1070,7 @@ fn op_doc_ids(batches: &[arrow::record_batch::RecordBatch]) -> Vec<(String, Stri
 #[test]
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
-    for port in [27022u16, 27023] {
-        require_open(port, "the rs2 replica set");
-    }
+    let (_mongo_rs2_a, _mongo_rs2_b) = needs::<(MongoRs2A, MongoRs2B)>();
     let db = unique_name("cdc_failover");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
@@ -1268,6 +1250,7 @@ pub(crate) fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_switch");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
@@ -1285,6 +1268,7 @@ fn mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_vfirst");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
@@ -1301,6 +1285,7 @@ fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_vadd");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {

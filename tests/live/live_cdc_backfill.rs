@@ -21,6 +21,7 @@
 //! can point it at their own project.
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -91,6 +92,7 @@ fn run_ok_with_log(rig: &Rig) -> String {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_backfill_recipe_is_read_once_per_run_and_still_exports_when_named() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_skip", 5);
     let rig = backfill_rig(&tbl);
 
@@ -139,6 +141,7 @@ fn a_backfill_recipe_is_read_once_per_run_and_still_exports_when_named() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn apply_skips_the_backfill_recipe_exactly_as_run_does() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_apply", 5);
     let rig = backfill_rig(&tbl);
 
@@ -169,6 +172,7 @@ fn apply_skips_the_backfill_recipe_exactly_as_run_does() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn validate_certifies_the_backfilled_baseline_and_does_not_call_it_stray() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_validate", 5);
     let rig = backfill_rig(&tbl);
     rig.run_ok();
@@ -232,6 +236,7 @@ fn query_one(sql: &str) -> i64 {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_cycle", 5);
     let rig = backfill_rig(&tbl);
 
@@ -289,6 +294,7 @@ fn a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_crashed_chunked_baseline_finishes_on_the_next_plain_run() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_crash", 150);
     let rig = Rig::mysql_cdc(&tbl)
         .cdc("backfill: auto")
@@ -330,6 +336,7 @@ fn a_crashed_chunked_baseline_finishes_on_the_next_plain_run() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let (tbl, _guard) = seeded("rivet_bf_plain", 150);
     let rig = Rig::mysql_cdc(&tbl)
         .cdc("backfill: auto")
@@ -372,6 +379,7 @@ fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_crashed_keyset_baseline_finishes_on_the_next_plain_run() {
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let (tbl, _guard) = seeded("rivet_bf_kcrash", 150);
     let rig = Rig::mysql_cdc(&tbl)
         .cdc("backfill: auto")
@@ -424,6 +432,7 @@ fn a_crashed_keyset_baseline_finishes_on_the_next_plain_run() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn a_type_conflict_added_after_the_baseline_is_still_refused() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_bf_conflict");
     c.query_drop(format!(
@@ -467,6 +476,7 @@ fn a_type_conflict_added_after_the_baseline_is_still_refused() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn the_recipe_column_types_reach_the_stream_and_the_recorded_spec() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_bf_types");
     c.query_drop(format!(
@@ -514,6 +524,7 @@ fn the_recipe_column_types_reach_the_stream_and_the_recorded_spec() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
 fn plan_skips_a_cdc_export_instead_of_failing_the_whole_config() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_plan_cdc", 3);
     let (other, _guard2) = seeded("rivet_bf_plan_batch", 3);
     let rig = Rig::mysql_cdc(&tbl).also_batch_export("other", &other, "full");

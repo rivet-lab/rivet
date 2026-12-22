@@ -1,7 +1,7 @@
 //! Cell needs (ADR-0043 S2): a live cell names the stand entries it needs once, and the handle it gets back is its only way to their DSNs.
 
 use super::stand::readiness::{Down, Readiness};
-use super::stand::{Entry, Stand, stand};
+use super::stand::{Entry, Stand, StandError, stand};
 use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
@@ -229,7 +229,17 @@ fn probe_entry(name: &str, service: &str) -> &'static Entry {
 
 /// The (name, service) of the entry a batch cell of `engine` reads: its primary source.
 pub fn source_entry(engine: SourceType) -> (&'static str, &'static str) {
-    let service = match stand().primary_source(engine) {
+    named(stand().primary_source(engine))
+}
+
+/// The (name, service) of the entry a stream cell of `engine` reads: its cdc source, or its primary source where it has none.
+pub fn stream_entry(engine: SourceType) -> (&'static str, &'static str) {
+    named(stand().stream_source(engine))
+}
+
+/// The marker name and the service of `entry`.
+fn named(entry: Result<&Entry, StandError>) -> (&'static str, &'static str) {
+    let service = match entry {
         Ok(entry) => entry.service.as_str(),
         Err(e) => panic!("{e}"),
     };
@@ -241,7 +251,16 @@ pub fn source_entry(engine: SourceType) -> (&'static str, &'static str) {
 
 /// [`needs`] of a body that takes its engine as a value: the engine's primary source, then `N`, in one declaration.
 pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
-    let (name, service) = source_entry(engine);
+    needs_beside::<N>(source_entry(engine))
+}
+
+/// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
+pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
+    needs_beside::<N>(stream_entry(engine))
+}
+
+/// Declare the entry `(name, service)` and `N` as one declaration.
+fn needs_beside<N: Needs>((name, service): (&'static str, &'static str)) -> N::Held {
     list_and_end(&[vec![(name, service)], N::entries()].concat());
     probe_entry(name, service);
     N::hold()

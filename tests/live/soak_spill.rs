@@ -40,7 +40,7 @@
 //! `file_log.row_count` across every cycle, from one session sharing no code with
 //! the product.
 
-use crate::common::need::{DuckDb, MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Rows in each cycle's oversized transaction.
@@ -317,18 +317,19 @@ fn assert_cycle_spilled(engine: &str, cycle: usize, stderr: &str, own: Option<Ow
 #[test]
 #[ignore = "soak: requires docker compose postgres (wal_level=logical)"]
 fn soak_spill_postgres() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let (cycles, rows) = (soak_cycles(), soak_rows());
 
     let tbl = unique_name("soak_spill_pg");
     let slot = unique_name("soak_spill_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -393,11 +394,12 @@ fn soak_spill_postgres() {
 #[test]
 #[ignore = "soak: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn soak_spill_mysql() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     use mysql::prelude::Queryable;
     let (cycles, rows) = (soak_cycles(), soak_rows());
 
     let tbl = unique_name("soak_spill_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("pool")
         .get_conn()
         .expect("conn");
@@ -436,6 +438,7 @@ fn soak_spill_mysql() {
 #[test]
 #[ignore = "soak: requires docker compose mssql with SQL Server Agent + CDC"]
 fn soak_spill_mssql() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let (cycles, rows) = (soak_cycles(), soak_rows());
 
     let _serial = cross_process_serial("mssql_cdc");
