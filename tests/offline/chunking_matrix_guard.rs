@@ -187,12 +187,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 2 (2026-11-06): the MySQL and SQL Server cells of ca_file_is_the_only_trust_anchor, open defect #789, closed by a driver patch.
     // Lowered 2 -> 0 (2026-11-06): both cells now run, the MySQL and SQL Server drivers are patched to a sole anchor.
     ("docs/fail-loud-matrix.yaml", 0),
-    // Load-mode write contracts — keyed on the 3 LoadMode variants (full /
-    // incremental / cdc), not source engines. Codifies the 4 data bugs found in
-    // the load layer (incremental+cleanup loss, full duplicate snapshots, full
-    // ledger-skip defeating self-heal, failed-load ledger loss). 0 gaps: the last
-    // one (no committed live incremental cell) is filled by incremental_dedup_mysql
-    // — a live run_incremental harness cell (no-loss + cursor dedup + staging wiped).
+    // Generated from the scenario registry; columns are the load modes.
     ("docs/load-mode-matrix.yaml", 0),
     // Fuzz coverage — the untrusted-input PARSE surface Rivet owns, per engine.
     // `test:` cells name a cargo-fuzz target (`rivet::fuzz` entry fn in src/fuzz.rs,

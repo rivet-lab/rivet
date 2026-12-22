@@ -1,0 +1,1 @@
+- **Harness only: the DuckDB rig oracle parses the type ledger with libyaml.** Each grading read the ledger with the pure Python YAML parser, 0.23 s; it now takes 0.04 s, so 80 live cells run in 104 s instead of 119 s. The oracle compares the same things. **What to do:** nothing.

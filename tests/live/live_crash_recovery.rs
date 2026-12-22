@@ -19,7 +19,7 @@
 //! count, single manifest entry per unique file name, cursor at expected
 //! value).
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 /// Distinct `id` values and physical row count across every Parquet part at the
@@ -92,7 +92,7 @@ fn write_cfg(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_processes_recovers_from_child_crash_at_each_boundary() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     for crash_at in [
         "after_file_write",
         "after_manifest_update",

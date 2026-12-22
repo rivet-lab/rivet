@@ -232,7 +232,7 @@ preflights:
   # pooler_safety REMOVED from the gate: it re-ran tests/live/live_pool_safety.rs, which
   # CI already runs on every push (ci.yml `--profile pool` exists specifically for it).
   # A CI-owned correctness suite re-run adds no coverage here AND reddened on a missing
-  # pool backend (require_alive(Mysql) panics without compose `mysql` :3306), drowning the
+  # pool backend (needs::<Mysql>() panics without compose `mysql` :3306), drowning the
   # go/no-go signal. Pooler safety is CI-scope, not a gate gap — the gate does the
   # shipping-artifact + independent-oracle checks CI can't. Not counted as a gap.
   - id: replica_read

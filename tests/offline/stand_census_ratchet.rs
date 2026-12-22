@@ -41,7 +41,7 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 782 -> 780 (2026-12-18): three hand Mongo cells of live_mode_transition.rs wrote `MongoTest::url(27017, ..)`; the one `LiveSource::Mongo` arm of tests/common/sql_engine.rs writes it for all of them.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
 // 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
-const PORT_LITERAL_PIN: usize = 682; // ratchet-pin: stand-port-literals (review 2027-02-01)
+const PORT_LITERAL_PIN: usize = 673; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -56,20 +56,14 @@ const CONTAINER_LITERAL_PIN: usize = 210; // ratchet-pin: stand-container-litera
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
 // 442 -> 441 (2026-12-18): ADR-0043 H14 step 2, the Makefile seed-mongo recipe no longer spells a DSN.
-const DSN_LITERAL_PIN: usize = 426; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
-
-// 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
-// 1225 -> 1221 (2026-12-15): ADR-0043 H3 PR 1, the type_roundtrip MySQL cells declare their needs; each family PR lowers it.
-// 1221 -> 1220 (2026-12-18): the two MongoDB sabotage cursor fixtures are one per-engine fixture of live_sabotage.rs.
-// 699 -> 687 (2026-12-22): the engine-complete chunking rows are one live body with generated cells.
-const REQUIRE_ALIVE_PIN: usize = 12; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
 // 2895 -> 2874 (2026-12-22): the generated chunking cells carry one derived reason each.
 // 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
-const IGNORE_REASON_PIN: usize = 2338; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+const IGNORE_REASON_PIN: usize = 1766; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
@@ -81,13 +75,12 @@ struct Compose {
     ports: BTreeSet<u16>,
 }
 
-/// The six measured counts.
+/// The five measured counts.
 #[derive(Debug, PartialEq)]
 struct Counts {
     ports: usize,
     containers: usize,
     dsns: usize,
-    require_alive: usize,
     ignore_reasons: usize,
     nextest_names: usize,
 }
@@ -252,15 +245,12 @@ fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Coun
     );
     let ignore_re =
         Regex::new(r##"#\[ignore\s*=\s*r?#*"([^"]*)""##).expect("ignore regex compiles");
-    let alive_re = Regex::new(r"(?:^|[^A-Za-z0-9_])require_alive(?:\(|\s+as\b)")
-        .expect("alive regex compiles");
     let nextest_re = Regex::new(r"test\(=[^)]+\)").expect("nextest regex compiles");
 
     let mut c = Counts {
         ports: 0,
         containers: 0,
         dsns: 0,
-        require_alive: 0,
         ignore_reasons: 0,
         nextest_names: nextest_re.find_iter(nextest).count(),
     };
@@ -280,14 +270,6 @@ fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Coun
             }
         }
         if path.ends_with(".rs") {
-            c.require_alive += alive_re
-                .find_iter(&code)
-                .filter(|m| {
-                    !code[..m.end()]
-                        .trim_end_matches("require_alive(")
-                        .ends_with("fn ")
-                })
-                .count();
             c.ignore_reasons += ignore_re
                 .captures_iter(&code)
                 .filter(|m| service_re.is_match(&m[1]))
@@ -309,7 +291,7 @@ fn read_scope() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The six counts equal their pins; growth fails and a shrink lowers its pin.
+/// The five counts equal their pins; growth fails and a shrink lowers its pin.
 #[test]
 fn the_stand_census_never_grows() {
     let files = read_scope();
@@ -342,7 +324,6 @@ fn the_stand_census_never_grows() {
             CONTAINER_LITERAL_PIN,
         ),
         ("DSN literals", got.dsns, DSN_LITERAL_PIN),
-        ("require_alive calls", got.require_alive, REQUIRE_ALIVE_PIN),
         (
             "ignore reasons naming a compose service",
             got.ignore_reasons,
@@ -404,7 +385,7 @@ fn the_census_counts_what_the_compose_files_declare() {
     let files = [
         file(
             "tests/live/a.rs",
-            "let u = \"postgresql://u:p@127.0.0.1:5440/db\"; // rivet-pg-1\nrequire_alive(LiveService::Pg);\nfn require_alive(s: S) {}\n#[ignore = \"needs the compose pg\"]\n#[ignore = \"needs pgx\"]\n",
+            "let u = \"postgresql://u:p@127.0.0.1:5440/db\"; // rivet-pg-1\n#[ignore = \"needs the compose pg\"]\n#[ignore = \"needs pgx\"]\n",
         ),
         file(
             "dev/x.py",
@@ -418,7 +399,6 @@ fn the_census_counts_what_the_compose_files_declare() {
             ports: 1,
             containers: 2,
             dsns: 2,
-            require_alive: 1,
             ignore_reasons: 1,
             nextest_names: 1
         }
@@ -459,188 +439,170 @@ fn the_stand_compose_files_are_found_in_the_tracked_tree() {
 #[test]
 fn the_census_counts_every_shape_a_stand_literal_takes() {
     let compose = fixture_compose();
-    let shapes: [(&str, &str, &str, [usize; 4]); 30] = [
+    let shapes: [(&str, &str, &str, [usize; 3]); 27] = [
         (
             "multi-line tuple",
             "tests/common/env.rs",
             "fn addr() -> (&'static str, u16) {\n    (\n        \"127.0.0.1\",\n        3307,\n    )\n}\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "typed const",
             "tests/common/env.rs",
             "pub const P: u16 = 3307;\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "port at end of line",
             "tests/live/a.rs",
             "let addr = (\"127.0.0.1\", 3307",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
-        ("python PORT", "dev/x.py", "PORT = 3307\n", [1, 0, 0, 0]),
+        ("python PORT", "dev/x.py", "PORT = 3307\n", [1, 0, 0]),
         (
             "yaml port key",
             "dev/x.yaml",
             "source:\n  port: 3307\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "port in a comment",
             "tests/live/a.rs",
             "// the stand listens on 3307\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "longer number",
             "tests/live/a.rs",
             "let port = 13307;\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "decimal",
             "tests/live/a.rs",
             "let port = 1.3307;\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "port inside a longer word",
             "tests/live/a.rs",
             "// the report of 5440 rows\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "issue number on an export line",
             "tests/live/a.rs",
             "// export fix, see #3307\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "issue number beside a port word",
             "tests/live/a.rs",
             "// the port moved in #3307\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "issue number in a doc comment",
             "tests/live/a.rs",
             "/// Reports #5440\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "chunk size on an export line",
             "tests/live/a.rs",
             ".export_line(\"chunk_size: 10000\")\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "row array of round numbers",
             "tests/live/a.rs",
             "let rows = [\n    1000,\n    3000,\n];\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "timeout on a url line",
             "dev/x.py",
             "url = url + \"?serverSelectionTimeoutMS=3000\"\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "row count beside a port word",
             "tests/live/a.rs",
             "MongoTest::connect(PORT, &db).seed_int_id(\"bench\", 3000);\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "round port in a url",
             "dev/x.yaml",
             "endpoint: http://127.0.0.1:10000/blob\n",
-            [1, 1, 0, 0],
+            [1, 1, 0],
         ),
         (
             "round port in a multi-line tuple",
             "tests/common/env.rs",
             "(\n    \"127.0.0.1\",\n    10000,\n)\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "i32 const",
             "tests/live/a.rs",
             "const PG: i32 = 5440;\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "python name assignment",
             "dev/x.py",
             "pg = 5440\n",
-            [1, 0, 0, 0],
+            [1, 0, 0],
         ),
         (
             "size const",
             "tests/live/a.rs",
             "const N: usize = 3000;\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
         (
             "http dsn",
             "dev/x.py",
             "url = 'http://localhost:8123/ping'\n",
-            [1, 1, 0, 0],
+            [1, 1, 0],
         ),
         (
             "any scheme dsn",
             "dev/x.py",
             "url = 'sqlite+x://u:p@host/db'\n",
-            [0, 1, 0, 0],
+            [0, 1, 0],
         ),
         (
             "raw ignore reason",
             "tests/live/a.rs",
             "#[ignore = r\"needs the compose pg\"]\n",
-            [0, 0, 1, 0],
+            [0, 0, 1],
         ),
         (
             "hashed raw ignore reason",
             "tests/live/a.rs",
             "#[ignore = r#\"needs the compose pg\"#]\n",
-            [0, 0, 1, 0],
+            [0, 0, 1],
         ),
         (
             "ignore reason over two lines",
             "tests/live/a.rs",
             "#[ignore =\n    \"needs the compose pg\"]\n",
-            [0, 0, 1, 0],
+            [0, 0, 1],
         ),
         (
             "commented ignore reason",
             "tests/live/a.rs",
             "// #[ignore = \"needs the compose pg\"]\n",
-            [0, 0, 0, 0],
-        ),
-        (
-            "aliased require_alive",
-            "tests/live/a.rs",
-            "use common::env::require_alive as alive;\n",
-            [0, 0, 0, 1],
-        ),
-        (
-            "require_alive call",
-            "tests/live/a.rs",
-            "    require_alive(LiveService::Pg);\n",
-            [0, 0, 0, 1],
-        ),
-        (
-            "function definition",
-            "tests/common/env.rs",
-            "pub fn require_alive(s: S) {}\n",
-            [0, 0, 0, 0],
+            [0, 0, 0],
         ),
     ];
     let mut wrong = Vec::new();
     for (shape, path, text, want) in shapes {
         let files = [(path.to_string(), text.to_string())];
         let got = measure(&files, "", &compose);
-        let got = [got.ports, got.dsns, got.ignore_reasons, got.require_alive];
+        let got = [got.ports, got.dsns, got.ignore_reasons];
         if got != want {
             wrong.push(format!("{shape}: counted {got:?}, wanted {want:?}"));
         }
@@ -648,7 +610,7 @@ fn the_census_counts_every_shape_a_stand_literal_takes() {
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "[ports, DSNs, ignore reasons, require_alive calls] per shape"
+        "[ports, DSNs, ignore reasons] per shape"
     );
 }
 

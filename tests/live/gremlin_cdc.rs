@@ -22,7 +22,7 @@
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
-use crate::common::need::{FakeGcs, MysqlCdc, Toxiproxy, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
@@ -97,8 +97,9 @@ fn seed_backlog(c: &mut mysql::PooledConn, tbl: &str, rows: usize) {
 // kill stay; the checkpoint is wherever the last completed roll left it; the
 // re-run must close the gap — union of parts == full backlog.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_kill");
     let mut c = conn();
@@ -110,7 +111,7 @@ fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
     let out = d.path().join("out");
     let ckpt = d.path().join("cdc.ckpt");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out);
+    let rig = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out);
 
     // Pin, then a 5k-row backlog (25 parts at rollover: 200).
     let st = rig.run_args(&[]).status;
@@ -252,8 +253,9 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
 // fails (read-only state dir — same error class as ENOSPC), the run must fail
 // loudly, and because the ack never ran, the retry re-reads — never loses.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_ckpt");
     let mut c = conn();
@@ -267,7 +269,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     let ckpt = ro_dir.join("cdc.ckpt");
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
+    let rig = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
         &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
         "the flush is committed before its checkpoint is written, so a checkpoint that cannot be written leaves the flush for the next run to re-read",
     );
@@ -296,7 +298,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     // The ack never ran, so the retry must re-deliver both rows.
     let out2 = d.path().join("out2");
     std::fs::create_dir_all(&out2).unwrap();
-    let rig2 = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out2);
+    let rig2 = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out2);
     let st = rig2.run_args(&[]).status;
     assert!(st.success());
     let ids: std::collections::HashSet<i64> = distinct_ids(&out)

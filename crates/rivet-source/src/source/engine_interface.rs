@@ -1,6 +1,5 @@
 //! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
 
-use crate::source::preflight::{ExportProbe, ProbedSource};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +10,7 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;

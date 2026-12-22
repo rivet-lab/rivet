@@ -4,7 +4,7 @@ use crate::common::need::{Mongo, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
 enum Eng {
     Mysql,
@@ -52,10 +52,7 @@ impl Eng {
     }
 
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
-        }
+        if self == Eng::Oracle { "V" } else { "v" }
     }
 
     fn rig(self, table: &str) -> Rig {
