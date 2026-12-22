@@ -685,6 +685,26 @@ pub fn no_success_note(
     })
 }
 
+/// The selected runs a newer whole-table run replaces: recorded as loaded, their files never read.
+fn superseded_runs(
+    plan: &load::plan::LoadPlan,
+    new: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<String>> {
+    match plan.mode {
+        load::plan::LoadMode::Full => Ok(Vec::new()),
+        load::plan::LoadMode::Incremental => Ok(split_runs(new).superseded),
+        load::plan::LoadMode::Cdc if plan.layout.compacts() => {
+            let baseline = new
+                .iter()
+                .filter(|(_, m)| is_baseline_leg(m))
+                .cloned()
+                .collect();
+            load::reconcile::latest_baseline_generation(baseline).map(|(_, ids)| ids)
+        }
+        load::plan::LoadMode::Cdc => Ok(Vec::new()),
+    }
+}
+
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
@@ -780,7 +800,9 @@ pub fn prepare_load(
         eprintln!("{note}");
     }
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
-    let uris = load::reconcile::select_load_uris(store, &plan.gcs_prefix, &new)?;
+    let superseded = superseded_runs(plan, &new)?;
+    let uris =
+        load::reconcile::select_load_uris_except(store, &plan.gcs_prefix, &new, &superseded)?;
     let source_run_ids: Vec<String> = new.iter().map(|(_, m)| m.run_id.clone()).collect();
     if nothing_to_load(holds_whole_table_pass(plan, &new), uris.is_empty()) {
         eprintln!(

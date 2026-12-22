@@ -247,7 +247,7 @@ fn seeded(mut scn: CdcScenario) -> CdcScenario {
 }
 
 /// `kind`'s CDC scenario shaped by `shape`, with `1..=FIRST` at the source before anything is anchored.
-fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenario {
+pub(crate) fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenario {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             CdcScenario::pg_seeded_with("cyc_cdc", CDC_COLS, 1..=FIRST, |r, _| shape(r, "id"))

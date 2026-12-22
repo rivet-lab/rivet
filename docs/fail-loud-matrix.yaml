@@ -786,6 +786,52 @@ scenarios:
     varies: none
     cell: { test: each_whole_table_stop_carries_its_code }
 
+  - id: refusal_load_lost_part__full
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_full]
+    postgres: { test: refusal_load_lost_part_full_postgres }
+    mysql: { test: refusal_load_lost_part_full_mysql }
+    mssql: { test: refusal_load_lost_part_full_mssql }
+    oracle: { test: refusal_load_lost_part_full_oracle }
+    mongo: { test: refusal_load_lost_part_full_mongo }
+
+  - id: refusal_load_lost_part__chunked
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_chunked]
+    postgres: { test: refusal_load_lost_part_chunked_postgres }
+    mysql: { test: refusal_load_lost_part_chunked_mysql }
+    mssql: { test: refusal_load_lost_part_chunked_mssql }
+    oracle: { test: refusal_load_lost_part_chunked_oracle }
+
+  - id: refusal_load_lost_part__incremental
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_incremental]
+    postgres: { test: refusal_load_lost_part_incremental_postgres }
+    mysql: { test: refusal_load_lost_part_incremental_mysql }
+    mssql: { test: refusal_load_lost_part_incremental_mssql }
+    oracle: { test: refusal_load_lost_part_incremental_oracle }
+
+  - id: refusal_load_lost_part__keyset_incremental
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_chunked]
+    postgres: { test: refusal_load_lost_part_keyset_incremental_postgres }
+    mysql: { test: refusal_load_lost_part_keyset_incremental_mysql }
+    mssql: { test: refusal_load_lost_part_keyset_incremental_mssql }
+    oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
+
+  - id: refusal_load_lost_part__cdc
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a change stream's run lost one part; two loads name the part, exit 5 and leave the table as it was, and a fresh snapshot into a new prefix, loaded after the TRUNCATE that load prints, delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [cdc_load]
+    postgres: { test: refusal_load_lost_part_cdc_postgres }
+    mysql: { test: refusal_load_lost_part_cdc_mysql }
+    mssql: { test: refusal_load_lost_part_cdc_mssql }
+    mongo: { test: refusal_load_lost_part_cdc_mongo }
+
   - id: refusal_load_key_column_lands_inexact
     what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again"
     code: [RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT]

@@ -1943,6 +1943,66 @@ define_scenarios! {
             test: "each_whole_table_stop_carries_its_code",
         }),
     };
+    RefusalLoadLostPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__full",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_full",
+        }),
+    };
+    RefusalLoadLostPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__chunked",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_chunked",
+        }),
+    };
+    RefusalLoadLostPartIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "an_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_incremental",
+        }),
+    };
+    RefusalLoadLostPartKeysetIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__keyset_incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_keyset_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_keyset_incremental",
+        }),
+    };
+    RefusalLoadLostPartCdc => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__cdc",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a change stream's run lost one part; two loads name the part, exit 5 and leave the table as it was, and a fresh snapshot into a new prefix, loaded after the TRUNCATE that load prints, delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::CdcLoad],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_cdc_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_cdc",
+        }),
+    };
     RefusalLoadKeyColumnLandsInexact => {
         matrix: FailLoud,
         id: "refusal_load_key_column_lands_inexact",
