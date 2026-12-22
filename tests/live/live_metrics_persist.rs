@@ -26,7 +26,7 @@
 //! it happens, so `longest_chunk_ms` is derivable (the parallel runner batches
 //! completions post-scope and yields `None`).
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The complete set of harm counters each engine's probe reads. The probe
@@ -274,9 +274,9 @@ fn mysql_run_persists_source_harm_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_run_persists_source_harm_rows() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let table = seed_mssql_numeric_table(200);
     let export = unique_name("metrics_harm_mssql");

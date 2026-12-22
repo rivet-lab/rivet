@@ -69,6 +69,19 @@ pub(crate) fn a_memory_budget_shrinks_the_chunk(
     );
 }
 
+/// The numeric fixture at 20,000 rows, its statistics refreshed by `refresh`, is cut into several chunks by a 1 MB budget.
+pub(crate) fn a_memory_budget_shrinks_a_numeric_export(engine: SqlEngine, refresh: impl Fn(&str)) {
+    let (table, _drop) = engine.numeric_table(20_000);
+    refresh(&table);
+    a_memory_budget_shrinks_the_chunk(
+        engine,
+        &table,
+        "mem_budget",
+        "chunk_size_memory_mb: 1",
+        AMOUNT_COLUMNS,
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_chunked_auto_resolves_chunk_column_from_pk() {
@@ -81,13 +94,6 @@ fn mysql_chunked_auto_resolves_chunk_column_from_pk() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_chunk_size_memory_mb_derives_chunk_size() {
     let _mysql = needs::<Mysql>();
-    let (table, _drop) = SqlEngine::Mysql.numeric_table(20_000);
-    SqlEngine::Mysql.refresh_row_estimate(&table);
-    a_memory_budget_shrinks_the_chunk(
-        SqlEngine::Mysql,
-        &table,
-        "mem_budget",
-        "chunk_size_memory_mb: 1",
-        AMOUNT_COLUMNS,
-    );
+    let refresh = |table: &str| SqlEngine::Mysql.refresh_row_estimate(table);
+    a_memory_budget_shrinks_a_numeric_export(SqlEngine::Mysql, refresh);
 }

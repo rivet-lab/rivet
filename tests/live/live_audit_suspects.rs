@@ -2,7 +2,7 @@
 //! the contract as "the run either delivers what the source holds, or fails loudly
 //! naming why" — a green exit over a divergent destination is the failure.
 
-use crate::common::need::{DuckDb, MongoRs, Postgres, needs};
+use crate::common::need::{DuckDb, MongoRs, Mssql, Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -215,9 +215,9 @@ fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_high
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = unique_name("aud_dtcur");
     mssql_exec(&format!(
         "IF OBJECT_ID('{table}') IS NOT NULL DROP TABLE {table}"
@@ -1131,9 +1131,9 @@ fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty
 
 /// A DATETIMEOFFSET's 7th fractional digit is graded at the microsecond delivery through the ledger's `today_render`, not failed for the known ns gap.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_datetimeoffset_seventh_digit_is_graded_at_todays_precision() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("aud_dto7");
     mssql_exec(&format!(
         "CREATE TABLE {table} (id INT PRIMARY KEY, t DATETIMEOFFSET(7));

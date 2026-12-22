@@ -1,5 +1,6 @@
 //! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze at 0 when the first streamed batch is all NULL.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 use arrow::array::types::Decimal128Type;
 use arrow::array::{Array, AsArray, RecordBatch};
@@ -30,9 +31,9 @@ impl Drop for MssqlCleanup {
 // DECIMAL(10,2) 123.45 exports as 123.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     // 600 leading NULLs > PROBE_BATCH_SIZE (500): the schema-freezing first
     // batch contains no non-null decimal to infer the scale from, regardless
@@ -135,9 +136,9 @@ fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
 // ... as NaiveDateTime"). Asserts CORRECT behavior: the export succeeds and the
 // column keeps its UTC instant, tz-typed. RED before the FixedOffset fallback.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table_name = unique_name("dto_batch");
     mssql_drop_table(&table_name);
     mssql_exec(&format!(
@@ -184,9 +185,9 @@ fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
 
 /// A query over `datetime2(7)` and `datetimeoffset(7)` columns with a tick past every microsecond delivers the tick, and the rig oracle reads the source query at the same precision.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_over_datetime2_7_and_datetimeoffset_7_is_graded_at_the_tick_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table_name = unique_name("dt7_query");
     mssql_drop_table(&table_name);
     mssql_exec(&format!(

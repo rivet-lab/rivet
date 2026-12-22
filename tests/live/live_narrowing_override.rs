@@ -1,5 +1,6 @@
 //! A `columns:` time override that keeps fewer fraction digits than a result column holds is reported lossy on batch and on CDC, decided per result column of the query; delivered rows are read back with arrow.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -145,9 +146,9 @@ fn mssql_table() -> (String, MssqlTable) {
 
 /// A SQL Server batch override is graded per result column: the table, an alias, a join and a CAST to a coarser type each draw the verdict their own column deserves, and the rows are what the verdict says; `timestamp_tz_ns` over `datetimeoffset(7)` stays refused by code.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (t, _guard) = mssql_table();
     let cases: &[BatchCase] = &[
         (

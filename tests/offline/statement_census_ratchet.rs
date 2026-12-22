@@ -56,7 +56,7 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 const CREATE_TABLE_PIN: usize = 1035; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
-const INSERT_PIN: usize = 1499; // ratchet-pin: statement-insert (review 2027-02-01)
+const INSERT_PIN: usize = 1497; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 const DROP_PIN: usize = 820; // ratchet-pin: statement-drop (review 2027-02-01)

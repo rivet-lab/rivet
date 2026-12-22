@@ -19,6 +19,7 @@
 //! | `mysql_chunked_resume_with_completed_run_gives_actionable_message`      | `mssql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `mysql_full_mode_resume_flag_is_rejected`                               | `mssql_full_mode_resume_flag_is_rejected`                                  |
 
+use crate::common::need::{DuckDb, Mssql, needs};
 use crate::common::*;
 
 fn cfg_dir_with(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -67,9 +68,9 @@ fn seed_cursor_table(rows: i64) -> (String, MssqlCursorCleanup) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_full_mode_repeated_run_accumulates_manifest_entries() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     let table = seed_mssql_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("qa12ms_full");
@@ -118,14 +119,14 @@ fn mssql_full_mode_repeated_run_accumulates_manifest_entries() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
     // SQL Server twin of the pg roast_rapid test: run-uniqueness for the batch
     // incremental path under SUB-SECOND back-to-back runs. The resilience
     // matrix cell previously stood on the two-full-runs test, which never
     // exercises rapid incremental deltas — the exact regime where a
     // second-granularity part stamp silently loses a delta.
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     const N: i64 = 6;
     let name = unique_name("ms_clobber_inc");
     mssql_drop_table(&name);
@@ -171,9 +172,9 @@ fn mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_pa
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table_name, _guard) = seed_cursor_table(15);
     let export_name = unique_name("qa12ms_inc_exp");
@@ -208,9 +209,9 @@ fn mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_third_run_picks_up_newly_inserted_rows() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table_name, _guard) = seed_cursor_table(5);
     let export_name = unique_name("qa12ms_inc2_exp");
@@ -246,9 +247,9 @@ fn mssql_incremental_third_run_picks_up_newly_inserted_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_resume_without_prior_run_fails_with_actionable_message() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(20);
     let export_name = unique_name("qa12ms_chunk");
     let out = tempfile::tempdir().unwrap();
@@ -284,9 +285,9 @@ fn mssql_chunked_resume_without_prior_run_fails_with_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_resume_with_completed_run_gives_actionable_message() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(20);
     let export_name = unique_name("qa12ms_resume_done");
     let out = tempfile::tempdir().unwrap();
@@ -332,9 +333,9 @@ fn mssql_chunked_resume_with_completed_run_gives_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_full_mode_resume_flag_is_rejected() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(10);
     let export_name = unique_name("qa12ms_full_norsm");
     let out = tempfile::tempdir().unwrap();

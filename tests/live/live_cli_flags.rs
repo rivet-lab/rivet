@@ -1902,7 +1902,7 @@ fn parallel_processes_sigterm_reaps_children_no_orphans_mysql() {
 #[ignore = "live: requires docker compose mssql (unix only)"]
 #[cfg(unix)]
 fn parallel_processes_sigterm_reaps_children_no_orphans_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (t1, t2) = (seed_mssql_numeric_table(5), seed_mssql_numeric_table(5));
     let out1 = tempfile::tempdir().unwrap();
     let rig = Rig::mssql_batch(t1.name())

@@ -1,5 +1,6 @@
 //! SQL Server MONEY and SMALLMONEY are delivered exact over their whole range.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 const MONEY: &[&str] = &[
@@ -57,9 +58,9 @@ fn server_rendering(table: &str) -> Vec<String> {
 
 /// A money value of 9e11 or more is delivered exact, as are the type's extremes and the NULL row.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn money_and_smallmoney_keep_every_digit_over_their_whole_range() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (ty, values) in [("MONEY", MONEY), ("SMALLMONEY", SMALLMONEY)] {
         let (table, _guard) = table_of(ty, values);
         let rig = Rig::mssql_batch(&table);
@@ -82,9 +83,9 @@ const NEAR: &[&str] = &[
 
 /// A MONEY value inside the old f64-exact range under the default mapping is delivered as it was before.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn money_inside_the_old_range_keeps_its_digits() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of("MONEY", NEAR);
     let rig = Rig::mssql_batch(&table);
     rig.run_ok();
@@ -93,9 +94,9 @@ fn money_inside_the_old_range_keeps_its_digits() {
 
 /// A `float64` override over MONEY delivers the nearest f64 of the server's value, NULL kept.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_float64_override_over_money_delivers_the_nearest_f64() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of("MONEY", NEAR);
     let rig = Rig::mssql_batch(&table).export_line("columns: {v: float64}");
     rig.run_ok();
@@ -108,9 +109,9 @@ fn a_float64_override_over_money_delivers_the_nearest_f64() {
 
 /// A `decimal(19,2)` override over MONEY delivers the values that fit two decimals as the server prints them.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_narrower_decimal_override_over_money_delivers_values_that_fit() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of("MONEY", &["900719925474.09", "-5.5", "0", "12.34"]);
     let rig = Rig::mssql_batch(&table).export_line("columns: {v: \"decimal(19,2)\"}");
     rig.run_ok();
@@ -125,9 +126,9 @@ fn a_narrower_decimal_override_over_money_delivers_values_that_fit() {
 
 /// A `decimal(19,2)` override over a MONEY value holding four decimals is refused by code, never written rounded.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_narrower_decimal_override_over_money_refuses_a_value_it_would_round() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of("MONEY", &["12.34", "123.4567"]);
     let rig = Rig::mssql_batch(&table).export_line("columns: {v: \"decimal(19,2)\"}");
     let out = rig.run();
@@ -139,9 +140,9 @@ fn a_narrower_decimal_override_over_money_refuses_a_value_it_would_round() {
 
 /// A MONEY cursor column advances the incremental run by its value: the second run delivers only the row past the stored cursor.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_money_cursor_column_advances_an_incremental_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_money_cursor");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (id INT PRIMARY KEY, v MONEY NOT NULL);\n\
@@ -178,9 +179,9 @@ fn a_money_cursor_column_advances_an_incremental_run() {
 
 /// A sql_variant holding MONEY is delivered as the text the server renders it, whatever the money decode.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sql_variant_holding_money_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_money_variant");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (id INT PRIMARY KEY, v SQL_VARIANT NULL);\n\

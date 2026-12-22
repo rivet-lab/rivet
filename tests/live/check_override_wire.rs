@@ -1,6 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Mysql, Oracle, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs};
 use crate::common::*;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -89,9 +89,9 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_float_column_declared_string_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     an_override_is_refused(
         Rig::mssql_batch,
         "ovw_wire_ms",
@@ -179,9 +179,9 @@ fn check_says_it_read_no_values_only_under_columns_mysql() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_says_it_read_no_values_only_under_columns_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let name = unique_name("ovw_note_ms");
     let out = tempfile::tempdir().unwrap();
     let rig = || {
@@ -328,9 +328,9 @@ fn a_nanosecond_timestamp_override_is_refused_on_an_empty_source_mysql() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_the_declared_type_cannot_read_is_refused_not_an_internal_stop_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (expr, declared, label) in [
         ("CAST(1 AS TINYINT)", "bool", "bool"),
         ("CAST(1 AS INT)", "float8", "float64"),
@@ -406,21 +406,24 @@ const WIDE_DECIMAL_CASES: [(&str, &str, &str); 2] = [
     ("decimal(50,40)", "decimal(38,2)", "12.50"),
 ];
 
-#[test]
-#[ignore = "live: mssql"]
-fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_mssql() {
-    require_alive(LiveService::Mssql);
+/// Every wide-decimal case over `column` of `query` on `rig_of`'s engine is refused, and its valid declaration delivers.
+fn a_wide_decimal_override_is_refused(
+    rig_of: fn(&str) -> Rig,
+    query: &str,
+    column: &str,
+    prefix: &str,
+) {
     for case in WIDE_DECIMAL_CASES {
         wide_decimal_refusal_then_valid_declaration_delivers(
             |name, declared| {
-                Rig::mssql_batch(name)
-                    .query("SELECT CAST(12.5 AS DECIMAL(10,2)) AS d")
+                rig_of(name)
+                    .query(query)
                     .mode("full")
                     .export_line("columns:")
-                    .export_line(&format!("  d: \"{declared}\""))
+                    .export_line(&format!("  {column}: \"{declared}\""))
             },
-            "d",
-            "ovw_dec_ms",
+            column,
+            prefix,
             case,
         );
     }
@@ -428,22 +431,26 @@ fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_mssql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_mssql() {
+    let _mssql = needs::<Mssql>();
+    a_wide_decimal_override_is_refused(
+        Rig::mssql_batch,
+        "SELECT CAST(12.5 AS DECIMAL(10,2)) AS d",
+        "d",
+        "ovw_dec_ms",
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_decimal_override_past_precision_38_is_refused_by_the_wire_check_oracle() {
     let _oracle = needs::<Oracle>();
-    for case in WIDE_DECIMAL_CASES {
-        wide_decimal_refusal_then_valid_declaration_delivers(
-            |name, declared| {
-                Rig::oracle_batch(name)
-                    .query("SELECT CAST(12.5 AS NUMBER(10,2)) AS d FROM dual")
-                    .mode("full")
-                    .export_line("columns:")
-                    .export_line(&format!("  D: \"{declared}\""))
-            },
-            "D",
-            "ovw_dec_or",
-            case,
-        );
-    }
+    a_wide_decimal_override_is_refused(
+        Rig::oracle_batch,
+        "SELECT CAST(12.5 AS NUMBER(10,2)) AS d FROM dual",
+        "D",
+        "ovw_dec_or",
+    );
 }
 
 const UNMAPPED_REFUSAL: Refused<'static> = Refused::by_code("RIVET_TYPE_UNSAFE_MAPPING", 1);
@@ -520,15 +527,28 @@ fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_postgres()
     });
 }
 
+/// The full csv export of `query` on `rig_of`'s engine delivers `cell` for `column` declared `declared`, as `check` admits.
+fn a_csv_cell_is_delivered(
+    rig_of: fn(&str) -> Rig,
+    prefix: &str,
+    query: &str,
+    (column, declared, cell): (&str, &str, &str),
+) {
+    let name = unique_name(prefix);
+    let rig = rig_of(&name).query(query).mode("full");
+    csv_column_is_delivered_like_check(rig, &name, column, declared, |l| l == cell);
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_mysql() {
     let _mysql = needs::<Mysql>();
-    let name = unique_name("fmt_dec_my");
-    let rig = Rig::mysql_batch(&name)
-        .query("SELECT CAST(12.5 AS DECIMAL(10,2)) AS d")
-        .mode("full");
-    csv_column_is_delivered_like_check(rig, &name, "d", "decimal(60,10)", |l| l == "12.5000000000");
+    a_csv_cell_is_delivered(
+        Rig::mysql_batch,
+        "fmt_dec_my",
+        "SELECT CAST(12.5 AS DECIMAL(10,2)) AS d",
+        ("d", "decimal(60,10)", "12.5000000000"),
+    );
 }
 
 /// A column no Arrow type carries, declared as an integer, is refused by the run and both `check` spellings with the one wire-mismatch code, naming the column.
@@ -599,16 +619,15 @@ fn check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_mssql() {
-    require_alive(LiveService::Mssql);
-    let name = unique_name("fmt_ns_ms");
-    let rig = Rig::mssql_batch(&name)
-        .query("SELECT CAST('2024-01-01 10:30:00' AS DATETIME2) AS d")
-        .mode("full");
-    csv_column_is_delivered_like_check(rig, &name, "d", "timestamp_ns", |l| {
-        l == "2024-01-01T10:30:00.000000000"
-    });
+    let _mssql = needs::<Mssql>();
+    a_csv_cell_is_delivered(
+        Rig::mssql_batch,
+        "fmt_ns_ms",
+        "SELECT CAST('2024-01-01 10:30:00' AS DATETIME2) AS d",
+        ("d", "timestamp_ns", "2024-01-01T10:30:00.000000000"),
+    );
 }
 
 /// The csv text of a whole-table export of `table` under `format: csv`.
@@ -633,10 +652,10 @@ fn csv_text_of_table_mssql(table: &str) -> String {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql()
  {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let coarse = unique_name("csv_dt_coarse");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{coarse} (id INT PRIMARY KEY, c0 DATETIME2(0) NOT NULL, c3 DATETIME2(3) NOT NULL, \
@@ -678,13 +697,12 @@ fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the
 #[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_oracle() {
     let _oracle = needs::<Oracle>();
-    let name = unique_name("fmt_ns_or");
-    let rig = Rig::oracle_batch(&name)
-        .query("SELECT TIMESTAMP '2024-01-01 10:30:00' AS D FROM dual")
-        .mode("full");
-    csv_column_is_delivered_like_check(rig, &name, "D", "timestamp_ns", |l| {
-        l == "2024-01-01T10:30:00.000000000"
-    });
+    a_csv_cell_is_delivered(
+        Rig::oracle_batch,
+        "fmt_ns_or",
+        "SELECT TIMESTAMP '2024-01-01 10:30:00' AS D FROM dual",
+        ("D", "timestamp_ns", "2024-01-01T10:30:00.000000000"),
+    );
 }
 
 const FIRST_ROW_PROBE: &str = ") rivet_probe";
@@ -846,9 +864,9 @@ fn mssql_first_row_probes_of(marker: &str) -> i64 {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
-    require_alive(LiveService::Mssql);
+    let mssql = needs::<Mssql>();
     let marker = unique_name("ovw_once_ms_col");
     let out = tempfile::tempdir().unwrap();
     let name = unique_name("ovw_once_ms");
@@ -857,7 +875,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
         Some((&marker, "decimal(12,2)")),
         out.path(),
     );
-    let cost = check_cost_through_forward(rig, &name, MSSQL_URL, out.path(), &|_| {
+    let cost = check_cost_through_forward(rig, &name, &mssql.url(), out.path(), &|_| {
         usize::try_from(mssql_first_row_probes_of(&marker)).unwrap()
     });
     assert_eq!(

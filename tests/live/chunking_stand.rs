@@ -16,7 +16,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
-use crate::common::need::{FakeGcs, Minio, Mongo, Mysql, Postgres, needs};
+use crate::common::need::{FakeGcs, Minio, Mongo, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -1796,9 +1796,9 @@ fn stand_keyset_unsigned_key_completeness_mysql() {
 /// CONVERT(nvarchar(max), ..) fix the probe returns nvarchar(max) (no cap), so the
 /// plan builds and the export completes. RED against the un-CONVERTed query.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_wide_table_introspection_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("stand_wide");
     let guard = StandCleanup(Eng::Ms, table.clone());
     // 160 int columns of 30-char names — the STRING_AGG of the names exceeds 8000

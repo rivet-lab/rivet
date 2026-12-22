@@ -14,7 +14,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::collections::BTreeSet;
@@ -1866,9 +1866,9 @@ fn keyset_checkpoint_resume_pg_second_run_captures_only_new_keys() {
 /// (1000 → 1000 → 1500, never 2500). Keys are 6-digit zero-padded so lexical
 /// keyset order == numeric order.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_resume_mssql_second_run_captures_only_new_keys() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
 
     let table = unique_name("ms_keyset_ckpt");
     struct MsDrop(String);
@@ -2500,9 +2500,9 @@ fn keyset_resume_refuses_when_a_committed_page_was_deleted_between_attempts() {
 /// decimal) is not a keyset key — seek paging on it skips rows sharing a boundary value. RED against
 /// the per-column WHERE filters that let the index's surviving column count as "single-column".
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_composite_unique_leading_column_is_refused_as_keyset_key() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (label, ddl) in [
         (
             "nullable",
@@ -2538,9 +2538,9 @@ fn mssql_composite_unique_leading_column_is_refused_as_keyset_key() {
 /// H25: a COMPOSITE integer primary key on SQL Server is not a single-integer PK — chunked mode
 /// with no `chunk_column` must refuse, as on PostgreSQL and MySQL, rather than auto-pick one part.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ms_cmp_pk");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (order_id INT NOT NULL, line_no SMALLINT NOT NULL, \

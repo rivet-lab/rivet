@@ -3,32 +3,26 @@
 //! the same path on Postgres/MySQL. SQL Server (MSSQL) twin of
 //! `tests/live_mysql_chunked.rs`.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 use crate::live_mysql_chunked::{
-    AMOUNT_COLUMNS, a_memory_budget_shrinks_the_chunk, chunking_resolves_the_primary_key,
+    AMOUNT_COLUMNS, a_memory_budget_shrinks_a_numeric_export, chunking_resolves_the_primary_key,
 };
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_auto_resolves_chunk_column_from_pk() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _drop) = SqlEngine::Mssql.numeric_table(2_000);
     chunking_resolves_the_primary_key(SqlEngine::Mssql, &table, AMOUNT_COLUMNS);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunk_size_memory_mb_derives_chunk_size() {
-    require_alive(LiveService::Mssql);
-    let (table, _drop) = SqlEngine::Mssql.numeric_table(20_000);
-    mssql_exec(&format!("UPDATE STATISTICS {table}"));
-    a_memory_budget_shrinks_the_chunk(
-        SqlEngine::Mssql,
-        &table,
-        "mem_budget",
-        "chunk_size_memory_mb: 1",
-        AMOUNT_COLUMNS,
-    );
+    let _mssql = needs::<Mssql>();
+    let refresh = |table: &str| mssql_exec(&format!("UPDATE STATISTICS {table}"));
+    a_memory_budget_shrinks_a_numeric_export(SqlEngine::Mssql, refresh);
 }
 
 /// Epic 18 A2: keyset (seek) pagination on a **non-PK** single-column unique
@@ -37,9 +31,9 @@ fn mssql_chunk_size_memory_mb_derives_chunk_size() {
 /// PK as a keyset key, so `chunk_by_key: <unique non-PK col>` bailed with
 /// "not a usable keyset key"; now it runs via keyset.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_keyset_on_non_pk_unique_index() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     mssql_drop_table("a2_keyset_unique");
     mssql_exec(
@@ -82,9 +76,9 @@ fn mssql_keyset_on_non_pk_unique_index() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (batch stack :1433)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_chunk_by_key_on_a_nullable_unique_key_bails_loud() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     mssql_drop_table("a2_keyset_nullable");
     mssql_exec(
         "CREATE TABLE a2_keyset_nullable (\

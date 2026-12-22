@@ -20,6 +20,7 @@
 //! | `mysql_repair_execute_flag_exits_zero_when_nothing_to_repair`         | `mssql_repair_execute_flag_exits_zero_when_nothing_to_repair`         |
 //! | `mysql_repair_format_json_emits_valid_json_plan`                      | `mssql_repair_format_json_emits_valid_json_plan`                      |
 
+use crate::common::need::{DuckDb, Mssql, needs};
 use crate::common::*;
 
 /// Seed a row_count-row MSSQL table, write a chunked config with checkpoint,
@@ -50,9 +51,9 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (MssqlTable, Rig) {
 // ─── RR1: reconcile pretty — all partitions match ────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_reconcile_all_match_exits_zero_with_pretty_output() {
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -86,9 +87,9 @@ fn mssql_reconcile_all_match_exits_zero_with_pretty_output() {
 // ─── RR2: reconcile --format json ────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_reconcile_format_json_emits_valid_json_report() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -132,9 +133,9 @@ fn mssql_reconcile_format_json_emits_valid_json_report() {
 // ─── RR3: reconcile --format json --output FILE ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_reconcile_format_json_output_flag_writes_report_to_file() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -172,9 +173,9 @@ fn mssql_reconcile_format_json_output_flag_writes_report_to_file() {
 // ─── RR4b: repair --report uses precomputed reconcile JSON ───────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_report_flag_uses_precomputed_reconcile_json() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
     let report_dir = tempfile::tempdir().unwrap();
@@ -224,9 +225,9 @@ fn mssql_repair_report_flag_uses_precomputed_reconcile_json() {
 // ─── RR4: repair dry-run — no mismatches ─────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_dryrun_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -248,9 +249,9 @@ fn mssql_repair_dryrun_exits_zero_when_nothing_to_repair() {
 // ─── RR5: repair --execute — no mismatches ───────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
@@ -266,9 +267,9 @@ fn mssql_repair_execute_flag_exits_zero_when_nothing_to_repair() {
 // ─── RR6: repair --format json dry-run ───────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_repair_format_json_emits_valid_json_plan() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 
