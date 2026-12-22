@@ -5,6 +5,7 @@
 //! that answered), is `tests/live/sec_keyword_value_credentials.rs`.
 
 use crate::dead_upstream::MONGO_FAST_REFUSAL;
+use rivet::config::capability::EngineCapabilities as _;
 use std::path::Path;
 
 /// Mixed case on purpose: the state key is lower-cased, so the search ignores case.

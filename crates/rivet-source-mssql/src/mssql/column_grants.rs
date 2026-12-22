@@ -92,7 +92,7 @@ fn read_columns(
 }
 
 /// The relation a configured name means and the columns of it the account may `SELECT`; refused when it may read none.
-pub fn readable_relation(
+pub(crate) fn readable_relation(
     src: &mut MssqlSource,
     configured: &str,
 ) -> Result<(String, String, ReadableColumns)> {
@@ -124,7 +124,7 @@ pub(crate) fn readable_now(
 }
 
 /// A capture instance's relation and captured columns.
-pub struct Capture {
+pub(crate) struct Capture {
     pub instance: String,
     pub schema: String,
     pub table: String,
@@ -294,7 +294,7 @@ impl KeyCatalog for MssqlKeys<'_> {
 }
 
 /// The readable columns of every configured table, keyed by its configured name; each table's key must be readable and its capture instance must hold exactly its readable columns.
-pub fn resolve_grants(
+pub(crate) fn resolve_grants(
     url: &str,
     tls: Option<&TlsConfig>,
     configured: &[String],

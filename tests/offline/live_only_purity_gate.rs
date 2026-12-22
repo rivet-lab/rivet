@@ -147,7 +147,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
     (
-        "crates/rivet-source/src/source/mssql/cdc.rs::fill",
+        "crates/rivet-source-mssql/src/mssql/cdc.rs::fill",
         0,
         0,
         1,
@@ -164,7 +164,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
     (
-        "crates/rivet-source/src/source/mssql/mod.rs::introspect_mssql_on",
+        "crates/rivet-source-mssql/src/mssql/mod.rs::introspect_mssql_on",
         0,
         0,
         1,
@@ -189,7 +189,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
     (
-        "crates/rivet-source/src/source/mssql/mod.rs::export",
+        "crates/rivet-source-mssql/src/mssql/mod.rs::export",
         2,
         1,
         1,
