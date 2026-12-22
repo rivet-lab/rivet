@@ -444,7 +444,7 @@ fn verdict_badge(status: &str) -> &'static str {
 }
 
 /// Quote a path for inclusion in a copy-pasteable shell command.
-pub(super) fn shell_quote(s: &str) -> String {
+pub(super) fn shell_quote(s: &str) -> String { // probe
     if s.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
     {
