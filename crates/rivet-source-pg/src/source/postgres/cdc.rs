@@ -28,12 +28,13 @@ pub(crate) struct ColumnNow {
     text_elems: bool,
 }
 
-/// What a session decodes a type label by: each domain at its base, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, the base of each domain name proven to mean what it meant at the write, and the slot its refusals name.
+/// What a session decodes a type label by: each domain at its base, each other type someone created, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, the base of each type name proven to mean what it meant at the write, and the slot its refusals name.
 #[derive(Default, Clone, Debug)]
 pub struct Domains {
     base: HashMap<String, String>,
     unresolved: std::collections::HashSet<String>,
     columns: HashMap<(String, String), HashMap<String, ColumnNow>>,
+    non_domains: std::collections::HashSet<String>,
     proven: HashMap<String, String>,
     slot: String,
 }
@@ -55,8 +56,18 @@ impl Domains {
         label.ends_with("[]") && self.get(label).map(String::as_str) == Some("text")
     }
 
+    /// Whether any label met so far is a user's type or one the catalog does not hold.
+    fn holds_user_types(&self) -> bool {
+        !(self.base.is_empty() && self.non_domains.is_empty() && self.unresolved.is_empty())
+    }
+
+    /// Whether a label is a type someone created, whose name another type can take.
+    fn names_user_type(&self, label: &str) -> bool {
+        self.base.contains_key(label) || self.non_domains.contains(label)
+    }
+
     fn reads_current(&self, label: &str) -> bool {
-        self.base.contains_key(label) || self.unresolved.contains(label)
+        self.names_user_type(label) || self.unresolved.contains(label)
     }
 
     fn current(&self, schema: &str, table: &str) -> Option<&HashMap<String, ColumnNow>> {
@@ -687,15 +698,6 @@ impl PgChangeStream {
                 bare_schema.insert(cfg.clone(), sch);
             }
         }
-        let TypeKnowledge {
-            domains,
-            known: known_labels,
-            decided: decided_oids,
-        } = load_domains(&mut client, configured_tables, &bare_schema)?;
-        let domains = Domains {
-            slot: slot.to_string(),
-            ..domains
-        };
         let existing = slot_plugin_on(&mut client, slot)?;
         match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
@@ -758,6 +760,15 @@ impl PgChangeStream {
                 }
             })
             .flatten();
+        let TypeKnowledge {
+            domains,
+            known: known_labels,
+            decided: decided_oids,
+        } = load_domains(&mut client, configured_tables, &bare_schema)?;
+        let domains = Domains {
+            slot: slot.to_string(),
+            ..domains
+        };
         Ok(Self {
             client,
             domains,
@@ -792,6 +803,7 @@ impl PgChangeStream {
         self.written_names = None;
         self.asked_names.clear();
         self.domains.proven.clear();
+        self.forget_user_types();
         let rows = read_pinned_text(&mut self.client, |c| {
             c.query(
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
@@ -899,6 +911,23 @@ impl PgChangeStream {
         Ok(())
     }
 
+    /// Drop what an unbounded drain learned of user types: the next batch can hold a value written after they changed.
+    fn forget_user_types(&mut self) {
+        let kept = self.bound.is_some()
+            || self.frontier == 0
+            || !self.domains.holds_user_types()
+            || seeded!("pg-cdc-user-types-kept-across-batches", true, false);
+        if kept {
+            return;
+        }
+        self.domains = Domains {
+            slot: std::mem::take(&mut self.domains.slot),
+            ..Domains::default()
+        };
+        self.known_labels.clear();
+        self.decided_oids.clear();
+    }
+
     /// One wire row as a change, cut to the columns the run may deliver.
     fn parse(&mut self, lsn: &str, data: &str) -> Result<Option<ChangeEvent>> {
         let Some(line) = td_line::tokenize(data) else {
@@ -986,8 +1015,12 @@ impl PgChangeStream {
         Ok(())
     }
 
-    /// Prove that each domain name in doubt still means what it meant when the change was written, so its value is read by that domain.
+    /// Prove that each type name in doubt still means what it meant when the change was written, so its value is read by that type.
     fn prove_names(&mut self, line: &td_line::Line<'_>) -> Result<()> {
+        if seeded!("pg-cdc-name-in-doubt-asked-per-row", true, false) {
+            self.asked_names.clear();
+            self.domains.proven.clear();
+        }
         for label in names_in_doubt(
             &self.domains,
             &self.configured_tables,
@@ -1990,8 +2023,9 @@ fn shifted_label_refusal(
              No change is lost: they stay in the slot. To deliver every one of them, \
              make the name mean its old type for one run: rename the type that bears \
              it now away, create a domain of that name over the type it stood for, \
-             re-run, then drop that domain and give the name back. If the column has \
-             since been given a type that reads the value otherwise, only a \
+             re-run, then drop that domain and give the name back. If the table no longer \
+             has a column of the name above, add one of that old type for the same run. \
+             If the column has since been given a type that reads the value otherwise, only a \
              re-baseline is left, and it delivers the rows as they are now, without the \
              changes between. {}",
             bad.join(", "),
@@ -2142,8 +2176,8 @@ const COLUMN_TYPES_SQL: &str = "\
       FROM col JOIN pg_type b ON b.oid = col.oid AND b.typtype <> 'd' \
       LEFT JOIN pg_type e ON e.oid = b.typelem";
 
-/// The base type of each named domain, and whether neither its row nor its schema's changed since the slot's catalog horizon, which no unread change precedes.
-const UNTOUCHED_DOMAINS_SQL: &str = "\
+/// The base type of each named type, and whether neither its row nor its schema's changed since the slot's catalog horizon, which no unread change precedes.
+const UNTOUCHED_TYPES_SQL: &str = "\
     WITH RECURSIVE d AS ( \
         SELECT t.oid AS top, t.oid, t.typtype, t.typbasetype, \
                pg_catalog.age(t.xmin) > pg_catalog.age(s.catalog_xmin) \
@@ -2151,7 +2185,7 @@ const UNTOUCHED_DOMAINS_SQL: &str = "\
           FROM pg_catalog.pg_type t \
           JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
           JOIN pg_catalog.pg_replication_slots s ON s.slot_name = $1::pg_catalog.text::pg_catalog.name \
-         WHERE t.typtype = 'd' AND pg_catalog.format_type(t.oid, NULL) = ANY($2::pg_catalog.text[]) \
+         WHERE pg_catalog.format_type(t.oid, NULL) = ANY($2::pg_catalog.text[]) \
         UNION ALL \
         SELECT d.top, b.oid, b.typtype, b.typbasetype, d.untouched \
           FROM d JOIN pg_catalog.pg_type b ON b.oid = d.typbasetype AND d.typtype = 'd') \
@@ -2164,7 +2198,7 @@ fn read_untouched_base(
     names: &[String],
 ) -> Result<Option<String>> {
     let rows = crate::connect::postgres::read_pinned_qualified(client, |c| {
-        c.query(UNTOUCHED_DOMAINS_SQL, &[&slot, &names])
+        c.query(UNTOUCHED_TYPES_SQL, &[&slot, &names])
     })?;
     let found: Vec<(String, Option<bool>)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     Ok(untouched_base(names.len(), &found))
@@ -2198,8 +2232,9 @@ fn read_written_names(
             continue;
         };
         for c in line.new.into_iter().chain(line.old.into_iter().flatten()) {
-            if !names.contains(&c.typ) {
-                names.insert(c.typ);
+            let name = owned_name(&c.typ);
+            if !names.contains(name) {
+                names.insert(name.to_string());
             }
         }
     }
@@ -2235,13 +2270,14 @@ fn names_in_doubt(
         .iter()
         .chain(line.old.iter().flatten())
         .filter(|c| {
-            let mapped = map_pg_value(domain_base(domains, &c.typ), &c.value, c.quoted);
+            let now = current.get(&c.name);
+            let (mapped, _) = read_by_label(domains, c, now);
             c.value != "unchanged-toast-datum"
-                && !domains.proven.contains_key(&c.typ)
-                && unresolved_as_text(c, current.get(&c.name)).is_none()
-                && name_may_be_taken(domains, c, current.get(&c.name), mapped.as_ref())
+                && !domains.proven.contains_key(owned_name(&c.typ))
+                && unresolved_as_text(c, now).is_none()
+                && name_may_be_taken(domains, c, now, mapped.as_ref())
         })
-        .map(|c| c.typ.clone())
+        .map(|c| owned_name(&c.typ).to_string())
         .collect()
 }
 
@@ -2337,8 +2373,12 @@ fn absorb_types(
     reached: Vec<ReachedType>,
 ) {
     for t in reached {
-        if let Some(base) = t.base {
-            domains.insert(t.label.clone(), base);
+        match t.base {
+            Some(base) => domains.insert(t.label.clone(), base),
+            None if t.oid >= FIRST_USER_OID => {
+                domains.non_domains.insert(t.label.clone());
+            }
+            None => {}
         }
         if let Some(elem) = &t.elem_typtype
             && array_is_server_text(t.oid, elem)
@@ -2446,6 +2486,29 @@ fn unresolved_as_text(c: &td_line::RawColumn, now: Option<&ColumnNow>) -> Option
     .flatten()
 }
 
+/// The first oid PostgreSQL gives to an object someone created.
+const FIRST_USER_OID: u32 = 16384;
+
+/// The name a label's type stands on: an array type is named after its element.
+fn owned_name(label: &str) -> &str {
+    label.strip_suffix("[]").unwrap_or(label)
+}
+
+/// A cell read by what its label means, with the base type unless it is read as a list its column left.
+fn read_by_label<'a>(
+    domains: &'a Domains,
+    c: &'a td_line::RawColumn,
+    now: Option<&ColumnNow>,
+) -> (Option<RivetValue>, Option<&'a str>) {
+    match left_array_elem(domains, &c.typ, now) {
+        Some(elem) => (map_pg_value(&format!("{elem}[]"), &c.value, c.quoted), None),
+        None => {
+            let base = domain_base(domains, &c.typ);
+            (map_pg_value(base, &c.value, c.quoted), Some(base))
+        }
+    }
+}
+
 /// The element type a server-text array label decodes through when its column now holds a list of another type.
 fn left_array_elem<'a>(
     domains: &'a Domains,
@@ -2473,13 +2536,20 @@ fn name_may_be_taken(
     now: Option<&ColumnNow>,
     mapped: Option<&RivetValue>,
 ) -> bool {
-    let Some(now) = now else { return false };
+    let null = !c.quoted && c.value == "null";
+    if null
+        || !domains.names_user_type(&c.typ)
+        || seeded!("pg-cdc-taken-domain-name-decoded-by-name", true, false)
+    {
+        return false;
+    }
+    if domains.is_server_text_array(&c.typ) && now.is_none_or(|n| !n.list) {
+        return false;
+    }
+    let Some(now) = now else { return true };
     let base = domain_base(domains, &c.typ);
-    base != c.typ
-        && !domains.is_server_text_array(&c.typ)
-        && now.label != c.typ
+    now.label != c.typ
         && now.base != base
-        && !seeded!("pg-cdc-taken-domain-name-decoded-by-name", true, false)
         && map_pg_value(&now.base, &c.value, c.quoted).as_ref() != mapped
 }
 
@@ -2504,31 +2574,27 @@ fn map_columns(
                     shifted: None,
                 };
             }
-            let (mapped, base) = match left_array_elem(domains, &c.typ, now) {
-                Some(elem) => (map_pg_value(&format!("{elem}[]"), &c.value, c.quoted), None),
-                None => {
-                    let base = domain_base(domains, &c.typ);
-                    let mapped = map_pg_value(base, &c.value, c.quoted);
-                    if !toast_unchanged && name_may_be_taken(domains, &c, now, mapped.as_ref()) {
-                        let (value, shifted) = match unresolved_as_text(&c, now) {
-                            Some(text) => (Some(text), None),
-                            None if domains.proven.contains_key(&c.typ) => (None, None),
-                            None => (Some(RivetValue::Null), Some(c.typ.clone())),
-                        };
-                        if let Some(value) = value {
-                            return ParsedColumn {
-                                shifted,
-                                name: c.name,
-                                value,
-                                toast_unchanged,
-                                unrepresentable: false,
-                                unresolved: None,
-                            };
-                        }
-                    }
-                    (mapped, Some(base))
+            let (mapped, base) = read_by_label(domains, &c, now);
+            if current.is_some()
+                && !toast_unchanged
+                && name_may_be_taken(domains, &c, now, mapped.as_ref())
+            {
+                let (value, shifted) = match unresolved_as_text(&c, now) {
+                    Some(text) => (Some(text), None),
+                    None if domains.proven.contains_key(owned_name(&c.typ)) => (None, None),
+                    None => (Some(RivetValue::Null), Some(c.typ.clone())),
+                };
+                if let Some(value) = value {
+                    return ParsedColumn {
+                        shifted,
+                        name: c.name,
+                        value,
+                        toast_unchanged,
+                        unrepresentable: false,
+                        unresolved: None,
+                    };
                 }
-            };
+            }
             let refused = mapped.is_none() && !toast_unchanged;
             let shifted = refused
                 && seeded!(
@@ -3191,12 +3257,10 @@ mod tests {
         let line = |v: &str| format!("table public.t: INSERT: id[integer]:1 b[d]:{v}");
         let read = |base: &str, v: &str, now: Option<ColumnNow>| {
             let mut d: Domains = [("d".to_string(), base.to_string())].into();
-            if let Some(now) = now {
-                d.columns.insert(
-                    ("public".to_string(), "t".to_string()),
-                    HashMap::from([("b".to_string(), now)]),
-                );
-            }
+            d.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                now.map(|now| ("b".to_string(), now)).into_iter().collect(),
+            );
             let ev = parse_test_decoding("0/1", &line(v), &d).unwrap().unwrap();
             (ev.poison.is_some(), ev.after.unwrap().remove(1))
         };
@@ -3236,7 +3300,8 @@ mod tests {
                 &bytes(b"007"),
             ),
             ("text", hex, own("bytea"), &bytes(br"\x0102ff")),
-            ("text", hex, None, &bytes(br"\x0102ff")),
+            ("text", hex, None, &refused),
+            ("text", "null", None, &(false, RivetValue::Null)),
         ] {
             assert_eq!(&read(base, v, now.clone()), want, "{base} {v} {now:?}");
         }
@@ -6234,7 +6299,7 @@ mod tests {
                 .query_one(
                     "SELECT coalesce(bool_and(age(t.xmin) > age(s.catalog_xmin)), true) \
                        FROM pg_type t, pg_replication_slots s \
-                      WHERE t.typtype = 'd' AND t.oid >= 16384 AND s.slot_name = $1::pg_catalog.text::pg_catalog.name",
+                      WHERE t.oid >= 16384 AND s.slot_name = $1::pg_catalog.text::pg_catalog.name",
                     &[&slot],
                 )
                 .unwrap()
@@ -6538,6 +6603,20 @@ mod tests {
             )
         };
         let bytes = r"'\x0102ff'";
+        let rename = "ALTER TABLE t RENAME COLUMN b TO c";
+        let gone = |base: &str, value: &str, by: &str| taken(base, value, by, rename);
+        let by_enum = |base: &str, value: &str| {
+            let (setup, after) = taken(base, value, "", "");
+            (
+                setup,
+                after.replace("CREATE DOMAIN d AS ", "CREATE TYPE d AS ENUM ('x')"),
+            )
+        };
+        let listed = |base: &str, value: &str, by: &str| {
+            let retype = format!("ALTER TABLE t ALTER COLUMN b TYPE {base}[]");
+            let (setup, after) = taken(base, value, by, &retype);
+            (setup.replace("b d)", "b d[])"), after)
+        };
         let text = |t: &str| Some(RivetValue::Bytes(t.as_bytes().to_vec()));
         let scenarios = [
             (
@@ -6578,6 +6657,27 @@ mod tests {
                 retyped("text", "'42'", "int USING b::int"),
                 text("42"),
             ),
+            ("bytea_enum", by_enum("bytea", bytes), None),
+            (
+                "bytea_list",
+                listed("bytea", r"ARRAY['\x0102ff'::bytea]::d[]", "text"),
+                None,
+            ),
+            (
+                "text_list",
+                listed("text", "'{007}'", "int"),
+                Some(RivetValue::Array(vec![text("007").unwrap()])),
+            ),
+            ("text_gone", gone("text", "'007'", "int"), None),
+            ("bytea_gone", gone("bytea", bytes, "text"), None),
+            (
+                "bytea_gone_kept",
+                (
+                    taken("bytea", "", "", "").0,
+                    format!("INSERT INTO t VALUES (1, {bytes}); {rename}"),
+                ),
+                Some(RivetValue::Bytes(vec![1, 2, 255])),
+            ),
         ];
         let mut diverged = Vec::new();
         for (tag, (setup, after), want) in &scenarios {
@@ -6586,7 +6686,8 @@ mod tests {
             let ok = match (&first, want) {
                 (Some((None, cell)), Some(want)) => cell == want,
                 (Some((Some(why), RivetValue::Null)), None) => {
-                    why.contains("public.t: column(s) [b (type d)] hold a value written under a type name")
+                    why.contains("public.t: column(s) [b (type d")
+                        && why.contains("] hold a value written under a type name")
                         && why.contains("Re-baseline the stream in this order: first drop its slot (`SELECT pg_drop_replication_slot('")
                 }
                 _ => false,
@@ -6949,6 +7050,193 @@ mod tests {
         assert_eq!(got[0].1.as_ref().and_then(|a| a.last()), Some(&literal));
     }
 
+    /// The transactions a database has counted once no session is in it and the count stands still.
+    fn settled_transactions(admin: &mut Client, db: &str) -> i64 {
+        for _ in 0..100 {
+            let backends: i64 = admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = $1",
+                    &[&db],
+                )
+                .unwrap()
+                .get(0);
+            if backends == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let mut last = -1;
+        for _ in 0..40 {
+            admin
+                .batch_execute("SELECT pg_stat_clear_snapshot()")
+                .unwrap();
+            let now: i64 = admin
+                .query_one(
+                    "SELECT (xact_commit + xact_rollback)::bigint FROM pg_stat_database WHERE datname = $1",
+                    &[&db],
+                )
+                .unwrap()
+                .get(0);
+            if now == last {
+                return now;
+            }
+            last = now;
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        last
+    }
+
+    /// The transactions one drain of `4 * rows` changes takes in four batches of `mode`, where `after` ran since the write.
+    fn transactions_of_a_drain(tag: &str, mode: DrainMode, after: &str, rows: usize) -> i64 {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_rd_{tag}"));
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+        let open = |mode| {
+            PgChangeStream::open(
+                &conn,
+                &db,
+                PriorRun::default(),
+                None,
+                crate::source::cdc::PeekBound::Sized(1),
+                mode,
+                &["public.t".to_string()],
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let mut c = Client::connect(&conn, NoTls).unwrap();
+        c.batch_execute("CREATE DOMAIN d AS date; CREATE TABLE t (id int PRIMARY KEY, b d)")
+            .unwrap();
+        drop(open(DrainMode::Continuous));
+        settle_the_horizon(&mut c, &db);
+        for batch in 0..4 {
+            c.batch_execute(&format!(
+                "INSERT INTO t SELECT {batch} * {rows} + g, '2024-01-02' FROM generate_series(1, {rows}) g"
+            ))
+            .unwrap();
+        }
+        c.batch_execute(after).unwrap();
+        drop(c);
+        let before = settled_transactions(&mut admin, &db);
+        let mut stream = open(mode);
+        let mut events = 0;
+        while let Some(ev) = stream.next_change() {
+            let ev = ev.unwrap();
+            assert_eq!(
+                (ev.poison.clone(), last_cell(&ev)),
+                (None, map_pg_value("date", "2024-01-02", true).unwrap()),
+                "{tag}"
+            );
+            events += 1;
+            if ev.committed {
+                stream.ack(&ev.position).unwrap();
+            }
+        }
+        drop(stream);
+        let txs = settled_transactions(&mut admin, &db) - before;
+        admin
+            .execute("SELECT pg_drop_replication_slot($1)", &[&db])
+            .ok();
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        assert_eq!(events, 4 * rows, "{tag}");
+        txs
+    }
+
+    /// Live: the statements a drain sends do not grow with its rows; a type name in doubt adds two for each batch that holds it, and no more.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_the_catalog_reads_of_a_drain_do_not_grow_with_its_rows() {
+        let retyped = |to: &str| format!("ALTER TABLE t ALTER COLUMN b TYPE {to}");
+        let of = |tag: &str, mode: fn() -> DrainMode, after: &str| {
+            let least = |rows| {
+                let once = || transactions_of_a_drain(tag, mode(), after, rows);
+                once().min(once())
+            };
+            let (few, many) = (least(20), least(1000));
+            eprintln!("{tag}: 80 changes in {few} transactions, 4000 in {many}");
+            assert!(
+                (many - few).abs() <= STRAY_TRANSACTIONS,
+                "{tag}: 80 changes took {few} transactions and 4000 took {many}: a read is sent for each row"
+            );
+            few
+        };
+        of("unbounded", || DrainMode::Continuous, &retyped("date"));
+        let agreed = of("agreed", || DrainMode::BoundedAtOpen, &retyped("date"));
+        let doubt = of("doubt", || DrainMode::BoundedAtOpen, &retyped("timestamp"));
+        assert!(
+            (doubt - agreed - 2 * 4).abs() <= STRAY_TRANSACTIONS,
+            "a name in doubt in each of 4 batches: {doubt} transactions against {agreed}, not two more per batch"
+        );
+    }
+
+    /// The transactions an autovacuum visit may add to a database's count.
+    const STRAY_TRANSACTIONS: i64 = 3;
+
+    /// Live: a value written while an unbounded drain runs, under a name another type took meanwhile, is read by the type that wrote it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_type_that_changes_while_an_unbounded_drain_runs_is_read_as_it_is_now() {
+        let mut admin = Client::connect(CONN, NoTls).unwrap();
+        let db = crate::object_name::unique_name("rivet_pgd_follow");
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        admin
+            .batch_execute(&format!("CREATE DATABASE {db}"))
+            .unwrap();
+        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+        let mut c = Client::connect(&conn, NoTls).unwrap();
+        c.batch_execute("CREATE DOMAIN d AS int; CREATE TABLE t (id int PRIMARY KEY, b d)")
+            .unwrap();
+        let mut stream = PgChangeStream::open(
+            &conn,
+            &db,
+            PriorRun::default(),
+            None,
+            crate::source::cdc::PeekBound::Sized(1),
+            DrainMode::Continuous,
+            &["public.t".to_string()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
+        let first = stream.next_change().unwrap().unwrap();
+        stream.ack(&first.position).unwrap();
+        c.batch_execute(
+            "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
+             ALTER TABLE t ALTER COLUMN b TYPE d; INSERT INTO t VALUES (2, '007')",
+        )
+        .unwrap();
+        let second = stream.next_change().unwrap().unwrap();
+        drop(stream);
+        drop(c);
+        admin
+            .execute("SELECT pg_drop_replication_slot($1)", &[&db])
+            .ok();
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            .unwrap();
+        assert_eq!(
+            [&first, &second].map(|e| (e.poison.clone(), last_cell(e))),
+            [
+                (None, RivetValue::Int(42)),
+                (None, RivetValue::Bytes(b"007".to_vec()))
+            ]
+        );
+    }
+
     /// Live: a session that opens and then reads 300 rows carrying the label of a composite type renamed after the open and 300 carrying the label of one dropped after it commits a handful of transactions, counted once every backend of the database has exited and flushed its statistics.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
@@ -6966,41 +7254,7 @@ mod tests {
         let mut setup = Client::connect(&conn, NoTls).unwrap();
         setup.batch_execute(COMP_TABLE).unwrap();
         drop(setup);
-        let settled = |admin: &mut Client| -> i64 {
-            for _ in 0..100 {
-                let backends: i64 = admin
-                    .query_one(
-                        "SELECT count(*) FROM pg_stat_activity WHERE datname = $1",
-                        &[&db],
-                    )
-                    .unwrap()
-                    .get(0);
-                if backends == 0 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            let mut last = -1;
-            for _ in 0..40 {
-                admin
-                    .batch_execute("SELECT pg_stat_clear_snapshot()")
-                    .unwrap();
-                let now: i64 = admin
-                    .query_one(
-                        "SELECT (xact_commit + xact_rollback)::bigint FROM pg_stat_database WHERE datname = $1",
-                        &[&db],
-                    )
-                    .unwrap()
-                    .get(0);
-                if now == last {
-                    return now;
-                }
-                last = now;
-                std::thread::sleep(std::time::Duration::from_millis(400));
-            }
-            last
-        };
-        let before = settled(&mut admin);
+        let before = settled_transactions(&mut admin, &db);
         let mut stream = PgChangeStream::open(
             &conn,
             &slot,
@@ -7031,7 +7285,7 @@ mod tests {
         }
         drop(stream);
         drop(c);
-        let txs = settled(&mut admin) - before;
+        let txs = settled_transactions(&mut admin, &db) - before;
         admin
             .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
             .ok();
