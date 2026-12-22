@@ -619,8 +619,8 @@ services:
       - ./dev/oracle/init/01-grants.sql:/container-entrypoint-initdb.d/01-grants.sql:ro
       - ./dev/oracle/init/02-logminer.sh:/container-entrypoint-initdb.d/02-logminer.sh:ro
       - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
-      - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.sql:ro
-      - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.sql:ro
+      - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.seed:ro
+      - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.seed:ro
     healthcheck: *oracle-seeded-health
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the
