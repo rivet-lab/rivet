@@ -280,6 +280,39 @@ mod without_oracle_tests {
             .expect("a build without oracle refuses a key split");
         crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
     }
+
+    /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
+    #[test]
+    fn the_load_probe_answers_of_an_oracle_less_build_are_empty() {
+        let readable = OracleFeatureMissing
+            .readable_columns(URL, None, &["t".to_string()])
+            .expect("readable columns");
+        assert!(readable.is_empty(), "{readable:?}");
+        assert!(
+            OracleFeatureMissing
+                .capture_instance_relation(URL, None, "ci")
+                .is_none()
+        );
+    }
+
+    /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.
+    #[test]
+    fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
+        let source = crate::source::preflight::ProbedSource {
+            url: "oracle://u@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: false,
+        };
+        let probe = OracleFeatureMissing.open_export_probe(source).err();
+        let vetted = OracleFeatureMissing
+            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .err();
+        for refusal in [probe, vetted] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
+    }
 }
 
 #[cfg(test)]

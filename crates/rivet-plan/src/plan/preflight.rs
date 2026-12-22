@@ -163,6 +163,28 @@ mod tests {
         assert!(format!("{:#}", run(false)).contains("the test engine reads nothing"));
     }
 
+    /// Both entry points open the probe of the engine the config names, so its refusal reaches the caller.
+    #[test]
+    fn a_probe_that_does_not_open_refuses_the_diagnosis() {
+        let engines = Engines {
+            of: |_| &ReadsNothing(SourceType::Postgres),
+            all: || &[],
+        };
+        let config = Config::from_yaml(
+            "source: {type: postgres, url: \"postgresql://u@127.0.0.1:1/db\"}\nexports:\n  - {name: orders, table: orders, format: parquet, destination: {type: local, path: ./out}}\n",
+        )
+        .unwrap();
+        let export = &config.exports[0];
+        let refusals = [
+            diagnose_exports(engines, &config, &[export]).err(),
+            get_export_diagnostic(engines, &config, export).err(),
+        ];
+        for refusal in refusals {
+            let said = format!("{:#}", refusal.expect("the probe refuses to open"));
+            assert!(said.contains("the test engine reads nothing"), "{said}");
+        }
+    }
+
     /// Every export gets the diagnostic of its own facts, in order.
     #[test]
     fn each_export_is_diagnosed_from_the_facts_of_the_probe() {
