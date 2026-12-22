@@ -29,4 +29,4 @@ Your brief gives one predicate, the full text of its process rule (or none, for 
 
 ## Rules
 
-Before starting, read `~/.claude/rivet-process-rules.md` (and `~/.claude/rivet-working-rules.md` where it exists): the process rules learned from rivet defects that no longer live in CLAUDE.md.
+Before starting, read docs/dev/process-rules.md: the process rules learned from rivet defects.
