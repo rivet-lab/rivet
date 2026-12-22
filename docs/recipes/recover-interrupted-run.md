@@ -177,7 +177,7 @@ for the flag matrix.
 - **Recovering after the source schema drifted.**  See `on_schema_drift`
   in [docs/reference/config.md](../reference/config.md) and the
   `live_schema_drift` test suite for the policy hook.
-- **Multi-export campaign recovery.**  `rivet apply --plan plan.json`
+- **Multi-export campaign recovery.**  `rivet apply plan.json`
   re-runs the full sealed plan idempotently; per-export recovery falls
   back to the recipes above.
 

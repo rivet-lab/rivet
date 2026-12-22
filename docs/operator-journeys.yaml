@@ -1,0 +1,238 @@
+# The one registry of operator journeys (ADR-0043 H15): the command sequences the user pages give an operator.
+# tests/common/journey/registry.rs reads it, typed; tests/offline/journey_registry_guard.rs grades it.
+#
+# docs:     the user pages the sequence is taken from; every command below is shown on one of them.
+# needs:    capability ids; the engines of a journey are the ones that support them all.
+# steps:    cli: the words after `rivet`, exit: ok (default), killed or an exit class; with: optional flag sets, one at a time.
+#           source: a change to the source table. edit: a change to the config.
+# branches: another continuation after the first `after` steps.
+# unhappy:  what the pages say can go wrong at a step: how it is reached, the code it stops with, the command that leads out.
+# owed:     an engine the owner wants in the journey and the capability seam still refuses.
+journeys:
+  - id: j01_quickstart
+    docs: [docs/getting-started.md]
+    needs: [mode_full]
+    steps:
+      - cli: "init --source-env {source_env} --table {table} -o {config}"
+      - cli: "run --config {config} --validate"
+
+  - id: j02_readiness
+    docs: [docs/getting-started.md]
+    needs: [mode_full]
+    steps:
+      - cli: "doctor --config {config}"
+      - cli: "check --config {config}"
+      - cli: "run --config {config} --validate --reconcile"
+
+  - id: j03_observe
+    docs: [docs/getting-started.md]
+    needs: [mode_full]
+    steps:
+      - cli: "run --config {config} --validate"
+      - cli: "state show --config {config}"
+      - cli: "metrics --config {config} --last 10"
+      - cli: "state files --config {config}"
+      - cli: "journal --config {config} --export {export}"
+
+  - id: j04_incremental
+    docs: [docs/modes/incremental.md, docs/reference/cli.md]
+    needs: [mode_incremental]
+    steps:
+      - cli: "run --config {config} --validate --reconcile"
+      - source: append_delta
+      - cli: "run --config {config} --validate"
+      - cli: "state show --config {config}"
+      - cli: "state reset --config {config} --export {export}"
+    branches:
+      - id: the_query_was_edited_on_purpose
+        after: 3
+        steps:
+          - edit: query_filter
+          - cli: "run --config {config} --validate"
+            exit: refusal
+          - cli: "state accept --config {config} --export {export}"
+          - cli: "run --config {config} --validate"
+    unhappy:
+      - step: run
+        mutation: refuse
+        code: RIVET_STATE_CURSOR_OWNER_MISMATCH
+        remedy: "state reset --config {config} --export {export}"
+
+  - id: j05_plan_apply
+    docs: [docs/cheat-sheet.md, docs/pilot/pilot-walkthrough.md, docs/reference/cli.md]
+    needs: [mode_full]
+    steps:
+      - cli: "plan --config {config}"
+      - cli: "plan --config {config} --annotate-waves"
+      - cli: "apply {config}"
+        with: ["--parallel-export-processes", "--pool 2", "--pool 2 --split"]
+    branches:
+      - id: a_sealed_plan
+        after: 0
+        steps:
+          - cli: "plan --config {config} --export {export} --format json -o {plan}"
+          - cli: "apply {plan}"
+    unhappy:
+      - step: apply
+        mutation: refuse
+        code: RIVET_DEST_ALREADY_COMPLETE
+        remedy: "apply {config} --resume --force"
+      - step: apply
+        mutation: refuse
+        code: RIVET_DEST_PREFIX_FOREIGN_EXPORT
+
+  - id: j06_warehouse_batch
+    docs: [docs/getting-started.md, docs/reference/cli.md]
+    needs: [mode_full]
+    steps:
+      - cli: "run --config {config}"
+      - cli: "load --config {config}"
+        with: ["--pool 2"]
+      - cli: "state loads --config {config}"
+
+  - id: j07_cdc_cycle
+    docs: [docs/cdc-full-cycle.md, docs/cheat-sheet.md, docs/reference/cli.md]
+    needs: [mode_cdc, cdc_load]
+    owed:
+      - engine: oracle
+        needs: cdc_load
+        asked: 2026-12-22
+    steps:
+      - cli: "init --source-env {source_env} --mode cdc --table {table} -o {config}"
+      - cli: "check --config {config}"
+      - cli: "doctor --config {config}"
+      - cli: "plan --config {config}"
+        exit: generic
+      - cli: "run --config {config}"
+      - cli: "load --config {config}"
+      - source: update_rows
+      - cli: "run --config {config}"
+      - cli: "load --config {config}"
+      - cli: "compact --config {config}"
+        with: ["--pool 2"]
+      - cli: "validate --config {config}"
+    unhappy:
+      - step: compact
+        mutation: skip
+        code: RIVET_LOAD_BUFFER_NOT_COMPACTED
+        remedy: "compact --config {config}"
+      - step: compact
+        mutation: kill
+        remedy: "compact --config {config}"
+
+  - id: j08_cdc_direct
+    docs: [docs/cheat-sheet.md, docs/reference/cli.md]
+    needs: [mode_cdc]
+    steps:
+      - cli: "cdc --source-env {source_env} --table {table}"
+        with:
+          - "--max-events 10"
+          - "--stream"
+          - "--output {out} --format parquet --checkpoint {checkpoint}"
+
+  - id: j09_interrupted_run
+    docs: [docs/recipes/recover-interrupted-run.md, docs/reference/cli.md]
+    needs: [mode_chunked]
+    steps:
+      - cli: "run --config {config} --export {export}"
+        exit: killed
+      - cli: "run --config {config} --export {export} --resume"
+      - cli: "validate --config {config} --export {export}"
+      - cli: "state chunks --config {config} --export {export}"
+      - cli: "state files --config {config} --export {export}"
+      - cli: "state progression --config {config}"
+      - cli: "reconcile --config {config} --export {export} --format json -o {out}"
+      - cli: "repair --config {config} --export {export} --report {out}"
+      - cli: "repair --config {config} --export {export}"
+      - cli: "repair --config {config} --export {export} --report {out} --execute"
+      - cli: "reconcile --config {config} --export {export}"
+      - cli: "validate --config {config} --export {export}"
+    branches:
+      - id: the_checkpoint_is_dropped
+        after: 1
+        steps:
+          - cli: "state reset-chunks --config {config} --export {export}"
+          - cli: "run --config {config} --export {export}"
+      - id: every_stuck_checkpoint_is_dropped
+        after: 1
+        steps:
+          - cli: "state reset-chunks --config {config} --stuck-checkpoints"
+          - cli: "run --config {config} --export {export}"
+      - id: the_dead_run_is_closed_by_hand
+        after: 1
+        steps:
+          - cli: "state runs --config {config} --running"
+          - cli: "state finish-run --config {config} --run-id {run_id}"
+          - cli: "run --config {config} --export {export}"
+    unhappy:
+      - step: reconcile
+        mutation: refuse
+        code: RIVET_STATE_CHUNK_RUN_UNFINISHED
+        remedy: "run --config {config} --export {export} --resume"
+      - step: run
+        mutation: refuse
+        code: RIVET_DEST_COMMITTED_PART_GONE
+        remedy: "state reset-chunks --config {config} --export {export}"
+      - step: run
+        mutation: refuse
+        code: RIVET_DEST_PREFIX_UNLISTABLE
+        remedy: "run --config {config} --export {export} --resume"
+      - step: repair
+        mutation: refuse
+        code: RIVET_DEST_MANIFEST_MISSING
+
+  - id: j10_verify_with_duckdb
+    docs: [docs/recipes/verify-your-export.md, docs/reference/cli.md]
+    needs: [mode_full]
+    steps:
+      - cli: "run --config {config} --export {export}"
+      - cli: "validate --config {config}"
+
+  - id: j12_state_copy
+    docs: [docs/reference/state.md, docs/reference/cli.md]
+    needs: [mode_incremental]
+    steps:
+      - cli: "run --config {config} --validate"
+      - cli: "state vacuum --config {config}"
+      - cli: "state copy --config {config} --to {state_url}"
+      - cli: "run --config {config} --validate"
+
+  - id: j13_state_refusals
+    docs: [docs/getting-started.md]
+    needs: [mode_full]
+    steps:
+      - cli: "run --config {config}"
+      - cli: "state show --config {config}"
+    unhappy:
+      - { step: run, mutation: refuse, code: RIVET_STATE_SCHEMA_NEWER }
+      - { step: run, mutation: refuse, code: RIVET_STATE_MIGRATION_LOCKED }
+      - { step: run, mutation: refuse, code: RIVET_STATE_LOCK_TIMEOUT }
+      - { step: run, mutation: refuse, code: RIVET_STATE_BACKUP_FAILED }
+
+  - id: j14_airflow
+    docs: [docs/recipes/airflow/README.md, docs/getting-started.md, docs/pilot/pilot-walkthrough.md]
+    needs: [mode_full]
+    steps:
+      - cli: "init --source-env {source_env} --table {table} -o {config}"
+      - cli: "plan --config {config} --format json -o {plan}"
+      - cli: "run --config {config} --export {export}"
+
+  - id: j15_type_report
+    docs: [docs/cheat-sheet.md, docs/reference/cli.md]
+    needs: [mode_full]
+    steps:
+      - cli: "check --config {config} --type-report"
+        with: ["--strict", "--target clickhouse"]
+    unhappy:
+      - step: check
+        mutation: refuse
+        code: RIVET_TYPE_UNSAFE_MAPPING
+
+  - id: j16_tooling
+    docs: [docs/reference/cli.md, docs/reference/cli-reference.md]
+    needs: []
+    steps:
+      - cli: "completions bash"
+      - cli: "schema config"
+      - cli: "schema cli"
+      - cli: "schema errors"

@@ -234,7 +234,7 @@ For most real tables the actual per-row size falls between these two bounds. The
 
 **How to get a precise number:** run `rivet run` once with `RUST_LOG=info` against a representative sample, then check the `peak_rss` in the logged summary or in `rivet metrics`. That measured value from your actual data is more reliable than any pre-run estimate.
 
-**Planned enhancement:** a future `rivet plan --sample N` flag will query up to N rows to compute a data-driven row-width estimate. This will narrow the uncertainty for variable-width schemas without a full table scan.
+**Planned enhancement:** a future row-sampling flag of `rivet plan` will query up to a given number of rows to compute a data-driven row-width estimate. This will narrow the uncertainty for variable-width schemas without a full table scan.
 
 ### Plan artifact structure
 
@@ -378,6 +378,7 @@ rivet apply plan.json --force
 rivet plan  -c rivet.yaml                   # review the schedule (read-only)
 rivet plan  -c rivet.yaml --annotate-waves  # write wave:/parallel_safe: into the config
 rivet apply rivet.yaml
+rivet apply rivet.yaml --resume --force     # resume, also into a prefix that already holds _SUCCESS
 ```
 
 A failing export does not stop its wave-mates: failures are collected and the run exits non-zero with the most stop-worthy error (data-integrity > internal > refusal > schema-drift > retryable > generic).
@@ -746,6 +747,7 @@ rivet load --config <PATH> [OPTIONS]
 ```bash
 rivet load -c my_export.yaml
 rivet load -c my_export.yaml --table orders --json
+rivet load -c my_export.yaml --pool 4
 ```
 
 ---
@@ -756,6 +758,7 @@ Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base t
 
 ```bash
 rivet compact --config <PATH> [OPTIONS]
+rivet compact -c my_export.yaml --pool 4
 ```
 
 | Flag | Short | Type | Default | Description |

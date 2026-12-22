@@ -82,6 +82,13 @@ pub(crate) use rivet_delivery::destination;
 pub mod destination_for_tests {
     pub use crate::destination::{Destination, ObjectMeta, create_destination};
 }
+/// The clap tree and its leaves, read by the operator-journey and documentation-command guards (not an API).
+#[cfg(not(doctest))]
+#[doc(hidden)]
+pub mod cli_for_tests {
+    pub use crate::cli::args::Cli;
+    pub use crate::cli::roles::Leaf;
+}
 /// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
 #[doc(hidden)]
 pub mod capability_for_tests {
