@@ -30,8 +30,9 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 
 | Id | Rule | Held by |
 |---|---|---|
-| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` |
-| D3 R4 P24 | Classify by type, not by text; no uncoded `bail!` | `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro`, `tests/offline/invariant_ratchets.rs` |
+| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; a branch on an engine's name as text, and any branch in `tests/` or `dev/`, is yours to hold |
+| D3 R4 P24 | No uncoded `bail!` | `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
+| D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
 | D6 | Layers point one way; engines do not import each other | the crate graph, cargo-deny bans generated from `workspace.metadata.layers`, `tests/offline/module_layer_guard.rs` |
 | D10 D12 D18 | Lists and test matrices are derived from code | `enum_with_all!`, the `*_matrix_guard.rs` tests, `scenario_matrix_guard.rs` |
 | D11 P30 | A function does one thing and stays short | `tests/offline/sprawl_ratchets.rs` |
@@ -41,16 +42,16 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | R1 | No `panic!` in the library code of config, delivery, load and its three loaders, plan and the mssql, oracle and pg engines | clippy deny `panic` in those crates; core, source, state and the root package still hold sites |
 | R2 | No numeric `as` | clippy `as_conversions` |
 | R3 | No wildcard arm over an enum | clippy `wildcard_enum_match_arm` |
-| R5 | `pub(crate)` by default | rustc `unreachable_pub` in a crate with a facade, `cross_crate_pub_guard.rs` in the others |
+| R5 | `pub(crate)` by default | rustc `unreachable_pub` in a crate with a facade, `cross_crate_pub_guard.rs` in the other extracted crates; nothing holds it in the root package |
 | R7 | `unsafe` is denied and documented | rustc `unsafe_code`, clippy `undocumented_unsafe_blocks` |
-| R9 | No new `#[allow]` or `#[expect]` | pr-ready row `added lines`, `make lint-ast` `no-disallowed-lint-escape` |
-| | A credential is a `Secret` | `make lint-ast` `credential-field-is-secret`, `secret_expose_ratchet.rs` |
+| R9 | No new `#[allow]` or `#[expect]` of a denied clippy lint | pr-ready row `added lines`, `make lint-ast` `no-disallowed-lint-escape`; an `#[allow]` of a rustc lint such as `dead_code` is yours to hold |
+| | A credential field of the config is a `Secret` | `make lint-ast` `credential-field-is-secret` (config types only), `secret_expose_ratchet.rs`; a credential held outside the config is yours to hold |
 | | The product does not write its environment | `clippy.toml`, `make lint-ast` `no-process-env-write` |
 | | A test that did not run is a skip | `skip_is_not_a_pass_guard.rs`, `live_skip_policy_guard.rs`, `test_checks_guard.rs` |
 | | Live tests use the Rig and the stand registry | `rig_adoption_guard.rs`, `stand_registry_guard.rs`, `stand_census_ratchet.rs` |
-| | English only; no closing keyword before `#N` | pr-ready rows, the commit-msg hook |
+| | English only; no closing keyword before `#N` | CI job `PR rules`; the commit-msg hook only where hooks are installed |
 | | A raised pin and a lint-config edit are declared | pr-ready rows `ratchets raised`, `pins carry a marker`, `lint config declared` |
-| | A behaviour change has a changelog entry | `changelog_guard.rs`, pr-ready row `CHANGELOG` |
+| | A `src/` change has a changelog entry or declares `No user-visible change` | pr-ready row `CHANGELOG`; whether the declaration is true is yours to hold |
 | | Every new branch has a test | CI `mutants-in-diff` |
 
 Before a PR: `make pr-ready ARGS=--fast`. Seams: find your concern in the Seam map table of docs/dev/design-rules.md. Machines: docs/dev/devbox.md.
