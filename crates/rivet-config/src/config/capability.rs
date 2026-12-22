@@ -471,6 +471,40 @@ impl EngineCapabilities for SourceType {
 mod tests {
     use super::*;
 
+    /// The log redactor masks a password holding any URL delimiter under every scheme an engine's URL may carry.
+    #[test]
+    fn every_engine_scheme_hides_a_password_with_a_delimiter_in_it() {
+        const SECRET: &str = "S3cr3tPw";
+        for engine in SourceType::ALL {
+            let form = url_form(engine);
+            for scheme in std::iter::once(&form.scheme).chain(form.aliases) {
+                for password in [
+                    SECRET.to_string(),
+                    format!("{SECRET}/x"),
+                    format!("{SECRET}?x"),
+                    format!("{SECRET}#x"),
+                    format!("{SECRET}@x"),
+                    format!("{SECRET}:x"),
+                    format!("pre/{SECRET}"),
+                    format!("a/b?c#{SECRET}"),
+                    format!("Kp@{SECRET}/x"),
+                    format!("Kp@{SECRET}?x"),
+                    format!("Kp@{SECRET}#x"),
+                    format!("a:b:{SECRET}"),
+                ] {
+                    for query in ["", "?opt=a@b"] {
+                        let line = format!(
+                            "connect to {scheme}://user:{password}@host:1/db{query} failed"
+                        );
+                        let out = crate::redact::redact_secrets(&line);
+                        assert!(!out.contains(SECRET), "{line}\n{out}");
+                        assert!(out.contains("REDACTED@"), "{line}\n{out}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]
     fn each_capability_id_is_its_needs_spelling() {

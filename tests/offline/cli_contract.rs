@@ -26,6 +26,9 @@
 
 use std::process::Command;
 
+use clap::CommandFactory;
+use rivet::cli_for_tests::{Cli, Leaf};
+
 /// Absolute path to the `rivet` binary built for this integration test.
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 
@@ -803,4 +806,102 @@ fn reset_chunks_stuck_with_nothing_stuck_names_the_source_it_looked_under() {
             state_db.display()
         )
     );
+}
+
+/// The leaves of the clap tree whose arguments hold `--<flag>`, each with whether it requires `--export`.
+fn leaves_with(flag: &str) -> Vec<(Leaf, bool)> {
+    let mut root = Cli::command();
+    root.build();
+    Leaf::ALL
+        .iter()
+        .filter_map(|leaf| {
+            let command = leaf.path().split(' ').fold(&root, |c, word| {
+                c.find_subcommand(word)
+                    .unwrap_or_else(|| panic!("no `{word}` in the clap tree"))
+            });
+            let arg = |name: &str| command.get_arguments().find(|a| a.get_long() == Some(name));
+            arg(flag).map(|_| (*leaf, arg("export").is_some_and(|a| a.is_required_set())))
+        })
+        .collect()
+}
+
+/// A config of two exports at a closed port, alone in a directory.
+fn two_exports_at_a_closed_port() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let export = |name: &str| {
+        let out = dir.path().join(name);
+        format!(
+            "  - {{ name: {name}, table: {name}, mode: full, format: parquet, destination: {{ type: local, path: '{}' }} }}\n",
+            out.display()
+        )
+    };
+    let cfg = dir.path().join("r.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "source: {{ type: postgres, url: 'postgresql://u:p@127.0.0.1:1/d' }}\nexports:\n{}{}",
+            export("orders"),
+            export("transactions")
+        ),
+    )
+    .unwrap();
+    let cfg = cfg.to_str().unwrap().to_string();
+    (dir, cfg)
+}
+
+/// Every command that takes `--export` refuses a name the config does not define, by code, with the names it knows.
+#[test]
+fn every_command_with_an_export_flag_refuses_an_unknown_name() {
+    let (_dir, cfg) = two_exports_at_a_closed_port();
+    let leaves = leaves_with("export");
+    assert!(leaves.len() > 1, "{leaves:?}");
+    let mut wrong = Vec::new();
+    for (leaf, _) in leaves {
+        let mut args: Vec<&str> = leaf.path().split(' ').collect();
+        args.extend(["-c", &cfg, "--export", "ghost"]);
+        let (code, out, err) = run(&args);
+        let refused = code == 1
+            && [
+                "[RIVET_CLI_EXPORT_UNKNOWN]",
+                "'ghost'",
+                "orders",
+                "transactions",
+            ]
+            .iter()
+            .all(|want| err.contains(want));
+        if !refused {
+            wrong.push(format!("{}: exit {code}\n{out}{err}", leaf.path()));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Every command that takes `--last` says a state with no rows is empty, and does not say it for `--last 0`.
+#[test]
+fn every_command_with_a_last_flag_tells_zero_rows_from_an_empty_state() {
+    let (_dir, cfg) = two_exports_at_a_closed_port();
+    let leaves = leaves_with("last");
+    assert!(leaves.len() > 1, "{leaves:?}");
+    let mut wrong = Vec::new();
+    for (leaf, needs_export) in leaves {
+        let said = |last: &str| {
+            let mut args: Vec<&str> = leaf.path().split(' ').collect();
+            args.extend(["-c", &cfg, "--last", last]);
+            if needs_export {
+                args.extend(["--export", "orders"]);
+            }
+            let (code, out, err) = run(&args);
+            assert_eq!(code, 0, "{} --last {last}: {err}", leaf.path());
+            format!("{out}{err}")
+        };
+        let (empty, zero) = (said("1"), said("0"));
+        let verdict = empty.lines().next().unwrap_or_default();
+        if verdict.is_empty() || zero.contains(verdict) {
+            wrong.push(format!(
+                "{}: --last 1 said {empty:?}, --last 0 said {zero:?}",
+                leaf.path()
+            ));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
