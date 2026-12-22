@@ -162,7 +162,7 @@ pub mod sql {
         count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
         oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
         row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from,
+        strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{

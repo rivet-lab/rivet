@@ -14,7 +14,7 @@
 //! These tests use a dedicated config dir per test so the state DB lives
 //! next to the YAML — no cross-contamination between tests.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -231,13 +231,12 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     // Contract: rivet persists `last_cursor_value` in SQLite next to the
     // config file.  The second run with the same config must see that
     // cursor and produce zero additional files (since source is unchanged).
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // Seed a table with an `updated_at` column we can use as a cursor.
     let table_name = unique_name("qa12_inc");

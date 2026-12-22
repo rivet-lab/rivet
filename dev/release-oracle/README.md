@@ -466,4 +466,5 @@ grades each shard on the unpacked build (`--seeds ... --archive FILE`). `python 
 record: each shard green, clean and on that sha, every expected seed in exactly one shard, NOT-GRADED-HERE rows under the matrix
 ceiling. It appends one line to `recall-runs.jsonl` (artifact `recall-verdict`). `release.py` accepts a tag when the devbox half's
 lines and that verdict line together cover every ledger seed with a green clean run of the sha: concatenate both files and pass
-`--recall-record FILE`.
+`--recall-record FILE`. On a branch start it once, on the final head after CI is green: a second start on the same branch cancels the
+first. Runs on main never cancel each other.
