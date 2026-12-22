@@ -1,6 +1,6 @@
 """Census of the hand-kept engine knowledge in the harness (ADR-0043 H9): what the one cell generator replaces.
 
-Ten numbers, each measured over the tracked and untracked, not ignored, files of `tests/` and `dev/` by this file alone (`engine_named_fns` over every tracked `.rs` and `.py` file), the ledger ones read from the coverage ledgers `docs/*-matrix.yaml`:
+Ten numbers, each measured over the tracked and untracked, not ignored, files of `tests/`, `crates/*/tests/` and `dev/` by this file alone (`engine_named_fns` over every tracked `.rs` and `.py` file), the ledger ones read from the coverage ledgers `docs/*-matrix.yaml`:
 
   cell_macros      `macro_rules!` cell generators under tests/ outside tests/offline: named `*cells`, `*cell` or `*axis`, or emitting a
                    test attribute (itself or through the macros it calls) over a `$(..)` repetition or from two or more call sites.
@@ -52,7 +52,8 @@ from dev.pytools.workspace import product_src  # noqa: E402
 BEGIN = generated_regions.CONTRACT
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
-SCOPE_DIRS = ("tests/", "dev/")
+SCOPE_DIRS = ("tests/", ":(glob)crates/*/tests/**", "dev/")
+TEST_DIR = re.compile(r"(?:crates/[^/]+/)?tests/")
 SKIPPED = ("tests/fixtures/", "dev/research/", "dev/spikes/", "dev/stand/stand.json", "dev/stand/registry.yaml", "dev/pytools/harness_census.py")
 EXT = {".rs": "rust", ".py": "py", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".toml": "yaml"}
 CELL_MACRO = re.compile(r"^\s*macro_rules!\s+(\w*(?:cells?|axis))\b", re.M)
@@ -605,7 +606,7 @@ def measure(
     for p in paths:
         text = read(p)
         lang = EXT[Path(p).suffix]
-        if lang == "rust" and p.startswith("tests/"):
+        if lang == "rust" and TEST_DIR.match(p):
             rust[p] = text
         for line in engine_lists(text, lang, table):
             lists += 1
@@ -730,13 +731,13 @@ def self_test() -> None:
         root = Path(d)
         git = lambda *a: subprocess.run(["git", *a], cwd=root, check=True, capture_output=True)  # noqa: E731
         git("init", "-q")
-        for rel in ("tests/live/kept.rs", "tests/live/new.rs", "tests/live/gone.rs", "tests/live/ignored.rs", "tests/fixtures/f.rs", "dev/x.txt"):
+        for rel in ("tests/live/kept.rs", "tests/live/new.rs", "tests/live/gone.rs", "tests/live/ignored.rs", "tests/fixtures/f.rs", "crates/a/tests/moved.rs", "dev/x.txt"):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text("fn f() {}\n")
         (root / ".gitignore").write_text("ignored.rs\n")
         git("add", "tests/live/kept.rs", "tests/live/gone.rs")
         (root / "tests/live/gone.rs").unlink()
-        assert in_scope(root) == ["tests/live/kept.rs", "tests/live/new.rs"], in_scope(root)
+        assert in_scope(root) == ["crates/a/tests/moved.rs", "tests/live/kept.rs", "tests/live/new.rs"], in_scope(root)
         (root / "Cargo.toml").write_text('[package]\nname = "t"\n\n[workspace]\nmembers = ["."]\n')
         try:
             fn_scope(root)
@@ -745,7 +746,7 @@ def self_test() -> None:
             pass
         (root / "src").mkdir()
         (root / "src/lib.rs").write_text("fn f() {}\n")
-        assert fn_scope(root) == ["src/lib.rs", "tests/fixtures/f.rs", "tests/live/kept.rs", "tests/live/new.rs"], fn_scope(root)
+        assert fn_scope(root) == ["crates/a/tests/moved.rs", "src/lib.rs", "tests/fixtures/f.rs", "tests/live/kept.rs", "tests/live/new.rs"], fn_scope(root)
         (root / ENGINE_TABLE).parent.mkdir(parents=True)
         (root / ENGINE_TABLE).write_text('impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n            SourceType::My => "mysql",\n        }\n    }\n}\n')
         assert source_keys(root) == ("postgres", "mysql"), source_keys(root)

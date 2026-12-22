@@ -18,6 +18,7 @@
 //! container (which has both `duckdb` *and* `pyarrow` installed) does
 //! double duty.
 
+use crate::common::need::{DuckDb, Mysql, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -30,8 +31,7 @@ use super::helpers::{
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb (pyarrow)"]
 fn pyarrow_validates_postgres_field_metadata_and_stats() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("pa_pg");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -185,8 +185,7 @@ print(json.dumps({{"fields": fields, "stats": stats}}))
 #[test]
 #[ignore = "live: requires docker compose mysql + duckdb (pyarrow)"]
 fn pyarrow_validates_mysql_field_metadata_and_stats() {
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::DuckDb);
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     let table_name = unique_name("pa_my");
     setup_mysql_matrix_table(&table_name);
