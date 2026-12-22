@@ -41,7 +41,10 @@ fn registry() -> serde_json::Value {
                                     "column": spelling.map(|(_, v)| v),
                                 })
                             });
-                            serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper })
+                            let live = d.live().zip(c.column.map(Column::spelling)).map(|(live, (_, variant))| {
+                                serde_json::json!({ "file": live.file, "body": live.body, "variant": variant })
+                            });
+                            serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper, "live": live })
                         })
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
@@ -130,13 +133,29 @@ fn holds_test(file: &str, test: &str) -> bool {
     names.contains(test)
 }
 
-/// What is wrong with the tests a row names outside this crate: one that is no `#[test]` fn of its file, or a fn named for a refused column.
+/// What is wrong with the tests a row names outside this crate: one that is no `#[test]` fn of exactly one of its files, or a fn named for a refused column.
 fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
-    let missing = d
+    let misplaced = d.externals().into_iter().filter_map(|(files, test)| {
+        let held = files.iter().filter(|file| holds_test(file, &test)).count();
+        let listed = files.join(" or ");
+        match held {
+            1 => None,
+            0 => Some(format!("{}: `{test}` is no #[test] fn of {listed}", d.id)),
+            _ => Some(format!(
+                "{}: `{test}` is a #[test] fn of more than one of {listed}",
+                d.id
+            )),
+        }
+    });
+    let idle = d
         .externals()
         .into_iter()
-        .filter(|(file, test)| !holds_test(file, test))
-        .map(|(file, test)| format!("{}: `{test}` is no #[test] fn of {file}", d.id));
+        .filter(|(files, _)| files.len() > 1)
+        .flat_map(|(files, _)| files)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|file| !d.externals().iter().any(|(_, test)| holds_test(file, test)))
+        .map(|file| format!("{}: {file} holds none of the row's tests", d.id));
     let contradicting = d
         .refused_externals()
         .into_iter()
@@ -147,7 +166,7 @@ fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
                 d.id
             )
         });
-    missing.chain(contradicting).collect()
+    misplaced.chain(idle).chain(contradicting).collect()
 }
 
 #[test]
@@ -155,8 +174,17 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
     let fns = all_fn_names();
     let mut tests = BTreeSet::new();
     let mut ids = BTreeSet::new();
+    let mut bodies = BTreeSet::new();
     for s in Scenario::ALL {
         let d = s.decl();
+        if let Some(live) = d.live() {
+            assert!(
+                bodies.insert((live.file, live.body)),
+                "{}: live body `{}` already grades another row",
+                d.id,
+                live.body
+            );
+        }
         assert!(
             ids.insert((d.matrix, d.id)),
             "{}: a row id declared twice",
@@ -185,7 +213,7 @@ fn per_source_row(needs: &'static [Capability]) -> Decl {
         codes: &[],
         needs,
         body: Body::ExternalPerSource(ExternalPerSource {
-            file: "tests/live/chunking_stand.rs",
+            files: &["tests/live/chunking_stand.rs"],
             stem: "fixture_stem",
         }),
     }
@@ -232,6 +260,38 @@ fn a_per_engine_external_row_drops_exactly_the_columns_the_seam_refuses() {
             .iter()
             .any(|s| s.refusal(Capability::RangeSplit).is_some()),
         "no engine refuses the range split: the dropped-column arm graded nothing"
+    );
+}
+
+#[test]
+fn a_test_name_held_by_two_of_a_rows_files_is_refused() {
+    let mut row = per_source_row(&[Capability::RangeSplit]);
+    row.body = Body::ExternalPerSource(ExternalPerSource {
+        files: &[
+            "tests/live/chunking_stand.rs",
+            "tests/live/chunking_stand.rs",
+        ],
+        stem: "stand_chunk_count",
+    });
+    let found = external_violations(&row, &HashSet::new());
+    assert_eq!(found.len(), row.externals().len(), "{found:?}");
+    assert!(
+        found.iter().all(|v| v.contains("more than one of")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_listed_file_that_holds_none_of_the_rows_tests_is_refused() {
+    let mut row = per_source_row(&[Capability::RangeSplit]);
+    row.body = Body::ExternalPerSource(ExternalPerSource {
+        files: &["tests/live/chunking_stand.rs", "tests/live/no_such.rs"],
+        stem: "stand_chunk_count",
+    });
+    let found = external_violations(&row, &HashSet::new());
+    assert_eq!(
+        found,
+        ["fixture: tests/live/no_such.rs holds none of the row's tests"]
     );
 }
 

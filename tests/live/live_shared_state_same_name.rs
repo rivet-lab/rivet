@@ -23,6 +23,7 @@
 //! Needs the CDC stands, `RIVET_TEST_STATE_URL` (Postgres) and the warehouse env
 //! (`BIGQUERY_TEST_PROJECT`, `RIVET_TEST_GCS_BUCKET`); SKIPS without them.
 
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 use std::path::PathBuf;
 
@@ -595,7 +596,7 @@ fn same_named_configs_share_a_postgres_state_cdc_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, cdc_shape);
     cdc_cycle(legs, &state);
@@ -610,7 +611,7 @@ fn same_named_configs_share_a_postgres_state_batch_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, batch_shape);
     batch_cycle(legs, &state);

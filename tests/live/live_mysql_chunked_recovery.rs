@@ -12,7 +12,6 @@
 //! | PG test | MySQL twin (this file) |
 //! |---|---|
 //! | `chunked_crash_after_first_chunk_complete_resume_finishes_export` (C1)             | `mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export`             |
-//! | `chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce` (C2) | `mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce` |
 //! | `parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates` (C3) | `mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates` |
 //! | `parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk` (C4)    | `mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk`    |
 //!
@@ -101,94 +100,6 @@ fn mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: 
 }
 
 // ─── C2: sequential — crash after chunk 0 file (before commit) → re-runs ─────
-
-fn mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
-    state: &StateCell,
-) {
-    require_alive(LiveService::Mysql);
-
-    let table = seed_mysql_numeric_table(150);
-    let export = unique_name("my_c2_crash_file");
-    let rig = state
-        .rig(Rig::mysql_batch(&export))
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .duckdb_oracle();
-    let cfg = rig.config_path();
-
-    let crash = rig.run_args_env(
-        &["--export", &export],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_file:0")],
-    );
-    assert!(
-        !crash.status.success(),
-        "crash run must exit non-zero; stderr:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-
-    let run_id = state
-        .db(&cfg)
-        .chunk_run_id(&export)
-        .expect("chunk_run must exist after crash");
-    assert_eq!(
-        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
-        Some("running"),
-        "chunk 0 must be 'running' after crash at after_chunk_file:0 (complete_chunk_task never called)"
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        1,
-        "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded)"
-    );
-
-    // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-    // back-to-back sub-second runs must not collide — sleeping here would
-    // mask exactly that regression (matrix audit: sleep-masked class).
-
-    let resume = rig.run_args(&["--export", &export, "--resume"]);
-    assert!(
-        resume.status.success(),
-        "--resume must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&resume.stderr)
-    );
-
-    assert_eq!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must be 'completed' after resume"
-    );
-    // chunk 0 ran twice (pre-crash + post-resume), chunks 1 and 2 once each:
-    // 2 + 1 + 1 = 4 manifest entries; 50 * 4 = 200 rows (chunk 0 counted twice).
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        4,
-        "chunk 0 ran twice (at-least-once) + chunks 1 and 2 = 4 manifest entries"
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_total_rows(&export),
-        200,
-        "50 rows × 4 manifest entries = 200 (chunk 0 counted twice due to at-least-once)"
-    );
-    let parquet_files = files_with_extension(&rig.out_dir(), "parquet");
-    assert!(
-        parquet_files.len() >= 3,
-        "at least 3 parquet files must exist (one per chunk); found: {parquet_files:?}"
-    );
-    // Destination re-read: every source id present (no loss) despite the
-    // at-least-once chunk-0 re-run; physical rows >= source (the dup is surplus).
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&rig.out_dir()).len(),
-        150,
-        "every seeded id must survive the at-least-once re-run (no loss)"
-    );
-    assert!(
-        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap() >= 150,
-        "at-least-once: physical destination rows must be >= source (150)"
-    );
-}
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
 
@@ -423,6 +334,5 @@ fn mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
     );
 }
 state_cells!(fn mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export);
-state_cells!(fn mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce);
 state_cells!(fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates);
 state_cells!(fn mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);
