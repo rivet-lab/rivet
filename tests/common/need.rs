@@ -2,6 +2,7 @@
 
 use super::stand::readiness::{Down, Readiness};
 use super::stand::{Entry, Stand, StandError, stand};
+use super::stand_lock::{Scope, process_locks};
 use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
@@ -32,6 +33,8 @@ pub trait Needs {
     type Held;
     /// The (name, service) of every declared entry, in declaration order.
     fn entries() -> Vec<(&'static str, &'static str)>;
+    /// The service of every declared entry with the scope its lock is taken in.
+    fn scopes() -> Vec<(&'static str, Scope)>;
     /// Probe every declared entry, stopping with its down text when one is not there, and return the handles.
     fn hold() -> Self::Held;
 }
@@ -91,6 +94,10 @@ macro_rules! stand_entries {
 
                 fn entries() -> Vec<(&'static str, &'static str)> {
                     vec![(Self::NAME, Self::SERVICE)]
+                }
+
+                fn scopes() -> Vec<(&'static str, Scope)> {
+                    vec![(Self::SERVICE, Scope::ObjectsOnly)]
                 }
 
                 fn hold() -> Held<$marker> {
@@ -180,7 +187,43 @@ impl Needs for () {
         Vec::new()
     }
 
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        Vec::new()
+    }
+
     fn hold() -> Self::Held {}
+}
+
+/// The declaration of a cell that changes the server `E`: no other cell uses the entry until this one ends.
+#[derive(Debug)]
+pub struct Alone<E: StandEntry>(PhantomData<E>);
+
+/// The handle of an entry held alone: what a helper that changes the server asks for.
+#[derive(Debug)]
+pub struct Sole<E: StandEntry>(Held<E>);
+
+impl<E: StandEntry> std::ops::Deref for Sole<E> {
+    type Target = Held<E>;
+
+    fn deref(&self) -> &Held<E> {
+        &self.0
+    }
+}
+
+impl<E: StandEntry> Needs for Alone<E> {
+    type Held = Sole<E>;
+
+    fn entries() -> Vec<(&'static str, &'static str)> {
+        vec![(E::NAME, E::SERVICE)]
+    }
+
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        vec![(E::SERVICE, Scope::ServerGlobal)]
+    }
+
+    fn hold() -> Sole<E> {
+        Sole(Held::probe())
+    }
 }
 
 impl<A: Needs, B: Needs> Needs for (A, B) {
@@ -188,6 +231,10 @@ impl<A: Needs, B: Needs> Needs for (A, B) {
 
     fn entries() -> Vec<(&'static str, &'static str)> {
         [A::entries(), B::entries()].concat()
+    }
+
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        [A::scopes(), B::scopes()].concat()
     }
 
     fn hold() -> Self::Held {
@@ -200,6 +247,10 @@ impl<A: Needs, B: Needs, C: Needs> Needs for (A, B, C) {
 
     fn entries() -> Vec<(&'static str, &'static str)> {
         [A::entries(), B::entries(), C::entries()].concat()
+    }
+
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        [A::scopes(), B::scopes(), C::scopes()].concat()
     }
 
     fn hold() -> Self::Held {
@@ -272,6 +323,11 @@ pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
 /// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
 pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
     list_and_end(&[sources.to_vec(), N::entries()].concat());
+    let shared: Vec<_> = sources
+        .iter()
+        .map(|(_, service)| (*service, Scope::ObjectsOnly))
+        .collect();
+    lock(&[shared, N::scopes()].concat());
     for (name, service) in sources {
         probe_entry(name, service);
     }
@@ -281,7 +337,39 @@ pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::He
 /// Declare the stand entries a cell needs: in list mode print them and end the cell, else stop with the down text of the first one not there and return the handles.
 pub fn needs<N: Needs>() -> N::Held {
     list_and_end(&N::entries());
+    lock(&N::scopes());
     N::hold()
+}
+
+/// Hold the stand lock of every service of `wanted` until the process ends, stopping when the order could wait for ever.
+fn lock(wanted: &[(&str, Scope)]) {
+    let containers: Vec<String> = wanted.iter().map(|(s, _)| container_of(s)).collect();
+    let named: Vec<(&str, Scope)> = containers
+        .iter()
+        .zip(wanted)
+        .map(|(container, (_, scope))| (container.as_str(), *scope))
+        .collect();
+    let one_cell = under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref());
+    if let Err(refused) = process_locks(one_cell).take(&named) {
+        panic!("{refused}");
+    }
+}
+
+/// The local container the entry `service` is reached in, stopping with the down text when it runs on another machine.
+fn container_of(service: &str) -> String {
+    let entry = match stand().entry(service) {
+        Ok(entry) => entry,
+        Err(e) => panic!("{service}: {e}"),
+    };
+    let name = ENTRIES
+        .iter()
+        .find(|(_, s)| *s == service)
+        .map_or(service, |(name, _)| name);
+    entry.publisher().unwrap_or_else(|down| {
+        let at = entry.published_at();
+        require_entry(name, entry, at.as_ref().map(|(h, p)| (h.as_str(), *p)));
+        panic!("{}", down_text(name, &down, &entry.start_hint()))
+    })
 }
 
 /// In list mode print `entries` as the needs of the running cell and end it; else do nothing.
@@ -341,9 +429,10 @@ pub fn opt_in_alive(stand: &Stand, service: &str) -> bool {
 /// The down text of `name` for each cause; the gate's `PANIC` regex grades every one STAND-DOWN.
 pub fn down_text(name: &str, down: &Down, hint: &str) -> String {
     match down {
-        Down::Closed { addr, .. } | Down::Unanswered { addr, .. } | Down::Stranger { addr, .. } => {
-            unreachable_text(name, addr, down, hint)
-        }
+        Down::Closed { addr, .. }
+        | Down::Unanswered { addr, .. }
+        | Down::Stranger { addr, .. }
+        | Down::Elsewhere { addr, .. } => unreachable_text(name, addr, down, hint),
         Down::Unhealthy {
             container, status, ..
         } => unhealthy_text(container, status, hint),

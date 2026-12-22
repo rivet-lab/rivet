@@ -11,6 +11,7 @@ use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
+use super::need::{self, Sole};
 use super::unique_name;
 use rivet::config::SourceType;
 
@@ -610,8 +611,8 @@ const CAPTURE_JOB_RUNNING: &str = "SELECT COUNT(*) FROM msdb.dbo.sysjobactivity 
 /// The `mssql-cdc` database's one capture job held stopped; dropping it starts the job again.
 pub struct CaptureJobStalled(std::time::Instant);
 
-/// Stop the capture job and keep the Agent from restarting it; the caller holds `cross_process_serial("mssql_cdc")`.
-pub fn stall_capture_job() -> CaptureJobStalled {
+/// Stop the capture job of the server the cell holds alone and keep the Agent from restarting it.
+pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
     enable_cdc_db();
     wait_for_a_max_lsn();
     let stalled = CaptureJobStalled(std::time::Instant::now());
