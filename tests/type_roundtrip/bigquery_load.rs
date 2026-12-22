@@ -456,7 +456,7 @@ exports:
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let Some(cfg) = bq_config() else {
         return;
     };

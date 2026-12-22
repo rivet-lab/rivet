@@ -423,9 +423,9 @@ fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(1200);
     let export = unique_name("bmp_cap_ms");
     let rig = Rig::mssql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));

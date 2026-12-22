@@ -239,9 +239,9 @@ fn parallel_keyset_crash_recovery_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_crash_recovery_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_crash_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -358,9 +358,9 @@ fn parallel_keyset_incremental_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_inc_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -1412,9 +1412,9 @@ fn parallel_keyset_incremental_uuid_key_postgres() {
 
 /// A datetimeoffset key keeps the run: every row once, whatever text the sampler reads its split points as.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_parallel_keyset_datetimeoffset_key_keeps_the_run_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_dto_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2273,9 +2273,9 @@ fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_oracle() {
 
 /// A composite key with a hot first value on SQL Server exports every row once, in more than one range.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_composite_key_with_a_hot_first_value_keeps_every_key_pair_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_hot_first_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2328,9 +2328,9 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_oracle() {
 
 /// UUIDv7 bursts on SQL Server (uniqueidentifier) stay on the percentile path: every row once, balanced.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_v7_bursts_keep_row_percentiles_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_v7_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2433,9 +2433,9 @@ fn a_skewed_uuid_keyset_is_recut_by_density_oracle() {
 
 /// A skewed integer key on SQL Server is recut by density although sys.partitions counts 200k, under the limit: every row once, balanced.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_skew_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
@@ -2463,9 +2463,9 @@ fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
 
 /// A skewed uniqueidentifier key on SQL Server stays on the percentile path, never the recut: every row once, the nil uuid among them.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("pk_skew_uid_ms");
     mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
     mssql_exec(&format!(
