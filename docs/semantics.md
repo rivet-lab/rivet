@@ -222,9 +222,9 @@ Rivet does **not** currently guarantee:
 
 The invariants on this page are exercised by:
 
-- [tests/invariants.rs](https://github.com/rivet-lab/rivet/blob/main/tests/invariants.rs) — ADR-0001 I1–I7 structural contracts.
-- [tests/journal_invariants.rs](https://github.com/rivet-lab/rivet/blob/main/tests/journal_invariants.rs) — RunJournal event ordering.
-- [tests/recovery.rs](https://github.com/rivet-lab/rivet/blob/main/tests/recovery.rs) — chunk checkpoint resume semantics (I5, I6).
+- [crates/rivet-state/tests/invariants.rs](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-state/tests/invariants.rs) — ADR-0001 I1–I7 structural contracts.
+- [crates/rivet-config/tests/journal_invariants.rs](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-config/tests/journal_invariants.rs) — RunJournal event ordering.
+- [crates/rivet-state/tests/recovery.rs](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-state/tests/recovery.rs) — chunk checkpoint resume semantics (I5, I6).
 - [tests/live/live_crash_recovery.rs](https://github.com/rivet-lab/rivet/blob/main/tests/live/live_crash_recovery.rs) — crash-and-resume against a live database.
 - [tests/live/live_chunked_recovery.rs](https://github.com/rivet-lab/rivet/blob/main/tests/live/live_chunked_recovery.rs) — chunked resume after partial completion.
 - [tests/live/live_retry_and_faults.rs](https://github.com/rivet-lab/rivet/blob/main/tests/live/live_retry_and_faults.rs) — retry classification under injected faults.

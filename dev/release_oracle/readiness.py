@@ -335,7 +335,6 @@ def check_self_test() -> None:
         held.listen()
         spare.bind(("127.0.0.1", 0))
         gone = spare.getsockname()[1]
-        spare.close()
         assert port_up(held.getsockname()[1]) and not port_up(gone), "the default probe tells a listening port from a closed one"
     assert isinstance(unusable(True, **{k: v for k, v in every.items() if k != "port_open"}), dict), "the default probe runs"
     text = refusal(gate)
@@ -801,7 +800,9 @@ def probe_self_test() -> None:
         t.join()
         assert bool(got) is down_expected, (reply, got)
     server.close()
-    assert ask("127.0.0.1", port, "rivet", "db", timeout=1.0) != "", "a closed port is down"
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        assert ask("127.0.0.1", silent.getsockname()[1], "rivet", "db", timeout=1.0) != "", "a port nothing listens on is down"
 
 
 def self_test() -> None:
@@ -814,15 +815,13 @@ def self_test() -> None:
 
     no_docker = mock.patch.dict(globals(), {"work_problem": lambda: "", "work_services": dict})
     no_docker.start()
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    late_port = probe.getsockname()[1]
-    probe.close()
     late = socket.socket()
+    late.bind(("127.0.0.1", 0))
+    late_port = late.getsockname()[1]
+    assert tcp_probe("127.0.0.1", late_port)() != "", "a bound port that does not listen yet is not up"
 
     def listen_late() -> None:
         time.sleep(1.5)
-        late.bind(("127.0.0.1", late_port))
         late.listen(1)
 
     threading.Thread(target=listen_late, daemon=True).start()

@@ -1,32 +1,4 @@
-//! Target-type resolver (ADR-0014 L4, roadmap §16).
-//!
-//! Given a column's canonical [`RivetType`] and a runtime-chosen
-//! [`ExportTarget`], resolve what the column becomes in a downstream
-//! warehouse: the **native** target type (full fidelity), the **autoload**
-//! type a generic Parquet reader infers without a declared schema, a safety
-//! [`TargetStatus`], a note, and an optional materialization (`cast_sql` /
-//! load-schema hint).
-//!
-//! Design (locked in the type-support architecture review):
-//!
-//! - **Dispatch on `RivetType`, never the physical Arrow type.** The previous
-//!   `bq_compat` matched on `arrow::DataType` and so was blind to `json` /
-//!   `uuid` / `enum` (all `Utf8` / `FixedSizeBinary` by then) and hard-failed
-//!   UUID. The resolver keys off the semantic type; Arrow is consulted only
-//!   for decimal precision (and `RivetType::Decimal` already carries `p,s`).
-//! - **Total & infallible.** Every `(RivetType, ExportTarget)` pair yields a
-//!   populated [`TargetColumnSpec`]; an unmappable column is a `status: Fail`
-//!   row, never an `Err`. This keeps the type-report table and `--json` shape
-//!   stable.
-//! - **`autoload_type` tells the truth.** It encodes the *empirically
-//!   verified* behavior of each target's Parquet autoloader — notably that
-//!   BigQuery autoload degrades Parquet `JsonType`/`UUIDType` to `BYTES`,
-//!   `isAdjustedToUTC=false` timestamps to `TIMESTAMP` (not `DATETIME`), and
-//!   3-level lists to `REPEATED RECORD{item}`. DuckDB honors all of them.
-//!
-//! BigQuery numeric limits (as of 2025):
-//!   NUMERIC    — precision 1–29, scale 0–9
-//!   BIGNUMERIC — precision 1–76, scale 0–38
+//! Target-type resolver (ADR-0014 L4): what each `RivetType` becomes in a warehouse, natively and on Parquet autoload; never an `Err`.
 
 use arrow::datatypes::DataType;
 use serde::Serialize;
@@ -34,8 +6,7 @@ use serde::Serialize;
 use super::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
 
 crate::enum_with_all! {
-    /// A supported downstream warehouse target. Closed, in-tree, contract-tested
-    /// set; chosen at runtime from `--target X`, one per run.
+    /// A supported downstream warehouse target.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ExportTarget {
         /// Reference consumer of Rivet Parquet.
@@ -60,10 +31,7 @@ impl ExportTarget {
         }
     }
 
-    /// Human-readable list of every spelling [`parse`](Self::parse) accepts,
-    /// for "unknown target" error messages. Single source so the message can't
-    /// drift from `parse` (it once said "bigquery, duckdb" and missed
-    /// snowflake). Aliases are shown in parens after each canonical name.
+    /// Every spelling [`parse`](Self::parse) accepts, for "unknown target" error messages.
     pub fn valid_target_names() -> &'static str {
         "bigquery (bq), duckdb (duck), snowflake (sf), clickhouse (ch)"
     }
@@ -85,9 +53,6 @@ impl ExportTarget {
             ExportTarget::Snowflake => snowflake::resolve(&input),
             ExportTarget::ClickHouse => clickhouse::resolve(&input),
         };
-        // Fidelity floor (ADR-0014 T6): the target status must not be rosier
-        // than the source fidelity warrants — a lossy/unsupported source column
-        // can never resolve to a clean `Ok`.
         if input.fidelity.is_unsafe_for_strict_mode() && spec.status == TargetStatus::Ok {
             spec.status = TargetStatus::Warn;
         }
@@ -121,9 +86,6 @@ impl ExportTarget {
     }
 
     /// Resolve a whole table's worth of columns, one spec per column in order.
-    /// Consumed today by the type-report's recovery-SQL emission
-    /// (`preflight::type_report`); `plan-load` (ADR-0014 Phase B) would be a
-    /// second consumer.
     pub fn resolve_table(self, mappings: &[TypeMapping]) -> Vec<TargetColumnSpec> {
         mappings
             .iter()
@@ -131,13 +93,7 @@ impl ExportTarget {
             .collect()
     }
 
-    /// SQL that recovers target-native types after a bare autoload degraded
-    /// them (ADR-0014 L5). For BigQuery this is a `CREATE TABLE … AS SELECT`
-    /// over the autoloaded staging table applying per-column casts — BigQuery's
-    /// Parquet loader will NOT coerce a *declared* native type on load (verified
-    /// against live BQ: BYTES→JSON, TIMESTAMP→DATETIME loads are rejected), so
-    /// the recovery has to be a post-load transform, not a load schema. `None`
-    /// when the target reads the interchange Parquet faithfully (DuckDB).
+    /// SQL that recovers target-native types after a bare autoload degraded them (ADR-0014 L5); `None` when autoload is faithful.
     pub fn recovery_sql(self, specs: &[TargetColumnSpec], table: &str) -> Option<String> {
         match self {
             ExportTarget::BigQuery => Some(bigquery_recovery_sql(specs, table)),
@@ -167,16 +123,12 @@ impl TargetStatus {
     }
 }
 
-/// The borrowed subset a resolver is allowed to read. Built from a
-/// [`TypeMapping`] via [`From`]. Dispatch is on `rivet_type`; `arrow_type` is
-/// retained for callers that want it but the resolver reads precision from
-/// `RivetType::Decimal` directly.
+/// The borrowed subset of a [`TypeMapping`] a resolver is allowed to read.
 #[derive(Debug, Clone, Copy)]
 pub struct TargetInput<'a> {
     pub column_name: &'a str,
     pub rivet_type: &'a RivetType,
-    /// Retained for callers and future precision-sensitive targets; the
-    /// resolver reads precision from `RivetType::Decimal` directly today.
+    /// The Arrow type, retained for callers; the resolver reads precision from `RivetType::Decimal`.
     #[allow(dead_code)]
     pub arrow_type: Option<&'a DataType>,
     pub fidelity: TypeFidelity,
@@ -200,23 +152,19 @@ impl<'a> From<&'a TypeMapping> for TargetInput<'a> {
     }
 }
 
-/// One column's per-target materialization spec (ADR-0014 L4). Uniform across
-/// targets so the type-report table and `--json` stay stable; an unmappable
-/// column is a `status: Fail` row, not an error.
+/// One column's per-target materialization spec (ADR-0014 L4).
 #[derive(Debug, Clone, Serialize)]
 pub struct TargetColumnSpec {
     /// Name copied through so a `Vec<TargetColumnSpec>` is self-describing.
     pub column_name: String,
     /// Native warehouse type for full fidelity, e.g. "JSON", "UBIGINT", "NUMERIC".
     pub target_type: TargetType,
-    /// Type a generic Parquet reader infers without a declared schema. May
-    /// differ from `target_type` (e.g. BigQuery autoloads JSON as "BYTES").
+    /// Type a generic Parquet reader infers without a declared schema.
     pub autoload_type: TargetType,
     pub status: TargetStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Materialization snippet / load-schema hint (L5) to recover the native
-    /// type when autoload diverges. `None` when `autoload_type == target_type`.
+    /// Snippet that recovers the native type when autoload diverges from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cast_sql: Option<String>,
 }
@@ -493,8 +441,7 @@ impl PartialEq<&str> for TargetType {
     }
 }
 
-/// Internal per-type resolution result, before the column name and cast
-/// substitution are applied.
+/// Internal per-type resolution result, before the column name and cast substitution are applied.
 struct Resolved<T> {
     /// `None` when the column does not map (a `Fail`).
     target_type: Option<T>,
@@ -515,8 +462,7 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
             cast: None,
         }
     }
-    /// Native type that *autoloads as something else* — the divergence the
-    /// resolver exists to surface.
+    /// A native type that autoloads as something else.
     fn diverge(native: T, autoload: T, note: impl Into<String>, cast: Option<&str>) -> Self {
         Self {
             target_type: Some(native),
@@ -564,20 +510,7 @@ fn unsupported_reason(t: &RivetType) -> String {
     }
 }
 
-/// Emit a BigQuery type-recovery statement (ADR-0014 L5): load the interchange
-/// Parquet with `--autodetect` into `<table>__staging`, then run this CTAS to
-/// materialise the native types that bare autoload degrades (JSON/UUID→BYTES,
-/// naive timestamp→TIMESTAMP). Columns with a `cast_sql` get that cast; the
-/// rest pass through unchanged.
-///
-/// Verified against live BigQuery: a load schema that *declares* native types
-/// is rejected (the Parquet loader won't coerce a column's type on load), so
-/// the recovery must be this post-load transform.
-/// The recovery `SELECT` body, shared by every degrading target. The cast
-/// branch *is* the materialization contract (ADR-0014 L5) and is identical
-/// across targets — only the passthrough form (identifier quoting, alias)
-/// differs, so each target supplies that as `passthrough`. Deleting this and
-/// inlining the fold would re-scatter the cast logic across N targets.
+/// The recovery `SELECT` body every degrading target shares: a `cast_sql` column gets its cast, the rest go through `passthrough`.
 fn recovery_projection(specs: &[TargetColumnSpec], passthrough: impl Fn(&str) -> String) -> String {
     specs
         .iter()
@@ -601,11 +534,7 @@ fn bigquery_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
     )
 }
 
-/// Emit a Snowflake type-recovery script (ADR-0014 L5). Snowflake's Parquet
-/// autoload degrades JSON→TEXT, UUID→BINARY, naive timestamp→NUMBER (µs) and
-/// TIME→NUMBER, so the recovery is a post-load CTAS over a `MATCH_BY_COLUMN_NAME`
-/// staging table. INFER_SCHEMA emits lowercase, case-sensitive names, so every
-/// reference is double-quoted. Verified live (2026-06-01) via the `snow` CLI.
+/// Snowflake type-recovery script (ADR-0014 L5): a CTAS over a `MATCH_BY_COLUMN_NAME` staging table with quoted lowercase names.
 fn snowflake_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
     let cols = recovery_projection(specs, |name| format!("  \"{name}\" AS {name}"));
     format!(
@@ -621,8 +550,6 @@ fn snowflake_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
          FROM {table}__staging;"
     )
 }
-
-// ── BigQuery ─────────────────────────────────────────────────────────────────
 
 mod bigquery {
     use super::*;
@@ -644,10 +571,6 @@ mod bigquery {
         match t {
             RivetType::Bool => Resolved::ok(BqType::Bool),
             RivetType::Int16 | RivetType::Int32 | RivetType::Int64 => Resolved::ok(BqType::Int64),
-            // u64 > i64::MAX overflows the INT64 autoload and cannot be
-            // recovered post-load (the bits are already wrong). The only fix is
-            // source-side: map the column to decimal(20,0) with a column
-            // override so it rides as Parquet DECIMAL → BigQuery NUMERIC.
             RivetType::UInt64 => Resolved::diverge(
                 BqType::Numeric,
                 BqType::Int64,
@@ -658,8 +581,6 @@ mod bigquery {
             RivetType::Float32 | RivetType::Float64 => Resolved::ok(BqType::Float64),
             RivetType::Decimal { precision, scale } => decimal(*precision, *scale),
             RivetType::Date => Resolved::ok(BqType::Date),
-            // BigQuery TIME keeps microseconds: a nanosecond time of day (SQL Server time(7)) lands as
-            // its raw INT64 nanoseconds, like the nanosecond timestamp below, so no digit is dropped.
             RivetType::Time {
                 unit: TimeUnit::Nanosecond,
             } => Resolved::diverge(
@@ -686,14 +607,6 @@ mod bigquery {
             RivetType::Timestamp {
                 timezone: Some(_), ..
             } => Resolved::ok(BqType::Timestamp),
-            // Nanosecond naive timestamp (the `timestamp_ns` override, e.g. SQL
-            // Server datetime2(7)) has no BigQuery native temporal type: the loader
-            // does not recognise the Parquet TIMESTAMP(NANOS) logical type and
-            // autoloads the raw INT64 nanoseconds-since-epoch (verified live
-            // 2026-06-07 — lossless as an integer). A native TIMESTAMP needs
-            // TIMESTAMP_MICROS(DIV(col,1000)), which drops the sub-µs digits
-            // (BigQuery TIMESTAMP is microsecond), so no lossless temporal cast
-            // exists — keep INT64, or use the default `timestamp` for BigQuery.
             RivetType::Timestamp {
                 unit: TimeUnit::Nanosecond,
                 timezone: None,
@@ -705,9 +618,6 @@ mod bigquery {
                  sub-µs precision. Prefer `timestamp` (microsecond) for BigQuery targets.",
                 None,
             ),
-            // naive timestamp → wall-clock → DATETIME, but BigQuery autoload
-            // ignores Parquet isAdjustedToUTC=false and yields TIMESTAMP
-            // (verified). `DATETIME(ts)` recovers the wall-clock after load.
             RivetType::Timestamp { timezone: None, .. } => Resolved::diverge(
                 BqType::DateTime,
                 BqType::Timestamp,
@@ -717,8 +627,6 @@ mod bigquery {
             ),
             RivetType::String | RivetType::Text | RivetType::Enum => Resolved::ok(BqType::String),
             RivetType::Binary => Resolved::ok(BqType::Bytes),
-            // Parquet JSON logical type autoloads as BYTES in BigQuery
-            // (verified). Declare JSON in the load schema for native JSON.
             RivetType::Json => Resolved::diverge(
                 BqType::Json,
                 BqType::Bytes,
@@ -726,7 +634,6 @@ mod bigquery {
                  with PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col)) after load",
                 Some("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING({col}))"),
             ),
-            // BigQuery has no UUID type: the landing zone keeps the 16 bytes; consumers render text in a view.
             RivetType::Uuid => Resolved::warn(
                 BqType::Bytes,
                 "BigQuery has no UUID type: the column lands as its 16 bytes; render the text in \
@@ -765,15 +672,6 @@ mod bigquery {
         let Some(inner) = native(inner).target_type else {
             return Resolved::fail("ARRAY of unsupported element: -");
         };
-        // Rivet writes the Parquet list element as `item` (arrow-rs default, not
-        // the spec's `element`), so with `enable_list_inference` BigQuery loads an
-        // array as ARRAY<STRUCT<item T>> (== REPEATED RECORD{item}). Declare THAT
-        // exact shape in the LOAD DATA schema so `rivet load` succeeds: a bare
-        // `REPEATED T` is invalid standard-SQL DDL, and a clean `ARRAY<T>` loads
-        // EMPTY (BigQuery can't map the `item`-named element without the struct).
-        // autoload == target here (BigQuery autodetect produces the same nested
-        // shape), so this is a warn, not a divergence — flatten to a scalar array
-        // after load with `ARRAY(SELECT el.item FROM UNNEST(col) AS el)`.
         Resolved::warn(
             BqType::Array(Box::new(inner)),
             "arrays load as ARRAY<STRUCT<item T>> (nested, element named `item`); \
@@ -782,8 +680,6 @@ mod bigquery {
     }
 }
 
-// ── DuckDB ───────────────────────────────────────────────────────────────────
-
 mod duckdb {
     use super::*;
 
@@ -791,8 +687,7 @@ mod duckdb {
         native(input.rivet_type).into_spec(input)
     }
 
-    /// DuckDB honors every native Parquet logical type Rivet writes, so
-    /// `autoload_type == target_type` for all supported variants (verified).
+    /// DuckDB honors every native Parquet logical type Rivet writes, except a decimal wider than 38 digits.
     fn native(t: &RivetType) -> Resolved<DuckType> {
         match t {
             RivetType::Bool => Resolved::ok(DuckType::Boolean),
@@ -813,10 +708,6 @@ mod duckdb {
                 } else if *precision <= 38 {
                     Resolved::ok(DuckType::Decimal(*precision, *scale))
                 } else {
-                    // DuckDB DECIMAL maxes at precision 38; a wider decimal autoloads
-                    // as DOUBLE (lossy past 2^53, verified live). Tell that truth as a
-                    // divergence, not a same-type warn — and no cast recovers a DOUBLE,
-                    // so the recovery is upstream (narrow the source precision).
                     Resolved::diverge(
                         DuckType::DecimalWide,
                         DuckType::Double,
@@ -834,8 +725,6 @@ mod duckdb {
             RivetType::Timestamp {
                 timezone: Some(_), ..
             } => Resolved::ok(DuckType::TimestampTz),
-            // DuckDB has a native nanosecond timestamp; the `timestamp_ns` override
-            // round-trips losslessly (verified live 2026-06-07).
             RivetType::Timestamp {
                 unit: TimeUnit::Nanosecond,
                 timezone: None,
@@ -857,8 +746,6 @@ mod duckdb {
     }
 }
 
-// ── Snowflake ────────────────────────────────────────────────────────────────
-
 mod snowflake {
     use super::*;
 
@@ -870,17 +757,13 @@ mod snowflake {
         native(input.rivet_type).into_spec(input)
     }
 
-    /// Snowflake autoload (INFER_SCHEMA / COPY) + recovery casts — verified live
-    /// (2026-06-01). Needs `BINARY_AS_TEXT=FALSE` in the file format; cast column
-    /// refs are double-quoted because INFER_SCHEMA names are lowercase and
-    /// case-sensitive.
+    /// Snowflake native and autoload types with their recovery casts; needs `BINARY_AS_TEXT=FALSE` in the file format.
     fn native(t: &RivetType) -> Resolved<SfType> {
         match t {
             RivetType::Bool => Resolved::ok(SfType::Boolean),
             RivetType::Int16 | RivetType::Int32 | RivetType::Int64 => {
                 Resolved::ok(SfType::NumberPs(38, 0))
             }
-            // u64 > INT64_MAX overflows the Parquet read; fix at source.
             RivetType::UInt64 => Resolved::diverge(
                 SfType::NumberPs(20, 0),
                 SfType::NumberPs(38, 0),
@@ -917,7 +800,6 @@ mod snowflake {
                 }
             }
             RivetType::Date => Resolved::ok(SfType::Date),
-            // TIME autoloads as NUMBER (µs or ns of day); rebuild with TIME_FROM_PARTS.
             RivetType::Time {
                 unit: TimeUnit::Nanosecond,
             } => Resolved::diverge(
@@ -932,7 +814,6 @@ mod snowflake {
                 "TIME autoloads as NUMBER (µs of day); recover with TIME_FROM_PARTS after load",
                 Some(r#"TIME_FROM_PARTS(0,0,FLOOR("{col}"/1000000),MOD("{col}",1000000)*1000)"#),
             ),
-            // tz timestamp lands as TIMESTAMP_NTZ holding the UTC instant.
             RivetType::Timestamp {
                 timezone: Some(_), ..
             } => Resolved::diverge(
@@ -941,11 +822,6 @@ mod snowflake {
                 "tz timestamp autoloads as TIMESTAMP_NTZ — ALTER SESSION SET TIMEZONE='UTC' before COPY so the instant matches",
                 None,
             ),
-            // Nanosecond naive timestamp autoloads as NUMBER (ns since epoch),
-            // like the µs case but at scale 9. Snowflake TIMESTAMP_NTZ holds full
-            // 9-digit precision, so TO_TIMESTAMP_NTZ(col, 9) recovers it
-            // losslessly — verified live 2026-06-07 (NUMBER 1717761600123456700 →
-            // 2024-06-07 12:00:00.123456700, the 7th digit intact).
             RivetType::Timestamp {
                 unit: TimeUnit::Nanosecond,
                 timezone: None,
@@ -956,7 +832,6 @@ mod snowflake {
                  TO_TIMESTAMP_NTZ(col, 9) after load — Snowflake TIMESTAMP_NTZ holds full ns precision",
                 Some(r#"TO_TIMESTAMP_NTZ("{col}", 9)"#),
             ),
-            // naive timestamp autoloads as NUMBER (µs since epoch).
             RivetType::Timestamp { timezone: None, .. } => Resolved::diverge(
                 SfType::TimestampNtz,
                 SfType::NumberPs(38, 0),
@@ -964,19 +839,16 @@ mod snowflake {
                 Some(r#"TO_TIMESTAMP_NTZ("{col}", 6)"#),
             ),
             RivetType::String | RivetType::Text | RivetType::Enum => Resolved::ok(SfType::Text),
-            // bytea/blob needs BINARY_AS_TEXT=FALSE or non-UTF8 bytes fail.
             RivetType::Binary => Resolved::warn(
                 SfType::Binary,
                 "set BINARY_AS_TEXT=FALSE in the Parquet FILE FORMAT or non-UTF8 bytes fail to load",
             ),
-            // JSON autoloads as TEXT; PARSE_JSON recovers native VARIANT.
             RivetType::Json => Resolved::diverge(
                 SfType::Variant,
                 SfType::Text,
                 "JSON autoloads as TEXT; recover native VARIANT with PARSE_JSON after load",
                 Some(r#"PARSE_JSON("{col}")"#),
             ),
-            // UUID (FixedSizeBinary 16) autoloads as 16-byte BINARY.
             RivetType::Uuid => Resolved::diverge(
                 SfType::Text,
                 SfType::Binary,
@@ -986,10 +858,6 @@ mod snowflake {
                 ),
             ),
             RivetType::Interval => Resolved::ok(SfType::Text),
-            // A Parquet list autoloads as VARIANT (holding the JSON array), not
-            // native ARRAY — verified live 2026-06-01: INFER_SCHEMA reports
-            // VARIANT for both `tags` (text[]) and `nums` (int[]). Recover the
-            // native ARRAY with `::ARRAY` after load.
             RivetType::List { inner } => {
                 if native(inner).target_type.is_none() {
                     Resolved::fail("ARRAY of unsupported element: -")
@@ -1006,8 +874,6 @@ mod snowflake {
         }
     }
 }
-
-// ── ClickHouse ───────────────────────────────────────────────────────────────
 
 fn clickhouse_recovery_sql(specs: &[TargetColumnSpec], table: &str) -> String {
     let cols = recovery_projection(specs, |name| format!("  {name}"));
@@ -1133,27 +999,18 @@ mod clickhouse {
         native(input.rivet_type).into_spec(input)
     }
 
-    /// ClickHouse Parquet autoload (`file(..., 'Parquet')`) — pinned against the
-    /// live `clickhouse_load` matrix. The most faithful warehouse target: native
-    /// `UInt64`, `Decimal`, `DateTime64` (naive *and* tz) and `Array`, so most
-    /// types autoload exactly. Divergences: `UUID` -> `FixedString(16)`, `JSON`
-    /// -> `String`, and `TIME` (no native type -> `Int64`, µs of day).
+    /// ClickHouse native and Parquet autoload types, pinned by the live `clickhouse_load` matrix.
     fn native(t: &RivetType) -> Resolved<ChType> {
         match t {
             RivetType::Bool => Resolved::ok(ChType::Bool),
             RivetType::Int16 => Resolved::ok(ChType::Int16),
             RivetType::Int32 => Resolved::ok(ChType::Int32),
             RivetType::Int64 => Resolved::ok(ChType::Int64),
-            // Native unsigned 64-bit — ClickHouse holds the full UInt64 range, so
-            // the overflow that forces BigQuery/Snowflake to a load-schema note
-            // never happens here. The headline difference from the cloud warehouses.
             RivetType::UInt64 => Resolved::ok(ChType::UInt64),
             RivetType::Float32 => Resolved::ok(ChType::Float32),
             RivetType::Float64 => Resolved::ok(ChType::Float64),
             RivetType::Decimal { precision, scale } => {
                 if *scale < 0 {
-                    // A bare `Decimal` is ClickHouse's Decimal(10, 0) — not this type. The
-                    // values are whole numbers, so widening the precision holds them exactly.
                     let width = u16::from(*precision) + u16::from(scale.unsigned_abs());
                     if width > 76 {
                         Resolved::fail(format!(
@@ -1170,9 +1027,6 @@ mod clickhouse {
                         )
                     }
                 } else if *precision > 76 {
-                    // ClickHouse Decimal caps at precision 76 (Decimal256) — the same
-                    // silent-Ok class as Snowflake past 38: never claim a type the
-                    // engine rejects. Fail past the ceiling.
                     Resolved::fail(format!(
                         "decimal({precision},{scale}) exceeds ClickHouse Decimal (max precision 76); \
                          narrow the source precision"
@@ -1194,8 +1048,6 @@ mod clickhouse {
                     ),
                 )
             }
-            // No time-of-day type: an Int64 column keeps whole seconds only (measured:
-            // 13:45:07.123456 -> 49507); Decimal64 keeps the fraction (49507.123456).
             RivetType::Time { unit } => {
                 let p = match unit {
                     TimeUnit::Second => 0,
@@ -1232,11 +1084,7 @@ mod clickhouse {
                 )
             }
             RivetType::String | RivetType::Text | RivetType::Enum => Resolved::ok(ChType::String),
-            // ClickHouse String holds arbitrary bytes, so bytea/blob round-trips
-            // losslessly — no BINARY_AS_TEXT caveat like Snowflake.
             RivetType::Binary => Resolved::ok(ChType::String),
-            // Parquet JSON autoloads as String holding the valid JSON text, and `rivet
-            // load` declares String: a JSON column refuses the Parquet insert (measured).
             RivetType::Json => Resolved::diverge(
                 ChType::Json,
                 ChType::String,
@@ -1255,8 +1103,6 @@ mod clickhouse {
                 ),
             ),
             RivetType::Interval => Resolved::ok(ChType::String),
-            // A Parquet list autoloads as a native Array (verified: tags ->
-            // Array(Nullable(String)), nums -> Array(Nullable(Int32))).
             RivetType::List { inner } => {
                 let inner_r = native(inner);
                 if let (Some(inner), Some(inner_autoload)) =
@@ -1456,11 +1302,6 @@ mod tests {
         ExportTarget::ClickHouse.resolve_column(input(rt))
     }
 
-    // ── nanosecond timestamp (`timestamp_ns` override) per-target autoload ────
-    // The default `timestamp` is microsecond; ns is opt-in (datetime2(7)). These
-    // pin the autoload truth verified live on 2026-06-07 so the preflight report
-    // doesn't claim the microsecond behaviour for a ns column.
-
     #[test]
     fn bq_nanosecond_timestamp_autoloads_as_int64() {
         let ns = RivetType::Timestamp {
@@ -1471,7 +1312,6 @@ mod tests {
         assert_eq!(s.target_type, "INT64");
         assert_eq!(s.autoload_type, "INT64");
         assert_eq!(s.status, TargetStatus::Warn);
-        // No lossless temporal recovery (ns→µs is lossy) — like the UINT64 case.
         assert!(s.cast_sql.is_none(), "ns→BQ has no lossless temporal cast");
     }
 
@@ -1520,17 +1360,11 @@ mod tests {
         let s = sf(&ns);
         assert_eq!(s.target_type, "TIMESTAMP_NTZ");
         assert_eq!(s.autoload_type, "NUMBER(38,0)");
-        // Lossless recovery (TIMESTAMP_NTZ holds 9 digits) → cast_sql is Some at
-        // scale 9 (not the µs scale 6); `{col}` is substituted with the column.
         assert_eq!(s.cast_sql.as_deref(), Some(r#"TO_TIMESTAMP_NTZ("c", 9)"#));
     }
 
-    // ── dispatch on RivetType, not Arrow — the headline fix ──────────────────
-
     #[test]
     fn bq_uuid_lands_as_the_bytes_it_autoloads_as() {
-        // Declared STRING, the 16 bytes landed as invalid text: unreadable, and the
-        // TO_HEX(col) hint did not compile against a STRING column.
         let s = bq(&RivetType::Uuid);
         assert_eq!(s.target_type, "BYTES");
         assert_eq!(s.autoload_type, "BYTES");
@@ -1611,16 +1445,11 @@ mod tests {
 
     #[test]
     fn bq_list_declares_loadable_array_struct_item_ddl() {
-        // The array target_type MUST be a valid, loadable standard-SQL DDL that
-        // matches rivet's `item`-named Parquet list element. Old code emitted
-        // `REPEATED STRING` — invalid DDL, `rivet load` → BigQuery syntax error
-        // ("Expected ) or , but got identifier STRING"). Guard the exact shape.
         let t = RivetType::List {
             inner: Box::new(RivetType::String),
         };
         let s = bq(&t);
         assert_eq!(s.target_type, "ARRAY<STRUCT<item STRING>>");
-        // warn: BigQuery autodetect produces the same nested shape → no divergence.
         assert_eq!(s.autoload_type, "ARRAY<STRUCT<item STRING>>");
         assert!(
             !s.target_type.to_string().starts_with("REPEATED "),
@@ -1657,8 +1486,6 @@ mod tests {
             assert_eq!(s.status, TargetStatus::Ok, "{rt:?}");
         }
     }
-
-    // ── DuckDB honors every logical type — autoload == native ────────────────
 
     #[test]
     fn duckdb_reads_everything_natively() {
@@ -1731,18 +1558,8 @@ mod tests {
         assert_eq!(specs[1].target_type, "JSON");
     }
 
-    // ── edge cases: remediation hints must recover from the DEGRADED state ────
-    // Regression guard for the bug class where the resolver proposes a post-load
-    // cast that cannot actually recover an already-lossy value (e.g. a UINT64
-    // that overflowed into INT64). See the process rules "Remediation hints must recover
-    // from the degraded state".
-
     #[test]
     fn cast_sql_is_none_when_post_load_recovery_is_impossible() {
-        // UINT64 > INT64_MAX has already overflowed by the time it autoloads as
-        // INT64; a SELECT-time cast would operate on corrupted bits. The only
-        // fix is source-side (a decimal override) — cast_sql MUST be None and
-        // the note must point there, not promise a post-load cast.
         let u = bq(&RivetType::UInt64);
         assert!(
             u.cast_sql.is_none(),
@@ -1757,8 +1574,6 @@ mod tests {
 
     #[test]
     fn cast_sql_present_only_when_lossless_post_load() {
-        // JSON/UUID/naive-timestamp autoload to a degraded type but still hold
-        // the value losslessly, so a post-load cast genuinely recovers it.
         assert!(
             bq(&RivetType::Json)
                 .cast_sql
@@ -1774,17 +1589,10 @@ mod tests {
 
     #[test]
     fn every_divergence_offers_a_recovery_path() {
-        // Invariant: whenever BigQuery autoload diverges from the native type the
-        // operator gets SOME recovery — a lossless post-load `cast_sql`, or a
-        // note describing the fix (post-load transform, or a source override).
-        // Never a silent no-op (the bug class).
         let naive = RivetType::Timestamp {
             unit: super::super::TimeUnit::Microsecond,
             timezone: None,
         };
-        // NOTE: List is NOT here — arrays load natively as ARRAY<STRUCT<item T>>
-        // (target == autoload, a warn), so they are no longer a divergence. See
-        // `bq_list_declares_loadable_array_struct_item_ddl`.
         let cases = [RivetType::Json, RivetType::UInt64, naive];
         for rt in cases {
             let s = bq(&rt);
@@ -1799,11 +1607,8 @@ mod tests {
         }
     }
 
-    // ── edge cases: decimal precision/scale overflow at the target boundary ───
-
     #[test]
     fn bq_decimal_limit_boundaries() {
-        // Exact BIGNUMERIC ceiling is ok.
         assert_eq!(
             bq(&RivetType::Decimal {
                 precision: 76,
@@ -1812,7 +1617,6 @@ mod tests {
             .status,
             TargetStatus::Ok
         );
-        // One past precision overflows BIGNUMERIC → Fail, never a silent clamp.
         assert_eq!(
             bq(&RivetType::Decimal {
                 precision: 77,
@@ -1821,7 +1625,6 @@ mod tests {
             .status,
             TargetStatus::Fail
         );
-        // One past scale → Fail.
         assert_eq!(
             bq(&RivetType::Decimal {
                 precision: 76,
@@ -1830,7 +1633,6 @@ mod tests {
             .status,
             TargetStatus::Fail
         );
-        // BIGNUMERIC holds 38 integer digits: p - s past that is Fail, whatever p is.
         for (p, s, want) in [
             (38, 0, TargetStatus::Ok),
             (39, 1, TargetStatus::Ok),
@@ -1845,7 +1647,6 @@ mod tests {
             });
             assert_eq!(r.status, want, "decimal({p},{s}): {:?}", r.note);
         }
-        // Between NUMERIC and BIGNUMERIC escalates rather than overflowing NUMERIC.
         assert_eq!(
             bq(&RivetType::Decimal {
                 precision: 30,
@@ -1858,12 +1659,6 @@ mod tests {
 
     #[test]
     fn duckdb_decimal_over_38_autoloads_as_double_not_a_false_native_decimal() {
-        // DuckDB DECIMAL maxes at precision 38; a wider decimal autoloads as DOUBLE
-        // (lossy past 2^53) — verified live (pg_edge_decimal_boundaries_round_trip).
-        // The resolver must tell that truth: autoload_type = DOUBLE, flagged as a
-        // DIVERGENCE (target != autoload), and NO cast_sql — DOUBLE has already lost
-        // precision at autoload, so a SELECT-time cast recovers nothing (narrow the
-        // source precision instead).
         let s = duck(&RivetType::Decimal {
             precision: 40,
             scale: 2,
@@ -1885,10 +1680,6 @@ mod tests {
 
     #[test]
     fn snowflake_decimal_over_38_fails_not_falsely_ok() {
-        // Snowflake NUMBER maxes at precision 38 — NUMBER(50,10) is not a valid
-        // type. The resolver must NOT claim Ok for a type Snowflake would reject;
-        // past 38 is a Fail (narrow precision at source, or load as FLOAT via a
-        // declared schema), the same discipline BigQuery applies past BIGNUMERIC.
         assert_eq!(
             sf(&RivetType::Decimal {
                 precision: 50,
@@ -1898,7 +1689,6 @@ mod tests {
             TargetStatus::Fail,
             "p>38 has no exact Snowflake NUMBER type"
         );
-        // The boundary is exactly 38: precision 38 is still ok.
         assert_eq!(
             sf(&RivetType::Decimal {
                 precision: 38,
@@ -1973,8 +1763,6 @@ mod tests {
 
     #[test]
     fn clickhouse_decimal_over_76_fails() {
-        // ClickHouse Decimal caps at precision 76 (Decimal256) — past it is a Fail,
-        // not a false Ok, mirroring the Snowflake(>38) / BigQuery(>76,38) guards.
         assert_eq!(
             ch(&RivetType::Decimal {
                 precision: 80,
@@ -1983,7 +1771,6 @@ mod tests {
             .status,
             TargetStatus::Fail
         );
-        // 76 (the Decimal256 ceiling) is still ok.
         assert_eq!(
             ch(&RivetType::Decimal {
                 precision: 76,
@@ -2019,7 +1806,6 @@ mod tests {
 
     #[test]
     fn clickhouse_time_loads_as_decimal_seconds_of_day() {
-        // No TIME type: Int64 keeps whole seconds only, Decimal64(6) keeps the µs.
         let s = ch(&RivetType::Time {
             unit: super::super::TimeUnit::Microsecond,
         });
@@ -2156,7 +1942,6 @@ mod tests {
 
     #[test]
     fn clickhouse_enum_autoloads_as_text() {
-        // Enum labels ride as text (String), no divergence.
         let s = ch(&RivetType::Enum);
         assert_eq!(s.target_type, "String");
         assert_eq!(s.status, TargetStatus::Ok);
@@ -2164,8 +1949,6 @@ mod tests {
 
     #[test]
     fn snowflake_enum_autoloads_as_text() {
-        // Enum labels ride as text on Snowflake too — pins the SF Enum arm the
-        // type-matrix live test never asserts.
         let s = sf(&RivetType::Enum);
         assert_eq!(
             s.status,
@@ -2180,9 +1963,6 @@ mod tests {
 
     #[test]
     fn list_of_unsupported_element_fails_on_every_target() {
-        // A nested unsupported element must be a Fail row (not a panic, not a
-        // silently-dropped column) on every target — the arms exist per target
-        // but were untested. `List<Unsupported>` is the only way to reach them.
         let bad = RivetType::List {
             inner: Box::new(RivetType::Unsupported {
                 native_type: "geometry".into(),
@@ -2200,8 +1980,6 @@ mod tests {
 
     #[test]
     fn interval_resolves_to_a_text_or_native_type_per_target() {
-        // Interval maps per target (BQ STRING / DuckDB INTERVAL / SF TEXT / CH String)
-        // — pin it so a future arm edit can't silently drop it to Fail.
         assert_eq!(bq(&RivetType::Interval).target_type, "STRING");
         assert_eq!(duck(&RivetType::Interval).target_type, "INTERVAL");
         assert_eq!(sf(&RivetType::Interval).target_type, "TEXT");
@@ -2218,10 +1996,6 @@ mod tests {
 
     #[test]
     fn decimal_negative_scale_is_handled_not_dropped_per_target() {
-        // Negative-scale decimals are rejected by the Parquet writer today, so this
-        // arm is resolver-only — but it is live code and must not silently vanish.
-        // BigQuery fails (no negative scale); DuckDB/Snowflake/ClickHouse warn +
-        // route via a declared schema.
         let neg = RivetType::Decimal {
             precision: 10,
             scale: -2,
@@ -2292,8 +2066,6 @@ mod tests {
         assert_eq!(unsupported_reason(&RivetType::Bool), "no target mapping");
     }
 
-    // ── L5 recovery SQL (the post-load transform for BigQuery autoload) ───────
-
     #[test]
     fn bq_recovery_sql_casts_native_types() {
         use super::super::{SourceColumn, TimeUnit};
@@ -2323,21 +2095,14 @@ mod tests {
         let sql = ExportTarget::BigQuery
             .recovery_sql(&specs, "payments")
             .expect("BigQuery has a recovery SQL");
-        // The post-load casts that actually recover native types (verified live
-        // against BigQuery — a declared-type load is rejected, a cast is not).
         assert!(sql.contains("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(attrs)) AS attrs"));
         assert!(
             !sql.contains("AS uid"),
             "uuid lands as the BYTES it autoloads as: no cast"
         );
         assert!(sql.contains("DATETIME(created_at) AS created_at"));
-        // Arrays load natively as ARRAY<STRUCT<item T>> (== autoload), so they are
-        // NOT recovered — no cast, no flatten (the warn note documents the optional
-        // UNNEST). tags is still projected (see the projection-count test).
         assert!(!sql.contains("AS tags") && !sql.contains("UNNEST(tags)"));
-        // OK columns pass through unchanged.
         assert!(sql.contains("SELECT\n  id"));
-        // Reads the autoload staging table, writes the recovered table.
         assert!(sql.contains("CREATE OR REPLACE TABLE `payments`"));
         assert!(sql.contains("FROM `payments__staging`"));
     }
@@ -2363,23 +2128,23 @@ mod tests {
             timezone: None,
         };
         let cols: [(&str, RivetType); 6] = [
-            ("id", RivetType::Int64), // ok → passthrough
+            ("id", RivetType::Int64),
             (
                 "amount",
                 RivetType::Decimal {
                     precision: 18,
                     scale: 2,
                 },
-            ), // ok → passthrough
-            ("attrs", RivetType::Json), // divergent → cast
-            ("uid", RivetType::Uuid), // divergent → cast
-            ("created_at", naive),    // divergent → cast
+            ),
+            ("attrs", RivetType::Json),
+            ("uid", RivetType::Uuid),
+            ("created_at", naive),
             (
                 "tags",
                 RivetType::List {
                     inner: Box::new(RivetType::String),
                 },
-            ), // native ARRAY<STRUCT<item T>> → passthrough (not a divergence)
+            ),
         ];
         let mappings: Vec<_> = cols
             .iter()
@@ -2389,8 +2154,6 @@ mod tests {
         let specs = ExportTarget::BigQuery.resolve_table(&mappings);
         let sql = ExportTarget::BigQuery.recovery_sql(&specs, "t").unwrap();
 
-        // The SELECT projects exactly one item per input column — nothing dropped,
-        // nothing duplicated.
         let body = sql
             .split("SELECT\n")
             .nth(1)
@@ -2404,8 +2167,6 @@ mod tests {
         for (name, _) in &cols {
             assert!(body.contains(name), "column {name} missing:\n{body}");
         }
-        // OK columns pass through unchanged (bare `  name,`); divergent ones
-        // carry their cast (`… AS name`).
         assert!(body.contains("  id,") && !body.contains("AS id"));
         assert!(body.contains("  amount,") && !body.contains("AS amount"));
         assert!(body.contains("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(attrs)) AS attrs"));
@@ -2414,18 +2175,12 @@ mod tests {
             "uuid is BYTES on both sides: passthrough"
         );
         assert!(body.contains("DATETIME(created_at) AS created_at"));
-        // tags (array) loads natively as ARRAY<STRUCT<item T>> → passthrough, not cast
-        // (projected once — asserted by the count/contains checks above).
         assert!(!body.contains("AS tags") && !body.contains("UNNEST(tags)"));
     }
 
     #[test]
     fn clickhouse_recovery_sql_casts_uuid_from_its_own_cast_sql() {
         use super::super::SourceColumn;
-        // The live clickhouse_load test hand-writes a toUUID expr; this pins the
-        // resolver's OWN emitted recovery SQL so a regression in the Rust string is
-        // caught offline. uuid diverges (FixedString(16) -> toUUID); json is a
-        // load-schema note (cast_sql=None) so it passes through; scalars pass through.
         let cols: [(&str, RivetType); 4] = [
             ("id", RivetType::Int64),
             ("attrs", RivetType::Json),
@@ -2442,19 +2197,14 @@ mod tests {
             .recovery_sql(&specs, "events")
             .expect("ClickHouse has a recovery SQL");
 
-        // uuid recovers via the resolver's emitted cast, not a hand-written expr.
         assert!(
             sql.contains("toUUID(concat(") && sql.contains("hex(uid)") && sql.contains("AS uid"),
             "uuid must recover via the emitted toUUID cast:\n{sql}"
         );
-        // json has no lossless SELECT-time cast (declared at load) — passes through.
         assert!(sql.contains("  attrs") && !sql.contains("AS attrs"));
-        // scalars pass through unchanged.
         assert!(sql.contains("  id") && !sql.contains("AS id"));
-        // Reads the autoload staging table, writes the recovered MergeTree table.
         assert!(sql.contains("CREATE TABLE events ENGINE = MergeTree"));
         assert!(sql.contains("FROM events__staging"));
-        // Exactly one projection per column — nothing dropped or duplicated.
         let body = sql
             .split("SELECT\n")
             .nth(1)
@@ -2467,21 +2217,16 @@ mod tests {
         );
     }
 
-    // ── Snowflake (verified live 2026-06-01) ─────────────────────────────────
-
     #[test]
     fn snowflake_autoload_degradations_and_native_casts() {
-        // JSON → TEXT autoload / VARIANT native, recover PARSE_JSON.
         let j = sf(&RivetType::Json);
         assert_eq!(j.target_type, "VARIANT");
         assert_eq!(j.autoload_type, "TEXT");
         assert!(j.cast_sql.unwrap().starts_with("PARSE_JSON"));
-        // UUID → BINARY autoload / TEXT native, recover via HEX_ENCODE + REGEXP.
         let u = sf(&RivetType::Uuid);
         assert_eq!(u.target_type, "TEXT");
         assert_eq!(u.autoload_type, "BINARY");
         assert!(u.cast_sql.unwrap().contains("HEX_ENCODE"));
-        // naive timestamp → NUMBER autoload / TIMESTAMP_NTZ native.
         let naive = RivetType::Timestamp {
             unit: super::super::TimeUnit::Microsecond,
             timezone: None,
@@ -2490,20 +2235,17 @@ mod tests {
         assert_eq!(t.target_type, "TIMESTAMP_NTZ");
         assert_eq!(t.autoload_type, "NUMBER(38,0)");
         assert!(t.cast_sql.unwrap().contains("TO_TIMESTAMP_NTZ"));
-        // TIME → NUMBER autoload, recover TIME_FROM_PARTS.
         let tm = sf(&RivetType::Time {
             unit: super::super::TimeUnit::Microsecond,
         });
         assert_eq!(tm.target_type, "TIME");
         assert!(tm.cast_sql.unwrap().contains("TIME_FROM_PARTS"));
-        // decimal is native NUMBER(p,s) — no cast.
         let d = sf(&RivetType::Decimal {
             precision: 18,
             scale: 2,
         });
         assert_eq!(d.target_type, "NUMBER(18,2)");
         assert!(d.cast_sql.is_none());
-        // list autoloads as VARIANT (verified live), recover native ARRAY with ::ARRAY.
         let l = sf(&RivetType::List {
             inner: Box::new(RivetType::Int64),
         });
@@ -2533,12 +2275,10 @@ mod tests {
         ];
         let specs = ExportTarget::Snowflake.resolve_table(&mappings);
         let sql = ExportTarget::Snowflake.recovery_sql(&specs, "t").unwrap();
-        // Staging columns are lowercase + quoted; passthrough quotes the source.
         assert!(sql.contains("\"id\" AS id"));
         assert!(sql.contains("PARSE_JSON(\"attrs\") AS attrs"));
         assert!(sql.contains("HEX_ENCODE(\"uid\")"));
         assert!(sql.contains("TO_TIMESTAMP_NTZ(\"created_at\", 6) AS created_at"));
-        // The load preamble the recovery depends on.
         assert!(sql.contains("BINARY_AS_TEXT=FALSE"));
         assert!(sql.contains("MATCH_BY_COLUMN_NAME"));
         assert!(sql.contains("FROM t__staging"));
@@ -2564,9 +2304,6 @@ mod tests {
 
     #[test]
     fn valid_target_names_lists_every_parseable_target() {
-        // The "unknown target" error message reads from this; it must name
-        // every target `parse` accepts, or the hint sends operators wrong.
-        // snowflake regression: the old message hard-coded "bigquery, duckdb".
         let names = ExportTarget::valid_target_names();
         assert!(names.contains("snowflake"), "got: {names}");
         assert!(names.contains("bigquery"), "got: {names}");

@@ -8,6 +8,7 @@
 //! `mode: full` (below the 100 K threshold). The probe must see ~150 K and
 //! scaffold `mode: chunked` — the RED direction is exactly "trust the catalog".
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -98,9 +99,10 @@ fn init_probe_overrules_a_stale_table_rows_on_a_versioned_table() {
 /// `init` must probe and scaffold `mode: chunked`, not trust the 0 into `full`.
 /// Live-covers the postgres.rs density_probe mutants the offline gate can't.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_density_probe_corrects_a_never_analyzed_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("pg_probe_fresh");
     let mut c = pg_connect();
     // Create + bulk-load but DELIBERATELY never ANALYZE → reltuples stays -1.
@@ -128,7 +130,7 @@ fn pg_density_probe_corrects_a_never_analyzed_table() {
         &[
             "init",
             "--source",
-            POSTGRES_URL,
+            pg_url.as_str(),
             "--table",
             &format!("public.{table}"),
             "-o",
@@ -156,9 +158,10 @@ fn pg_density_probe_corrects_a_never_analyzed_table() {
 /// table (the exact restore/migrate moment init is run). Now, matching MySQL's
 /// leg, a small/unknown catalog triggers an honest COUNT(*) so the real size wins.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_density_probe_counts_a_never_analyzed_non_integer_pk_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("pg_probe_uuid");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -185,7 +188,7 @@ fn pg_density_probe_counts_a_never_analyzed_non_integer_pk_table() {
         &[
             "init",
             "--source",
-            POSTGRES_URL,
+            pg_url.as_str(),
             "--table",
             &format!("public.{table}"),
             "-o",

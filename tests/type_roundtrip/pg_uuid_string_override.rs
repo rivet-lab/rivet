@@ -1,5 +1,6 @@
 //! Regression: a PostgreSQL `uuid` column with a `columns: { uid: string }` override materializes as canonical hyphenated Utf8 text.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, read_parquet_batches, setup_pg_matrix_table};
@@ -8,9 +9,10 @@ use arrow::array::{Array, StringArray};
 use arrow::datatypes::DataType;
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_uuid_with_string_override_renders_canonical_text() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("type_rt_pg_uuidstr");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -26,7 +28,7 @@ fn pg_uuid_with_string_override_renders_canonical_text() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: >-

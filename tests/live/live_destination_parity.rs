@@ -9,6 +9,7 @@
 //! File-level assertions (naming, manifest) are intentionally left to
 //! per-backend tests — the parity check is the minimum bar.
 
+use crate::common::need::{FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 
 fn parquet_rows(path: &std::path::Path) -> usize {
@@ -41,9 +42,9 @@ fn export(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn local_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(25);
     let out_dir = tempfile::tempdir().unwrap();
 
@@ -68,10 +69,9 @@ fn local_destination_produces_one_parquet_with_all_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn s3_minio_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
 
     let bucket = "rivet-qa-parity";
     ensure_minio_bucket(bucket);
@@ -86,7 +86,7 @@ fn s3_minio_destination_produces_one_parquet_with_all_rows() {
     ];
     let (ok, _stdout, stderr) = export(
         &format!("SELECT id, name FROM {}", table.name()),
-        |r| r.dest_s3(bucket, &prefix, MINIO_ENDPOINT),
+        |r| r.dest_s3(bucket, &prefix, &minio.url()),
         &env,
     );
     assert!(ok, "rivet s3 (MinIO) failed; stderr:\n{stderr}");
@@ -129,10 +129,9 @@ fn s3_minio_destination_produces_one_parquet_with_all_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
 
     let bucket = "rivet-qa-parity-gcs";
     ensure_gcs_bucket(bucket);
@@ -141,7 +140,7 @@ fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
 
     let (ok, _stdout, stderr) = export(
         &format!("SELECT id, name FROM {}", table.name()),
-        |r| r.dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT),
+        |r| r.dest_gcs(bucket, &prefix, &gcs.url()),
         &[],
     );
     assert!(ok, "rivet gcs (fake-gcs) failed; stderr:\n{stderr}");
@@ -194,12 +193,10 @@ fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn destination_parity_row_counts_match_across_local_s3_gcs() {
     // The crown-jewel parity check: same seed, three exports, one assertion.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Minio);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, minio, gcs) = needs::<(Postgres, Minio, FakeGcs)>();
 
     const ROWS: i64 = 30;
     let table = seed_pg_numeric_table(ROWS);
@@ -232,7 +229,7 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
         ];
         let (ok, _, err) = export(
             &base_query,
-            |r| r.dest_s3(s3_bucket, &s3_prefix, MINIO_ENDPOINT),
+            |r| r.dest_s3(s3_bucket, &s3_prefix, &minio.url()),
             &env,
         );
         assert!(ok, "s3 failed: {err}");
@@ -258,7 +255,7 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     {
         let (ok, _, err) = export(
             &base_query,
-            |r| r.dest_gcs(gcs_bucket, &gcs_prefix, FAKE_GCS_ENDPOINT),
+            |r| r.dest_gcs(gcs_bucket, &gcs_prefix, &gcs.url()),
             &[],
         );
         assert!(ok, "gcs failed: {err}");

@@ -11,8 +11,8 @@ pub mod destination;
 pub mod format;
 pub mod manifest;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::enrich;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
 #[cfg(test)]
@@ -23,4 +23,4 @@ pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_env::facade::host_env;
-pub(crate) use rivet_state::state;
+pub(crate) use rivet_state::facade::state;

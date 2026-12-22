@@ -1,4 +1,4 @@
-//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand and a WARN log capture.
+//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand, a PostgreSQL wire server and a WARN log capture.
 
 use std::cell::RefCell;
 use std::io;
@@ -77,6 +77,9 @@ impl Listener {
         })
     }
 }
+
+/// An in-process PostgreSQL server that records what one client sends.
+pub(crate) mod pg_wire;
 
 /// A scripted HTTP endpoint on a loopback port: every request is recorded and answered by the script.
 pub(crate) mod http {
@@ -260,44 +263,6 @@ mod tests {
         let server = std::thread::spawn(move || listener.incoming().next().map(|c| c.is_ok()));
         TcpStream::connect(at).unwrap();
         assert_eq!(server.join().unwrap(), Some(true));
-    }
-
-    /// No file under `src/` or `crates/` outside the seam names a socket type that binds, so every stub comes from `bind`.
-    #[test]
-    fn no_file_outside_the_seam_names_a_socket_that_binds() {
-        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    files(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut all = Vec::new();
-        files(&root.join("src"), &mut all);
-        files(&root.join("crates"), &mut all);
-        let needles = ["TcpListener", "UdpSocket", "UnixListener"];
-        let strays: Vec<String> = all
-            .iter()
-            .filter(|p| !p.ends_with("test_stub.rs"))
-            .flat_map(|p| {
-                std::fs::read_to_string(p)
-                    .unwrap()
-                    .lines()
-                    .enumerate()
-                    .filter(|(_, l)| needles.iter().any(|n| l.contains(n)))
-                    .map(|(n, _)| format!("{}:{}", p.display(), n + 1))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert_eq!(
-            strays,
-            Vec::<String>::new(),
-            "bind through crate::test_stub::bind"
-        );
     }
 }
 

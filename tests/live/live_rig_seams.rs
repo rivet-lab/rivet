@@ -3,6 +3,7 @@
 //! `initial: snapshot` stream from the cdc-standby replica. Oracles: the rig oracle on every run
 //! (source against the declared parts), the manifests, and the standby's own catalog.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Doctor is green on a fresh stream and the run it predicts succeeds (its rows graded by the rig oracle).
@@ -162,10 +163,10 @@ fn an_initial_snapshot_stream_runs_continuously_from_a_standby() {
 
 /// `Remedy::in_place` after an earlier remedy already lifted the refusal is not a walk: the rig panics instead of grading a remedy that changed nothing.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "the refused state did not come back before remedy")]
 fn an_in_place_remedy_after_the_refusal_was_lifted_is_not_graded() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let sqlite = [("RIVET_STATE_URL", "")];
     let mut rig = Rig::pg_batch(table.name());

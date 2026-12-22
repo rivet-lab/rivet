@@ -19,6 +19,7 @@
 //! test records a skip naming what is missing otherwise. The dataset and location default to the
 //! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
+use crate::common::need::*;
 use crate::common::*;
 
 use super::helpers::{
@@ -154,7 +155,7 @@ impl BqConfig {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -296,7 +297,8 @@ fn bigquery_validates_postgres_type_matrix_parquet() {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mysql_type_matrix_parquet() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -318,7 +320,7 @@ fn bigquery_validates_mysql_type_matrix_parquet() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -454,7 +456,7 @@ exports:
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -622,7 +624,7 @@ fn bq_bare_type(t: &str) -> String {
 #[test]
 #[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
 fn bigquery_validates_oracle_type_matrix_parquet() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let Some(bq) = BqLive::from_env("bq_ora") else {
         return;
     };

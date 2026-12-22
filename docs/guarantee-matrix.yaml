@@ -267,7 +267,7 @@ guarantees:
       postgres: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
       mysql: { test: mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
       mssql: { test: mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mongo: { test: mongo_batch_two_rapid_runs_into_same_prefix_do_not_clobber, asserts: "two rapid full runs must each materialise all 100 rows — no clobber" }
+      mongo: { test: snapshot_full_mongo, asserts: "two rapid full runs must each materialise all 100 rows — no clobber" }
       oracle: { test: rapid_incremental_runs_into_one_prefix_keep_every_part_oracle, asserts: "the run-unique manifest copies sum every run's row" }
 
   - id: settle_holds_a_row_until_it_is_old_enough
@@ -306,10 +306,10 @@ guarantees:
       - file: docs/modes/chunked.md
         sentence: "**every row is read exactly once** (structural parity, proven on all engines)"
     held_by:
-      postgres: { test: parallel_keyset_parity_postgres, asserts: "the union of all workers' keys must equal 1..=n" }
-      mysql: { test: parallel_keyset_parity_mysql, asserts: "the union of all workers' keys must equal 1..=n" }
-      mssql: { test: parallel_keyset_parity_mssql, asserts: "the union of all workers' keys must equal 1..=n" }
-      oracle: { test: parallel_keyset_reads_every_row_once, asserts: "{ctx}: no row read twice" }
+      postgres: { test: keyset_parallel_fanout_postgres, asserts: "the union of all workers' keys must equal 1..=n" }
+      mysql: { test: keyset_parallel_fanout_mysql, asserts: "the union of all workers' keys must equal 1..=n" }
+      mssql: { test: keyset_parallel_fanout_mssql, asserts: "the union of all workers' keys must equal 1..=n" }
+      oracle: { test: keyset_parallel_fanout_oracle, asserts: "the union of all workers' keys must equal 1..=n" }
 
   - id: repair_writes_beside_the_originals
     stated:

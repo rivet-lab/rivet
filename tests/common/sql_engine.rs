@@ -3,9 +3,9 @@
 #![allow(dead_code)]
 
 use super::{
-    LiveService, MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig,
-    mssql_exec, mssql_query_strings, mysql_connect, mysql_root_connect, pg_connect, read_all_parts,
-    require_alive, unique_name,
+    MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig, mssql_exec,
+    mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect, read_all_parts,
+    unique_name,
 };
 #[cfg(feature = "oracle")]
 use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
@@ -50,6 +50,52 @@ impl LiveSource {
     }
 }
 
+/// A seeded full-mode export: its rig, its key column and the parts one run writes where the engine fixes that count.
+pub struct SeededFull {
+    pub rig: Rig,
+    pub key: &'static str,
+    pub parts: Option<usize>,
+    _source: Box<dyn std::any::Any>,
+}
+
+/// A full export of `kind` over a source holding the keys `1..=n`, delivering into a directory DuckDB reads.
+pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
+    let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
+    {
+        LiveSource::Sql(e) => {
+            e.alive_with::<need::DuckDb>();
+            let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
+            let (table, guard) = e.create("seeded_full", &columns);
+            e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
+            let rig = e
+                .rig(&table)
+                .query(&format!("SELECT id, name FROM {table}"));
+            (rig, "id", Some(1), guard)
+        }
+        LiveSource::Mongo => {
+            need::needs::<(need::Mongo, need::DuckDb)>();
+            let db = unique_name("seeded_full");
+            let url = mongo_url(kind, &db);
+            let source = super::MongoTest::connect_url(&url, &db);
+            source.seed_int_id("t", n);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&url)
+                .mongo("page_size: 50");
+            let guard = MongoCollection {
+                db: source,
+                name: "t".to_string(),
+            };
+            (rig, "_id", None, Box::new(guard))
+        }
+    };
+    SeededFull {
+        rig: rig.mode("full").duckdb_oracle(),
+        key,
+        parts,
+        _source: source,
+    }
+}
+
 /// The SQL engine of `kind`, for a body whose matrix row grades no MongoDB cell.
 pub fn sql(kind: SourceType) -> SqlEngine {
     match LiveSource::of(kind) {
@@ -76,6 +122,11 @@ pub fn no_cell(kind: SourceType) -> ! {
 /// Stop a body called for an engine it has no cell for; a wiring fault, not a check of the property.
 fn stop(why: String) -> ! {
     std::panic::panic_any(why)
+}
+
+/// The name of the table `guard` drops, with the guard.
+fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::any::Any>) {
+    (name(&guard).to_string(), Box::new(guard))
 }
 
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
@@ -179,16 +230,15 @@ impl SqlEngine {
         super::drove(self.source_type());
     }
 
-    /// Skip unless this engine's live service is up.
+    /// Declare this engine's batch stand entry as the cell's need.
     pub fn alive(self) {
+        self.alive_with::<()>();
+    }
+
+    /// Declare this engine's batch stand entry and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn alive_with<N: need::Needs>(self) -> N::Held {
         self.drove();
-        require_alive(match self {
-            SqlEngine::Mysql => LiveService::Mysql,
-            SqlEngine::Pg => LiveService::Postgres,
-            SqlEngine::Mssql => LiveService::Mssql,
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => LiveService::Oracle,
-        });
+        need::needs_source::<N>(self.source_type())
     }
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
@@ -320,7 +370,7 @@ impl SqlEngine {
     }
 
     /// The widest integer column type range chunking accepts as its key (Oracle: `NUMBER(18)`).
-    fn range_int(self) -> &'static str {
+    pub fn range_int(self) -> &'static str {
         match self {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => "NUMBER(18)",
@@ -375,6 +425,18 @@ impl SqlEngine {
                 }
                 format!("UNISTR('{units}')")
             }
+        }
+    }
+
+    /// The engine's seeded numeric fixture of `rows` rows and its drop guard.
+    pub fn numeric_table(self, rows: i64) -> (String, Box<dyn std::any::Any>) {
+        self.drove();
+        match self {
+            SqlEngine::Mysql => named(super::seed_mysql_numeric_table(rows), MysqlTable::name),
+            SqlEngine::Pg => named(super::seed_pg_numeric_table(rows), PgTable::name),
+            SqlEngine::Mssql => named(super::seed_mssql_numeric_table(rows), MssqlTable::name),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => named(super::seed_oracle_numeric_table(rows), OracleTable::name),
         }
     }
 
@@ -502,6 +564,22 @@ impl SqlEngine {
         spent: Option<i32>,
     ) {
         self.exec(&self.insert_sql(table, ids, minutes_ago, spent));
+    }
+
+    /// Insert one row per id of `ids` into `columns` of `table`, `row` giving each VALUES tuple.
+    pub fn insert_rows(
+        self,
+        table: &str,
+        columns: &str,
+        ids: std::ops::RangeInclusive<i64>,
+        row: impl Fn(i64) -> String,
+    ) {
+        let ids: Vec<i64> = ids.collect();
+        for batch in ids.chunks(500) {
+            let rows: Vec<String> = batch.iter().map(|&i| row(i)).collect();
+            let values = format!("({columns}) VALUES {}", rows.join(", "));
+            self.exec(&add_rows_sql(table, &values));
+        }
     }
 
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).

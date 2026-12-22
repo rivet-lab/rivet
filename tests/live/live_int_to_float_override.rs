@@ -1,5 +1,6 @@
 //! An integer column under a `float4`/`float8` override is delivered as the same numbers, refused by code, or never written as NULL.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const NOT_EXACT: &str = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
@@ -54,9 +55,9 @@ fn mysql_rig(table: &str, columns: &str) -> Rig {
 
 /// MySQL INT columns, the primary key among them, under float4/float8 are delivered as the inserted numbers, NULL only where the source is NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, _guard) = mysql_table("INT", &VALUES);
     let rig = mysql_rig(&table, "id: float8, i: float8, j: float4");
     rig.run_ok();
@@ -72,9 +73,9 @@ fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
 
 /// One integer type under a float override: the largest value the float holds is delivered, the next one up is refused by code before any part is written.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let cases: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "INT",
@@ -124,9 +125,9 @@ fn an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql() {
 
 /// A value of a kind the declared type's converter does not read is refused by code, never written as NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     for (ty, value, ovr) in [
         ("DOUBLE", "1.5", "int8"),
@@ -155,9 +156,9 @@ fn a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql() {
 
 /// Text under an override that parses, and decimal and float under a float override, are read as on every release: the value.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn text_and_decimal_under_a_float_or_int_override_read_as_before_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("ovf_my_text");
     let mut c = mysql_connect();
@@ -197,9 +198,9 @@ fn text_and_decimal_under_a_float_or_int_override_read_as_before_mysql() {
 
 /// A text value that does not parse under a float override is refused by code and nothing is written, never NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unparsable_text_under_a_float_override_is_refused_never_nulled_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("ovf_my_abc");
     let mut c = mysql_connect();
@@ -217,9 +218,9 @@ fn an_unparsable_text_under_a_float_override_is_refused_never_nulled_mysql() {
 
 /// PostgreSQL refuses an int4 column declared float8 at `check` and at `run` with the wire code.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int_column_declared_float8_is_refused_by_check_and_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovf_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -236,9 +237,9 @@ fn an_int_column_declared_float8_is_refused_by_check_and_run_postgres() {
 /// Oracle converts an INTEGER column under float8 and delivers the numbers.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_integer_column_declared_float_is_delivered_with_its_values_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = OracleTable::create("ovf_or", "id INTEGER PRIMARY KEY, i INTEGER, j INTEGER");
     ora_exec(&insert_rows(t.name(), &VALUES));
     let rig =
@@ -287,15 +288,6 @@ impl Eng {
         match self {
             Eng::Oracle => c.to_uppercase(),
             Eng::Mysql | Eng::Postgres | Eng::Mssql => c.to_string(),
-        }
-    }
-
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
         }
     }
 
@@ -551,7 +543,6 @@ fn matches_pin(pin: &str, got: &str) -> bool {
 }
 
 fn matrix(eng: Eng) {
-    require_alive(eng.live());
     let col = match eng {
         Eng::Mysql => 0,
         Eng::Postgres => 1,
@@ -575,35 +566,39 @@ fn matrix(eng: Eng) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_mysql() {
+    let _mysql = needs::<Mysql>();
     matrix(Eng::Mysql);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_postgres() {
+    let _pg = needs::<Postgres>();
     matrix(Eng::Postgres);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_mssql() {
+    let _mssql = needs::<Mssql>();
     matrix(Eng::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_override_delivers_the_source_or_refuses_by_code_oracle() {
+    let _oracle = needs::<crate::common::need::Oracle>();
     matrix(Eng::Oracle);
 }
 
 /// MongoDB has no per-field typing: a `columns:` override on a numeric field is refused by code or leaves the document untouched, never a NULL column.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_columns_override_on_a_numeric_field_never_nulls_it_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("ovf_mg");
     let m = MongoTest::connect(27017, &db);
     m.drop_collection("c");

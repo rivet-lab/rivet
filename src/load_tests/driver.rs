@@ -841,7 +841,13 @@ fn a_full_load_table_with_other_columns_is_refused_untouched() {
         overlap: Some((3, 1)),
         ..full_load_left(5)
     };
-    let err = format!("{:#}", load_incremental(&f).unwrap_err());
+    let stop = load_incremental(&f).unwrap_err();
+    assert_eq!(
+        crate::error::error_code(&stop),
+        Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH")
+    );
+    assert_eq!(crate::error::classify_exit(&stop), 5);
+    let err = format!("{stop:#}");
     assert!(
         err.contains("baseline") && err.contains("3 column"),
         "{err}"

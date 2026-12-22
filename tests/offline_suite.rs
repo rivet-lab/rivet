@@ -95,26 +95,18 @@ mod chunking_matrix_guard;
 mod cli_contract;
 #[path = "offline/config_fuzz.rs"]
 mod config_fuzz;
-#[path = "offline/config_knob_counts.rs"]
-mod config_knob_counts;
 #[path = "offline/config_parse_errors.rs"]
 mod config_parse_errors;
-#[path = "offline/config_secrets.rs"]
-mod config_secrets;
 #[path = "offline/cross_crate_pub_guard.rs"]
 mod cross_crate_pub_guard;
+#[path = "offline/cross_crate_source_scans.rs"]
+mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]
 mod error_sites_guard;
-#[path = "offline/examples_parse.rs"]
-mod examples_parse;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
-#[path = "offline/fail_loud_codes_guard.rs"]
-mod fail_loud_codes_guard;
-#[path = "offline/format_fuzz.rs"]
-mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
@@ -143,8 +135,6 @@ mod mutation_gate_priority_guard;
 mod mysql_binlog_time_fraction;
 #[path = "offline/mysql_wire_type_fixture_guard.rs"]
 mod mysql_wire_type_fixture_guard;
-#[path = "offline/oneshot_budget.rs"]
-mod oneshot_budget;
 #[path = "offline/secret_expose_ratchet.rs"]
 mod secret_expose_ratchet;
 // Not a test module: the shared non-vacuity rule the grep-shaped guards call so
@@ -173,8 +163,6 @@ mod redaction_invariant;
 mod release_gate_matrix_guard;
 #[path = "offline/release_oracle_entrypoint_guard.rs"]
 mod release_oracle_entrypoint_guard;
-#[path = "offline/resource_smoke.rs"]
-mod resource_smoke;
 #[path = "offline/retry_integration.rs"]
 mod retry_integration;
 #[path = "offline/retry_pause_cell.rs"]
@@ -212,8 +200,6 @@ mod live_service_ports_guard;
 mod live_shared_tmp_resolution;
 #[path = "offline/live_skip_policy_guard.rs"]
 mod live_skip_policy_guard;
-#[path = "offline/load_allow_source_drift.rs"]
-mod load_allow_source_drift;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
 #[allow(dead_code)]
@@ -231,10 +217,8 @@ mod rig_oracle_ratchet;
 mod runner_frame_gate;
 #[path = "offline/scenario_artifact_matrix_guard.rs"]
 mod scenario_artifact_matrix_guard;
-#[path = "offline/schema_drift.rs"]
-mod schema_drift;
-#[path = "offline/schema_evolution.rs"]
-mod schema_evolution;
+#[path = "offline/scenario_matrix_guard.rs"]
+mod scenario_matrix_guard;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
 #[path = "offline/seam_map_guard.rs"]
@@ -263,8 +247,6 @@ mod stand_readiness_guard;
 mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
-#[path = "offline/state_compat.rs"]
-mod state_compat;
 #[path = "offline/state_identity_pinned.rs"]
 mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]

@@ -19,7 +19,7 @@ pr-ready:  ## Everything a PR must pass before it is opened; paste the summary b
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
 AST_GREP ?= ast-grep
-AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | grep -zE '\.rs$$|^(tests|benches|examples|fuzz)/|(^|/)src/'
+AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | python3 dev/pytools/rust_attrs.py
 
 .PHONY: lint-ast
 lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's tests, then a scan of every graded file git lists, read as Rust whatever its extension (no ignore file hides one; a symlink fails, ast-grep does not read through it).
@@ -53,6 +53,16 @@ error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the liv
 .PHONY: crate-timing
 crate-timing:  ## Incremental cargo check and cargo test --no-run after a code edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --edit PATH".
 	python3 -m dev.pytools.crate_timing $(ARGS)
+
+.PHONY: split-parity
+split-parity: sweep-test-db sweep-test-cloud  ## Old-versus-new behaviour over the whole suite (ADR-0044 final check): SPLIT_OLD=<release asset or main release build> SPLIT_NEW=<release build under test> SPLIT_OUT=<dir>; ARGS="-- <nextest args>" narrows it.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.pytools.split_parity run --old $(SPLIT_OLD) --new $(SPLIT_NEW) --out $(or $(SPLIT_OUT),target/split-parity) $(ARGS)
+
+SPLIT_PR_FILTER = test(/^live_three_cycles::.*_into_clickhouse_three_cycles_/) | test(/^live_clickhouse_load::/)
+
+.PHONY: split-parity-pr
+split-parity-pr: sweep-test-db sweep-test-cloud  ## The owner's old-versus-new set for one crate-split PR: every engine, batch and CDC, run, load and compact into ClickHouse. SPLIT_OLD=<main release build> SPLIT_NEW=<PR release build> SPLIT_OUT=<dir>.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.pytools.split_parity run --old $(SPLIT_OLD) --new $(SPLIT_NEW) --out $(or $(SPLIT_OUT),target/split-parity-pr) -- --test live_suite --run-ignored all -E '$(SPLIT_PR_FILTER)'
 
 .PHONY: affected-crates
 affected-crates:  ## The workspace packages the diff from the merge base with BASE (default origin/main) affects, as CI selects them (ADR-0044 step 8). ARGS="--format nextest --explain".
@@ -148,26 +158,21 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 	$(PY) -m dev.pytools.stand_seed --load-absent
-	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(PY) -m dev.pytools.stand_seed --load-absent postgres
-	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
 seed-oracle:
 	$(PY) -m dev.release_oracle.typed_seed --load oracle
 	$(PY) -m dev.pytools.stand_seed --load-absent oracle
-	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
 	$(PY) -m dev.pytools.stand_seed --load-absent mysql
-	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
 	$(PY) -m dev.pytools.stand_seed --load-absent mssql
-	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: seed-never-healthy
 seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ARGS="--plan" resolves offline; --engines takes a service, row or engine, --scenarios).
@@ -179,7 +184,6 @@ typed-seed-coverage:
 
 seed-mongo:
 	$(PY) -m dev.pytools.stand_seed --load-absent mongo
-	$(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # The BARE target ADDS no baseline of its own, so it must GIVE UP the
 # prev-release comparison BY NAME. Since a missing `RIVET_PREV_RELEASE_BIN`

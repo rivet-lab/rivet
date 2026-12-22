@@ -25,6 +25,7 @@
 #![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
+use common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
 use common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
@@ -162,10 +163,10 @@ fn duckdb_raw_rows(glob: &str) -> i64 {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + rivet-duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunked_export_matches_source_fingerprint_via_duckdb() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let pg_url = pg.url();
 
     let table = unique_name("rivet_diff");
     let _guard = DropPg(table.clone());
@@ -175,7 +176,7 @@ fn pg_chunked_export_matches_source_fingerprint_via_duckdb() {
     let (host_dir, container_dir) = duckdb_shared_workdir(&unique_name("diff_out"));
     let cfg_dir = tempfile::tempdir().unwrap();
     let yaml = format!(
-        r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+        r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -273,10 +274,10 @@ exports:
 /// a surplus; `SELECT DISTINCT *` collapses the byte-identical duplicate parts to
 /// the exactly-once set, which must equal the source field-for-field.
 #[test]
-#[ignore = "live: requires docker compose postgres + rivet-duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunked_export_after_crash_matches_source_via_duckdb() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let pg_url = pg.url();
 
     let table = unique_name("rivet_diff_crash");
     let _guard = DropPg(table.clone());
@@ -286,7 +287,7 @@ fn pg_chunked_export_after_crash_matches_source_via_duckdb() {
     let (host_dir, container_dir) = duckdb_shared_workdir(&unique_name("diffc_out"));
     let cfg_dir = tempfile::tempdir().unwrap();
     let yaml = format!(
-        r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+        r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -370,8 +371,8 @@ proptest! {
         rows in 1i64..400,
         chunk in 5i64..150,
     ) {
-        require_alive(LiveService::Postgres);
-        require_alive(LiveService::DuckDb);
+        let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+        let pg_url = pg.url();
         let table = unique_name("rivet_bp");
         let _g = DropPg(table.clone());
         seed_pg_n(&table, rows);
@@ -380,7 +381,7 @@ proptest! {
         let (host, container) = duckdb_shared_workdir(&unique_name("bp_out"));
         let cfg_dir = tempfile::tempdir().unwrap();
         let yaml = format!(
-            r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+            r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -427,8 +428,8 @@ proptest! {
         n_chunks in 3i64..7,
         crash_at in 1usize..3,
     ) {
-        require_alive(LiveService::Postgres);
-        require_alive(LiveService::DuckDb);
+        let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+        let pg_url = pg.url();
         let chunk = (rows / n_chunks).max(2);
         let table = unique_name("rivet_bpc");
         let _g = DropPg(table.clone());
@@ -438,7 +439,7 @@ proptest! {
         let (host, container) = duckdb_shared_workdir(&unique_name("bpc_out"));
         let cfg_dir = tempfile::tempdir().unwrap();
         let yaml = format!(
-            r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+            r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -499,8 +500,8 @@ proptest! {
     #[test]
     #[ignore = "live+loaders: postgres + rivet-duckdb (nightly); reads via_duckdb"]
     fn batch_csv_export_complete_and_escaped_via_duckdb(rows in 1i64..300) {
-        require_alive(LiveService::Postgres);
-        require_alive(LiveService::DuckDb);
+        let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+        let pg_url = pg.url();
         let table = unique_name("rivet_csv");
         let _g = DropPg(table.clone());
         seed_pg_n(&table, rows);
@@ -516,7 +517,7 @@ proptest! {
         let (host, container) = duckdb_shared_workdir(&unique_name("csv_out"));
         let cfg_dir = tempfile::tempdir().unwrap();
         let yaml = format!(
-            r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+            r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -554,9 +555,10 @@ exports:
 ///     and crucially NO `_SUCCESS` marker, so it's never mistaken for a clean export;
 ///   - the run still reports overall failure (non-zero exit).
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn multi_export_one_runtime_failure_does_not_poison_the_others() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("rivet_me");
     let _g = DropPg(table.clone());
     seed_pg_n(&table, 200);
@@ -568,7 +570,7 @@ fn multi_export_one_runtime_failure_does_not_poison_the_others() {
     std::fs::create_dir_all(&bad_out).unwrap();
     // bad_exp FIRST: a valid config whose query fails at runtime (missing table).
     let yaml = format!(
-        r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+        r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: bad_exp
     query: "SELECT * FROM rivet_nonexistent_table_xyz"
@@ -728,8 +730,8 @@ proptest! {
         rows in 1i64..400,
         chunk in 5i64..150,
     ) {
-        require_alive(LiveService::Mysql);
-        require_alive(LiveService::DuckDb);
+        let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
+        let mysql_url = mysql.url();
         let table = unique_name("rivet_mybp");
         let _g = DropMysql(table.clone());
         seed_mysql_n(&table, rows);
@@ -738,7 +740,7 @@ proptest! {
         let (host, container) = duckdb_shared_workdir(&unique_name("mybp_out"));
         let cfg_dir = tempfile::tempdir().unwrap();
         let yaml = format!(
-            r#"source: {{type: mysql, url: "{MYSQL_URL}"}}
+            r#"source: {{type: mysql, url: "{mysql_url}"}}
 exports:
   - name: {export}
     query: "SELECT id, n, big, c_text FROM {table}"
@@ -832,8 +834,8 @@ proptest! {
         rows in 1i64..400,
         chunk in 5i64..150,
     ) {
-        require_alive(LiveService::Mssql);
-        require_alive(LiveService::DuckDb);
+        let (mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
+        let mssql_url = mssql.url();
         let table = unique_name("rivet_msbp");
         seed_mssql_n(&table, rows);
         let _g = MssqlTable::adopt(table.clone());
@@ -844,7 +846,7 @@ proptest! {
         let yaml = format!(
             r#"source:
   type: mssql
-  url: "{MSSQL_URL}"
+  url: "{mssql_url}"
   tls:
     accept_invalid_certs: true
 exports:

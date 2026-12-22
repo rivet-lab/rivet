@@ -26,6 +26,7 @@ use arrow::datatypes::DataType;
 use postgres::Client as PgClient;
 use postgres::NoTls;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Creates a PG table from inline DDL and runs a parquet export of it; returns the container-side glob and the raw `Output`, success not asserted.
@@ -167,9 +168,9 @@ print(str(t.column('d50_10').to_pylist()[0]))
 
 /// A `numeric(5,-2)` column declared `decimal(5,-2)` is refused by the override table, by code, naming the column and the declared type.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_edge_decimal_negative_scale_override_is_refused_by_the_override_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (_glob, out) = pg_edge_export(
         "CREATE TABLE {table_name} (id INT, d NUMERIC(5, -2));
@@ -194,7 +195,7 @@ fn pg_edge_decimal_negative_scale_override_is_refused_by_the_override_table() {
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]
 fn pg_edge_decimal_negative_scale_without_override_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let (host_dir, _glob, out) = pg_edge_export_at(
         "CREATE TABLE {table_name} (id INT, d NUMERIC(5, -2));

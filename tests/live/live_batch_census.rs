@@ -16,13 +16,14 @@
 //! DISTINCT tells LOSS from DUPLICATION: the same total can hide both at once,
 //! which is exactly how a keyset retry once shipped 751 rows / 750 distinct.
 
+use crate::common::need::{DuckDb, Minio, Postgres, needs};
 use crate::common::*;
 
 /// A clean full export: every leg agrees, and the fixture is not inert.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_full_export_census_agrees_on_all_six_legs_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bcensus");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -72,9 +73,9 @@ fn batch_full_export_census_agrees_on_all_six_legs_postgres() {
 /// grade the race instead. The duplicate is appended as a second part, which is
 /// exactly what an un-overwritten retry attempt leaves behind.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_census_distinct_leg_catches_a_duplicated_key_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bcensus_dup");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -140,9 +141,9 @@ fn batch_census_distinct_leg_catches_a_duplicated_key_postgres() {
 
 /// The VALUE leg bites: one cell rewritten in place leaves every count and DISTINCT equal and must still fail `agrees()`.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_census_value_leg_catches_a_changed_cell_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bcensus_val");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -205,9 +206,9 @@ fn batch_census_value_leg_catches_a_changed_cell_postgres() {
 /// only — the parts, the ledgers and the source are untouched, so a green
 /// result here means the leg is absent, not that the world is sound.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_census_manifest_leg_catches_a_declared_total_the_parquet_denies_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bcensus_man");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -272,9 +273,9 @@ fn batch_census_manifest_leg_catches_a_declared_total_the_parquet_denies_postgre
 /// because its JSON API 404s the HEAD httpfs issues — measured), so the leg
 /// names its store rather than pretending one path fits all.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres minio duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_export_to_minio_agrees_across_store_manifest_and_ledger_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
     let table = unique_name("bstore");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -289,7 +290,7 @@ fn batch_export_to_minio_agrees_across_store_manifest_and_ledger_postgres() {
     let prefix = unique_name("store_census");
     let rig = Rig::pg_batch(&format!("public.{table}"))
         .census_oracle()
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     // The credentials the rendered config names — the rig writes
     // `access_key_env: RIVET_TEST_MINIO_AK`, so the run needs them on its env.
     let out = rig.run_with_envs(&[
@@ -352,9 +353,9 @@ fn batch_export_to_minio_agrees_across_store_manifest_and_ledger_postgres() {
 /// `hash_distinguishes_null_from_a_value_rendering_as_the_null_marker`
 /// (crates/rivet-config/src/enrich.rs), where the batch is built through Arrow directly.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_row_hash_agrees_with_an_independent_reading_of_the_spec_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bhash");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -411,9 +412,9 @@ fn batch_row_hash_agrees_with_an_independent_reading_of_the_spec_postgres() {
 ///   3. `export_shape.max_byte_len` per column EQUALS the widest value that
 ///      column carries in the delivered parquet, measured by DuckDB.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_metabase_records_cohere_with_the_artifacts_postgres() {
-    require_alive(LiveService::Postgres);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("bmeta");
     let mut c = pg_connect();
     // Widths chosen so each column has a DIFFERENT max: a fixture where every

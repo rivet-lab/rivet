@@ -25,6 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
+use crate::common::need::{MssqlGovernor, Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::sync::Arc;
@@ -139,9 +140,9 @@ impl Drop for PressureWriter {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_activates_and_run_completes() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const N: usize = 1000;
     let table = seed_pg_numeric_table(i64::try_from(N).unwrap());
@@ -193,9 +194,9 @@ fn governor_activates_and_run_completes() {
 /// Spawned under a 120 s watchdog so a regression (e.g. the governor deadlock)
 /// trips a timeout instead of hanging the whole test binary.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -308,9 +309,9 @@ fn governor_backs_off_under_concurrent_write_pressure() {
 /// `NUMERIC(p,s)` now resolves its precision from the base query (catalog-hint
 /// fix) and succeeds — so a numeric column no longer fails any chunk.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_does_not_deadlock_when_chunks_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(500);
     // Point the local destination *under a regular file* so every chunk's
@@ -357,9 +358,9 @@ fn governor_does_not_deadlock_when_chunks_fail() {
 /// worker under rising checkpoint pressure. RED against a build with the keyset
 /// governor wiring removed (batches still adapt, but no "backed off" line).
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -455,10 +456,10 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// `impl PressureSource for MonitorPressure` (src/pipeline/governor.rs) back at `sample_pressure` and
 /// this fails on the `backed off` assertion.
 #[test]
-#[ignore = "live: requires docker-compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     // Quiet window FIRST, then the mysql-globals lock (this test flips
     // server-wide tmp-table globals; a sibling restoring them mid-run could
     // deflate the spill delta below the activation guard).
@@ -662,10 +663,10 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
 /// the run-over-run throughput report
 /// (`aggregate::warn_throughput_regressions`) is the production-scale net.
 #[test]
-#[ignore = "live: requires docker-compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     // Quiet window FIRST (cross-engine CPU/pressure exclusion), then the
     // narrower mysql-globals lock — consistent order, no deadlock.
     let _quiet = quiet_window_guard();
@@ -752,7 +753,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 #[test]
 #[ignore = "live: requires docker-compose postgres"]
 fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -802,7 +803,7 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 /// GovernorState/harness proven on PG; the per-engine difference is only the
 /// counter SQL, verified empirically (`_Total` row semantics).
 #[test]
-#[ignore = "live: requires docker-compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // The GOVERNOR instance, not the shared `mssql`. "Idle" is the whole
     // assertion, and on :1433 it was never a property of this fixture — 72 of
@@ -811,7 +812,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // Reproduced 2026-08-16: alone it passes in 12.98s; under a concurrent
     // commit driver it fails with CI's exact message and shed pattern
     // (4 -> 3 -> 2 -> 1). The governor was RIGHT both times; the fixture was not.
-    require_alive(LiveService::MssqlGovernor);
+    let _governor = needs::<MssqlGovernor>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -1142,11 +1143,11 @@ fn pg_modern_exec(sql: &str) {
 /// the sibling shape that the old `>= 10` admitted. Neither half alone is
 /// proof of attribution; (2) is the load-bearing one.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_governor_backs_off_under_real_redo_pressure() {
     use mysql::prelude::Queryable;
 
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let _quiet = quiet_window_guard();
     let _globals = mysql_globals_guard();
 
@@ -1354,13 +1355,14 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
 /// test. The `panicked at ... simulated` line in the output is this test's own
 /// panic, deliberately raised.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
     use mysql::prelude::Queryable;
     use std::panic::AssertUnwindSafe;
     use std::sync::atomic::AtomicU64;
 
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let mut c = mysql_connect();
     let scratch = unique_name("rivet_qa_redo_guard");
@@ -1380,8 +1382,9 @@ fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
             let iterations = Arc::clone(&iterations);
             let landed = Arc::clone(&landed);
             let scratch = scratch.clone();
+            let mysql_url = mysql_url.clone();
             move |stop| {
-                let Ok(pool) = mysql::Pool::new(MYSQL_URL) else {
+                let Ok(pool) = mysql::Pool::new(mysql_url.as_str()) else {
                     return;
                 };
                 let Ok(mut conn) = pool.get_conn() else {
@@ -1485,13 +1488,13 @@ fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
 /// fail this one test, not wedge the suite behind `quiet_window_guard` while
 /// the writer hammers the shared server forever.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     // Same dedicated instance, opposite direction: this one needs its OWN
     // writer to be the thing moving the counter. On the shared server it failed
     // by going inert — "committed 3 40-transaction batches (needs >= 5)" — a
     // loaded runner starving the fixture rather than the product misbehaving.
-    require_alive(LiveService::MssqlGovernor);
+    let _governor = needs::<MssqlGovernor>();
     let _quiet = quiet_window_guard();
 
     // The exact counter `MssqlSource::sample_governor_pressure` reads — the
@@ -1665,9 +1668,9 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
 /// survives, and a log line proves the message was formatted while the journal
 /// proves the event was RECORDED — the artifact an operator actually reads back.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;
@@ -1768,9 +1771,9 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
 /// arm, deliver everything, and never walk toward the floor (#229's shape),
 /// judged by the same pure verdict the single-export canaries use.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;

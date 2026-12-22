@@ -1,5 +1,6 @@
 //! PostgreSQL → Parquet type matrix (live).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -8,9 +9,9 @@ use super::helpers::{
 };
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_type_matrix_parquet_roundtrip() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("type_rt_pg");
     let enum_type = setup_pg_matrix_table(&table_name);

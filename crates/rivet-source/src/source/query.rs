@@ -8,11 +8,11 @@ use crate::types::CursorState;
 
 /// Output of [`build_incremental_query`]: SQL text with an optional cursor bind.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BuiltQuery {
+pub struct BuiltQuery {
     /// SQL text.
     pub sql: String,
     /// Cursor value to bind at position 1, if any.
-    pub(crate) cursor_param: Option<String>,
+    pub cursor_param: Option<String>,
 }
 
 impl BuiltQuery {
@@ -175,7 +175,7 @@ fn settle_threshold(engine: SqlEngine, after_secs: u64) -> String {
 }
 
 /// Pick the right query builder for an export request.
-pub(crate) fn build_export_query(
+pub fn build_export_query(
     request: &crate::source::ExportRequest<'_>,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {

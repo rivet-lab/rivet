@@ -99,11 +99,8 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Load every seed file of the registry the stand does not hold yet
+      - name: Load every seed file of the registry the stand does not hold yet and read back its counts and bytes
         run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
-
-      - name: Read back every seeded stand entry
-        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
       - name: Seed heavy fixture (content_items)
         # tests/live_content_load.rs asserts count >= 50_000 for the
@@ -583,11 +580,8 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Load every seed file of the registry the stand does not hold yet
+      - name: Load every seed file of the registry the stand does not hold yet and read back its counts and bytes
         run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
-
-      - name: Read back every seeded stand entry
-        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
       - name: Stand is ready
         id: stand

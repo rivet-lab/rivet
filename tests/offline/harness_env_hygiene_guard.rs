@@ -36,10 +36,17 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every `.rs` file of the product crates: `src/` and `crates/`.
+/// Every `.rs` file of the product crates: `src/` and `crates/`, without a crate's `tests/` (test code, like `tests/`).
 fn product_rust_files() -> Vec<PathBuf> {
+    let crates = root().join("crates");
     let mut out = rust_files(&root().join("src"));
-    out.extend(rust_files(&root().join("crates")));
+    out.extend(rust_files(&crates).into_iter().filter(|f| {
+        f.strip_prefix(&crates).is_ok_and(|r| {
+            r.components()
+                .nth(1)
+                .is_none_or(|c| c.as_os_str() != "tests")
+        })
+    }));
     out
 }
 
@@ -316,7 +323,7 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
     "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
     "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
-    "crates/rivet-source/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
+    "crates/rivet-source-pg/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
 ]; // ratchet-pin: end
 
 /// No new test-hook point in the product: the hook points under `src/` and `crates/` are exactly the pinned set.

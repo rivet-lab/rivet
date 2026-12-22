@@ -1,6 +1,6 @@
 //! The dial every connection shares, the source's and the state store's: the TLS gate, the connector, the PostgreSQL client and the driver runtime.
 
-pub mod postgres;
+pub(crate) mod postgres;
 pub(crate) mod tls;
 
 use crate::config::TlsConfig;
