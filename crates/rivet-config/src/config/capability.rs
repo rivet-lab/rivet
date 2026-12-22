@@ -270,6 +270,9 @@ pub trait EngineCapabilities {
     /// Whether the server retains the change log for a reader, in a slot that also holds its resume position.
     fn pins_log_for_reader(self) -> bool;
 
+    /// Whether an earlier release loaded this engine's times at microseconds where this one delivers nanoseconds.
+    fn gained_nanoseconds(self) -> bool;
+
     /// What `until_current: false` means on this engine, said in the continuous-model warning.
     fn continuous_shape(self) -> &'static str;
 
@@ -462,6 +465,15 @@ impl EngineCapabilities for SourceType {
         match self {
             SourceType::Postgres => true,
             SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
+        }
+    }
+
+    fn gained_nanoseconds(self) -> bool {
+        match self {
+            SourceType::Mssql => true,
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+                false
+            }
         }
     }
 
