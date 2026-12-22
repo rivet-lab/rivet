@@ -198,7 +198,7 @@ field to use those.
 Rivet reads that key file itself and mints the access token **in process** —
 the RFC 7523 `jwt-bearer` grant (a claim set signed RS256 with the file's own
 `private_key`, exchanged at `https://oauth2.googleapis.com/token`). The same
-`credentials_file:` signs the GCS write and a `rivet load --target bigquery`
+`credentials_file:` signs the GCS write and the `rivet load` into BigQuery
 that follows, so both legs run as the SAME identity: the service account, not
 whatever human `gcloud` happens to be logged in as. The BigQuery leg mints a
 token in process only from a `service_account` key; an `impersonated_service_account`
