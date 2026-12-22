@@ -444,13 +444,13 @@ fn verdict_badge(status: &str) -> &'static str {
 }
 
 /// Quote a path for inclusion in a copy-pasteable shell command.
-pub(super) fn shell_quote(s: &str) -> String { // probe
+pub(super) fn shell_quote(s: &str) -> String {
     if s.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
     {
         return s.to_string();
     }
-    let mut out = String::with_capacity(s.len() + 2);
+    let mut out = String::with_capacity(s.len() + 2); // probe
     out.push('\'');
     for c in s.chars() {
         if c == '\'' {
