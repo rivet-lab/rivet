@@ -31,7 +31,7 @@ fn mongo_batch_byte_cap(max_batch_memory_mb: Option<usize>) -> usize {
     const MAX: usize = 1024 * 1024 * 1024;
     max_batch_memory_mb
         .map(|mb| mb.saturating_mul(1024 * 1024).min(MAX))
-        .filter(|&b| b > 0)
+        .filter(|&b| b != 0)
         .unwrap_or(DEFAULT)
 }
 
