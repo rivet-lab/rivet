@@ -152,6 +152,7 @@ percent-encoding = "2"
 # exclusion patterns and prove none of them is over-broad. Already in the tree
 # transitively; pinned here so the guard cannot silently lose its engine.
 regex = "1"
+shlex = "2"
 syn = { version = "3", features = ["full", "visit", "visit-mut"] }
 proc-macro2 = "1"
 csv = "1"
