@@ -115,6 +115,21 @@ console = "0.16"
 members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
+# The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
+# `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
+[workspace.metadata.layers]
+rivet-core = []
+rivet-config = ["rivet-core"]
+rivet-state = ["rivet-core", "rivet-config"]
+rivet-delivery = ["rivet-core", "rivet-config", "rivet-state"]
+rivet-source = ["rivet-core", "rivet-config"]
+"rivet-source-*" = ["rivet-core", "rivet-config", "rivet-source"]
+rivet-load = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source"]
+"rivet-load-*" = ["rivet-core", "rivet-config", "rivet-source", "rivet-load"]
+rivet-plan = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source", "rivet-load"]
+rivet-cli = ["*"]
+rivet-scenarios = ["rivet-cli"]
+
 [dev-dependencies]
 oracledb = "=26.0.0-beta.4"
 simdutf8 = "0.1"

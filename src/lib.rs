@@ -60,7 +60,7 @@ pub mod source {
     pub use rivet_source_oracle::facade::source::oracle;
     pub use rivet_source_pg::facade::source::postgres;
 }
-pub use rivet_state::state;
+pub use rivet_state::facade::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
 // API contract — same "internal, may change at any patch" disclaimer applies.

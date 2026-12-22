@@ -26,7 +26,7 @@
 //! it happens, so `longest_chunk_ms` is derivable (the parallel runner batches
 //! completions post-scope and yields `None`).
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The complete set of harm counters each engine's probe reads. The probe
@@ -254,9 +254,9 @@ fn pg_run_persists_source_harm_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_run_persists_source_harm_rows() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(200);
     let export = unique_name("metrics_harm_mysql");
@@ -306,9 +306,9 @@ fn mssql_run_persists_source_harm_rows() {
 /// with its own traffic; this pins that rivet's OWN keyset pages add none: ten
 /// pages over a quiet stand, the delta stays at the probe's own footprint.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_keyset_pages_create_no_tmp_disk_tables() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table = seed_mysql_numeric_table(5000);
     let export = unique_name("metrics_tmp_mysql");

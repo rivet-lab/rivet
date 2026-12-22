@@ -121,7 +121,7 @@ Credential redaction is split across two layers (v0.7.2 P0.3):
 
 Pinned in tests:
 
-- [`tests/offline/config_secrets.rs`](tests/offline/config_secrets.rs) — config-parse
+- [`crates/rivet-config/tests/config_secrets.rs`](crates/rivet-config/tests/config_secrets.rs) — config-parse
   errors never echo plaintext.
 - [`tests/offline/redaction_invariant.rs`](tests/offline/redaction_invariant.rs) —
   string-redactor unit + integration suite; pins the URL-rewrite

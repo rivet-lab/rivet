@@ -3,11 +3,13 @@
 //! so it gates in CI — replacing the stale manual `rivet doctor --no-network`
 //! line in the release checklist (doctor has no such flag and always connects).
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::Path;
 
 #[test]
 fn all_example_configs_parse_and_validate() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut checked = Vec::new();
     let mut failures = Vec::new();
 
@@ -19,7 +21,7 @@ fn all_example_configs_parse_and_validate() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let yaml = std::fs::read_to_string(&path).expect("read example yaml");
         // `from_yaml` = serde parse + business-rule validation, both offline.
-        match rivet::config::Config::from_yaml(&yaml) {
+        match rivet_config::facade::config::Config::from_yaml(&yaml) {
             Ok(_) => checked.push(name),
             Err(e) => failures.push(format!("  {name}: {e:#}")),
         }

@@ -14,6 +14,7 @@
 //! | `schema_drift_removed_column_is_detected`                          | `mysql_schema_drift_removed_column_is_detected`                          |
 //! | `stable_schema_across_runs_reports_no_drift`                       | `mysql_stable_schema_across_runs_reports_no_drift`                       |
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -47,9 +48,9 @@ fn latest_schema_changed(state_db: &std::path::Path, export_name: &str) -> Optio
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_schema_drift_added_column_is_detected_and_second_run_succeeds() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table_name = unique_name("qa71my_add");
     let mut c = mysql_connect();
@@ -106,9 +107,9 @@ fn mysql_schema_drift_added_column_is_detected_and_second_run_succeeds() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_schema_drift_removed_column_is_detected() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table_name = unique_name("qa71my_rm");
     let mut c = mysql_connect();
@@ -160,11 +161,11 @@ fn mysql_schema_drift_removed_column_is_detected() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_stable_schema_across_runs_reports_no_drift() {
     // Negative control: no schema change between runs → `schema_changed`
     // must be Some(false) (drift explicitly not detected), NOT None.
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = seed_mysql_numeric_table(5);
     let export_name = unique_name("qa71my_stable");
     let out = tempfile::tempdir().unwrap();

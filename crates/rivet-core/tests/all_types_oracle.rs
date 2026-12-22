@@ -14,6 +14,8 @@
 //! `cast_sql = None` plus an upstream (load-schema) `note` — never a SELECT-time
 //! cast that silently runs on already-degraded data.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
 use rivet_core::facade::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 

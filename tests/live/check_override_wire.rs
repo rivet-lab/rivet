@@ -1,6 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -27,37 +27,48 @@ pub(crate) fn check_and_run_refuse_alike_of(rig: &Rig, name: &str, want: Refused
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+/// The run and both `check` spellings refuse the full export of `query` under the `columns:` entry `column` by `want`; returns the run's stderr.
+fn an_override_is_refused(
+    rig_of: fn(&str) -> Rig,
+    prefix: &str,
+    query: &str,
+    column: &str,
+    want: Refused<'_>,
+) -> String {
+    let name = unique_name(prefix);
+    let out = tempfile::tempdir().unwrap();
+    let rig = rig_of(&name)
+        .query(query)
+        .mode("full")
+        .export_line("columns:")
+        .export_line(&format!("  {column}"))
+        .dest_path(out.path().to_path_buf());
+    check_and_run_refuse_alike_by(rig, &name, want)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_float8_column_declared_string_postgres() {
     let _pg = needs::<Postgres>();
-    let name = unique_name("ovw_wire_pg");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&name)
-        .query("SELECT CAST(1.5 AS DOUBLE PRECISION) AS n")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  n: \"string\"")
-        .dest_path(out.path().to_path_buf());
-    let stderr = check_and_run_refuse_alike(rig, &name);
+    let stderr = an_override_is_refused(
+        Rig::pg_batch,
+        "ovw_wire_pg",
+        "SELECT CAST(1.5 AS DOUBLE PRECISION) AS n",
+        "n: \"string\"",
+        Refused::by_code(CODE, 1),
+    );
     assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_text_value_declared_uuid_mysql() {
-    require_alive(LiveService::Mysql);
-    let name = unique_name("ovw_wire_my");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mysql_batch(&name)
-        .query("SELECT 'not-a-uuid' AS u")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  u: \"uuid\"")
-        .dest_path(out.path().to_path_buf());
-    let said = check_and_run_refuse_alike_by(
-        rig,
-        &name,
+    let _mysql = needs::<Mysql>();
+    let said = an_override_is_refused(
+        Rig::mysql_batch,
+        "ovw_wire_my",
+        "SELECT 'not-a-uuid' AS u",
+        "u: \"uuid\"",
         Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
     );
     assert!(said.contains("column `u` is declared uuid"), "{said}");
@@ -67,15 +78,13 @@ fn check_refuses_a_text_value_declared_uuid_mysql() {
 #[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
     let _pg = needs::<Postgres>();
-    let name = unique_name("ovw_ns_pg");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&name)
-        .query("SELECT TIMESTAMP '2300-01-01 00:00:00' AS ts")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  ts: \"timestamp_ns\"")
-        .dest_path(out.path().to_path_buf());
-    let stderr = check_and_run_refuse_alike(rig, &name);
+    let stderr = an_override_is_refused(
+        Rig::pg_batch,
+        "ovw_ns_pg",
+        "SELECT TIMESTAMP '2300-01-01 00:00:00' AS ts",
+        "ts: \"timestamp_ns\"",
+        Refused::by_code(CODE, 1),
+    );
     assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
@@ -83,32 +92,24 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
 #[ignore = "live: mssql"]
 fn check_refuses_a_float_column_declared_string_mssql() {
     require_alive(LiveService::Mssql);
-    let name = unique_name("ovw_wire_ms");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mssql_batch(&name)
-        .query("SELECT CAST(7 AS FLOAT) AS n")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  n: \"string\"")
-        .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike(rig, &name);
+    an_override_is_refused(
+        Rig::mssql_batch,
+        "ovw_wire_ms",
+        "SELECT CAST(7 AS FLOAT) AS n",
+        "n: \"string\"",
+        Refused::by_code(CODE, 1),
+    );
 }
 
 #[test]
 #[ignore = "live: oracle"]
 fn check_refuses_a_timestamp_with_a_time_declared_date_oracle() {
     require_alive(LiveService::Oracle);
-    let name = unique_name("ovw_wire_or");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(&name)
-        .query("SELECT TIMESTAMP '2024-01-01 10:30:00' AS d FROM dual")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  D: \"date\"")
-        .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike_by(
-        rig,
-        &name,
+    an_override_is_refused(
+        Rig::oracle_batch,
+        "ovw_wire_or",
+        "SELECT TIMESTAMP '2024-01-01 10:30:00' AS d FROM dual",
+        "D: \"date\"",
         Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
     );
 }
@@ -162,9 +163,9 @@ fn check_says_it_read_no_values_only_under_columns_postgres() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_says_it_read_no_values_only_under_columns_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("ovw_note_my");
     let out = tempfile::tempdir().unwrap();
     let rig = || {
@@ -244,10 +245,20 @@ fn check_still_accepts_overrides_the_run_accepts_postgres() {
 }
 
 /// The run and both `check` spellings refuse a `decimal(20,0)` override over a value with cents, exit 5.
-fn lossy_scale_override_is_refused_like_the_run(rig: Rig, name: &str) {
+fn a_lossy_scale_override_is_refused(engine: SqlEngine, prefix: &str) {
+    let (table, _drop) = engine.numeric_table(2);
+    let name = unique_name(prefix);
+    let out = tempfile::tempdir().unwrap();
+    let rig = engine
+        .rig(&name)
+        .query(&format!("SELECT id, amount FROM {table} WHERE id = 1"))
+        .mode("full")
+        .export_line("columns:")
+        .export_line("  amount: \"decimal(20,0)\"")
+        .dest_path(out.path().to_path_buf());
     let said = check_and_run_refuse_alike_by(
         rig,
-        name,
+        &name,
         Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
     );
     assert!(said.contains("1.5"), "{said}");
@@ -257,44 +268,20 @@ fn lossy_scale_override_is_refused_like_the_run(rig: Rig, name: &str) {
 #[ignore = "live: requires docker compose stand"]
 fn a_lossy_scale_override_is_refused_by_check_like_the_run_postgres() {
     let _pg = needs::<Postgres>();
-    let table = seed_pg_numeric_table(2);
-    let name = unique_name("ovw_scale_pg");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&name)
-        .query(&format!(
-            "SELECT id, amount FROM {} WHERE id = 1",
-            table.name()
-        ))
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  amount: \"decimal(20,0)\"")
-        .dest_path(out.path().to_path_buf());
-    lossy_scale_override_is_refused_like_the_run(rig, &name);
+    a_lossy_scale_override_is_refused(SqlEngine::Pg, "ovw_scale_pg");
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_lossy_scale_override_is_refused_by_check_like_the_run_mysql() {
-    require_alive(LiveService::Mysql);
-    let table = seed_mysql_numeric_table(2);
-    let name = unique_name("ovw_scale_my");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mysql_batch(&name)
-        .query(&format!(
-            "SELECT id, amount FROM {} WHERE id = 1",
-            table.name()
-        ))
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  amount: \"decimal(20,0)\"")
-        .dest_path(out.path().to_path_buf());
-    lossy_scale_override_is_refused_like_the_run(rig, &name);
+    let _mysql = needs::<Mysql>();
+    a_lossy_scale_override_is_refused(SqlEngine::Mysql, "ovw_scale_my");
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for (declared, remedy, label) in [
         (
             "timestamp_ns",
@@ -327,20 +314,17 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_mysql() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_on_an_empty_source_mysql() {
-    require_alive(LiveService::Mysql);
-    let name = unique_name("ovw_ns_my_empty");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mysql_batch(&name)
-        .query(
-            "SELECT CAST('2024-01-01 00:00:01' AS DATETIME(6)) AS ts FROM (SELECT 1) t WHERE 1 = 0",
-        )
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  ts: \"timestamp_ns\"")
-        .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike(rig, &name);
+    let _mysql = needs::<Mysql>();
+    let stderr = an_override_is_refused(
+        Rig::mysql_batch,
+        "ovw_ns_my_empty",
+        "SELECT CAST('2024-01-01 00:00:01' AS DATETIME(6)) AS ts FROM (SELECT 1) t WHERE 1 = 0",
+        "ts: \"timestamp_ns\"",
+        Refused::by_code(CODE, 1),
+    );
+    assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
 #[test]
@@ -537,9 +521,9 @@ fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_postgres()
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("fmt_dec_my");
     let rig = Rig::mysql_batch(&name)
         .query("SELECT CAST(12.5 AS DECIMAL(10,2)) AS d")
@@ -552,15 +536,13 @@ fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_mysql() {
 #[ignore = "live: requires docker compose stand"]
 fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_the_run_postgres() {
     let _pg = needs::<Postgres>();
-    let name = unique_name("unmapped_ovr_pg");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&name)
-        .query("SELECT '10.0.0.1'::inet AS c")
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  c: \"int64\"")
-        .dest_path(out.path().to_path_buf());
-    let said = check_and_run_refuse_alike(rig, &name);
+    let said = an_override_is_refused(
+        Rig::pg_batch,
+        "unmapped_ovr_pg",
+        "SELECT '10.0.0.1'::inet AS c",
+        "c: \"int64\"",
+        Refused::by_code(CODE, 1),
+    );
     assert!(
         said.contains("column `c` is inet") && said.contains("Postgres does not convert that pair"),
         "{said}"
@@ -571,7 +553,7 @@ fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_th
 #[test]
 #[ignore = "live+gate-only: mysql"]
 fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let name = unique_name("unmapped_my");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(&name)
@@ -826,12 +808,12 @@ fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
     check_probes_an_override_once(
         |name| Rig::mysql_batch(name).query("SELECT CAST(1.5 AS DECIMAL(12,2)) AS n"),
-        MYSQL_URL,
+        &mysql.url(),
         "n",
         "decimal(12,2)",
         "ovw_once_my",

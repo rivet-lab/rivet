@@ -8,7 +8,9 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod state;
+pub mod facade;
+
+mod state;
 
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::journal;

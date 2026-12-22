@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::common::need::{Mongo, Postgres, needs};
+use crate::common::need::{Mongo, Mysql, Postgres, needs};
 use crate::common::*;
 
 /// Rows in the partition fixture.
@@ -266,9 +266,9 @@ fn oracle_partition_fixture() -> OracleTable {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_forms_partition_like_run_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = mysql_partition_fixture();
     assert_every_apply_form_partitions(&|| Rig::mysql_batch(table.name()), "created_at");
 }
@@ -470,9 +470,9 @@ fn stdout_survives_child_processes_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (a, b) = (
         seed_mysql_numeric_table(STDOUT_ROWS[0]),
         seed_mysql_numeric_table(STDOUT_ROWS[1]),
@@ -640,9 +640,9 @@ fn validate_reads_every_partition_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = mysql_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::mysql_batch(table.name()), "created_at");
 }

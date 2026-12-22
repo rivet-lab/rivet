@@ -1,6 +1,8 @@
 //! The count, span and ratio knobs: what each accepts and what each refuses, by code, through the config loader.
 
-use rivet::config::Config;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_config::facade::config::Config;
 
 fn export(source: &str, body: &str) -> String {
     format!(
