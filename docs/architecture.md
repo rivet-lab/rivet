@@ -204,7 +204,7 @@ an inexplicably long-running query or session-state leak:
   describing the specific risk (session-state non-persistence, query
   rewriting, etc.).
 
-- **SQL Server** — `classify_mssql_proxy` in `crates/rivet-source/src/source/mssql/proxy.rs`
+- **SQL Server** — `classify_mssql_proxy` in `crates/rivet-source-mssql/src/mssql/proxy.rs`
   is a pure classifier over the same shape, in precedence order:
   1. `@@SPID` differs across two consecutive queries → `Multiplexed`
      (statement-level connection multiplexing — the session-scoped

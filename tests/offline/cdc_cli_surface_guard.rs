@@ -89,8 +89,9 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         .collect();
     let derived_engines: BTreeSet<String> = {
         let mut out = BTreeSet::new();
-        for entry in std::fs::read_dir(repo_root().join("crates/rivet-source/src/source"))
-            .expect("read crates/rivet-source/src/source")
+        for entry in super::nonvacuity::engine_module_parents()
+            .iter()
+            .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read an engine parent"))
         {
             let path = entry.expect("dir entry").path();
             if path.join("cdc.rs").is_file()
