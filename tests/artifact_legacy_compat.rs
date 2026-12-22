@@ -7,7 +7,7 @@
 //!    renamed, or made required — before users with committed artifacts hit a
 //!    confusing error. `legacy_summary_still_deserializes_through_run_report`
 //!    is one; the plan half lives beside the type it loads, in
-//!    `src/plan/artifact.rs::legacy_wire_compat`, because `PlanArtifact` is
+//!    `crates/rivet-plan/src/plan/artifact.rs::legacy_wire_compat`, because `PlanArtifact` is
 //!    `pub(crate)`.
 //!
 //! 2. **Shape tests** interrogate the fixture as a bare `serde_json::Value`.
@@ -176,7 +176,7 @@ fn v0_7_5_summary_top_level_fields_documents_the_wire_spine() {
 /// cost two months on the plan side.
 ///
 /// The plan half of this guarantee lives beside its type
-/// (`src/plan/artifact.rs::legacy_wire_compat`) because `PlanArtifact` is
+/// (`crates/rivet-plan/src/plan/artifact.rs::legacy_wire_compat`) because `PlanArtifact` is
 /// `pub(crate)`. `RunReport` is public, so that reason never applied here — the
 /// summary fixture was simply left behind when the plan half was fixed.
 #[test]

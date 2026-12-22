@@ -1,5 +1,6 @@
 //! A source decimal under a `float8` override is delivered when the double prints back the same digits and refused by code, nothing written, when it would round.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -33,9 +34,9 @@ fn assert_refused_with_remedy(rig: &Rig, rows_written: usize) {
 
 /// MySQL DECIMAL(19,4) under float8 delivers a value the double prints back and refuses one it would round.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_decimal_under_float8_is_delivered_or_refused_never_rounded_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let make = |values: &[&str]| {
         let table = unique_name("dec_f8_my");

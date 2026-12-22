@@ -102,7 +102,7 @@ impl PlanArtifact {
         let (safe_source, was_redacted) = resolved_plan.source.redact_for_artifact();
         resolved_plan.source = safe_source;
         if was_redacted {
-            log::warn!(
+            log::warn!(target: "rivet::plan::artifact",
                 "plan '{}': plaintext credentials stripped from artifact — \
                  apply time must have equivalent env/file-based auth available",
                 export_name
@@ -132,7 +132,7 @@ impl PlanArtifact {
     /// Re-check the resolved-plan corruption checksum (ADR-0005 PA10, finding #16).
     pub fn verify_integrity(&self) -> Result<()> {
         if self.integrity.is_empty() {
-            log::warn!(
+            log::warn!(target: "rivet::plan::artifact",
                 "plan '{}': artifact predates the corruption checksum (no `integrity` field); \
                  cannot detect an accidental edit after planning. Re-run `rivet plan` to \
                  produce a checksummed artifact.",
@@ -432,7 +432,7 @@ fn resolved_plan_integrity(plan: &ResolvedRunPlan) -> String {
     match encoded {
         Ok(bytes) => format!("xxh3:{:016x}", xxh3_64(&bytes)),
         Err(e) => {
-            log::error!(
+            log::error!(target: "rivet::plan::artifact",
                 "plan integrity checksum: failed to canonicalize resolved_plan ({e}); \
                  emitting a non-matching value so apply rejects this artifact"
             );
@@ -512,15 +512,19 @@ mod legacy_wire_compat {
         for (label, body) in [
             (
                 "v0_7_5_plan_full",
-                include_str!("../../tests/fixtures/artifacts_legacy/v0_7_5_plan_full.json"),
+                include_str!("../../../../tests/fixtures/artifacts_legacy/v0_7_5_plan_full.json"),
             ),
             (
                 "v0_7_5_plan_incremental",
-                include_str!("../../tests/fixtures/artifacts_legacy/v0_7_5_plan_incremental.json"),
+                include_str!(
+                    "../../../../tests/fixtures/artifacts_legacy/v0_7_5_plan_incremental.json"
+                ),
             ),
             (
                 "v0_7_5_plan_chunked",
-                include_str!("../../tests/fixtures/artifacts_legacy/v0_7_5_plan_chunked.json"),
+                include_str!(
+                    "../../../../tests/fixtures/artifacts_legacy/v0_7_5_plan_chunked.json"
+                ),
             ),
         ] {
             let parsed = PlanArtifact::from_json(body);
@@ -541,12 +545,14 @@ mod legacy_wire_compat {
             (
                 "v0_28_0_plan_keyset_sealed",
                 include_str!(
-                    "../../tests/fixtures/artifacts_legacy/v0_28_0_plan_keyset_sealed.json"
+                    "../../../../tests/fixtures/artifacts_legacy/v0_28_0_plan_keyset_sealed.json"
                 ),
             ),
             (
                 "v0_28_0_plan_full_sealed",
-                include_str!("../../tests/fixtures/artifacts_legacy/v0_28_0_plan_full_sealed.json"),
+                include_str!(
+                    "../../../../tests/fixtures/artifacts_legacy/v0_28_0_plan_full_sealed.json"
+                ),
             ),
         ] {
             let artifact = PlanArtifact::from_json(body).expect(label);
@@ -569,8 +575,9 @@ mod legacy_wire_compat {
 mod tests {
     use super::*;
     use crate::config::{CompressionType, DestinationConfig, DestinationType, SourceConfig};
+    use crate::plan::ExtractionStrategy;
+    use crate::plan::contract::ChunkedPlan;
     use crate::plan::test_support::test_plan;
-    use crate::plan::{ChunkedPlan, ExtractionStrategy};
 
     fn minimal_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {
@@ -777,13 +784,14 @@ mod tests {
                 .format("%Y-%m-%d %H:%M:%S UTC")
                 .to_string()
         );
-        artifact.resolved_plan.strategy =
-            crate::plan::ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
+        artifact.resolved_plan.strategy = crate::plan::ExtractionStrategy::Incremental(
+            crate::plan::contract::IncrementalCursorPlan {
                 primary_column: "updated_at".into(),
                 fallback_column: None,
                 mode: crate::config::IncrementalCursorMode::SingleColumn,
                 settle: None,
-            });
+            },
+        );
         assert!(artifact.is_reusable());
         assert_eq!(
             artifact.expiry_text(),

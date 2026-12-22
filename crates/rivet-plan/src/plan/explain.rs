@@ -6,7 +6,7 @@ use crate::plan::diagnostic::ExportDiagnostic;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
 
 /// Tables at or below this row count are a one-shot full copy, not a workload worth a "DEGRADED" warning.
-pub(crate) const SMALL_TABLE_ROW_THRESHOLD: i64 = 100_000;
+pub const SMALL_TABLE_ROW_THRESHOLD: i64 = 100_000;
 
 /// Build a concise (1–3 sentence) narrative explaining why this export's strategy.
 pub fn explain_strategy(
@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn chunked(column: &str, chunk_size: usize, parallel: usize) -> ExtractionStrategy {
-        ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+        ExtractionStrategy::Chunked(crate::plan::contract::ChunkedPlan {
             column: column.into(),
             chunk_size,
             chunk_count: None,
@@ -233,7 +233,7 @@ mod tests {
     }
 
     fn keyset(key: &str) -> ExtractionStrategy {
-        ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+        ExtractionStrategy::Keyset(crate::plan::contract::KeysetPlan {
             key_column: key.into(),
             chunk_size: 1000,
             checkpoint: false,
@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn incremental(column: &str) -> ExtractionStrategy {
-        ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
+        ExtractionStrategy::Incremental(crate::plan::contract::IncrementalCursorPlan {
             primary_column: column.into(),
             fallback_column: None,
             mode: crate::config::IncrementalCursorMode::SingleColumn,

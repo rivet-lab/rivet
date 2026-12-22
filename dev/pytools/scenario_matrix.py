@@ -30,6 +30,8 @@ def matrix_text(matrix: dict) -> str:
     out = [matrix["header"], f"axis: {matrix['axis']}\n", f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
     for row in matrix["rows"]:
         out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        if row.get("codes"):
+            out.append(f"    code: [{', '.join(row['codes'])}]\n")
         if row["axis"] == "once":
             (cell,) = row["cells"]
             out.append(f"    varies: none\n    cell: {{ test: {cell['test']} }}\n")
@@ -53,15 +55,15 @@ def region_text(matrices: list[dict]) -> str | None:
                     continue
                 column = "None"
                 if w["column"] is not None:
-                    column = f"Some(DestinationType::{w['column']})"
-                    uses.add("use rivet::config::DestinationType;")
+                    column = f"Some(Column::{w['variant']}({w['enum']}::{w['column']}))"
+                    uses.add(f"use rivet::config::{w['enum']};")
                 call = f"    Scenario::{w['scenario']}.run_cell({column});"
                 if len(call) > MAX_WIDTH:
                     raise AxisError(f"{row['id']}: the wrapper line is wider than {MAX_WIDTH} columns")
                 tests.append(f"#[test]\nfn {c['test']}() {{\n{call}\n}}\n")
     if not tests:
         return None
-    head = "\n".join(sorted(uses | {"use rivet_scenarios::attr::Scenario;"})) + "\n"
+    head = "\n".join(sorted(uses | {"use rivet_scenarios::attr::{Column, Scenario};"})) + "\n"
     return head + "\n" + "\n".join(tests)
 
 
@@ -129,7 +131,8 @@ def write(root: Path, registry: dict) -> None:
 
 def cell(column: str | None, test: str, scenario: str | None) -> dict:
     """A fixture cell; a scenario name makes it a wrapped one."""
-    return {"column": column, "test": test, "wrapper": None if scenario is None else {"scenario": scenario, "column": column and column.capitalize()}}
+    wrapper = None if scenario is None else {"scenario": scenario, "variant": "Destination", "enum": "DestinationType", "column": column and column.capitalize()}
+    return {"column": column, "test": test, "wrapper": wrapper}
 
 
 FIXTURE = {
@@ -142,6 +145,7 @@ FIXTURE = {
             "rows": [
                 {"id": "a_once", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
                 {"id": "a_external", "what": "a body elsewhere", "axis": "once", "cells": [cell(None, "t_external", None)]},
+                {"id": "a_coded_external", "what": "a body elsewhere that raises codes", "axis": "once", "codes": ["RIVET_A", "RIVET_B"], "cells": [cell(None, "t_one", None)]},
                 {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
             ],
         }
@@ -163,14 +167,15 @@ def self_test() -> None:
         assert stale(root, FIXTURE) == [], stale(root, FIXTURE)
         text = (root / "docs/destination-matrix.yaml").read_text()
         assert "    varies: none\n    cell: { test: a_once }\n" in text and "    cell: { test: t_external }\n" in text, text
+        assert "    code: [RIVET_A, RIVET_B]\n    varies: none\n    cell: { test: t_one }\n" in text, text
         assert "    local: { test: a_per_column_on_local }\n    s3: { test: a_per_column_on_s3 }\n" in text and "na:" not in text, text
         rust = (root / CELLS).read_text()
-        assert "Scenario::APerColumn.run_cell(Some(DestinationType::S3));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
+        assert "Scenario::APerColumn.run_cell(Some(Column::Destination(DestinationType::S3)));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
         assert "t_external" not in rust, "a body elsewhere has no wrapper"
         (root / "docs/destination-matrix.yaml").write_text(text.replace("a_per_column_on_s3", "other"))
         assert "(row `a_per_column`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
         (root / "docs/destination-matrix.yaml").write_text(text)
-        (root / CELLS).write_text(rust.replace("run_cell(None)", "run_cell(Some(DestinationType::S3))"))
+        (root / CELLS).write_text(rust.replace("run_cell(None)", "run_cell(Some(Column::Destination(DestinationType::S3)))"))
         assert "(row `a_once`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
         (root / CELLS).write_text(rust)
         rows = FIXTURE["matrices"][0]["rows"]
@@ -185,7 +190,7 @@ def self_test() -> None:
         (root / CELLS).write_text(CELLS_HEAD)
         assert any(CELLS in m and "delete" in m for m in stale(root, none)), "an empty wrapper file is stale"
     entry = FIXTURE["matrices"][0]
-    short = {"matrices": [dict(entry, rows=[dict(entry["rows"][2], cells=entry["rows"][2]["cells"][:1])])]}
+    short = {"matrices": [dict(entry, rows=[dict(entry["rows"][3], cells=entry["rows"][3]["cells"][:1])])]}
     twice = {"matrices": [dict(entry, rows=[entry["rows"][0], entry["rows"][0]])]}
     for case, registry in {"a row with a missing column": short, "a row named twice": twice}.items():
         try:

@@ -26,7 +26,7 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use chrono::NaiveDateTime;
-use common::need::{Postgres, needs};
+use common::need::{Mysql, Postgres, needs};
 use common::*;
 use mysql::prelude::*;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -641,9 +641,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_blob_exact_binary_roundtrip() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let payload: Vec<u8> = vec![0x00u8, 0xff, 0x01, 0x23, 0x45];
     let table_name = unique_name("golden_bin_my");
@@ -662,7 +663,7 @@ fn mysql_golden_blob_exact_binary_roundtrip() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "SELECT data AS payload FROM {table_name} ORDER BY id"
@@ -703,9 +704,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let expect: &[u8] = &[0x00, 0xff, 0x01, 0x23];
     let table_name = unique_name("golden_fixed4");
@@ -727,7 +729,7 @@ fn mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "SELECT raw_bytes FROM {table_name} ORDER BY id"
@@ -769,9 +771,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_uuid_varchar_utf8_expected_canonical_lower() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let table_name = unique_name("golden_uid_my");
     let mut c = mysql_connect();
@@ -790,7 +793,7 @@ fn mysql_golden_uuid_varchar_utf8_expected_canonical_lower() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "SELECT uid FROM {table_name} ORDER BY id"
@@ -1389,9 +1392,10 @@ exports:
 /// DATE, TIME(6), YEAR, ENUM, VARBINARY, BLOB.  Row-level anchors confirm
 /// the boolean and BIT byte-decoding round-trips.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_full_type_matrix_schema_coverage() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
 
     let table_name = unique_name("golden_full_my");
     let mut c = mysql_connect();
@@ -1429,7 +1433,7 @@ fn mysql_golden_full_type_matrix_schema_coverage() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "SELECT * FROM {table_name} ORDER BY id"

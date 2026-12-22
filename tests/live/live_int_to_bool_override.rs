@@ -1,5 +1,6 @@
 //! An integer column under a `bool` override is delivered as the same 0/1 flags, or refused by code; any other value is never turned into `true`.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -40,9 +41,9 @@ const INT_TYPES: [&str; 6] = [
 
 /// 0, 1 and NULL under a `bool` override are delivered as false, true and NULL on every integer type.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn zero_and_one_under_a_bool_override_are_delivered_as_flags_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for ty in INT_TYPES {
         let (table, _guard) = mysql_table(ty, &["0", "1", "NULL"]);
         let rig = mysql_rig(&table);
@@ -57,9 +58,9 @@ fn zero_and_one_under_a_bool_override_are_delivered_as_flags_mysql() {
 
 /// A value other than 0 or 1 under a `bool` override is refused by code and nothing is written, never `true`.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_integer_that_is_not_a_flag_is_refused_never_turned_into_true_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let cases: [(&str, &str); 7] = [
         ("TINYINT", "2"),
         ("TINYINT", "-1"),
@@ -88,9 +89,9 @@ fn mysql_flag_rig(table: &str) -> Rig {
 
 /// A `TINYINT(1)` and a `BIT(1)` holding 0, 1 and NULL are delivered as false, true and NULL with no override.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_flag_column_holding_zero_one_and_null_is_delivered_as_a_flag_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     for (ty, values) in [
         ("TINYINT(1)", ["0", "1", "NULL"]),
         ("TINYINT(1) UNSIGNED", ["0", "1", "NULL"]),
@@ -109,9 +110,9 @@ fn a_flag_column_holding_zero_one_and_null_is_delivered_as_a_flag_mysql() {
 
 /// A `TINYINT(1)`, with or without the `bool` override, holding a value outside 0 and 1 is refused by code and nothing is written, never `true`.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_flag_column_outside_zero_and_one_is_refused_never_turned_into_true_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let cases: [(&str, &str, bool); 7] = [
         ("TINYINT(1)", "2", false),
         ("TINYINT(1)", "5", false),
@@ -140,9 +141,9 @@ fn a_flag_column_outside_zero_and_one_is_refused_never_turned_into_true_mysql() 
 
 /// The remedy the refusal names works: the same `TINYINT(1)` declared `int64` delivers the number.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, _guard) = mysql_table("TINYINT(1)", &["0", "5", "-1"]);
     let rig = readback_only(Rig::mysql_batch(&table)).export_line("columns: {i: int64}");
     rig.run_ok();

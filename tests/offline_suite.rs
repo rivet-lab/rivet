@@ -105,8 +105,6 @@ mod destructive_delete_gate;
 mod error_sites_guard;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
-#[path = "offline/fail_loud_codes_guard.rs"]
-mod fail_loud_codes_guard;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]

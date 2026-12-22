@@ -5,6 +5,48 @@
 //! *class* instead of grepping stderr. Before this, `main` exited `1` for every
 //! error, forcing operators to regex the error text to decide retry-vs-stop.
 
+/// An uncoded error built from `args` the way `anyhow!` builds it, the one home behind `test_anyhow!`.
+#[cfg(any(test, feature = "testkit"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+pub fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(any(test, feature = "testkit"))]
+#[macro_export]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::facade::error::test_error(format_args!($($arg)+))
+    };
+}
+
+/// Return an uncoded error, as `bail!` does.
+#[cfg(any(test, feature = "testkit"))]
+#[macro_export]
+macro_rules! test_bail {
+    ($($arg:tt)+) => {
+        return Err($crate::test_anyhow!($($arg)+))
+    };
+}
+
+/// Return an uncoded error unless `cond` holds, as `ensure!` does.
+#[cfg(any(test, feature = "testkit"))]
+#[macro_export]
+macro_rules! test_ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !($cond) {
+            $crate::test_bail!($($arg)+);
+        }
+    };
+}
+
 pub(crate) mod retry;
 mod source_verdict;
 

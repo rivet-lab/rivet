@@ -25,7 +25,7 @@ const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families
 // 5227 -> 5199 (2026-12-16): the full-mode --resume cells drop a stale prose assertion and prose comments.
 // 5199 -> 5195 (2026-12-18): prose comments deleted from the live cells the step-3 PR touches.
 // 5195 -> 4850 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, one body per scenario (ADR-0043 H11).
-const COPIED_LINE_CEILING: u64 = 4539; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+const COPIED_LINE_CEILING: u64 = 4507; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -34,7 +34,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-cras
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
 // 687 -> 683 (2026-12-21): docs/destination-matrix.yaml is generated from the scenario registry; its 4 prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 683; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 683 -> 610 (2026-12-21): docs/fail-loud-matrix.yaml is generated from the scenario registry; its 73 prose na cells are deleted (ADR-0042 D8 amendment).
+const PROSE_NA_CEILING: u64 = 610; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -48,7 +49,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 1166 -> 1102 (2026-12-17): the 64 engine cells of tests/live/live_state_reset_partition.rs are generated from docs/mode-transition-matrix.yaml by dev/pytools/contract_cells.py (ADR-0043 H11).
 // 1102 -> 943 (2026-12-17): the 159 engine cells of the 38 hand rows of docs/mode-transition-matrix.yaml (tests/live/live_mode_transition.rs) are generated from rows naming `body:` and `args:`.
 // 943 -> 386 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, and the rows other matrices already generate cite them (`cites:`).
-const HAND_CELL_CEILING: u64 = 386; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 386 -> 347 (2026-12-21): the hand test cells of docs/fail-loud-matrix.yaml are scenario rows of the registry (ADR-0042 D8 amendment).
+const HAND_CELL_CEILING: u64 = 347; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

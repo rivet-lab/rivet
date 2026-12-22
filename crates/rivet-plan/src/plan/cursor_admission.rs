@@ -7,10 +7,11 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::engine_interface::EngineInterface;
 use crate::types::{TypeMapping, parse_column_overrides};
 
 /// Whether an array of `data_type` is a type the cursor renderer reads.
-pub(crate) fn cursor_renders(data_type: &DataType) -> bool {
+pub fn cursor_renders(data_type: &DataType) -> bool {
     matches!(
         data_type,
         DataType::Int16
@@ -59,7 +60,7 @@ pub(crate) fn cursor_cause(
 
 /// What the admission learned about a cursor column it did not refuse.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
+pub enum Admission {
     Admitted,
     Unverified(String),
 }
@@ -67,13 +68,16 @@ pub(crate) enum Admission {
 /// Refuse the export when its primary cursor column can hold NULL or has a type the cursor cannot render.
 pub(crate) fn admit_incremental_cursor(
     probe: Option<&mut (dyn Source + '_)>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     query: &str,
     column: &str,
 ) -> Result<()> {
-    if let Admission::Unverified(warning) = admission(probe, config, export, query, column)? {
-        log::warn!("{warning}");
+    if let Admission::Unverified(warning) =
+        admission(probe, engines, config, export, query, column)?
+    {
+        log::warn!(target: "rivet::plan::cursor_admission", "{warning}");
     }
     Ok(())
 }
@@ -122,6 +126,7 @@ fn refuse_text_declared_temporal(
 /// The verdict on the primary cursor `column` of `query`.
 pub(crate) fn admission(
     probe: Option<&mut (dyn Source + '_)>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     query: &str,
@@ -133,7 +138,7 @@ pub(crate) fn admission(
     let mut owned: Box<dyn Source>;
     let src: &mut dyn Source = match probe {
         Some(src) => src,
-        None => match super::build::connect_source(&config.source) {
+        None => match super::build::connect_source(engines, &config.source) {
             Ok(conn) => {
                 owned = conn;
                 owned.as_mut()
@@ -182,14 +187,15 @@ pub(crate) fn admission(
 }
 
 /// One incremental export's cursor column and the verdict on it.
-pub(crate) struct ExportAdmission {
-    pub(crate) export: String,
-    pub(crate) column: String,
-    pub(crate) verdict: Result<Admission>,
+pub struct ExportAdmission {
+    pub export: String,
+    pub column: String,
+    pub verdict: Result<Admission>,
 }
 
 /// The verdict on the cursor of each incremental export in `exports`, over one source connection and the query `run` reads.
-pub(crate) fn admit_exports(
+pub fn admit_exports(
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     exports: &[ExportConfig],
     config_dir: &Path,
@@ -203,8 +209,12 @@ pub(crate) fn admit_exports(
         let verdict = match export.resolve_query_and_template(config_dir, None) {
             Err(e) => Ok(unverified(export, &column, &e)),
             Ok((query, _)) => {
-                match conn.get_or_insert_with(|| super::build::connect_source(&config.source)) {
-                    Ok(src) => admission(Some(src.as_mut()), config, export, &query, &column),
+                match conn
+                    .get_or_insert_with(|| super::build::connect_source(engines, &config.source))
+                {
+                    Ok(src) => {
+                        admission(Some(src.as_mut()), engines, config, export, &query, &column)
+                    }
                     Err(e) => Ok(unverified(export, &column, e)),
                 }
             }
@@ -229,6 +239,7 @@ fn unverified(export: &ExportConfig, column: &str, cause: &anyhow::Error) -> Adm
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
     use crate::types::RivetType;
 
@@ -326,7 +337,14 @@ mod tests {
     ) -> Result<Admission> {
         let mut export = config.exports[0].clone();
         export.incremental_cursor_mode = mode;
-        admission(Some(probe), config, &export, "SELECT k FROM t", column)
+        admission(
+            Some(probe),
+            engines,
+            config,
+            &export,
+            "SELECT k FROM t",
+            column,
+        )
     }
 
     fn code(r: Result<Admission>) -> Option<&'static str> {
@@ -424,7 +442,14 @@ mod tests {
         let config = config_of("postgres");
         let export = config.exports[0].clone();
         let run = |probe: &mut ScriptedSource| {
-            admit_incremental_cursor(Some(probe), &config, &export, "SELECT k FROM t", "k")
+            admit_incremental_cursor(
+                Some(probe),
+                engines,
+                &config,
+                &export,
+                "SELECT k FROM t",
+                "k",
+            )
         };
         let mut nullable = describing(RivetType::Int64, Some(true));
         let err = run(&mut nullable).expect_err("a nullable cursor");
@@ -480,7 +505,7 @@ mod tests {
     #[test]
     fn admit_exports_names_only_the_incremental_exports() {
         let config = exports_config(UNREACHABLE, &format!("{FULL_EXPORT}{INCREMENTAL_EXPORT}"));
-        let got = admit_exports(&config, &config.exports, Path::new("."));
+        let got = admit_exports(engines, &config, &config.exports, Path::new("."));
         let names: Vec<_> = got
             .iter()
             .map(|a| (a.export.as_str(), a.column.as_str()))
@@ -492,7 +517,7 @@ mod tests {
     #[test]
     fn admit_exports_leaves_an_unreachable_source_unverified() {
         let config = exports_config(UNREACHABLE, INCREMENTAL_EXPORT);
-        let got = admit_exports(&config, &config.exports, Path::new("."));
+        let got = admit_exports(engines, &config, &config.exports, Path::new("."));
         match &got[0].verdict {
             Ok(Admission::Unverified(w)) => assert!(
                 w.starts_with("export 'orders': cursor_column 'k' was not checked for NULLs or a renderable type: "),
@@ -507,7 +532,12 @@ mod tests {
     fn admit_exports_leaves_an_unreadable_query_unverified() {
         let export = "  - name: orders\n    query_file: absent/orders.sql\n    mode: incremental\n    cursor_column: k\n    format: parquet\n    destination: { type: local, path: ./out }\n";
         let config = exports_config(UNREACHABLE, export);
-        let got = admit_exports(&config, &config.exports, Path::new("/nonexistent-dir"));
+        let got = admit_exports(
+            engines,
+            &config,
+            &config.exports,
+            Path::new("/nonexistent-dir"),
+        );
         assert!(matches!(got[0].verdict, Ok(Admission::Unverified(_))));
     }
 
