@@ -329,6 +329,17 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         last_load_is(&cfg, &table, 0, "cycle 2 (idle, consumed as a 0-row load)");
     }
 
+    if !w.loads() {
+        let snapshot =
+            Warehouse::declared_pairs(&scn.rig.out_dir().join("snapshot"), key, key, false);
+        assert_eq!(
+            i64::try_from(snapshot.len()).unwrap(),
+            FIRST,
+            "the snapshot leg holds the rows that were there, and the idle cycle added none"
+        );
+    }
+    empty_the_staging(&scn.rig, warehouse);
+
     // Cycle 3: five inserts, one update, one delete; exactly those travel.
     for id in DELTA {
         scn.insert(id);
@@ -376,13 +387,53 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
             (7, 7),
             "the stream's parts hold the seven changes once"
         );
-        let snapshot =
-            Warehouse::declared_pairs(&scn.rig.out_dir().join("snapshot"), key, key, false);
-        assert_eq!(
-            i64::try_from(snapshot.len()).unwrap(),
-            FIRST,
-            "the snapshot leg holds the rows that were there, and the idle cycle added none"
-        );
+    }
+    assert_eq!(
+        baseline_objects(&scn.rig, warehouse),
+        Vec::<String>::new(),
+        "cycle 3 takes no baseline again over the emptied staging"
+    );
+}
+
+/// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.
+fn empty_the_staging(rig: &Rig, warehouse: WarehouseKind) {
+    if matches!(
+        warehouse,
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake
+    ) {
+        return;
+    }
+    assert!(
+        !baseline_objects(rig, warehouse).is_empty(),
+        "the first cycles staged a baseline"
+    );
+    if warehouse == WarehouseKind::ClickHouse {
+        rig.empty_fake_gcs_destination();
+    } else {
+        std::fs::remove_dir_all(rig.out_dir()).expect("remove the staged files");
+        std::fs::create_dir_all(rig.out_dir()).expect("an empty staging directory");
+    }
+    assert_eq!(
+        baseline_objects(rig, warehouse),
+        Vec::<String>::new(),
+        "the staging is empty"
+    );
+}
+
+/// The objects under `snapshot/` that `rig` staged for `warehouse`; none for a live bucket, which is not listed.
+fn baseline_objects(rig: &Rig, warehouse: WarehouseKind) -> Vec<String> {
+    match warehouse {
+        WarehouseKind::ClickHouse => rig
+            .fake_gcs_destination_names()
+            .into_iter()
+            .filter(|n| n.contains("/snapshot/"))
+            .collect(),
+        WarehouseKind::DuckDb => std::fs::read_dir(rig.out_dir().join("snapshot"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.expect("a staged file").path().display().to_string())
+            .collect(),
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake => Vec::new(),
     }
 }
 
