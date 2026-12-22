@@ -14,7 +14,7 @@ use rivet::error::ExitClass;
 use crate::common::*;
 use crate::journey_registry::{
     Cmd, ConfigEdit, Exit, Journey, Mutation, REGISTRY, Slot, SourceChange, Start, Step, Unhappy,
-    read,
+    filled, read,
 };
 
 /// The variable every walked config takes its source URL from, as docs/getting-started.md exports it.
@@ -293,7 +293,7 @@ impl Walker {
 
     /// Runs one command line as the page writes it.
     fn run(&self, cmd: &Cmd) -> Output {
-        let argv = cmd.argv(|slot| self.slot(slot));
+        let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
         match &self.host {
             Host::Generated(dir) => {
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();

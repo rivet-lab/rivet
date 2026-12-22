@@ -120,7 +120,7 @@ pub struct Cmd {
 }
 
 /// The words of `text`, each `{slot}` replaced by `value` of it.
-fn filled(text: &str, value: impl Fn(Slot) -> String) -> Result<Vec<String>, String> {
+pub fn filled(text: &str, value: impl Fn(Slot) -> String) -> Result<Vec<String>, String> {
     let words = shlex::split(text).ok_or_else(|| format!("`{text}`: no shell line"))?;
     words
         .into_iter()
@@ -137,11 +137,6 @@ fn filled(text: &str, value: impl Fn(Slot) -> String) -> Result<Vec<String>, Str
 }
 
 impl Cmd {
-    /// The words after `rivet` with the cell's own value in each slot.
-    pub fn argv(&self, value: impl Fn(Slot) -> String) -> Vec<String> {
-        filled(&self.text, value).unwrap_or_else(|e| panic!("a command read before: {e}"))
-    }
-
     /// Reads the words after `rivet`, every `{slot}` a known one, through clap.
     fn read(text: &str) -> Result<Self, String> {
         let words = filled(text, |slot| slot.sample().to_string())?;
