@@ -33,6 +33,21 @@ fn refuse_annotate_scoped_to_export(annotate_waves: bool, has_export: bool) -> b
     annotate_waves && has_export
 }
 
+/// What a plan says of a verdict below efficient that no warning explains: the suggestion, else a pointer to `rivet check`.
+fn unexplained_verdict(verdict: &HealthVerdict, suggestion: Option<&str>) -> Option<String> {
+    if matches!(verdict, HealthVerdict::Efficient) {
+        return None;
+    }
+    Some(suggestion.map_or_else(
+        || {
+            format!(
+                "verdict {verdict} but preflight collected no specific warnings — review `rivet check` output for context"
+            )
+        },
+        str::to_string,
+    ))
+}
+
 /// Entry point for `rivet plan`.
 fn plannable_exports(config: &Config, export_name: Option<&str>) -> Result<Vec<ExportConfig>> {
     let selected = RunSet::select(config, export_name)?;
@@ -349,15 +364,11 @@ fn build_plan_artifact(
             let mut warnings: Vec<String> =
                 diag.warnings.iter().map(|w| w.message.clone()).collect();
             warnings.extend(validate_warnings);
-            if warnings.is_empty() && !matches!(diag.verdict, HealthVerdict::Efficient) {
-                if let Some(s) = diag.suggestion.clone() {
-                    warnings.push(s);
-                } else {
-                    warnings.push(format!(
-                        "verdict {} but preflight collected no specific warnings — review `rivet check` output for context",
-                        diag.verdict
-                    ));
-                }
+            if warnings.is_empty() {
+                warnings.extend(unexplained_verdict(
+                    &diag.verdict,
+                    diag.suggestion.as_deref(),
+                ));
             }
             let strategy_rationale = crate::plan::explain_strategy(&diag, &plan.strategy, export);
             let plan_diagnostics = PlanDiagnostics {
@@ -969,6 +980,23 @@ mod tests {
         effective_parallel_safe, effective_wave, fields_to_write, history_pack_items,
         plan_write_report, refuse_annotate_scoped_to_export, repack_from_history,
     };
+
+    /// A verdict below efficient with no warning is explained by its suggestion or a pointer to `check`; an efficient one needs no word.
+    #[test]
+    fn a_verdict_no_warning_explains_is_explained_unless_it_is_efficient() {
+        use crate::plan::diagnostic::HealthVerdict;
+        let said = |v, s| super::unexplained_verdict(&v, s);
+        assert_eq!(said(HealthVerdict::Efficient, Some("add an index")), None);
+        assert_eq!(
+            said(HealthVerdict::Degraded, Some("add an index")).as_deref(),
+            Some("add an index")
+        );
+        let pointer = said(HealthVerdict::Unsafe, None).unwrap();
+        assert!(
+            pointer.starts_with("verdict UNSAFE ") && pointer.contains("`rivet check`"),
+            "{pointer}"
+        );
+    }
 
     /// `plan` says a `partition_by` export's artifact is a preview `apply` refuses, and says nothing otherwise.
     #[test]

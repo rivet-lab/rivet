@@ -44,7 +44,7 @@ pub fn connect(
     of(source_type).connect(url, tls, mongo)
 }
 
-#[cfg(not(feature = "oracle"))]
+#[cfg(any(test, not(feature = "oracle")))]
 mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
@@ -145,6 +145,32 @@ mod without_oracle {
             _tables: &[String],
         ) -> Result<()> {
             Err(oracle_feature_missing())
+        }
+    }
+}
+
+#[cfg(test)]
+mod without_oracle_tests {
+    use super::without_oracle::OracleFeatureMissing;
+    use crate::source::engine_interface::EngineInterface as _;
+    use crate::source::preflight::ProbedSource;
+
+    /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.
+    #[test]
+    fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
+        let source = ProbedSource {
+            url: "oracle://u@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: false,
+        };
+        let probe = OracleFeatureMissing.open_export_probe(source).err();
+        let vetted = OracleFeatureMissing
+            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .err();
+        for refusal in [probe, vetted] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
         }
     }
 }
