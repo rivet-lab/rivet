@@ -3792,6 +3792,7 @@ fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_sql
 #[ignore = "live: requires docker compose postgres + a PostgreSQL state server + RIVET_LEASE_CARRIER_BIN"]
 fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_postgres_state_postgres()
  {
+    needs::<(Postgres, PostgresState)>();
     old_runs_again_after_this_build_was_refused_beside_it(SqlEngine::Pg, true);
 }
 

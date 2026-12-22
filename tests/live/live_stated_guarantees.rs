@@ -424,6 +424,7 @@ fn a_sealed_plan_carries_no_state_url(rig: Rig) {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_sealed_plan_carries_no_state_url_postgres() {
+    needs::<(Postgres, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Pg, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -431,6 +432,7 @@ fn a_sealed_plan_carries_no_state_url_postgres() {
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_sealed_plan_carries_no_state_url_mysql() {
+    needs::<(Mysql, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Mysql, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -438,6 +440,7 @@ fn a_sealed_plan_carries_no_state_url_mysql() {
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_sealed_plan_carries_no_state_url_mssql() {
+    needs::<(Mssql, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Mssql, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -446,6 +449,7 @@ fn a_sealed_plan_carries_no_state_url_mssql() {
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_sealed_plan_carries_no_state_url_oracle() {
+    needs::<(Oracle, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Oracle, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -453,6 +457,7 @@ fn a_sealed_plan_carries_no_state_url_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_carries_no_state_url_mongo() {
+    needs::<(Mongo, PostgresState)>();
     let (url, _guard) = mongo_db("guar_plan");
     a_sealed_plan_carries_no_state_url(Rig::mongo_batch("t").source_url(&url));
 }

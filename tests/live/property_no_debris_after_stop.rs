@@ -73,7 +73,7 @@ impl Src {
     }
 
     /// The product's name of the source's engine.
-    fn kind(self) -> SourceType {
+    pub(crate) fn kind(self) -> SourceType {
         match self {
             Src::Sql(engine) => engine.source_type(),
             Src::Mongo => SourceType::Mongo,
