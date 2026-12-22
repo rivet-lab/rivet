@@ -97,7 +97,7 @@ idle run delivered 2 (want 0), +1 run 3 (want 1); SQL Server `committed: true` o
 every event → `large-tx-atomic[mssql]` 5/12 (ids 6-12 lost); the sink re-drain loop
 disabled → `pg-starvation` 0/30 **with exit 0**; `release_empty_frontier` disabled →
 `pg-ddl-churn` slot frozen. Each cell uses its own uniquely named table / slot /
-capture instance / `server_id`, and an engine whose CDC service is down (no logical
+capture instance / `server_id`, and an engine whose CDC service is not set up for it (no logical
 WAL, binlog not ROW, Agent stopped, not a replica set) SKIPs every cell with that
 reason.
 
@@ -193,8 +193,8 @@ chunked parallel, chunk_checkpoint sequential/parallel, parallel keyset_incremen
 checks exit, `_SUCCESS`, manifest status, `rivet validate` (RIVET_VERIFY_RUN_NOT_SUCCESSFUL),
 the state cursor via DuckDB ATTACH, `files_committed` vs disk, and a clean re-run
 against the source. `verify_transient_retry_exact` drives `RIVET_TEST_TRANSIENT_ONCE`
-and a toxiproxy `reset_peer` before/after the first durable part. Both SKIP when the
-stand PostgreSQL, Mongo or toxiproxy is down.
+and a toxiproxy `reset_peer` before/after the first durable part. A stand PostgreSQL, Mongo or
+toxiproxy that is down refuses the run before the first cell.
 
 ## Comparison against the previous release — three stages, and they BLOCK
 
@@ -415,8 +415,11 @@ green.
 ## Contract
 
 - A cell is **PASS** only when its check RAN and MATCHED.
-- An absent cloud cred, or a store or service that was never ready at bring-up, is an ENV **SKIP**
-  (graded by `skip_allow` and the census) — never a silent pass.
+- The gate asks every server the run needs before its first cell (`stand_needs.py`, ADR-0043 H4):
+  the selected cells' declarations, the stages' own addresses and the `RIVET_*_URL` variables. One
+  down server ends the run with exit 3, naming it, its start command and who needs it.
+- An absent cloud cred is an ENV **SKIP** (graded by `skip_allow` and the census) — never a silent
+  pass. A store that does not answer or has no bucket at bring-up is a **FAIL** row.
 - A stand that answered earlier in the run and is down now (a store, a state DB, a container
   OOM-killed or dead, an unreadable docker) is a **stand incident**: the cell it hit is **INFRA**
   and the run is **NOT GRADED** — never a SKIP and never a FAIL with the nextest panic text.

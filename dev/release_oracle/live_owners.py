@@ -91,6 +91,15 @@ def narrow_foreign(picked: str, chosen: list[str], owners: set[str]) -> str:
     return f"({picked} - (test(/{foreign}/) - test(/{own_names(set(owners))}/)){back})"
 
 
+def kept(tests: list[str], chosen: list[str], owners: set[str]) -> list[str]:
+    """`narrow_foreign` as a list: the `tests` (full names) of `chosen` it leaves running."""
+    foreign = foreign_names(set(owners))
+    if not foreign:
+        return list(tests)
+    back = set(kept_by_body(chosen, set(owners)))
+    return [t for t in tests if not re.search(foreign, t) or re.search(own_names(set(owners)), t) or t in back]
+
+
 def self_test() -> None:
     """The name rule keeps what it must, kept_by_body reads bodies, and the module files are the live_suite modules."""
     foreign = re.compile(foreign_names({"mysql"}))
@@ -101,6 +110,8 @@ def self_test() -> None:
     assert keep("live_x::upgrade_continues"), "a word inside another word is not a token"
     assert keep("live_x::from_pg_to_mysql"), "a test naming the changed owner stays"
     assert keep("live_x::y_mysql::postgres") and not keep("live_x::y_mssql::sqlite"), "the engine before a cell label is a token"
+    names = ["live_cdc::x_mysql", "live_cdc::x_mssql", "live_cdc::engine_agnostic"]
+    assert kept(names, [], {"mysql"}) == ["live_cdc::x_mysql", "live_cdc::engine_agnostic"] and kept(names, [], set()) == names
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "tests" / "live").mkdir(parents=True)
         (Path(d) / "tests" / "live" / "m.rs").write_text(
