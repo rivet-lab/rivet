@@ -15,7 +15,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test roast_part_loss -- --ignored`
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -331,9 +331,9 @@ fn rotated_parts_reach_the_destination_whole_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mrot");
     let m = MongoTest::connect(27017, &db);
     m.append_padded("bench", 1..=1000, 1000);

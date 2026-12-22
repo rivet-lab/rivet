@@ -3916,6 +3916,7 @@ dependencies = [
  "rivet-load-bigquery",
  "rivet-load-clickhouse",
  "rivet-load-snowflake",
+ "rivet-plan",
  "rivet-scenarios",
  "rivet-source",
  "rivet-state",
@@ -4104,6 +4105,30 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "rivet-plan"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "chrono",
+ "log",
+ "mysql",
+ "proptest",
+ "rand 0.10.3",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]

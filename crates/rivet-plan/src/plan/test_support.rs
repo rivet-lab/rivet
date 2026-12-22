@@ -7,7 +7,7 @@ use crate::config::{
 use crate::tuning::SourceTuning;
 
 /// A snapshot plan to a local path, built from a source URL that is never dialled.
-pub(crate) fn test_plan() -> ResolvedRunPlan {
+pub fn test_plan() -> ResolvedRunPlan {
     ResolvedRunPlan {
         split_window: None,
         bytes_read: Default::default(),
@@ -69,6 +69,7 @@ pub(crate) fn test_plan() -> ResolvedRunPlan {
 }
 
 /// A source describing the one column `k` as `rivet_type`, nullable as `nullable`, reading no rows.
+#[cfg(test)]
 pub(crate) fn describing(
     rivet_type: crate::types::RivetType,
     nullable: Option<bool>,
@@ -83,4 +84,12 @@ pub(crate) fn describing(
         None => catalog,
     };
     ScriptedSource::over(catalog).exports_nothing()
+}
+
+/// The engines of a unit test that holds no probe: PostgreSQL for every source type, as the configs that dial name PostgreSQL.
+#[cfg(test)]
+pub(crate) fn engines(
+    _: crate::config::SourceType,
+) -> &'static dyn crate::source::engine_interface::EngineInterface {
+    &crate::source::postgres::PostgresEngine
 }
