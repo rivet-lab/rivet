@@ -94,7 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mutants_exclusions import _plain as strip_ansi  # noqa: E402
 
-# The vocabulary this script's callers publish. `.github/workflows/ci.yml` must
+# The vocabulary this script's callers publish. `.github/workflows/mutants.yml` must
 # handle every one of them; `tests/offline/mutation_gate_priority_guard.rs`
 # DERIVES the list from here rather than re-typing it, so a new state cannot be
 # added without the workflow learning it.
