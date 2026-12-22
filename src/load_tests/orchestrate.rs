@@ -3162,6 +3162,72 @@ mod live_only_decisions {
         runs.iter().map(|(_, m)| m.run_id.clone()).collect()
     }
 
+    /// Write each run's manifest under `base/<run>/`, and its one part unless the run is in `lost`.
+    fn stage_runs(
+        dir: &tempfile::TempDir,
+        runs: &[(String, crate::manifest::RunManifest)],
+        lost: &[&str],
+    ) {
+        for (key, m) in runs {
+            write_at(dir, key, &serde_json::to_vec(m).unwrap());
+            if !lost.contains(&m.run_id.as_str()) {
+                write_at(dir, &format!("base/{}/part.parquet", m.run_id), b"x");
+            }
+        }
+    }
+
+    /// A baseline leg of a stream, or one of its drains.
+    fn stream_manifest(run: &str, mode: &str, at: &str) -> (String, crate::manifest::RunManifest) {
+        let mut m = success_manifest(run, "part.parquet");
+        m.mode = mode.into();
+        m.started_at = at.into();
+        m.finished_at = at.into();
+        (format!("base/{run}/manifest.json"), m)
+    }
+
+    /// A run a newer whole-table run supersedes is never read, so its lost part stops no load; a lost part of a run the load reads does.
+    #[test]
+    fn a_superseded_runs_lost_part_stops_no_load() {
+        use crate::load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        let prefix = "gs://b/base";
+        let incremental = vec![
+            incremental_manifest("old", "2026-09-01T00:00:00Z", Some("5")),
+            incremental_manifest("whole", "2026-09-02T00:00:00Z", None),
+            incremental_manifest("delta", "2026-09-03T00:00:00Z", Some("9")),
+        ];
+        let stream = vec![
+            stream_manifest("old", "full", "2026-09-01T00:00:00Z"),
+            stream_manifest("whole", "full", "2026-09-02T00:00:00Z"),
+            stream_manifest("delta", "cdc", "2026-09-03T00:00:00Z"),
+        ];
+        let prepared = |mode, layout, runs: &[_], lost: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            stage_runs(&dir, runs, &[lost]);
+            let mut plan = plan_at(mode, prefix);
+            plan.layout = layout;
+            prepare_load(&fs_store(&dir), &plan, None, "p.d.orders", false)
+                .map(|inputs| inputs.expect("unloaded runs").uris)
+        };
+        let kept = ["delta", "whole"].map(|r| format!("gs://b/base/{r}/part.parquet"));
+        for (mode, layout, runs) in [
+            (LoadMode::Incremental, LogAndView, &incremental),
+            (LoadMode::Incremental, BaseAndBuffer, &incremental),
+            (LoadMode::Cdc, BaseAndBuffer, &stream),
+        ] {
+            assert_eq!(prepared(mode, layout, runs, "old").unwrap(), kept);
+            for read in ["whole", "delta"] {
+                let e = prepared(mode, layout, runs, read).unwrap_err();
+                crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+            }
+        }
+        let e = prepared(LoadMode::Cdc, LogAndView, &stream, "old").unwrap_err();
+        crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        assert_eq!(
+            prepared(LoadMode::Full, LogAndView, &stream[..2], "old").unwrap(),
+            kept[1..]
+        );
+    }
+
     #[test]
     fn the_latest_whole_table_run_lands_first_and_only_later_deltas_follow() {
         let split: SplitRuns = split_runs(&[
