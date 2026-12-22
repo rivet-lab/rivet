@@ -4,9 +4,8 @@
 
 The devbox half is a `release-oracle-full-devbox` line of the gate record. The hosted half is the `hosted-verdict-<ref>` artifact of one
 run of `.github/workflows/gate-hosted.yml` on main, plus that run's own record (`run.json`) and job list (`jobs.json`) as GitHub
-reports them. Each half builds its own binary from the sha, so the halves' hashes are not compared; the hosted slices share the one
-binary of that run's build job, so theirs must be equal. The sha, the clean tree, the stamp, the run's origin, every slice and the stage
-coverage are compared too. Every refusal starts with a stable `HALVES_*` code.
+reports them. Each half builds its own binary from the sha, so the binaries' hashes are not compared; the sha, the clean tree, the
+stamp, the run's origin, every slice and the stage coverage are. Every refusal starts with a stable `HALVES_*` code.
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def repo_slug(cargo_toml: Path | None = None) -> str:
 
 
 def workflow_plan(path: Path | None = None) -> dict:
-    """What the hosted workflow declares: its triggers, the name of its plan, build, slice and verdict jobs, and the name of the verdict artifact."""
+    """What the hosted workflow declares: its triggers, the name of its plan, slice and verdict jobs, and the name of the verdict artifact."""
     import yaml
 
     doc = yaml.safe_load((path or ROOT / WORKFLOW).read_text())
@@ -65,7 +64,7 @@ def workflow_plan(path: Path | None = None) -> dict:
     uploads = [s["with"]["name"] for s in jobs["verdict"]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
     if len(uploads) != 1:
         raise SystemExit(f"{WORKFLOW}: the verdict job must upload exactly one artifact, it uploads {uploads}")
-    return {"events": sorted((doc.get("on") or doc.get(True)).keys()), "plan": jobs["plan"]["name"], "build": jobs["build"]["name"],
+    return {"events": sorted((doc.get("on") or doc.get(True)).keys()), "plan": jobs["plan"]["name"],
             "slice": jobs["slice"]["name"], "verdict": jobs["verdict"]["name"], "artifact": uploads[0]}
 
 
@@ -76,8 +75,8 @@ def fill(template: str, slice_: int | None = None) -> str:
 
 
 def job_names(plan: dict, slices: int) -> list[str]:
-    """The jobs one run with `slices` live slices must have: plan, build, slices 0..`slices`, verdict."""
-    return [fill(plan["plan"]), fill(plan["build"]), *(fill(plan["slice"], i) for i in range(slices + 1)), fill(plan["verdict"])]
+    """The jobs one run with `slices` live slices must have: plan, slices 0..`slices`, verdict."""
+    return [fill(plan["plan"]), *(fill(plan["slice"], i) for i in range(slices + 1)), fill(plan["verdict"])]
 
 
 def stage_cuts(slices: int, stage_names: Callable[[Sequence[str]], list[str]]) -> tuple[list[str], dict[int, list[str]], list[str]]:
@@ -200,9 +199,6 @@ def hosted_refusal(sha: str, hosted: Path, plan: dict, repo: str, ran: dict[int,
         if why := record_refusal(rec, sha, HOSTED_SHARD_GATE, HOSTED, what):
             return why
         ran[i] = rec["stages"]
-    built = {by_slice[i]["record"].get("binary_sha256") for i in range(n + 1)}
-    if len(built) != 1 or not all(built):
-        return refuse("BINARY", f"the hosted slices graded {sorted(str(b)[:12] for b in built)}, not the one binary of the build job")
     return provenance_refusal(verdict, load_json(hosted / "run.json"), load_json(hosted / "jobs.json"), plan, repo)
 
 
@@ -298,7 +294,7 @@ def green(slices: int = 3, sha: str = SHA) -> dict:
     base = {"at": "2026-11-14T10:00:00Z", "sha": sha, "binary": sha[:9], "config": release.CANONICAL_CONFIG, "dirty": False,
             "verdict": "RELEASE-READY", "skipped_env": []}
     plan = workflow_plan()
-    records = [{"slice": i, "exit_code": 0, "record": {**base, "gate": HOSTED_SHARD_GATE, "shard": f"{i}/{slices}", "binary_sha256": "e" * 64,
+    records = [{"slice": i, "exit_code": 0, "record": {**base, "gate": HOSTED_SHARD_GATE, "shard": f"{i}/{slices}", "binary_sha256": f"{i:x}" * 64,
                                                       "stages": hosted_cut[i], "host": {"system": "Linux", "machine": "x86_64"}}} for i in range(slices + 1)]
     flow = {"run_id": str(RUN_ID), "run_attempt": "1", "repository": REPO, "ref": "refs/heads/main", "event": "workflow_dispatch",
             "workflow_ref": f"{REPO}/{WORKFLOW}@refs/heads/main"}
@@ -348,10 +344,6 @@ def mutants() -> list[tuple[str, str, Callable[[dict], None]]]:
         ("hosted tree dirty", "DIRTY", lambda d: rec(d, 1).update(dirty=True)),
         ("devbox binary of another commit", "BINARY", lambda d: d["devbox"][0].update(binary="c" * 9)),
         ("hosted binary of another commit", "BINARY", lambda d: rec(d, 3).update(binary="c" * 9)),
-        ("a hosted slice graded another binary", "BINARY", lambda d: rec(d, 2).update(binary_sha256="f" * 64)),
-        ("no hosted slice recorded its binary's hash", "BINARY", lambda d: [rec(d, i).pop("binary_sha256") for i in range(4)] and None),
-        ("the build job never ran", "SLICE_MISSING", lambda d: d["jobs"]["jobs"].pop(1)),
-        ("the build job failed", "SLICE_FAILED", lambda d: d["jobs"]["jobs"][1].update(conclusion="failure")),
         ("devbox verdict red", "VERDICT", lambda d: d["devbox"][0].update(verdict="NOT RELEASABLE")),
         ("hosted verdict red", "VERDICT", lambda d: rec(d).update(verdict="NOT RELEASABLE")),
         ("a later red devbox run of the sha", "VERDICT", lambda d: d["devbox"].append({**d["devbox"][0], "verdict": "NOT RELEASABLE"})),
@@ -387,7 +379,7 @@ def mutants() -> list[tuple[str, str, Callable[[dict], None]]]:
         ("slice gate exited non-zero", "SLICE_FAILED", lambda d: d["verdict"]["records"][3].update(exit_code=2)),
         ("slice gate exit unknown", "SLICE_FAILED", lambda d: d["verdict"]["records"][3].update(exit_code=None)),
         ("a slice job failed", "SLICE_FAILED", lambda d: d["jobs"]["jobs"][2].update(conclusion="failure")),
-        ("a slice job cancelled", "SLICE_FAILED", lambda d: d["jobs"]["jobs"][3].update(conclusion="cancelled")),
+        ("a slice job cancelled", "SLICE_FAILED", lambda d: d["jobs"]["jobs"][1].update(conclusion="cancelled")),
         ("stage missing from the hosted half", "STAGE_MISSING", lambda d: drop(d, 0, "cdc harm")),
         ("stage missing from the devbox half", "STAGE_MISSING", lambda d: d["devbox"][0]["stages"].pop(0)),
         ("the live stage missing from every slice", "STAGE_MISSING", lambda d: [rec(d, i)["stages"].remove("live modules") for i in (1, 2, 3)] and None),
@@ -465,7 +457,7 @@ def self_test() -> int:
     fetch_self_test(good)
     plan = workflow_plan()
     assert "workflow_dispatch" in plan["events"] and set(plan["events"]) <= {"workflow_dispatch", "schedule"}, plan
-    assert job_names(plan, 2) == [f"Resolve the commit and the slices ({BRANCH})", f"Build the graded binary once ({BRANCH})", f"slice 0 ({BRANCH})", f"slice 1 ({BRANCH})", f"slice 2 ({BRANCH})", f"Hosted half verdict ({BRANCH})"], job_names(plan, 2)
+    assert job_names(plan, 2) == [f"Resolve the commit and the slices ({BRANCH})", f"slice 0 ({BRANCH})", f"slice 1 ({BRANCH})", f"slice 2 ({BRANCH})", f"Hosted half verdict ({BRANCH})"], job_names(plan, 2)
     assert fill(plan["artifact"]) == f"hosted-verdict-{BRANCH}", "the verdict artifact and every check run of the hosted half carry the ref"
     assert repo_slug() == REPO, repo_slug()
     print(f"self-test ok: two halves of one commit — green control, {len(mutants())} mutants each refused under its own HALVES_ code, run selection")
