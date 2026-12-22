@@ -655,7 +655,7 @@ impl RunSummary {
                 true => String::new(),
                 false => format!(
                     "; zero or partial date cells written as NULL: {}",
-                    crate::source::mysql::zero_date_counts(&self.nulled_cells)
+                    crate::source::mysql_wire::zero_date_counts(&self.nulled_cells)
                 ),
             };
             let value = if reconciled {
