@@ -18,8 +18,6 @@ pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::host_env;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::object_name;
-#[cfg(all(test, feature = "oracle"))]
-pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::skip_log;
@@ -35,5 +33,3 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;
-#[cfg(feature = "oracle")]
-pub(crate) use rivet_core::facade::url_text;

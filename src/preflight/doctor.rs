@@ -824,7 +824,6 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_FAILED", 1);
         let err = doctor_failure_error(Some(transient_probe("connection refused (os error 61)")));
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_UNVERIFIED", 2);
-        // A config that does not load keeps the config error's own code.
         let err = doctor("/nonexistent/rivet-doctor-test.yaml", false, &|_, _| {
             Ok(vec![])
         })
@@ -881,7 +880,6 @@ exports:
         let config_path = config_dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
 
-        // Source auth fails on the unset env var, and doctor must say so — then still probe both paths.
         let err = doctor(config_path.to_str().unwrap(), false, &|_, _| Ok(vec![]))
             .expect_err("an unresolvable source must fail doctor, not pass it");
         assert!(

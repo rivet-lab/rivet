@@ -117,6 +117,7 @@ SEAMS = (
     ("crates/rivet-config/src/config/", "a config field"),
     ("crates/rivet-source/src/source/", "a source or a type converter"),
     ("crates/rivet-source-mssql/src/", "a source or a type converter"),
+    ("crates/rivet-source-oracle/src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
     ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
     ("crates/rivet-delivery/src/format/", "an output sink"),

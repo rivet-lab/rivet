@@ -12,7 +12,7 @@ pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
         SourceType::Mysql => &crate::source::mysql::MysqlEngine,
         SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => &crate::source::oracle::OracleEngine,
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => &without_oracle::OracleFeatureMissing,
         SourceType::Mongo => &crate::source::mongo::MongoEngine,

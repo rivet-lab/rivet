@@ -58,7 +58,7 @@ fn terms(engine: SourceType) -> Terms {
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
-pub(crate) fn check_tx_buffer_caps(
+pub fn check_tx_buffer_caps(
     engine: SourceType,
     rows: usize,
     bytes: usize,
