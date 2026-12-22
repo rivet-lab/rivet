@@ -241,6 +241,7 @@ fn mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
 fn mongo_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
+    s.rig.run_ok();
     let rig = crate::live_cdc::missing_checkpoint_remedy_rebaselines(s);
     assert_eq!(
         walkdir_parquet_ids(&rig.out_dir(), "snapshot"),

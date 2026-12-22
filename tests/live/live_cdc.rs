@@ -2045,9 +2045,8 @@ fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
     );
 }
 
-/// A changes-only stream `s` whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
+/// A changes-only stream `s` that ran once and whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
 pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> Rig {
-    s.rig.run_ok();
     s.insert(1);
     s.rig.run_ok();
     std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
@@ -2074,6 +2073,7 @@ fn mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the
  {
     let _mysql_cdc = needs::<MysqlCdc>();
     let s = CdcScenario::mysql_with("cdc_ckgap", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
+    s.rig.run_ok();
     let rig = missing_checkpoint_remedy_rebaselines(s);
     assert_eq!(
         dir_parquet_id_set(&rig.out_dir().join("snapshot")),
