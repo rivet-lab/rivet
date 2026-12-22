@@ -3,16 +3,16 @@
 use crate::config::{MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::engine_interface::EngineInterface;
+use crate::source::engine_interface::{EngineInterface, Engines};
 
 /// The engine that answers for `source_type`.
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     match source_type {
-        SourceType::Postgres => &crate::source::postgres::PostgresEngine,
+        SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
         SourceType::Mysql => &crate::source::mysql::MysqlEngine,
         SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => &crate::source::oracle::OracleEngine,
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => &without_oracle::OracleFeatureMissing,
         SourceType::Mongo => &crate::source::mongo::MongoEngine,
@@ -26,14 +26,12 @@ pub fn all() -> &'static [&'static dyn EngineInterface] {
     &ALL
 }
 
-/// The engines that judge a column denial for `config`, when its `columns_from: grants` policy is on: every engine, as the denial may come from any server the run talks to.
-pub fn grants_of(config: &SourceConfig) -> Option<&'static [&'static dyn EngineInterface]> {
-    config.columns_from_grants().then(all)
-}
+/// The engine assembly as the value shared code receives.
+pub const ENGINES: Engines = Engines { of, all };
 
 /// A reader of the source `config` names, its URL resolved.
 pub fn create_source(config: &SourceConfig) -> Result<Box<dyn Source>> {
-    crate::source::create_source(of(config.source_type), config)
+    ENGINES.create_source(config)
 }
 
 /// Connect to a `source_type` source at a resolved `url`: every connection goes through its engine.

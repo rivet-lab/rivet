@@ -108,8 +108,8 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source/src/source/cdc/value.rs::build_column_is_total_over_arbitrary_cells": "totality",
     "crates/rivet-source/src/source/cdc/value.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
     "crates/rivet-source/src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
-    "crates/rivet-source/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
-    "crates/rivet-source/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
+    "crates/rivet-source-pg/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
+    "crates/rivet-source-pg/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
     "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
@@ -125,7 +125,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 177  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 176  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min

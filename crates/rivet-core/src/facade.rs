@@ -166,7 +166,8 @@ pub mod sql {
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, quote_for_source,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, date_format, date_literal,
+            quote_for_source, timestamp_literal,
         };
     }
 }
@@ -194,6 +195,11 @@ pub mod test_stub {
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+        };
+    }
+    pub mod pg_wire {
+        pub use crate::test_stub::pg_wire::{
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
         };
     }
     pub mod warn_log {

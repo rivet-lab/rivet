@@ -129,6 +129,7 @@ pub(crate) fn run_chunked_sequential(
 }
 
 pub(in crate::pipeline) fn run_chunked_parallel(
+    engines: crate::source::engine_interface::Engines,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -161,7 +162,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     );
 
     let completed = AtomicUsize::new(0);
-    let idle_sources = super::IdleSources::default();
+    let idle_sources = super::IdleSources::new(engines);
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -169,7 +170,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     let pb = ChunkProgress::new(&plan.export_name, total_chunks);
     let pb_handle = pb.handle();
 
-    let governor = crate::pipeline::governor::GovernorHarness::arm(plan, parallel);
+    let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
     let (shared_destination, _frame_ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
 
@@ -323,7 +324,10 @@ mod tests {
 
         let progress = state.claim(plan.progress_key()).expect("claim");
         crate::pipeline::single::run_export(
-            &mut src,
+            crate::pipeline::single::Reader {
+                engines: crate::engines::ENGINES,
+                src: &mut src,
+            },
             &state,
             &progress,
             &plan,
@@ -507,6 +511,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let state = StateStore::open_in_memory().unwrap();
         run_chunked_parallel(
+            crate::engines::ENGINES,
             &state,
             &plan,
             &mut summary,

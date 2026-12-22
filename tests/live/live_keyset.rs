@@ -14,7 +14,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::collections::BTreeSet;
@@ -2212,9 +2212,9 @@ fn keyset_resume_refuses_when_a_committed_page_was_deleted_between_attempts() {
 /// decimal) is not a keyset key — seek paging on it skips rows sharing a boundary value. RED against
 /// the per-column WHERE filters that let the index's surviving column count as "single-column".
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_composite_unique_leading_column_is_refused_as_keyset_key() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (label, ddl) in [
         (
             "nullable",
@@ -2250,9 +2250,9 @@ fn mssql_composite_unique_leading_column_is_refused_as_keyset_key() {
 /// H25: a COMPOSITE integer primary key on SQL Server is not a single-integer PK — chunked mode
 /// with no `chunk_column` must refuse, as on PostgreSQL and MySQL, rather than auto-pick one part.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("ms_cmp_pk");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (order_id INT NOT NULL, line_no SMALLINT NOT NULL, \
@@ -2276,8 +2276,7 @@ fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
 /// Three `keyset_incremental` runs over a text key and over an integer key: 1000 rows, nothing new, then only the 500 added keys, each key once.
 fn keyset_resume_reads_only_new_keys(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
-    require_alive(LiveService::DuckDb);
+    let _duckdb = e.alive_with::<DuckDb>();
     for (column, text) in [("VARCHAR(40)", true), (e.range_int(), false)] {
         let key = |n: i64| {
             if text {

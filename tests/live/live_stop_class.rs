@@ -4,6 +4,7 @@
 //!
 //! Oracles: the exit and `Error:` line of the real binary; the relation names are the operator's.
 
+use crate::common::need::{ClickHouse, FakeGcs, Mongo, Postgres, needs};
 use crate::common::*;
 use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
 use rivet::config::SourceType;
@@ -93,7 +94,7 @@ fn missing_column_exits_by_its_code(engine: SqlEngine, words: &[&str]) {
 
 /// [`missing_relation_exits_by_its_code`] over a MongoDB collection.
 fn missing_collection_exits_by_its_code(names: &[&str]) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sc_absent");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -283,7 +284,7 @@ fn a_missing_relation_named_plainly_exits_by_its_code_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_missing_collection_named_plainly_exits_by_its_code_mongo() {
     missing_collection_exits_by_its_code(&NAMED_PLAINLY);
 }
@@ -381,7 +382,7 @@ fn an_unresolvable_source_host_exits_retryable(kind: SourceType) {
             an_unresolvable_sql_host_exits_retryable(engine);
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            let _mongo = needs::<Mongo>();
             an_unresolvable_host_exits_retryable(
                 Rig::mongo_batch("sc_dns")
                     .source_url(&format!(
@@ -416,8 +417,9 @@ fn clickhouse_load_after_swapping_url(label: &str, url: &str) -> (Option<i32>, S
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres and clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
+    let (_pg, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
     let url = format!("https://{UNRESOLVABLE_HOST}:8443");
     let (code, said) = clickhouse_load_after_swapping_url("chdns", &url);
     assert_eq!(code, Some(2), "{said}");
@@ -430,8 +432,9 @@ fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres and clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
+    let (_pg, clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
     let (code, said) = clickhouse_load_after_swapping_url("chneigh", "http://127.0.0.1:1");
     assert_eq!(code, Some(CLICKHOUSE_REFUSED_EXIT), "refused\n{said}");
     assert!(
@@ -444,17 +447,18 @@ fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
     );
     let (code, said) = clickhouse_load_after_swapping_url(
         "chtls",
-        &CLICKHOUSE_HTTP_URL.get().replacen("http://", "https://", 1),
+        &clickhouse.url().replacen("http://", "https://", 1),
     );
     assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
     assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "tls\n{said}");
-    let (code, said) = clickhouse_load_after_swapping_url("chgood", CLICKHOUSE_HTTP_URL.get());
+    let (code, said) = clickhouse_load_after_swapping_url("chgood", &clickhouse.url());
     assert_eq!(code, Some(0), "good\n{said}");
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres and clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_to_an_untrusted_certificate_names_its_own_keys() {
+    let (_pg, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
     let (code, said) = clickhouse_load_after_swapping_url("chcert", &self_signed_https_url());
     assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "{said}");
     assert!(said.contains("RIVET_LOAD_WAREHOUSE_REJECTED"), "{said}");

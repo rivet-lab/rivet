@@ -7,15 +7,15 @@
 //! | L1b | (same) | `init … --include 'orders'` yields exactly the `orders` export. |
 //!
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mssql, Postgres, needs};
 use crate::common::*;
 
 // ─── L0: SQL Server single-table init → runnable scaffold (passes check) ───────
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_single_table_emits_valid_config_that_passes_check() {
-    require_alive(LiveService::Mssql);
+    let mssql = needs::<Mssql>();
 
     let probe_present = mssql_query_i64(
         "SELECT count(*) FROM sys.columns \
@@ -27,7 +27,7 @@ fn init_mssql_single_table_emits_valid_config_that_passes_check() {
          load it with `make seed-mssql`"
     );
 
-    let cfg = InitConfig::generate(MSSQL_URL, &["--table", "dbo.planning_probe"]);
+    let cfg = InitConfig::generate(&mssql.url(), &["--table", "dbo.planning_probe"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --table dbo.planning_probe must exit 0; stderr:\n{}",

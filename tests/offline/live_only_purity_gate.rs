@@ -139,7 +139,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
     ),
     (
-        "crates/rivet-source/src/source/postgres/cdc.rs::fill",
+        "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
         1,
         1,
         3,
@@ -171,7 +171,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
     ),
     (
-        "crates/rivet-source/src/source/oracle/mod.rs::export_within_budget",
+        "crates/rivet-source-oracle/src/source/oracle/mod.rs::export_within_budget",
         1,
         0,
         1,
@@ -181,7 +181,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
     (
-        "crates/rivet-source/src/source/oracle/cdc.rs::resolve_tables",
+        "crates/rivet-source-oracle/src/source/oracle/cdc.rs::resolve_tables",
         0,
         0,
         0,
@@ -267,7 +267,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
     ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
     (
-        "crates/rivet-source/src/source/postgres/mod.rs::pg_run_export",
+        "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
         0,
         1,

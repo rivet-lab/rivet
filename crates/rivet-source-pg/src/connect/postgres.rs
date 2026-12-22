@@ -113,9 +113,8 @@ fn read_under<T>(
     Ok(out)
 }
 
-/// An in-process PostgreSQL server that records what one client sends.
 #[cfg(any(test, feature = "testkit"))]
-pub mod wire_recorder;
+pub use crate::test_stub::pg_wire as wire_recorder;
 
 #[cfg(test)]
 mod tests {

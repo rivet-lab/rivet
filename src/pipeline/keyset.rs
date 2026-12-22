@@ -1019,6 +1019,7 @@ fn commit_range_checkpoint(
 }
 
 pub(crate) fn run_keyset_parallel(
+    engines: crate::source::engine_interface::Engines,
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -1169,7 +1170,7 @@ pub(crate) fn run_keyset_parallel(
 
     let semaphore = crate::resource::Semaphore::new(parallel.max(1));
     let slots = crate::resource::Semaphore::new(parallel.max(1));
-    let governor = crate::pipeline::governor::GovernorHarness::arm(plan, parallel);
+    let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
     std::thread::scope(|scope| {
         governor.spawn_into(
@@ -1185,13 +1186,13 @@ pub(crate) fn run_keyset_parallel(
             let (plan_r, key_plan_r, ext_r, tag_r, key_r) =
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
-            let (sref_r, rid_r) = (&state_ref, run_id.as_str());
-            let (sem_r, slots_r) = (&semaphore, &slots);
+            let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
             #[expect(clippy::as_conversions)]
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = crate::engines::create_source(&plan_r.source)
+                let mut wsrc = engines
+                    .create_source(&plan_r.source)
                     .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
                 let mut cursor = lo;
                 let mut pages = 0usize;

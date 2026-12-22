@@ -3,11 +3,7 @@
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 
-/// Build a `native_tls::TlsConnector` from a [`TlsConfig`].
-///
-/// Caller is responsible for branching on `cfg.mode == TlsMode::Disable` and
-/// using plaintext (`NoTls` / no `ssl_opts`) in that path — this function
-/// assumes TLS is enforced.
+/// Build a `native_tls::TlsConnector` from a [`TlsConfig`] whose mode enforces TLS; the caller handles `TlsMode::Disable`.
 pub(crate) fn build_native_tls(cfg: &TlsConfig) -> Result<native_tls::TlsConnector> {
     debug_assert!(
         cfg.mode.is_enforced(),
