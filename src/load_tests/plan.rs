@@ -968,8 +968,8 @@ load:
     /// `<table>__staging` is a warehouse name a load CREATES, so it is reserved too.
     #[test]
     fn reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode() {
-        use LoadMode::{Cdc, Full, Incremental};
-        for mode in [Full, Incremental, Cdc] {
+        use LoadMode::Full;
+        for mode in LoadMode::ALL {
             let err =
                 reject_duplicate_target_tables(&[("orders", mode), ("orders__staging", Full)])
                     .unwrap_err()
