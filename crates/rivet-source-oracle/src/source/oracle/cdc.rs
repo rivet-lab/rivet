@@ -2809,6 +2809,22 @@ mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::oracle::OracleEngine;
 
+    #[test]
+    fn each_read_before_the_first_write_names_the_refused_port() {
+        let (url, tables) = ("oracle://u:p@127.0.0.1:1/db", ["S.T".to_string()]);
+        let dir = tempfile::tempdir().unwrap();
+        let ckpt = dir.path().join("cdc.ckpt");
+        for asked in [
+            super::refuse_unmet_prerequisites(url, None, &tables),
+            super::pin_checkpoint_at_current(url, None, &ckpt),
+            super::super::column_grants::resolve_grants(url, None, &tables, &Default::default())
+                .map(drop),
+        ] {
+            assert_names_refused_port(asked, ORACLE_CDC_HINT);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
     #[test]
     fn an_oracle_log_set_change_does_not_get_the_setup_hint() {

@@ -7,7 +7,7 @@
 //! Run: `docker compose up -d postgres mysql mssql oracle && \
 //!       cargo test --test preflight_missing_table -- --ignored`
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 fn check_rejects_missing_table(base: Rig) {
@@ -29,9 +29,9 @@ fn pg_check_rejects_missing_table() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_check_rejects_missing_table() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     check_rejects_missing_table(Rig::mysql_batch("probe"));
 }
 
@@ -80,9 +80,9 @@ fn pg_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_by_key: id"));
 }
 
@@ -108,9 +108,9 @@ fn pg_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() 
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), None);
 }
 
@@ -136,9 +136,9 @@ fn pg_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_column: id"));
 }
 

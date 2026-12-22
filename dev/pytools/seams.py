@@ -34,6 +34,7 @@ COMMENT = {".rs": "//", ".py": "#", ".sh": "#", ".yaml": "#", ".yml": "#", ".tom
 MD_CAP = 25
 SRC_ROOTS = product_src()
 SRC = tuple(f"{r}*" for r in SRC_ROOTS)
+TESTS = ("tests/*", "crates/*/tests/*")
 MAX_BYTES = 2_000_000
 
 ENGINES = {
@@ -46,6 +47,9 @@ OPTIONAL = {"source": {"clickhouse", "duckdb"}, "store": {"stdout"}}
 
 STATE_TABLES = r"(?:cdc_snapshot|chunk_run|chunk_task|export_harm|export_load_spec(?:_run)?|export_metrics|export_progression|export_schema|export_shape|export_state|file_manifest|keyset_range|load_run|load_spec_version|loaded_source_run|rivet_schema_version|run_aggregate|run_journal|run_shape|run_status|schema_version|state_lease|strategy_snapshot)\b"
 STATE_NOUNS = r"(?:chunk|cursor|progress|progression|state|resume|journal|run|lease|spec|snapshot|shape|schema|manifest|metrics|harm|aggregate|status|checkpoint|keyset|committed|verified|export_names)"
+
+SOURCE_MODULES = "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*"
+ENGINE_CRATES = "crates/rivet-source-*/src/*"
 
 
 class Seam(NamedTuple):
@@ -64,11 +68,11 @@ class Seam(NamedTuple):
 
 
 SEAMS: tuple[Seam, ...] = (
-    Seam("source engine copies (files)", (), "engine_paths", globs=(*SRC, "tests/*", "dev/*"), engines="source"),
+    Seam("source engine copies (files)", (), "engine_paths", globs=(*SRC, *TESTS, "dev/*"), engines="source"),
     Seam("source engine copies (match arms)", (), "engine_arms", r"\bSourceType::(\w+)", engines="source"),
-    Seam("warehouse targets (files)", (), "engine_paths", globs=(*SRC, "tests/*", "dev/*"), engines="warehouse"),
+    Seam("warehouse targets (files)", (), "engine_paths", globs=(*SRC, *TESTS, "dev/*"), engines="warehouse"),
     Seam("warehouse targets (match arms)", (), "engine_arms", r"\b(?:Warehouse|LoadTarget|LoadTargetKind|ExportTarget|TargetType)::(\w+)", engines="warehouse"),
-    Seam("object-store destinations (files)", (), "engine_paths", globs=(*SRC, "tests/*", "dev/*"), engines="store"),
+    Seam("object-store destinations (files)", (), "engine_paths", globs=(*SRC, *TESTS, "dev/*"), engines="store"),
     Seam("object-store destinations (match arms)", (), "engine_arms", r"\bDestinationType::(\w+)", engines="store"),
     Seam("state backends (functions)", (), "engine_fns", engines="state"),
     Seam("state backends (match arms)", (), "engine_arms", r"\b(?:StateConn|StateRef)::(\w+)", engines="state"),
@@ -79,18 +83,18 @@ SEAMS: tuple[Seam, ...] = (
     Seam("lock keys", ("A lock is keyed by exactly what it protects",), "lines", r"\b\w*lock_(?:key|name|id|path)\b|\b\w*lease_(?:key|name|id|scope)\b|advisory\w*\(\s*\w*hash|\bhashtext\(|\block_file\w*", witness=(("src/pipeline/chunked/mod.rs", r"pub fn run_lease_key\("),)),
     Seam("state/ledger/progress writes", ("Persisted progress records WHAT it is, not just its value",), "lines", r"(?i:\b(?:INSERT(?:\s+OR\s+REPLACE)?\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+)" + STATE_TABLES + r"|\.(?:record|set|update|insert|complete|fail|finalize|reset|clear|create|claim|settle|delete|accept|mark|save|write|put|advance)_\w*" + STATE_NOUNS + r"\w*\(", witness=(("crates/rivet-state/src/state/cursor.rs", r'let sql = "INSERT INTO export_state \\'),)),
     Seam("state store reads", ("Persisted progress records WHAT it is, not just its value",), "lines", r"(?i:(?<!DELETE )\bFROM\s+)" + STATE_TABLES + r"|\.(?:get|list|count|latest|has|holds|load|read|fetch|stored)_\w*" + STATE_NOUNS + r"\w*\(|\.get_owned\(", witness=(("crates/rivet-state/src/state/cursor.rs", r"\.get_owned\(&self\.key\.export_name"),)),
-    Seam("stop/progress proxy", (), "lines", r"\.claim\w*\(|\babandon\w*|\brelease_\w*anchor\w*|\bno_oracle\b", (*SRC, "tests/*")),
+    Seam("stop/progress proxy", (), "lines", r"\.claim\w*\(|\babandon\w*|\brelease_\w*anchor\w*|\bno_oracle\b", (*SRC, *TESTS)),
     Seam("journal/ledger context", ("A pre-write stop is journaled where the ledger context is born",), "lines", r"\bbefore_write\b|\b\w*journal\w*\(|\bLoadJournal\w*|\bLedger\w*|\bledger_\w+\(|\bwrite_turn\w*", witness=(("src/load/bigquery/mod.rs", r"crate::load::before_write\(self\.api\(\)\)"),)),
     Seam("run liveness", ("A record of a run in progress is closed by whoever can prove the run dead",), "lines", r"\brun_status\w*|\bheartbeat\w*|\bliveness\b|\bis_alive\b|\bpid_alive\w*|\bprocess_alive\w*|\bbegin_run_under_lease\b|'interrupted'|\bmark_\w*(?:dead|abandon|stale|crash)\w*|\bstale_\w*run\w*|\breset_stale\w*|\breap\w*\(", witness=(("crates/rivet-state/src/state/run_status_store.rs", r"UPDATE run_status SET status = 'interrupted'"),)),
     Seam("catalog reads", ("A generated config names server objects the catalog holds, not a convention",), "lines", r"(?i:information_schema|pg_catalog|\bpg_(?:class|attribute|index|namespace|constraint|type|inherits|partitioned_table|publication\w*|replication_slots|stat_\w+)\b|\bsys\.(?:tables|columns|indexes|objects|schemas|types|index_columns|key_constraints|partitions|identity_columns|computed_columns|change_tracking\w*)\b|\bcdc\.(?:change_tables|captured_columns)\b|\b(?:all|user|dba)_(?:tab_columns|tables|constraints|cons_columns|indexes|ind_columns|tab_partitions|objects)\b|\bsystem\.(?:tables|columns|parts|databases)\b|list_collection\w*|listCollections|\bSHOW\s+(?:COLUMNS|INDEX|KEYS|TABLES|CREATE\s+TABLE)\b)", (*SRC, "dev/*"), witness=(("src/init/mssql.rs", r"capture_instance FROM cdc\.change_tables"),)),
     Seam("order/choice near a catalog read", ("A choice the product makes from a catalog read is ordered by the product",), "lines", r"(?i:\bORDER\s+BY\b|\bLIMIT\s+1\b|\bTOP\s+1\b|\bFETCH\s+FIRST\b)|\.sort\w*\(|\.first\(\)|\.last\(\)|\.next\(\)|\.max_by\w*\(|\.min_by\w*\(|\[0\]", near=("catalog reads", 25), witness=(("src/preflight/mysql.rs", r'^\s*LIMIT 1",'),)),
     Seam("catalog order seam", ("A choice the product makes from a catalog read is ordered by the product",), "lines", r"\b\w+_primary_first\b|\bfn \w*(?:order|sort)\w*_keys\w*", witness=(("crates/rivet-source-mysql/src/mysql/mod.rs", r"crate::source::keyset_keys_primary_first\("),)),
-    Seam("operator/source text reads", ("Code that reads operator or source text survives any text",), "lines", r"\w\[\w*\s*\.\.|\bquote_ident\w*|\bescape_\w+\(|\.split(?:_once|n|_whitespace|_at)?\(|\.char_indices\(|\.as_bytes\(\)\[|\bfrom_utf8\w*|\.strip_(?:prefix|suffix)\(|serde_yaml::from_|toml::from_|\.parse::<|\.find\(\s*['\"]|\.rfind\(|\.eq_ignore_ascii_case\(", ("crates/rivet-config/src/config/*", "crates/rivet-core/src/sql.rs", "crates/rivet-core/src/url_text.rs", "crates/rivet-core/src/redact.rs", "crates/rivet-core/src/secret.rs", "src/plan/*", "src/preflight/*", "src/init/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "src/cli/*"), witness=(("crates/rivet-core/src/sql.rs", r"after_select\[\.\.from_at\]"), ("crates/rivet-core/src/sql.rs", r"let ident = &rest\[\.\.end\];"), ("crates/rivet-core/src/sql.rs", r"rest\[i\.\.\]\.starts_with\(b\"\*/\"\)"))),
+    Seam("operator/source text reads", ("Code that reads operator or source text survives any text",), "lines", r"\w\[\w*\s*\.\.|\bquote_ident\w*|\bescape_\w+\(|\.split(?:_once|n|_whitespace|_at)?\(|\.char_indices\(|\.as_bytes\(\)\[|\bfrom_utf8\w*|\.strip_(?:prefix|suffix)\(|serde_yaml::from_|toml::from_|\.parse::<|\.find\(\s*['\"]|\.rfind\(|\.eq_ignore_ascii_case\(", ("crates/rivet-config/src/config/*", "crates/rivet-core/src/sql.rs", "crates/rivet-core/src/url_text.rs", "crates/rivet-core/src/redact.rs", "crates/rivet-core/src/secret.rs", "crates/rivet-plan/src/plan/*", "src/preflight/*", "src/init/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "src/cli/*"), witness=(("crates/rivet-core/src/sql.rs", r"after_select\[\.\.from_at\]"), ("crates/rivet-core/src/sql.rs", r"let ident = &rest\[\.\.end\];"), ("crates/rivet-core/src/sql.rs", r"rest\[i\.\.\]\.starts_with\(b\"\*/\"\)"))),
     Seam("credential mask sites", ("A credential is masked before anything is cut from the text that holds it",), "lines", r"\bredact\w*\(|\bmask\w*\(|\bscrub\w*\(|\bsanitiz\w*\(|\bexpose_secret\b|\bSecretString\b|\bSecret<|\bRedacted\w*", witness=(("crates/rivet-config/src/config/source.rs", r"^\s*crate::redact::redact_keyword_passwords\(url\)$"),)),
     Seam("text cut sites", ("A credential is masked before anything is cut from the text that holds it",), "lines", r"\.truncate\(|\.chars\(\)\.take\(|\btruncat\w*\(|\bshorten\w*\(|\bellipsi\w*|\bserver_and_path\(|\.split_at\(|\.split_once\(\"://\"\)|\bfloor_char_boundary\b", witness=(("crates/rivet-config/src/config/source.rs", r"let rest = crate::url_text::server_and_path\(url\);"),)),
     Seam("env reads (src)", (), "lines", r"\benv::var(?:_os|s)?\b|\bvar_os\(|\bstd::env::vars\b"),
-    Seam("env reads (tests/dev)", (), "lines", r"\benv::var(?:_os|s)?\b|\bvar_os\(|\bos\.environ\b|\bos\.getenv\(|\bgetenv\(", ("tests/*", "dev/*")),
-    Seam("test-hook points", ("A fix for a race is proven by a cell that loses the race every time",), "lines", r"\btest_hook::\w+|\bmaybe_\w+_at\(|\bRIVET_TEST_(?:PAUSE|PANIC|ERROR)_AT\b|\bRIVET_TEST_HOOK\w*", (*SRC, "tests/*"), witness=(("tests/common/refusal.rs", r"const FAULT_ENVS: &\[&str\] = &\[\"RIVET_TEST_PANIC_AT\""),)),
+    Seam("env reads (tests/dev)", (), "lines", r"\benv::var(?:_os|s)?\b|\bvar_os\(|\bos\.environ\b|\bos\.getenv\(|\bgetenv\(", (*TESTS, "dev/*")),
+    Seam("test-hook points", ("A fix for a race is proven by a cell that loses the race every time",), "lines", r"\btest_hook::\w+|\bmaybe_\w+_at\(|\bRIVET_TEST_(?:PAUSE|PANIC|ERROR)_AT\b|\bRIVET_TEST_HOOK\w*", (*SRC, *TESTS), witness=(("tests/common/refusal.rs", r"const FAULT_ENVS: &\[&str\] = &\[\"RIVET_TEST_PANIC_AT\""),)),
     Seam("child-process polling (race harness)", ("A fix for a race is proven by a cell that loses the race every time",), "lines", r"\.try_wait\(", ("tests/common/*",), witness=(("tests/common/runner.rs", r"child\.try_wait\(\)\.expect\(\"try_wait rivet\"\)"),)),
     Seam("retries/backoff", ("A store's typed verdict decides a retry before any word of its text",), "lines", r"\bRetry\w*|\bretry_\w+|\b\w+_retry\b|\bretryable\b|\bmax_retries\b|\bbackoff\w*\(|\bBackoff\w*|\bis_transient\w*|\bis_temporary\b", witness=(("crates/rivet-core/src/error/retry.rs", r"if e\.is_temporary\(\)"),)),
     Seam("typed error classification", ("A store's typed verdict decides a retry before any word of its text",), "lines", r"\.downcast_ref::<(?:CodedError|\w*Error\w*)>|\bSqlState::\w+|\.code\(\)\s*==\s*Some|\bErrorKind::\w+|\bclassify_\w+\(|\bstop_rank\(|\bis_(?:retryable|deadlock|timeout|not_found|permission)\w*\(", witness=(("crates/rivet-delivery/src/destination/cloud.rs", r"Err\(e\) if e\.kind\(\) == opendal::ErrorKind::NotFound"),)),
@@ -101,19 +105,19 @@ SEAMS: tuple[Seam, ...] = (
     Seam("warehouse overwrite/replace", ("An incremental load never replaces an existing warehouse table",), "lines", r"(?i:\bOVERWRITE\b|\bWRITE_TRUNCATE\b|\bCREATE\s+OR\s+REPLACE\b|\bREPLACE\s+TABLE\b|\bTRUNCATE\s+TABLE\b|\bDROP\s+TABLE\b|\bwrite_disposition\b|\bWriteDisposition\b|\bEXCHANGE\s+TABLES\b)", ("src/load/*", "crates/rivet-delivery/src/destination/*", "src/pipeline/*"), witness=(("src/load/bigquery/ddl.rs", r"let kw = if overwrite \{ \"OVERWRITE\" \}"),)),
     Seam("state-vs-destination checks", ("A state-vs-destination check is argued by the read it costs",), "lines", r"\blast_success_cursor_high\b|\bSTATE_CURSOR_PAST_MANIFEST\b|\breconcile_\w+\(|\bhead_object\b|\blist_objects\w*|\bobject_exists\w*|\.list_prefix\(|\bexists_in_\w+|\bverify_destination\w*", witness=(("src/pipeline/single.rs", r"super::finalize::last_success_cursor_high\(&plan\.destination, export\)"),)),
     Seam("destination reads (cost per kind)", ("A state-vs-destination check is argued by the read it costs",), "lines", r"\bimpl(?:<[^>]*>)?\s+(?:super::|crate::destination::)?Destination\s+for\b|\bfn (?:head|exists|stat|list_prefix|read\w*|get\w*)\(|\.head\(|\.exists\(|\.stat\(", ("crates/rivet-delivery/src/destination/*",), witness=(("crates/rivet-delivery/src/destination/local.rs", r"impl super::Destination for LocalDestination"),)),
-    Seam("value-range planning", ("Work planned from a value range is bounded by what the range can hold",), "lines", r"\bchecked_(?:add|sub|mul|div)\b|\bsaturating_\w+|\bwrapping_\w+|\boverflowing_\w+|\b[iu](?:32|64|128)::(?:MAX|MIN)\b|\bdiv_ceil\b|\bstep_by\b|\bwhile \w+ <=? \w+_max\b|\bchunk_count\w*|\bPARTITIONED_\w+|\b\w+_windows\(|\.clamp\(", ("src/plan/*", "src/pipeline/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "crates/rivet-state/src/state/keyset_range.rs", "crates/rivet-config/src/tuning/*", "src/load/*"), witness=(("src/load/cdc.rs", r"parse\(PARTITIONED_DAYS\.0\)"),)),
+    Seam("value-range planning", ("Work planned from a value range is bounded by what the range can hold",), "lines", r"\bchecked_(?:add|sub|mul|div)\b|\bsaturating_\w+|\bwrapping_\w+|\boverflowing_\w+|\b[iu](?:32|64|128)::(?:MAX|MIN)\b|\bdiv_ceil\b|\bstep_by\b|\bwhile \w+ <=? \w+_max\b|\bchunk_count\w*|\bPARTITIONED_\w+|\b\w+_windows\(|\.clamp\(", ("crates/rivet-plan/src/plan/*", "src/pipeline/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "crates/rivet-state/src/state/keyset_range.rs", "crates/rivet-config/src/tuning/*", "src/load/*"), witness=(("src/load/cdc.rs", r"parse\(PARTITIONED_DAYS\.0\)"),)),
     Seam("empty-source branches", ("An empty source is a result, never a failure",), "lines", r"\bSOURCE_PROBE_UNREADABLE\b|\baggregate_sql\(|\bquery_scalar\(|\bread_key_span\b|(?i:\brows?_?(?:count|read|written|total|fetched)\s*==\s*0|\bEmptySource\b|\bempty_source\w*)", witness=(("src/pipeline/keyset.rs", r"crate::error::codes::SOURCE_PROBE_UNREADABLE,"), ("src/pipeline/partition_expand.rs", r"crate::error::codes::SOURCE_PROBE_UNREADABLE,"))),
     Seam("result layout reads", ("A result is laid out by what it returned, not by what an earlier statement described",), "lines", r"\bresult_columns\(|\.columns\(\)|\.column_count\(\)|\bnum_columns\b|\.try_get\(\s*\d+|\.get::<[^>]+>\(\s*\d+|\.get\(\s*\d+\s*\)|\bdescribe\w*\(|\bResultSet\w*|\bstatement_truth\w*|\.column_names?\(", ("crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "src/preflight/*", "src/init/*", "src/load/*"), witness=(("crates/rivet-source-oracle/src/source/oracle/mod.rs", r"let Some\(\(row_index, metas\)\) = result_columns\("),)),
-    Seam("type and size boundaries", ("A type boundary is written once and tested at both sides of it",), "lines", r"\bdata_precision\b|\bNUMBER\(\d+|\bprecision\s*<=|\bconst \w+_(?:MAX|MIN)_\w+|\b(?:to|from)_arrow\w*|\barrow_type\w*|\bmap_type\w*|\btype_mapping\w*|\bddl_type\w*|\bbq_type\w*", ("crates/rivet-core/src/sql.rs", "crates/rivet-core/src/types/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "src/load/*", "crates/rivet-delivery/src/format/*", "src/preflight/*", "src/init/*"), witness=(("crates/rivet-core/src/sql.rs", r"pub\(crate\) const ORACLE_RANGE_INT_MAX_PRECISION: u32"),)),
+    Seam("type and size boundaries", ("A type boundary is written once and tested at both sides of it",), "lines", r"\bdata_precision\b|\bNUMBER\(\d+|\bprecision\s*<=|\bconst \w+_(?:MAX|MIN)_\w+|\b(?:to|from)_arrow\w*|\barrow_type\w*|\bmap_type\w*|\btype_mapping\w*|\bddl_type\w*|\bbq_type\w*", ("crates/rivet-core/src/sql.rs", "crates/rivet-core/src/types/*", "crates/rivet-source/src/source/*", "crates/rivet-source-*/src/*", "src/load/*", "crates/rivet-delivery/src/format/*", "src/preflight/*", "crates/rivet-plan/src/plan/type_probe.rs", "src/init/*"), witness=(("crates/rivet-core/src/sql.rs", r"pub\(crate\) const ORACLE_RANGE_INT_MAX_PRECISION: u32"),)),
     Seam("generated config", ("A generated config names server objects the catalog holds, not a convention",), "lines", r"\bcdc\.(?:change_tables|captured_columns)\b|\byaml_scaffold\w*|\bscaffold\w*\(|\brender_\w*(?:yaml|config)\w*|\bserde_yaml::to_\w+|\bto_yaml\w*|\bwrite_config\w*", ("src/init/*", "src/cli/*", "crates/rivet-config/src/config/*"), witness=(("src/init/mssql.rs", r"capture_instance FROM cdc\.change_tables"),)),
     Seam("write-location upgrade", ("A change to where rivet writes is guarded at the upgrade, not only shimmed in the state",), "lines", r"\bDEST_RELATIVE_PATH_MOVED\b|\.path\b.*(?:join|resolve|canonicalize)|\bconfig_dir\b|\bcurrent_dir\(|(?i:\bfn\s+migrate\w*|\bADD\s+COLUMN\b|\bALTER\s+TABLE\b|\buser_version\b|\bschema_version\b|\bstate_path\w*|\bstate_url\w*|\bcopy_\w+_state\w*)", ("crates/rivet-state/src/state/*", "src/cli/*", "crates/rivet-config/src/config/*"), witness=(("crates/rivet-config/src/config/mod.rs", r"crate::error::codes::DEST_RELATIVE_PATH_MOVED,"),)),
     Seam("seed load and read-back", ("A seed is graded by the bytes the server holds, not by the loader's exit",), "lines", r"\bdef seed_\w+|\bseed_engine\(|\bdef mysql_client\b|\bmysql_client\(|\bread_back\w*|\bcanary\w*", ("dev/release_oracle/*.py", "dev/pytools/shell.py", "dev/pytools/stand_seed.py"), witness=(("dev/release_oracle/__main__.py", r"^def seed_engine\("), ("dev/pytools/shell.py", r"^def mysql_client\("), ("dev/pytools/stand_seed.py", r"^def read_back\("))),
     Seam("seed files", ("A seed is graded by the bytes the server holds, not by the loader's exit",), "files", "", ("seeds/*",), witness=(("seeds/mysql.sql", ""),)),
     Seam("silent return in live tests without skip_live", (), "lines", r"^\s*return;\s*$", ("tests/live/*",), unless=r"\bskip_live\b"),
-    Seam("Command::new outside tests/common", (), "lines", r"\bCommand::new\(", ("tests/*",), exclude=("tests/common/*",)),
-    Seam("ratchet pins", (), "lines", r"ratchet-pin:", (*SRC, "tests/*", "dev/*")),
+    Seam("Command::new outside tests/common", (), "lines", r"\bCommand::new\(", (*TESTS,), exclude=("tests/common/*",)),
+    Seam("ratchet pins", (), "lines", r"ratchet-pin:", (*SRC, *TESTS, "dev/*")),
     Seam("mutants exclusions", (), "lines", r"^\s*\"", (".cargo/mutants.toml",)),
-    Seam("accepted-red ledgers", (), "files", r"\bKNOWN_RED\b|\bOPEN_DEFECTS\b|\bXFAIL\w*|\bskip_census\b|\b[A-Z_]+_CEILING\s*=", (*SRC, "tests/*", "dev/*")),
+    Seam("accepted-red ledgers", (), "files", r"\bKNOWN_RED\b|\bOPEN_DEFECTS\b|\bXFAIL\w*|\bskip_census\b|\b[A-Z_]+_CEILING\s*=", (*SRC, *TESTS, "dev/*")),
     Seam("seeded defects corpus", (), "files", "", ("dev/seeded/*.py", "dev/seeded/*.yaml")),
 )
 
@@ -197,11 +201,16 @@ class Tree:
         return {"path": path, "line": line, "kind": self.kind(path, line), "text": text[:160], "changed": False}
 
 
+def globs_read(seam: Seam) -> tuple[str, ...]:
+    """The seam's globs; a row that reads `rivet-source`'s engine modules also reads the engine crates split out of it (ADR-0044)."""
+    return (*seam.globs, ENGINE_CRATES) if SOURCE_MODULES in seam.globs else seam.globs
+
+
 def selected(tree: Tree, seam: Seam) -> list[str]:
     """Paths matching any glob of the seam and none of its excludes, minus files that match its `unless`."""
     out = []
     for p in tree.files:
-        if any(fnmatch.fnmatchcase(p, g) for g in seam.globs) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
+        if any(fnmatch.fnmatchcase(p, g) for g in globs_read(seam)) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
             if not seam.unless or not re.search(seam.unless, tree.files[p]):
                 out.append(p)
     return out
@@ -518,6 +527,8 @@ def self_test() -> int:
     assert any("no line of src/a.rs matches" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/a.rs", "gone"),)),)))
     assert any("names no witness line" in p for p in witness_problems(seen, (ok[0]._replace(witness=()),)))
     assert any("not in the scanned tree" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/b.rs", "x"),)),)))
+    split = Tree({"crates/rivet-source-mssql/src/mssql/cdc.rs": "fn start() {}\n"})
+    assert [selected(split, ok[0]._replace(globs=(g,))) for g in (SOURCE_MODULES, "src/*")] == [["crates/rivet-source-mssql/src/mssql/cdc.rs"], []]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for rel, text in files.items():

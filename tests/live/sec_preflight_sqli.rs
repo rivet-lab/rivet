@@ -44,7 +44,7 @@
 //!   MySQL payload `id) AS CHAR), CAST(min(id`   → prints `Cursor range: … .. …`
 //! Both should print NO cursor-range line once the column is quoted.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 /// Seeded benchmark table the live stack ships with: `orders`, 2500 rows,
@@ -131,9 +131,9 @@ fn sec_pg_chunk_column_quoted_not_injected() {
 
 // SEC-RED V1: preflight raw-interpolates chunk_column into the MySQL range probe (src/preflight/mysql.rs:137) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_mysql_chunk_column_quoted_not_injected() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let out_dir = tempfile::tempdir().unwrap();
 

@@ -20,6 +20,7 @@ use arrow::array::AsArray;
 use arrow::array::types::Decimal128Type;
 use arrow::datatypes::DataType;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -139,47 +140,6 @@ fn table_shortcut_runs_end_to_end_with_catalog_hints() {
 
 // ── chunked mode auto-resolves chunk_column from PK on `table:` shortcut ──
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn chunked_auto_resolves_chunk_column_from_pk() {
-    let _pg = needs::<Postgres>();
-
-    // seed_pg_numeric_table creates `(id BIGINT PRIMARY KEY, name TEXT, …)`.
-    // Our auto-resolver should detect `id` as the integer PK.
-    let tbl = seed_pg_numeric_table(2_000);
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::pg_batch(&format!("public.{}", tbl.name()))
-        .mode("chunked")
-        .export_line("chunk_size: 500")
-        .export_line("compression: snappy")
-        .export_named("chunked_auto_pk")
-        .dest_path(out_dir.clone());
-
-    let out = rig.run_args(&[]);
-    assert!(
-        out.status.success(),
-        "chunked + table: with no explicit chunk_column must auto-resolve from PK:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-
-    // 2,000 rows / chunk_size 500 ⇒ exactly 4 parquet files — proves chunking
-    // ran with the PK as the chunk column (otherwise we'd get 0 or 1 files).
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
-        .expect("read out_dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
-    assert_eq!(
-        pq.len(),
-        4,
-        "expected 4 chunk files for 2k rows / 500 chunk_size, got {}",
-        pq.len()
-    );
-}
-
 // ── small-table escape downgrades chunked → snapshot ─────────────────────
 
 #[test]
@@ -219,51 +179,6 @@ fn chunked_small_table_downgrades_to_snapshot() {
 }
 
 // ── chunk_size_memory_mb computes chunk_size from row width ──────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn chunked_memory_budget_derives_chunk_size() {
-    let _pg = needs::<Postgres>();
-
-    // Wide-row fixture: ~600 char payload ⇒ pg_class will report a row size
-    // well above the 600-byte minimum so chunk_size lands well below 100k.
-    let tbl = seed_pg_wide_table(20_000, 600);
-    let mut c = pg_connect();
-    c.batch_execute(&format!("ANALYZE {}", tbl.name()))
-        .expect("analyze");
-
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::pg_batch(&format!("public.{}", tbl.name()))
-        .mode("chunked")
-        .export_line("chunk_size_memory_mb: 4")
-        .export_line("compression: snappy")
-        .export_named("budgeted")
-        .dest_path(out_dir.clone());
-
-    let out = rig.run_args(&[]);
-    assert!(
-        out.status.success(),
-        "mem-budgeted chunked run must succeed:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-
-    // 4 MB ÷ ~600 B/row ⇒ ~7k rows/chunk, clamped to 10_000. For 20k rows
-    // we expect exactly 2 chunks. The lower bound (≥2) is the key invariant —
-    // the budget DID shrink the chunk below the default 100k.
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
-        .expect("read out_dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
-    assert!(
-        pq.len() >= 2,
-        "memory budget should have produced ≥2 chunk files (default chunk_size would have given 1); got {}",
-        pq.len(),
-    );
-}
 
 // ── `source.environment: local` switches default profile to `fast` ─────────
 
@@ -458,3 +373,145 @@ fn a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged() {
             .unwrap();
     }
 }
+
+/// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key: 4 files for 2000 rows at 500 a chunk.
+fn chunked_resolves_the_chunk_column_from_the_primary_key(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("chunked_auto_pk", &columns);
+    e.insert_rows(&table, "id, payload", 1..=2000, |i| format!("({i}, {i})"));
+    let rig = e
+        .staged(e.rig(&table), "chunked", &["chunk_size: 500"])
+        .export_line("compression: snappy");
+
+    let out = rig.run_args(&[]);
+    assert!(
+        out.status.success(),
+        "chunked + table: with no explicit chunk_column must auto-resolve from PK:\n\
+         stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    let files = files_with_extension(&rig.out_dir(), "parquet");
+    assert_eq!(
+        files.len(),
+        4,
+        "expected 4 chunk files for 2k rows / 500 chunk_size, got {files:?}"
+    );
+    assert_eq!(
+        (
+            duckdb_total_parquet_rows(&rig.out_dir()),
+            duckdb_dir_parquet_id_set(&rig.out_dir()).len()
+        ),
+        (2000, 2000),
+        "the four windows hold every row once"
+    );
+}
+
+/// `chunk_size_memory_mb: 1`, with the key resolved and with it named, shrinks the chunk below the table: every row, in at least two parts.
+fn memory_budget_derives_a_chunk_size_below_the_table(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!(
+        "id {} PRIMARY KEY, pad VARCHAR(100) NOT NULL",
+        e.range_int()
+    );
+    let (table, _guard) = e.create("mem_budget", &columns);
+    let pad = "x".repeat(100);
+    e.insert_rows(&table, "id, pad", 1..=20_000, |i| format!("({i}, '{pad}')"));
+    e.refresh_row_estimate(&table);
+    for lines in [
+        &["chunk_size_memory_mb: 1"][..],
+        &["chunk_column: id", "chunk_size_memory_mb: 1"],
+    ] {
+        let rig = e
+            .staged(e.rig(&table), "chunked", lines)
+            .export_line("compression: snappy");
+        let out = rig.run_args(&[]);
+        assert!(
+            out.status.success(),
+            "mem-budgeted chunked run must succeed for {lines:?}:\n\
+             stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert_eq!(
+            (
+                duckdb_total_parquet_rows(&rig.out_dir()),
+                duckdb_dir_parquet_id_set(&rig.out_dir()).len()
+            ),
+            (20_000, 20_000),
+            "the byte-budget-derived chunk plan must export every row once ({lines:?})"
+        );
+        let files = files_with_extension(&rig.out_dir(), "parquet");
+        assert!(
+            files.len() >= 2,
+            "memory budget should have produced ≥2 chunk files (the default chunk_size would give 1); got {} ({lines:?})",
+            files.len(),
+        );
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_auto_single_int_pk_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    chunked_resolves_the_chunk_column_from_the_primary_key(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_auto_single_int_pk_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    chunked_resolves_the_chunk_column_from_the_primary_key(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_auto_single_int_pk_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    chunked_resolves_the_chunk_column_from_the_primary_key(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_auto_single_int_pk_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    chunked_resolves_the_chunk_column_from_the_primary_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_size_memory_mb_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    memory_budget_derives_a_chunk_size_below_the_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_size_memory_mb_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    memory_budget_derives_a_chunk_size_below_the_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_size_memory_mb_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    memory_budget_derives_a_chunk_size_below_the_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_chunk_size_memory_mb_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    memory_budget_derives_a_chunk_size_below_the_table(SourceType::Oracle)
+}
+
+// @generated end

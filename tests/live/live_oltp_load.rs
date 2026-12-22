@@ -19,7 +19,7 @@ use std::time::Duration;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 use rivet::source::mysql::MysqlSource;
 use rivet::source::postgres::PostgresSource;
@@ -91,255 +91,167 @@ fn tuning_adaptive() -> SourceTuning {
     SourceTuning::from_config(Some(&cfg))
 }
 
+/// The export one cell drives under writes, the writer's pause and the floors the sink must reach.
+struct Load {
+    query: String,
+    tuning: SourceTuning,
+    overrides: ColumnOverrides,
+    pause: Duration,
+    min_rows: usize,
+    min_batches: usize,
+}
+
+/// Export `load.query` from `source` while `write` inserts a row per pause; it succeeds and reaches the floors.
+fn an_export_holds_under_writes(
+    source: &mut dyn Source,
+    mut write: Box<dyn FnMut() + Send>,
+    load: Load,
+) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_writer = Arc::clone(&stop);
+    let pause = load.pause;
+    let writer = std::thread::spawn(move || {
+        while !stop_writer.load(Ordering::Relaxed) {
+            write();
+            std::thread::sleep(pause);
+        }
+    });
+
+    let mut sink = CountingSink::new();
+    let result = source.export(
+        &ExportRequest {
+            query: &load.query,
+            catalog_hint_query: None,
+            incremental: None,
+            cursor: None,
+            tuning: &load.tuning,
+            column_overrides: &load.overrides,
+            page_limit: None,
+            base_relation: None,
+            upper_bound: None,
+            key_rest: &[],
+            key_range: false,
+        },
+        &mut sink,
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    writer.join().expect("writer thread panicked");
+
+    result.expect("export should succeed under concurrent writes");
+    assert!(
+        sink.total_rows >= load.min_rows,
+        "expected at least {} rows, got {}",
+        load.min_rows,
+        sink.total_rows
+    );
+    assert!(
+        sink.batch_count >= load.min_batches,
+        "expected ≥{} batches, got {}",
+        load.min_batches,
+        sink.batch_count
+    );
+}
+
+/// A Postgres writer inserting `amount` rows into `table` from id `first_id` upward.
+fn pg_inserts(url: &str, table: &str, first_id: i64, amount: &str) -> Box<dyn FnMut() + Send> {
+    let mut client = postgres::Client::connect(url, postgres::NoTls).expect("writer connect");
+    let sql = format!(
+        "INSERT INTO {table} (id, name, amount, created_at)
+         VALUES ($1, 'oltp_row', {amount}, now())
+         ON CONFLICT (id) DO NOTHING"
+    );
+    let mut id = first_id;
+    Box::new(move || {
+        let _ = client.execute(&sql, &[&id]);
+        id += 1;
+    })
+}
+
+/// A MySQL writer inserting `amount` rows into `table` from id `first_id` upward.
+fn mysql_inserts(url: &str, table: &str, first_id: i64, amount: &str) -> Box<dyn FnMut() + Send> {
+    use mysql::prelude::*;
+    let pool = mysql::Pool::new(url).expect("writer pool");
+    let mut conn = pool.get_conn().expect("writer conn");
+    let sql = format!(
+        "INSERT IGNORE INTO {table} (id, name, amount, created_at)
+         VALUES (?, 'oltp_row', {amount}, NOW())"
+    );
+    let mut id = first_id;
+    Box::new(move || {
+        let _ = conn.exec_drop(&sql, (id,));
+        id += 1;
+    })
+}
+
+/// The Postgres load over every column of `table`, `amount` typed by override.
+fn pg_load(table: &str, tuning: SourceTuning, pause_ms: u64, floors: (usize, usize)) -> Load {
+    Load {
+        query: format!("SELECT * FROM {table}"),
+        tuning,
+        overrides: amount_override(),
+        pause: Duration::from_millis(pause_ms),
+        min_rows: floors.0,
+        min_batches: floors.1,
+    }
+}
+
+/// The MySQL load over the fixture's non-decimal columns of `table`.
+fn mysql_load(table: &str, tuning: SourceTuning, pause_ms: u64, floors: (usize, usize)) -> Load {
+    Load {
+        query: format!("SELECT id, name, created_at FROM {table}"),
+        tuning,
+        overrides: ColumnOverrides::default(),
+        pause: Duration::from_millis(pause_ms),
+        min_rows: floors.0,
+        min_batches: floors.1,
+    }
+}
+
 // ─── Postgres OLTP load tests ──────────────────────────────────────────────
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_export_survives_concurrent_inserts() {
     let pg = needs::<Postgres>();
-    let pg_url = pg.url();
-
-    // Seed a table with a modest initial row count.
     let tbl = seed_pg_numeric_table(5_000);
-    let tname = tbl.name().to_string();
-
-    // Background writer: keep inserting rows until the stop flag is set.
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_writer = Arc::clone(&stop);
-    let tname_writer = tname.clone();
-    let thread_url = pg_url.clone();
-    let writer = std::thread::spawn(move || {
-        use postgres::{Client, NoTls};
-        let mut client = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
-        let mut id: i64 = 1_000_000;
-        while !stop_writer.load(Ordering::Relaxed) {
-            let _ = client.execute(
-                &format!(
-                    "INSERT INTO {tname_writer} (id, name, amount, created_at)
-                     VALUES ($1, 'oltp_row', 1.00, now())
-                     ON CONFLICT (id) DO NOTHING"
-                ),
-                &[&id],
-            );
-            id += 1;
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    });
-
-    // Export while the writer is running.
-    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
-    let mut sink = CountingSink::new();
-    let result = source.export(
-        &ExportRequest {
-            query: &format!("SELECT * FROM {tname}"),
-            catalog_hint_query: None,
-            incremental: None,
-            cursor: None,
-            tuning: &tuning_balanced(),
-            column_overrides: &amount_override(),
-            page_limit: None,
-            base_relation: None,
-            upper_bound: None,
-            key_rest: &[],
-            key_range: false,
-        },
-        &mut sink,
-    );
-
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("writer thread panicked");
-
-    result.expect("export should succeed under concurrent inserts");
-    assert!(
-        sink.total_rows >= 5_000,
-        "expected at least 5000 rows, got {}",
-        sink.total_rows
-    );
-    assert!(sink.batch_count >= 1, "expected at least one batch");
+    let write = pg_inserts(&pg.url(), tbl.name(), 1_000_000, "1.00");
+    let mut source = PostgresSource::connect(&pg.url()).unwrap();
+    let load = pg_load(tbl.name(), tuning_balanced(), 2, (5_000, 1));
+    an_export_holds_under_writes(&mut source, write, load);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_export_adaptive_under_write_pressure() {
     let pg = needs::<Postgres>();
-    let pg_url = pg.url();
-
-    // Larger table so we hit the adaptive sample interval (every 10 batches).
     let tbl = seed_pg_numeric_table(20_000);
-    let tname = tbl.name().to_string();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_writer = Arc::clone(&stop);
-    let tname_writer = tname.clone();
-    let thread_url = pg_url.clone();
-    let writer = std::thread::spawn(move || {
-        use postgres::{Client, NoTls};
-        let mut client = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
-        let mut id: i64 = 2_000_000;
-        while !stop_writer.load(Ordering::Relaxed) {
-            let _ = client.execute(
-                &format!(
-                    "INSERT INTO {tname_writer} (id, name, amount, created_at)
-                     VALUES ($1, 'oltp_row', 2.00, now())
-                     ON CONFLICT (id) DO NOTHING"
-                ),
-                &[&id],
-            );
-            id += 1;
-            // High-frequency writes to maximise checkpoint pressure.
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
-
-    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
-    let mut sink = CountingSink::new();
-    let result = source.export(
-        &ExportRequest {
-            query: &format!("SELECT * FROM {tname}"),
-            catalog_hint_query: None,
-            incremental: None,
-            cursor: None,
-            tuning: &tuning_adaptive(),
-            column_overrides: &amount_override(),
-            page_limit: None,
-            base_relation: None,
-            upper_bound: None,
-            key_rest: &[],
-            key_range: false,
-        },
-        &mut sink,
-    );
-
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("writer thread panicked");
-
-    result.expect("adaptive export should succeed under write pressure");
-    assert!(sink.total_rows >= 20_000);
-    // Adaptive mode uses batch_size=500, so at least 40 batches expected.
-    assert!(
-        sink.batch_count >= 40,
-        "expected ≥40 batches, got {}",
-        sink.batch_count
-    );
+    let write = pg_inserts(&pg.url(), tbl.name(), 2_000_000, "2.00");
+    let mut source = PostgresSource::connect(&pg.url()).unwrap();
+    let load = pg_load(tbl.name(), tuning_adaptive(), 1, (20_000, 40));
+    an_export_holds_under_writes(&mut source, write, load);
 }
 
 // ─── MySQL OLTP load tests ─────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_survives_concurrent_inserts() {
-    require_alive(LiveService::Mysql);
-
+    let mysql = needs::<Mysql>();
     let tbl = seed_mysql_numeric_table(5_000);
-    let tname = tbl.name().to_string();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_writer = Arc::clone(&stop);
-    let tname_writer = tname.clone();
-    let writer = std::thread::spawn(move || {
-        use mysql::prelude::*;
-        let pool = mysql::Pool::new(MYSQL_URL).expect("writer pool");
-        let mut conn = pool.get_conn().expect("writer conn");
-        let mut id: i64 = 1_000_000;
-        while !stop_writer.load(Ordering::Relaxed) {
-            let _ = conn.exec_drop(
-                format!(
-                    "INSERT IGNORE INTO {tname_writer} (id, name, amount, created_at)
-                     VALUES (?, 'oltp_row', 1.00, NOW())"
-                ),
-                (id,),
-            );
-            id += 1;
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    });
-
-    let mut source = MysqlSource::connect(MYSQL_URL).unwrap();
-    let mut sink = CountingSink::new();
-    let result = source.export(
-        &ExportRequest {
-            query: &format!("SELECT id, name, created_at FROM {tname}"),
-            catalog_hint_query: None,
-            incremental: None,
-            cursor: None,
-            tuning: &tuning_balanced(),
-            column_overrides: &ColumnOverrides::default(),
-            page_limit: None,
-            base_relation: None,
-            upper_bound: None,
-            key_rest: &[],
-            key_range: false,
-        },
-        &mut sink,
-    );
-
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("writer thread panicked");
-
-    result.expect("mysql export should succeed under concurrent inserts");
-    assert!(
-        sink.total_rows >= 5_000,
-        "expected at least 5000 rows, got {}",
-        sink.total_rows
-    );
+    let write = mysql_inserts(&mysql.url(), tbl.name(), 1_000_000, "1.00");
+    let mut source = MysqlSource::connect(&mysql.url()).unwrap();
+    let load = mysql_load(tbl.name(), tuning_balanced(), 2, (5_000, 1));
+    an_export_holds_under_writes(&mut source, write, load);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_export_adaptive_under_write_pressure() {
-    require_alive(LiveService::Mysql);
-
+    let mysql = needs::<Mysql>();
     let tbl = seed_mysql_numeric_table(20_000);
-    let tname = tbl.name().to_string();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_writer = Arc::clone(&stop);
-    let tname_writer = tname.clone();
-    let writer = std::thread::spawn(move || {
-        use mysql::prelude::*;
-        let pool = mysql::Pool::new(MYSQL_URL).expect("writer pool");
-        let mut conn = pool.get_conn().expect("writer conn");
-        let mut id: i64 = 2_000_000;
-        while !stop_writer.load(Ordering::Relaxed) {
-            let _ = conn.exec_drop(
-                format!(
-                    "INSERT IGNORE INTO {tname_writer} (id, name, amount, created_at)
-                     VALUES (?, 'oltp_row', 2.00, NOW())"
-                ),
-                (id,),
-            );
-            id += 1;
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
-
-    let mut source = MysqlSource::connect(MYSQL_URL).unwrap();
-    let mut sink = CountingSink::new();
-    let result = source.export(
-        &ExportRequest {
-            query: &format!("SELECT id, name, created_at FROM {tname}"),
-            catalog_hint_query: None,
-            incremental: None,
-            cursor: None,
-            tuning: &tuning_adaptive(),
-            column_overrides: &ColumnOverrides::default(),
-            page_limit: None,
-            base_relation: None,
-            upper_bound: None,
-            key_rest: &[],
-            key_range: false,
-        },
-        &mut sink,
-    );
-
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("writer thread panicked");
-
-    result.expect("adaptive mysql export should succeed under write pressure");
-    assert!(sink.total_rows >= 20_000);
-    assert!(
-        sink.batch_count >= 40,
-        "expected ≥40 batches, got {}",
-        sink.batch_count
-    );
+    let write = mysql_inserts(&mysql.url(), tbl.name(), 2_000_000, "2.00");
+    let mut source = MysqlSource::connect(&mysql.url()).unwrap();
+    let load = mysql_load(tbl.name(), tuning_adaptive(), 1, (20_000, 40));
+    an_export_holds_under_writes(&mut source, write, load);
 }

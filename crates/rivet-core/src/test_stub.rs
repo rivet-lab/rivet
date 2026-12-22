@@ -264,44 +264,6 @@ mod tests {
         TcpStream::connect(at).unwrap();
         assert_eq!(server.join().unwrap(), Some(true));
     }
-
-    /// No file under `src/` or `crates/` outside the seam names a socket type that binds, so every stub comes from `bind`.
-    #[test]
-    fn no_file_outside_the_seam_names_a_socket_that_binds() {
-        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    files(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut all = Vec::new();
-        files(&root.join("src"), &mut all);
-        files(&root.join("crates"), &mut all);
-        let needles = ["TcpListener", "UdpSocket", "UnixListener"];
-        let strays: Vec<String> = all
-            .iter()
-            .filter(|p| !p.ends_with("test_stub.rs"))
-            .flat_map(|p| {
-                std::fs::read_to_string(p)
-                    .unwrap()
-                    .lines()
-                    .enumerate()
-                    .filter(|(_, l)| needles.iter().any(|n| l.contains(n)))
-                    .map(|(n, _)| format!("{}:{}", p.display(), n + 1))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert_eq!(
-            strays,
-            Vec::<String>::new(),
-            "bind through crate::test_stub::bind"
-        );
-    }
 }
 
 /// The process logger for tests: it keeps every WARN and ERROR record, so a test can read what was warned.

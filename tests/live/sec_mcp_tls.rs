@@ -60,7 +60,7 @@
 //! they cannot be made reliably-RED until the production seam above exists; the
 //! fix wave converts them into true assertions on the shared TLS-aware builder.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use std::io::{BufRead, BufReader, Write};
@@ -167,7 +167,7 @@ fn sec_mcp_error_is_redacted_pg() {
 #[test]
 #[ignore = "live: mysql (and not reliably RED until mcp routes errors through redact_secrets)"]
 fn sec_mcp_error_is_redacted_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let secret = unique_name("leakpwmy");
     let url = format!(
         "mysql://rivet:{secret}@127.0.0.1:3306/{}",
@@ -228,9 +228,9 @@ fn sec_mcp_pg_honors_sslmode() {
 #[test]
 #[ignore = "live: mysql TLS posture depends on the stand's listener; asserts the URL parses"]
 fn sec_mcp_mysql_pool_sets_ssl_opts() {
-    require_alive(LiveService::Mysql);
-    let url = "mysql://rivet:rivet@127.0.0.1:3306/rivet?sslmode=require";
-    let mut proc = McpProc::start(&["--mysql-url", url]);
+    let mysql = needs::<Mysql>();
+    let url = format!("{}?sslmode=require", mysql.url());
+    let mut proc = McpProc::start(&["--mysql-url", &url]);
     let resp = call_tool(&mut proc, "mysql_processlist");
     proc.close();
 

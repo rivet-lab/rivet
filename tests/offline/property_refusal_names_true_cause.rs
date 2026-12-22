@@ -504,13 +504,7 @@ fn sql_engine(e: SourceType) -> bool {
     }
 }
 
-const ENGINES: [SourceType; 5] = [
-    SourceType::Postgres,
-    SourceType::Mysql,
-    SourceType::Mssql,
-    SourceType::Oracle,
-    SourceType::Mongo,
-];
+const ENGINES: [SourceType; SourceType::ALL.len()] = SourceType::ALL;
 
 fn source_block(e: SourceType, extra: &str) -> String {
     format!(
@@ -1878,9 +1872,10 @@ fn stand_url(e: SourceType) -> String {
         Err(err) => panic!("{err}"),
     };
     let url = entry.url().expect("a batch entry carries a dsn");
-    match e {
-        SourceType::Mongo => format!("{url}/rivet"),
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => url,
+    if sql_engine(e) {
+        url
+    } else {
+        format!("{url}/rivet")
     }
 }
 
@@ -1925,13 +1920,12 @@ fn stand_run(e: SourceType, select: &str, witness: &[&str]) -> Probe {
     }
 }
 
-/// The code a missing relation is refused with, one arm per engine.
+/// The code a missing relation is refused with: a table on a SQL engine, a collection otherwise.
 fn missing_code(e: SourceType) -> &'static str {
-    match e {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-            "RIVET_SOURCE_TABLE_NOT_FOUND"
-        }
-        SourceType::Mongo => "RIVET_SOURCE_COLLECTION_NOT_FOUND",
+    if sql_engine(e) {
+        "RIVET_SOURCE_TABLE_NOT_FOUND"
+    } else {
+        "RIVET_SOURCE_COLLECTION_NOT_FOUND"
     }
 }
 

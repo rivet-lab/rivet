@@ -217,11 +217,11 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--reconcile",
-        "post-run row-count audit; cell `mongo_run_reconcile_matches_source_count` at tests/live/live_mongo.rs:337",
+        "post-run row-count audit; cell `mongo_run_reconcile_matches_source_count` at tests/live/live_mongo.rs:338",
     ),
     (
         "--resume",
-        "chunked crash/resume; cell `chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce` at tests/live/live_chunked_recovery.rs:340",
+        "chunked crash/resume; cell `range_crash_resume_checkpoint_postgres` in tests/live/live_chunked_recovery.rs",
     ),
     (
         "--s3-bucket",

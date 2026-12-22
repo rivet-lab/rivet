@@ -5,6 +5,7 @@
 //! the second run must warn. The wide row is in neither the first nor the last
 //! sink, so a runner that fed only one end of its run stays RED.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -136,9 +137,9 @@ fn shape_drift_warns_on_the_parallel_checkpoint_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn shape_drift_warns_on_the_mongo_parallel_runner() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mshape");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("bench", 4000);

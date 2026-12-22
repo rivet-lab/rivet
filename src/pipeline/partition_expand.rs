@@ -40,7 +40,12 @@ fn expand_one(
 ) -> Result<()> {
     let mut src = crate::engines::create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
-    let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
+    let projected = crate::plan::build::project_table_read(
+        Some(src.as_mut()),
+        crate::engines::of,
+        source,
+        export,
+    )?;
     let base_query = projected
         .as_ref()
         .unwrap_or(export)
@@ -253,7 +258,7 @@ exports:
             true,
         );
         let plan = |c: &ExportConfig| {
-            crate::plan::build_plan(&cfg, c, Path::new("."), false, false, false, None)
+            crate::plan::build_plan(crate::engines::of, &cfg, c, Path::new("."), None)
                 .expect("plan")
         };
         let day_plan = plan(&children[0]);

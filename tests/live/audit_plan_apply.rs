@@ -336,7 +336,7 @@ fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
 /// comment `// drift gate skipped by contract`.
 ///
 /// The contract they cite is "drift was evaluated on the original planning run
-/// that produced the ranges". That is not what happens: `src/plan/` contains no
+/// that produced the ranges". That is not what happens: `crates/rivet-plan/src/plan/` contains no
 /// drift evaluation at all — `plan/build.rs:153` only COPIES the policy
 /// (`schema_drift_policy: export.on_schema_drift`) into the artifact. And even a
 /// planning-time evaluation would not help, because the drift this guards
@@ -443,7 +443,7 @@ fn audit_apply_honours_on_schema_drift_for_a_chunked_plan() {
          refused the identical drift (control arm above). The gate lives in `prepare_chunk_plan`, \
          which only the `Detect` arm reaches; a precomputed artifact sets \
          `chunks_precomputed = true` and skips it \"by contract\". The cited contract — that \
-         drift was evaluated on the planning run — does not hold: `src/plan/` evaluates no \
+         drift was evaluated on the planning run — does not hold: `crates/rivet-plan/src/plan/` evaluates no \
          drift, it only copies the policy, and the drift here happened AFTER the plan was \
          sealed.\n\napply said:\n{applied_text}"
     );

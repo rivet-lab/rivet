@@ -36,7 +36,7 @@ use std::path::Path;
 use parquet::basic::{LogicalType, Type as PhysicalType};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -190,9 +190,9 @@ fn parquet_schema_pins_postgres_matrix_logical_types() {
 // ─── MySQL matrix ──────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn parquet_schema_pins_mysql_matrix_logical_types() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table_name = unique_name("psch_my");
     setup_mysql_matrix_table(&table_name);

@@ -9,7 +9,7 @@
 //!   * `schema_changed` surfaces as `Some(true)` in the run metric.
 //!
 //! Coupled unit coverage for the schema-diff algorithm itself lives in
-//! `tests/schema_evolution.rs` (offline); this file proves the pipeline
+//! `crates/rivet-state/tests/schema_evolution.rs` (offline); this file proves the pipeline
 //! calls it correctly under real source conditions.
 
 use crate::common::need::{Postgres, needs};

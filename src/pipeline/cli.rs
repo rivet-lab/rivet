@@ -2058,12 +2058,10 @@ exports:
             let export = &config.exports[0];
             let params = by(column);
             crate::plan::build_plan(
+                crate::engines::of,
                 &config,
                 export,
                 dir.path(),
-                false,
-                false,
-                false,
                 Some(&params),
             )
             .unwrap()

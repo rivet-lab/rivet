@@ -21,4 +21,4 @@ pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
-pub(crate) use rivet_state::state;
+pub(crate) use rivet_state::facade::state;

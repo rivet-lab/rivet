@@ -2,13 +2,6 @@ id: no-macro-variable-attribute
 language: rust
 severity: error
 message: "an attribute that holds a macro variable can forward allow/expect: write the attribute out"
-files:
-  - "**/*.rs"
-  - "**/src/**"
-  - "tests/**"
-  - "benches/**"
-  - "examples/**"
-  - "fuzz/**"
 utils:
   trivia:
     any:

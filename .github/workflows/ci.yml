@@ -1422,8 +1422,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The layer bans of deny.toml are what the layer table generates
+        run: python3 -m dev.pytools.layer_bans --check
       - uses: ./.github/actions/cargo-deny
-      - run: cargo deny check
+      - run: cargo deny --workspace check
 
   workflow-lint:
     name: Workflow lint (actionlint + zizmor)

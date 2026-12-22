@@ -15,7 +15,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test roast_part_loss -- --ignored`
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Mysql, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -120,9 +120,9 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 // parts rotated into sink.completed_parts by maybe_split are deleted.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     // VARCHAR PK → chunked mode auto-selects keyset (no integer chunk column).
     // 1000 rows × ~1KB payload; chunk_size 500 → 2 keyset pages; batch_size
@@ -205,9 +205,9 @@ fn roast_keyset_split_parts_all_rows_reach_destination() {
 // than passing trivially on one unrotated file. (audit gap: keyset+parquet
 // rotation was only ever re-read for CSV.)
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_parquet_all_rows_reach_destination() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     const N: usize = 1_000;
     let table = unique_name("roast_keyset_pq");
@@ -331,9 +331,9 @@ fn rotated_parts_reach_the_destination_whole_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mrot");
     let m = MongoTest::connect(27017, &db);
     m.append_padded("bench", 1..=1000, 1000);
@@ -343,9 +343,9 @@ fn rotated_parts_reach_the_destination_whole_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let e = SqlEngine::Mysql;
     let (t, _guard) = e.create(
         "rot_my",

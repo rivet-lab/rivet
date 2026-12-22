@@ -9,22 +9,6 @@ const OUTSIDE: &[&str] = &["src", "tests", "benches", "fuzz", "examples"];
 /// `pub` items of an extracted crate that no file outside it names, as (`file::item`, dated reason). Shrink-only.
 const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     // ratchet-pin: core-pub-unnamed (review 2027-02-01) strings
-    (
-        "crates/rivet-state/src/state/copy.rs::CopyReport",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
-    ),
-    (
-        "crates/rivet-state/src/state/mod.rs::ShapeWarning",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`; the re-export of the type)",
-    ),
-    (
-        "crates/rivet-state/src/state/run_status_store.rs::RunStatusRow",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::recent_run_status`)",
-    ),
-    (
-        "crates/rivet-state/src/state/shape.rs::ShapeWarning",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`)",
-    ),
 ]; // ratchet-pin: end
 
 /// Whether the crate at the repo-relative `src` root has a facade: its manifest denies `unreachable_pub` and its `lib.rs` declares no `pub mod` or `pub use` but `pub mod facade`.
