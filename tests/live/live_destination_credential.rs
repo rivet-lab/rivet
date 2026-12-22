@@ -3,6 +3,7 @@
 //!     docker compose up -d postgres fake-gcs minio
 //!     cargo test --test live_suite destination_credential -- --ignored
 
+use crate::common::need::{FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -137,7 +138,7 @@ struct Fixture {
 impl Fixture {
     /// A Postgres export to fake-gcs with a BigQuery `load:` beside it, and an ambient ADC key that mints at the stand.
     fn gcs(label: &str) -> Self {
-        require_alive(LiveService::Postgres);
+        let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
         ensure_gcs_bucket(GCS_BUCKET);
         let stand = Stand::start();
         let tmp = tempfile::tempdir().expect("a temp dir");
@@ -146,11 +147,7 @@ impl Fixture {
         std::fs::write(&ambient_path, key_json("ambient", &uri)).expect("write the ambient key");
         let ambient = ambient_path.to_string_lossy().into_owned();
         let table = seed_pg_numeric_table(20);
-        let rig = Rig::pg_batch(table.name()).dest_gcs(
-            GCS_BUCKET,
-            &unique_name(label),
-            FAKE_GCS_ENDPOINT,
-        );
+        let rig = Rig::pg_batch(table.name()).dest_gcs(GCS_BUCKET, &unique_name(label), &gcs.url());
         Fixture {
             rig: rig.top_line(LOAD),
             stand,
@@ -180,7 +177,7 @@ fn stderr_of(out: &std::process::Output) -> String {
 
 /// A destination with no named key loads as the ambient ADC identity.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_anonymous_destination_loads_as_the_ambient_identity() {
     let f = Fixture::gcs("dc_ambient");
     f.rig.run_ok();
@@ -194,7 +191,7 @@ fn an_anonymous_destination_loads_as_the_ambient_identity() {
 
 /// A destination with no named key loads with a static `RIVET_BQ_ACCESS_TOKEN` as given.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_anonymous_destination_loads_with_the_static_token_as_given() {
     let f = Fixture::gcs("dc_static");
     f.rig.run_ok();
@@ -217,7 +214,7 @@ struct S3Fixture {
 impl S3Fixture {
     /// A Postgres export to MinIO naming `aws_profile: dc` (whose keys MinIO accepts), beside env keys MinIO rejects when `keys`.
     fn s3(label: &str, keys: bool) -> Self {
-        require_alive(LiveService::Postgres);
+        let (_pg, minio) = needs::<(Postgres, Minio)>();
         ensure_minio_bucket(S3_BUCKET);
         let tmp = tempfile::tempdir().expect("a temp dir");
         let credentials = tmp.path().join("credentials");
@@ -235,7 +232,7 @@ impl S3Fixture {
         let rig = Rig::pg_batch(table.name()).dest_s3_with_profile(
             S3_BUCKET,
             &prefix,
-            MINIO_ENDPOINT,
+            &minio.url(),
             "dc",
             keys,
         );
@@ -267,7 +264,7 @@ impl S3Fixture {
 
 /// An S3 destination naming `aws_profile` beside `access_key_env` and `secret_key_env` is refused by code on `run` and `check`.
 #[test]
-#[ignore = "live: requires postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_s3_profile_beside_env_keys_is_refused() {
     let f = S3Fixture::s3("dc_s3_both", true);
     let envs = f.envs();
@@ -287,7 +284,7 @@ fn an_s3_profile_beside_env_keys_is_refused() {
 
 /// An S3 destination naming only `aws_profile` signs with that profile's keys.
 #[test]
-#[ignore = "live: requires postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_s3_profile_alone_signs_with_the_profile() {
     let f = S3Fixture::s3("dc_s3_profile", false);
     let envs = f.envs();

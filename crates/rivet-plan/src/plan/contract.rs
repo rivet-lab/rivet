@@ -7,7 +7,6 @@ use crate::config::{
     SchemaDriftPolicy, SourceConfig, TimeColumnType,
 };
 pub use crate::source::cursor_plan::{IncrementalCursorPlan, SettlePlan};
-use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 
 /// Run-wide count, per column, of source cells written as NULL because the target type cannot hold them.
@@ -420,15 +419,7 @@ fn time_window_query(
 
     let condition = match time_type {
         TimeColumnType::Timestamp => {
-            let lit = match source_type {
-                SqlEngine::Mssql => format!("'{}'", truncated.format("%Y-%m-%dT%H:%M:%S")),
-                SqlEngine::Oracle => {
-                    format!("TIMESTAMP '{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
-                }
-                SqlEngine::Postgres | SqlEngine::Mysql => {
-                    format!("'{}'", truncated.format("%Y-%m-%d %H:%M:%S"))
-                }
-            };
+            let lit = crate::sql::dialect::timestamp_literal(source_type, truncated);
             format!("{quoted_col} >= {lit}")
         }
         TimeColumnType::Unix => {

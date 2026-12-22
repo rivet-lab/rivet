@@ -6,6 +6,7 @@
 //! Oracles: the exit and `Error:` line of the real binary, and the ids the destination holds against the
 //! ids the source holds.
 
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int64Type};
@@ -464,7 +465,7 @@ fn cdc_rollover_in_the_config_is_unchanged_oracle() {
 
 /// A fresh database on the replica-set MongoDB holding `n` int-`_id` documents in `t`: its URL, handle and drop guard.
 fn mongo_collection(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let port = mongo_rs_port();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
@@ -477,7 +478,7 @@ fn mongo_collection(tag: &str, n: i64) -> (String, MongoTest, MongoDbGuard) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_page_size_zero_is_refused() {
     let (url, _m, _guard) = mongo_collection("hk_ps", ROWS);
     let rig = Rig::mongo_batch("t").source_url(&url).mongo("page_size: 0");
@@ -496,7 +497,7 @@ fn mongo_page_size_zero_is_refused() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_page_size_above_zero_delivers_every_document() {
     let (url, _m, _guard) = mongo_collection("hk_psok", ROWS);
     for page in [1, 2, 1000] {
@@ -639,13 +640,13 @@ fn null_ratio_max_inside_the_unit_interval_is_accepted_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn null_ratio_max_outside_the_unit_interval_is_refused_mongo() {
     null_ratio_max_outside_the_unit_interval_is_refused(quality_source_mongo());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn null_ratio_max_inside_the_unit_interval_is_accepted_mongo() {
     null_ratio_max_inside_the_unit_interval_is_accepted(quality_source_mongo());
 }

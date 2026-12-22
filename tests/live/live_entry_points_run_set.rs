@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Rows in the partition fixture.
@@ -274,18 +274,18 @@ fn apply_forms_partition_like_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_forms_partition_like_run_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = mssql_partition_fixture();
     assert_every_apply_form_partitions(&|| Rig::mssql_batch(table.name()), "created_at");
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_forms_partition_like_run_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = oracle_partition_fixture();
     assert_every_apply_form_partitions(&|| Rig::oracle_batch(table.name()), "D");
 }
@@ -490,9 +490,9 @@ fn stdout_survives_child_processes_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (a, b) = (
         seed_mssql_numeric_table(STDOUT_ROWS[0]),
         seed_mssql_numeric_table(STDOUT_ROWS[1]),
@@ -511,9 +511,9 @@ fn stdout_survives_child_processes_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let (a, b) = (
         seed_oracle_numeric_table(STDOUT_ROWS[0]),
         seed_oracle_numeric_table(STDOUT_ROWS[1]),
@@ -648,18 +648,18 @@ fn validate_reads_every_partition_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = mssql_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::mssql_batch(table.name()), "created_at");
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = oracle_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::oracle_batch(table.name()), "D");
 }

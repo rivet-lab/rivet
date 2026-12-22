@@ -1134,6 +1134,8 @@ pub struct Entry {
     pub source: bool,
     pub primary: Option<Endpoint>,
     pub port_env: Option<String>,
+    /// The variable that names a server run beside the stand in place of this entry.
+    pub url_env: Option<String>,
     pub dsn: Option<String>,
     pub gate: Option<String>,
     pub stacks: Vec<Stack>,
@@ -1141,6 +1143,8 @@ pub struct Entry {
     pub seed_sql: Option<String>,
     pub seed: Seed,
     pub live: Vec<(String, Probe)>,
+    /// The services this proxy stands in front of, each with the endpoint its traffic enters by.
+    pub fronts: Vec<(String, Endpoint)>,
     pub image: Option<String>,
 }
 
@@ -1176,9 +1180,42 @@ impl Entry {
         Some(self.dsn.as_ref()?.replace("{addr}", &addr))
     }
 
-    /// The DSN with the `port_env` override applied.
+    /// The DSN a set `url_env` from `process` names.
+    fn url_over(&self, process: Lookup) -> Option<String> {
+        process(self.url_env.as_deref()?).filter(|url| !url.is_empty())
+    }
+
+    /// The host and port a cell reaches the primary endpoint at with a set `url_env`, else `port_env`, from `process` applied; an override that names no host and port is refused.
+    pub fn published_with(&self, process: Lookup) -> Result<Option<(String, u16)>, StandError> {
+        let Some(url) = self.url_over(process) else {
+            let port = self.port_at(process)?;
+            return Ok(self
+                .primary
+                .as_ref()
+                .and_then(|p| Some((p.host_ip.clone(), port?))));
+        };
+        let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+        let addr = rest.split(['/', '?']).next().unwrap_or(rest);
+        addr.rsplit_once(':')
+            .and_then(|(host, port)| Some((host.to_string(), port.parse().ok()?)))
+            .map(Some)
+            .ok_or_else(|| bad(&self.service, self.url_env.as_deref().unwrap_or(""), &url))
+    }
+
+    /// The DSN with a set `url_env`, else `port_env`, from `process` applied.
+    pub fn url_with(&self, process: Lookup) -> Result<Option<String>, StandError> {
+        match self.url_over(process) {
+            Some(url) => Ok(Some(url)),
+            None => Ok(self.render(self.port_at(process)?)),
+        }
+    }
+
+    /// The DSN with the process's `url_env` or `port_env` override applied; a refused override stops the test.
     pub fn url(&self) -> Option<String> {
-        self.render(self.host_port())
+        match self.url_with(&|v| std::env::var(v).ok()) {
+            Ok(url) => url,
+            Err(e) => panic!("{e}"),
+        }
     }
 
     /// The DSN at the port compose resolves, the form the JSON view and the drift guards read.
@@ -1200,7 +1237,7 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 16] = [
+const ENTRY_KEYS: [&str; 18] = [
     "role",
     "primary",
     "stream",
@@ -1211,12 +1248,14 @@ const ENTRY_KEYS: [&str; 16] = [
     "dsn",
     "port",
     "port_env",
+    "url_env",
     "gate",
     "stacks",
     "half",
     "seed_sql",
     "seed",
     "live",
+    "fronts",
 ];
 const SEED_SUFFIXES: [&str; 3] = [".sql", ".js", "/"];
 
@@ -1597,6 +1636,32 @@ fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>,
     Ok(out)
 }
 
+/// The `fronts` map of a proxy: each service it forwards to and the container port it listens on for it.
+fn fronts_of(
+    service: &ComposeService,
+    f: &Fields,
+    role: Role,
+) -> Result<Vec<(String, Endpoint)>, StandError> {
+    let name = service.name.as_str();
+    let Some(value) = f.get("fronts") else {
+        return Ok(Vec::new());
+    };
+    let map = value
+        .as_mapping()
+        .filter(|_| role == Role::Proxy)
+        .ok_or_else(|| bad(name, "fronts", value))?;
+    map.iter()
+        .map(|(key, port)| {
+            let behind = key
+                .as_str()
+                .filter(|k| is_token(k))
+                .ok_or_else(|| bad(name, "fronts", key))?;
+            let endpoint = endpoint_of(service, port_of(name, "fronts", port)?)?;
+            Ok((behind.to_string(), endpoint))
+        })
+        .collect()
+}
+
 fn entry_of(
     service: &ComposeService,
     project: &str,
@@ -1663,6 +1728,10 @@ fn entry_of(
         source,
         primary,
         port_env: f.word("port_env", is_env_name)?.map(str::to_string),
+        url_env: match (f.word("url_env", is_env_name)?, &dsn) {
+            (Some(var), None) => return Err(bad(name, "url_env", &var)),
+            (var, _) => var.map(str::to_string),
+        },
         dsn,
         gate: f.word("gate", is_token)?.map(str::to_string),
         stacks: stacks_of(&f)?,
@@ -1670,6 +1739,7 @@ fn entry_of(
         seed_sql: f.text("seed_sql")?.map(str::to_string),
         seed: seed_of(&f, role, subject)?,
         live: live_of(service, &f)?,
+        fronts: fronts_of(service, &f, role)?,
         image: service
             .image_spec
             .as_deref()
@@ -1776,6 +1846,17 @@ fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
                 });
             }
         }
+        for (behind, _) in &entry.fronts {
+            if !entries
+                .iter()
+                .any(|e| &e.service == behind && e.primary.is_some())
+            {
+                return Err(StandError::UnknownService {
+                    file: entry.file.clone(),
+                    service: behind.clone(),
+                });
+            }
+        }
         if let Some(gate) = &entry.gate
             && let Some(first) = before.iter().find(|e| e.gate.as_ref() == Some(gate))
         {
@@ -1868,6 +1949,18 @@ impl Stand {
             })
     }
 
+    /// Every proxied service as (the host port of its front, its own host port).
+    pub fn fronted_ports(&self) -> Vec<(u16, u16)> {
+        self.entries
+            .iter()
+            .flat_map(|e| &e.fronts)
+            .filter_map(|(behind, front)| {
+                let own = self.entry(behind).ok()?.host_port()?;
+                Some((front.host_port, own))
+            })
+            .collect()
+    }
+
     /// The entry and the probe a `LiveService` variant names, by the variant's name.
     pub fn live(&self, variant: &str) -> Result<(&Entry, &Probe), StandError> {
         self.entries
@@ -1880,7 +1973,7 @@ impl Stand {
             })
     }
 
-    /// The host and port a live cell connects to, with the entry's `port_env` override on its primary port; `None` for a health probe.
+    /// The host and port a live cell connects to, with the entry's `url_env` or `port_env` override on its primary port; `None` for a health probe.
     pub fn live_addr(&self, variant: &str) -> Result<Option<(String, u16)>, StandError> {
         let (entry, probe) = self.live(variant)?;
         Ok(match probe {
@@ -1890,12 +1983,12 @@ impl Stand {
                     .primary
                     .as_ref()
                     .is_some_and(|p| p.container_port == ep.container_port);
-                let port = if on_primary {
-                    entry.host_port().unwrap_or(ep.host_port)
+                let primary = if on_primary {
+                    entry.published_at()
                 } else {
-                    ep.host_port
+                    None
                 };
-                Some((ep.host_ip.clone(), port))
+                primary.or_else(|| Some((ep.host_ip.clone(), ep.host_port)))
             }
         })
     }

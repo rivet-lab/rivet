@@ -2,6 +2,7 @@
 //!
 //! Module path `resilience_batch_crash::<hook>::<runner>`; the runner axis is `cells!`, one entry per `SourceType` (matched exhaustively) with the `Runner` rows it drives, every `BatchRunner` with crash cells among them.
 
+use crate::common::need::{DuckDb, needs_source};
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::{ExportMode, SourceType};
@@ -14,7 +15,7 @@ const INJECTED: &str = "rivet test-hook: injected";
 
 /// One runner of the axis, read by value: the product runner and mode it drives and how its engine seeds, rigs, reads and grows a fixture.
 pub struct Runner {
-    service: LiveService,
+    engine: SourceType,
     name: &'static str,
     kind: BatchRunner,
     mode: ExportMode,
@@ -440,7 +441,6 @@ fn mongo_rig(table: &str, export: &str) -> Rig {
 impl MongoKeyset {
     /// Seed collection `t` of a fresh database with `{_id, v: "row<id>"}`; the database is the table name.
     fn seed(rows: i64) -> SeededTable {
-        require_alive(LiveService::DuckDb);
         let db = unique_name("crash");
         MongoTest::connect(MONGO_PORT, &db).seed_int_id("t", rows);
         let guard = Drops(db.clone(), |d| {
@@ -485,7 +485,7 @@ impl MongoKeyset {
 macro_rules! sql_runner {
     ($row:ident, $engine:ident, $name:literal) => {
         const $row: Runner = Runner {
-            service: LiveService::$engine,
+            engine: SourceType::$engine,
             name: $name,
             kind: BatchRunner::Single,
             mode: ExportMode::Incremental,
@@ -510,7 +510,7 @@ sql_runner!(ORACLE, Oracle, "oracle");
 
 /// The Mongo keyset runner: `MONGO_PAGE` documents per page, one part per page.
 const MONGO: Runner = Runner {
-    service: LiveService::Mongo,
+    engine: SourceType::Mongo,
     name: "mongo",
     kind: BatchRunner::KeysetSequential,
     mode: ExportMode::Full,
@@ -555,7 +555,7 @@ struct LiveStand {
 impl LiveStand {
     /// A cell of `runner` on its live engine with nothing seeded yet.
     fn new(runner: &'static Runner) -> Self {
-        require_alive(runner.service);
+        needs_source::<DuckDb>(runner.engine);
         Self {
             runner,
             table: None,

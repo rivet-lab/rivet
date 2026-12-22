@@ -5,6 +5,7 @@
 //!     cargo test --test live_suite clickhouse_load -- --ignored
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -59,7 +60,7 @@ fn ch_at(url: &str, sql: &str) -> String {
 }
 
 /// A scratch ClickHouse database on the server at `.1`, dropped on drop.
-struct Db(String, &'static str);
+struct Db(String, String);
 
 impl Db {
     fn new(prefix: &str) -> Self {
@@ -67,17 +68,17 @@ impl Db {
     }
 
     /// A scratch database on the server at `url`.
-    fn on(url: &'static str, prefix: &str) -> Self {
+    fn on(url: &str, prefix: &str) -> Self {
         let name = unique_name(prefix);
         ch_at(url, &format!("CREATE DATABASE {name}"));
-        Db(name, url)
+        Db(name, url.to_string())
     }
 }
 
 impl Drop for Db {
     fn drop(&mut self) {
         let _ = std::panic::catch_unwind(|| {
-            ch_at(self.1, &format!("DROP DATABASE IF EXISTS {}", self.0))
+            ch_at(&self.1, &format!("DROP DATABASE IF EXISTS {}", self.0))
         });
     }
 }
@@ -165,10 +166,9 @@ fn clickhouse_rows_match_source(view: &str, source: Vec<(i64, i64)>, deleted: &s
 /// Snapshot, then inserts, updates (one key twice, one key moved) and a delete: the view must
 /// equal the source row for row, with the deleted key and the moved key's old value flagged.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_cdc", 5);
     let db = Db::new("rivet_chtest");
@@ -196,17 +196,17 @@ fn a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
 
 /// A stream with no snapshot leg: the load holds exactly the rows changed after the pin run.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_stream_only_cdc_load_holds_every_row_changed_after_the_pin() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_stream", 2);
     let db = Db::new("rivet_chstream");
     let rig = Rig::mysql_cdc(&tbl)
-        .dest_gcs(BUCKET, &unique_name("chstream"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chstream"), &gcs.url())
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
@@ -223,10 +223,9 @@ fn a_stream_only_cdc_load_holds_every_row_changed_after_the_pin() {
 
 /// The same cycle from PostgreSQL: the version decodes an LSN (`hi/lo` hex).
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pg");
     let slot = unique_name("rivet_ch_slot");
@@ -269,11 +268,10 @@ fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source()
 
 /// A PostgreSQL delete carries NULL in every non-key column, an array included: the change log still loads, and a NULL array in any other row is refused.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_array_insert_is_refused()
  {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pgarr");
     let slot = unique_name("rivet_ch_slot");
@@ -320,8 +318,7 @@ fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_ar
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_ms");
@@ -374,8 +371,7 @@ fn a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_mspk");
@@ -418,10 +414,9 @@ fn a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse() {
 /// the next load: the copies share key and version, so the view is unchanged and the
 /// count gate still passes. The crash follows a first successful load, which owns the log.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_that_dies_after_appending_is_re_run_without_duplicating_the_view() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_crash", 5);
     let db = Db::new("rivet_chtest");
@@ -460,10 +455,9 @@ fn a_load_that_dies_after_appending_is_re_run_without_duplicating_the_view() {
 
 /// A first load that dies after appending consumed no run and owns nothing: every next load is refused `RIVET_LOAD_TARGET_NOT_RIVETS` with the drop remedy, and a load after the drop delivers the source.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_first_load_that_dies_after_appending_is_refused_until_the_leftovers_are_dropped() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_first", 5);
     let db = Db::new("rivet_chtest");
@@ -538,10 +532,11 @@ fn batch_into_clickhouse_at(rig: Rig, db: &Db, prefix: &str) -> Rig {
 /// source's rows. On 0.32.2's v38 state the load read the spec under the source key it resolved,
 /// empty here, and refused every table, `RIVET_LOAD_SPEC_MISSING`.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    let clickhouse_url = clickhouse.url();
+    let gcs_url = gcs.url();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_noenv", 5);
     let db = Db::new("rivet_chtest");
@@ -553,8 +548,8 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
         format!(
             "source:\n  type: postgres\n  url_env: {var}\nexports:\n  - name: {tbl}\n    \
              table: {tbl}\n    mode: full\n    format: parquet\n    destination: {{ type: gcs, \
-             bucket: {BUCKET}, prefix: \"{prefix}/{tbl}/\", endpoint: \"{FAKE_GCS_ENDPOINT}\", \
-             allow_anonymous: true }}\nload: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", \
+             bucket: {BUCKET}, prefix: \"{prefix}/{tbl}/\", endpoint: \"{gcs_url}\", \
+             allow_anonymous: true }}\nload: {{ target: clickhouse, url: \"{clickhouse_url}\", \
              database: {db}, user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}\n",
             prefix = unique_name("chnoenv"),
             db = db.0
@@ -570,7 +565,7 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    ok(&["run", "-c", cfg], &[(var, POSTGRES_URL)]);
+    ok(&["run", "-c", cfg], &[(var, &pg.url())]);
     ok(
         &["load", "-c", cfg],
         &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
@@ -588,10 +583,9 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
 /// A whole-table load replaces the table: the second load serves the source as it
 /// is now, not the union of both runs.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_into_clickhouse_replaces_the_table_with_the_current_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_full", 5);
     let db = Db::new("rivet_chtest");
@@ -620,10 +614,9 @@ fn a_full_load_into_clickhouse_replaces_the_table_with_the_current_source() {
 /// A full load of an emptied source empties the ClickHouse table: the empty newest run
 /// is an empty replace, not an "up to date" skip that keeps the stale rows.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_emptied", 5);
     let db = Db::new("rivet_chtest");
@@ -649,10 +642,9 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
 /// An incremental export: the first (cursor-less) run loads a table, the first
 /// delta renames it into the change log behind a view that picks the latest cursor.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_inc", 5);
     let db = Db::new("rivet_chtest");
@@ -692,10 +684,9 @@ fn an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_
 /// table again, and it is appended to the change log, never landed over it. Rows the source
 /// deleted before the reset stay in the view, on that cycle and the next.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_pass_after_a_state_reset_keeps_what_clickhouse_held_for_two_cycles() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_reset", 5);
     let db = Db::new("rivet_chtest");
@@ -737,10 +728,10 @@ fn an_incremental_pass_after_a_state_reset_keeps_what_clickhouse_held_for_two_cy
 /// `load.pk` edited between two loads; the row inserted in between is what the second
 /// load carries, since a load with nothing new is up to date before it compares a key.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_changed_load_pk_is_refused_before_it_rekeys_the_change_log() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let mut c = conn();
     let tbl = unique_name("rivet_ch_pk");
@@ -753,14 +744,14 @@ fn a_changed_load_pk_is_refused_before_it_rekeys_the_change_log() {
     let db = Db::new("rivet_chtest");
     let keyed = |pk: &str| {
         format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [{pk}] }}",
             db.0
         )
     };
     let mut rig = Rig::mysql_cdc(&tbl)
         .cdc("initial: snapshot")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&keyed("id, tenant"));
     rig.run_ok();
     load(&rig);
@@ -877,10 +868,9 @@ fn a_load_from_another_state_db_is_refused_every_cycle(
 
 /// An incremental export's view and log, loaded again from a state DB that never saw them.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_inc_lost", 5);
     let db = Db::new("rivet_chtest");
@@ -907,10 +897,9 @@ fn an_incremental_load_from_another_state_db_refuses_rivets_own_view_and_log_eve
 
 /// A CDC stream's view and log, loaded again from a state DB and checkpoint that never saw them.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_load_from_another_state_db_refuses_rivets_own_view_and_log_every_cycle() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_cdc_lost", 5);
     let db = Db::new("rivet_chtest");
@@ -1001,10 +990,9 @@ fn a_load_from_another_state_db_crosses_a_rolling_cdc_run(
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_from_another_state_db_does_not_strand_a_rolling_cdc_run_mysql() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_hdw1", 5);
     let db = Db::new("rivet_chtest");
@@ -1034,10 +1022,9 @@ fn a_load_from_another_state_db_does_not_strand_a_rolling_cdc_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_mysql() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_hdw1gc", 5);
     let db = Db::new("rivet_chtest");
@@ -1067,10 +1054,9 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_mysql(
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgres() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pggc");
     let slot = unique_name("rivet_ch_pggc_slot");
@@ -1115,16 +1101,15 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgr
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_mysql() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_start", 5);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader = staged_at(Rig::mysql_cdc(&tbl), &prefix).top_line(&load_line(
-        db.1,
+        &db.1,
         &db,
         ", gc_orphans: true",
     ));
@@ -1152,10 +1137,9 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_mysql() 
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pgstart");
     let slot = unique_name("rivet_ch_pgstart_slot");
@@ -1170,7 +1154,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader = staged_at(Rig::pg_cdc(&tbl, &slot), &prefix).top_line(&load_line(
-        db.1,
+        &db.1,
         &db,
         ", gc_orphans: true",
     ));
@@ -1205,10 +1189,9 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
 /// A materialized view on the change log writes rows of its own; the load's count
 /// must be the rows it inserted, or every load after the view is attached refuses.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_mv", 3);
     let db = Db::new("rivet_chtest");
@@ -1235,10 +1218,9 @@ fn a_materialized_view_on_the_change_log_does_not_break_the_count() {
 /// uuid, jsonb, a fractional time and arrays (one empty) load and keep their values:
 /// the uuid recovers through the resolver's own cast, the time keeps its microseconds.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn uuid_json_time_and_array_columns_load_with_their_values() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_types");
@@ -1303,10 +1285,9 @@ const UUID_EDGES: [&str; 5] = [
 
 /// PostgreSQL `uuid` and `uuid[]` load as native `UUID` and `Array(Nullable(UUID))`, each value the text the source holds.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_uuid_and_uuid_array_load_into_clickhouse_as_native_uuid() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_uuid");
@@ -1358,10 +1339,9 @@ fn a_postgres_uuid_and_uuid_array_load_into_clickhouse_as_native_uuid() {
 
 /// An incremental export with a `uuid` column lands the first run and a later delta as native `UUID` in the change log behind the view.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_incremental_uuid_column_loads_into_clickhouse_as_native_uuid() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_uinc");
@@ -1420,10 +1400,9 @@ fn a_postgres_incremental_uuid_column_loads_into_clickhouse_as_native_uuid() {
 
 /// SQL Server `uniqueidentifier` loads as native `UUID`, each value the text the source renders.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sql_server_uniqueidentifier_loads_into_clickhouse_as_native_uuid() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mssql) = needs::<(ClickHouse, FakeGcs, Mssql)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_uid");
     let rows: Vec<String> = UUID_EDGES
@@ -1462,8 +1441,7 @@ fn a_sql_server_uniqueidentifier_loads_into_clickhouse_as_native_uuid() {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_msuid");
@@ -1522,10 +1500,9 @@ fn a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid
 
 /// A PostgreSQL CDC stream with a `uuid` column lands it as native `UUID`: inserted, updated and deleted keys read back as the source holds them.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pguid");
     let slot = unique_name("rivet_ch_slot");
@@ -1582,10 +1559,9 @@ fn a_postgres_cdc_uuid_column_loads_into_clickhouse_as_native_uuid() {
 
 /// A change log an earlier release loaded with `FixedString(16)` bytes is refused by code before anything is written, naming the column, the cause and a remedy that works.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_change_log_holding_uuid_as_fixed_string_is_refused_with_a_working_remedy() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_uuidlog");
@@ -1678,10 +1654,9 @@ fn a_change_log_holding_uuid_as_fixed_string_is_refused_with_a_working_remedy() 
 
 /// A whole-table load over a table an earlier release landed with `FixedString(16)` replaces it with the native `UUID` column.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_replaces_a_fixed_string_uuid_table_with_the_native_column() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_uuidfull");
@@ -1717,7 +1692,6 @@ fn staged_cdc_cycle(
     envs: &[(&str, &str)],
     collection: Option<&str>,
 ) {
-    require_alive(LiveService::ClickHouse);
     let (tbl, _guard) = seeded(prefix, 5);
     let db = Db::new("rivet_chtest");
     let extra = collection
@@ -1772,9 +1746,9 @@ fn on_azure(rig: Rig) -> Rig {
 
 /// An export staged on S3 (MinIO) loads into ClickHouse, rivet sending the parts.
 #[test]
-#[ignore = "live: requires clickhouse + minio + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_staged_on_s3_loads_into_clickhouse() {
-    require_alive(LiveService::Minio);
+    let (_minio, _clickhouse, _mysql_cdc) = needs::<(Minio, ClickHouse, MysqlCdc)>();
     ensure_minio_bucket(S3_BUCKET);
     staged_cdc_cycle("rivet_ch_s3", on_s3, &MINIO_ENV, None);
 }
@@ -1783,16 +1757,16 @@ fn a_cdc_stream_staged_on_s3_loads_into_clickhouse() {
 #[test]
 #[ignore = "live: requires clickhouse (named collections) + minio + mysql-cdc"]
 fn a_cdc_stream_staged_on_s3_is_pulled_by_clickhouse() {
-    require_alive(LiveService::Minio);
+    let (_minio, _clickhouse, _mysql_cdc) = needs::<(Minio, ClickHouse, MysqlCdc)>();
     ensure_minio_bucket(S3_BUCKET);
     staged_cdc_cycle("rivet_ch_s3p", on_s3, &MINIO_ENV, Some("rivet_stand_minio"));
 }
 
 /// An export staged on Azure (Azurite) loads into ClickHouse, rivet sending the parts.
 #[test]
-#[ignore = "live: requires clickhouse + azurite + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_staged_on_azure_loads_into_clickhouse() {
-    require_alive(LiveService::Azurite);
+    let (_azurite, _clickhouse, _mysql_cdc) = needs::<(Azurite, ClickHouse, MysqlCdc)>();
     ensure_azure_container(AZ_CONTAINER);
     staged_cdc_cycle(
         "rivet_ch_az",
@@ -1806,7 +1780,7 @@ fn a_cdc_stream_staged_on_azure_loads_into_clickhouse() {
 #[test]
 #[ignore = "live: requires clickhouse (named collections) + azurite + mysql-cdc"]
 fn a_cdc_stream_staged_on_azure_is_pulled_by_clickhouse() {
-    require_alive(LiveService::Azurite);
+    let (_azurite, _clickhouse, _mysql_cdc) = needs::<(Azurite, ClickHouse, MysqlCdc)>();
     ensure_azure_container(AZ_CONTAINER);
     staged_cdc_cycle(
         "rivet_ch_azp",
@@ -1852,6 +1826,7 @@ fn a_cdc_stream_staged_on_real_gcs_is_pulled_by_clickhouse() {
         );
         return;
     };
+    let (_clickhouse, _mysql_cdc) = needs::<(ClickHouse, MysqlCdc)>();
     let pull = GcsPull {
         collection: unique_name("rivet_gcs_hmac"),
         bucket,
@@ -1873,10 +1848,9 @@ fn a_cdc_stream_staged_on_real_gcs_is_pulled_by_clickhouse() {
 /// A second load into a change log with a tz timestamp and a time column must pass the
 /// change-log check: the catalog spells those types its own way (quotes, Decimal(18, p)).
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_change_log_with_tz_and_time_columns_takes_a_second_load() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_tz");
     let slot = unique_name("rivet_ch_tz_slot");
@@ -1911,13 +1885,13 @@ fn a_change_log_with_tz_and_time_columns_takes_a_second_load() {
 #[test]
 #[ignore = "live: requires clickhouse (named collections) + minio + mysql-cdc"]
 fn a_part_clickhouse_cannot_address_is_sent_by_rivet_instead() {
-    require_alive(LiveService::Minio);
+    let (minio, _clickhouse, _mysql_cdc) = needs::<(Minio, ClickHouse, MysqlCdc)>();
     ensure_minio_bucket(S3_BUCKET);
     let odd = |rig: Rig| {
         rig.dest_s3(
             S3_BUCKET,
             &format!("{} Order Détails", unique_name("chload")),
-            MINIO_ENDPOINT,
+            &minio.url(),
         )
     };
     staged_cdc_cycle("rivet_ch_odd", odd, &MINIO_ENV, Some("rivet_stand_minio"));
@@ -1928,19 +1902,19 @@ fn a_part_clickhouse_cannot_address_is_sent_by_rivet_instead() {
 /// second table beside it (which made every later delta refuse). The shape the bughunt hit:
 /// a full export switched to incremental, its first run adopting the table.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_that_dies_after_adopting_the_table_resumes_into_the_log() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_adopt", 5);
     let db = Db::new("rivet_chtest");
     let dir = tempfile::tempdir().expect("config dir");
     let prefix = unique_name("chload");
     let config = |rig: Rig| {
-        rig.dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT)
+        rig.dest_gcs(BUCKET, &prefix, &gcs.url())
             .top_line(&format!(
-                "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+                "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
                  user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}",
                 db.0
             ))
@@ -1999,10 +1973,9 @@ fn a_load_that_dies_after_adopting_the_table_resumes_into_the_log() {
 /// reading SESSION's time zone (RED against a column declared in a zone). The server's own
 /// zone is not flipped here: the stand's ClickHouse is shared and runs UTC.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_naive_timestamp_reads_back_the_same_wall_clock_in_any_session_zone() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_naive");
@@ -2034,10 +2007,9 @@ fn a_naive_timestamp_reads_back_the_same_wall_clock_in_any_session_zone() {
 /// never stored as the clamped end of the range (measured on 24.8: 9999-12-31 read back as
 /// 2299-12-31 23:00 with no error, whatever `date_time_overflow_behavior` said).
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_timestamp_clickhouse_cannot_hold_is_refused_not_clamped() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_far");
@@ -2076,10 +2048,9 @@ fn a_timestamp_clickhouse_cannot_hold_is_refused_not_clamped() {
 
 /// A DATE past ClickHouse Date32's range is refused before any row is inserted, 2300-01-01 included.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_date_clickhouse_cannot_hold_is_refused_not_clamped() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     for (day, shown) in [
         ("2300-01-01", "2300-01-01"),
@@ -2160,10 +2131,9 @@ fn load_array_table(
 
 /// A NULL array is refused before any row is inserted, for every element type, never loaded as [].
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_null_array_is_refused_not_loaded_as_an_empty_array() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     for (ty, first) in NULL_ARRAY_COLUMNS {
         let (out, db, tbl, _t) = load_array_table(ty, first, "NULL", None);
@@ -2191,10 +2161,9 @@ fn a_null_array_is_refused_not_loaded_as_an_empty_array() {
 
 /// The remedies the NULL-array refusal names load: COALESCE keeps [] by choice, a text cast keeps the NULL.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedies_the_null_array_refusal_names_load() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (out, db, tbl, _t) = load_array_table(
         "INT[]",
@@ -2240,10 +2209,9 @@ fn the_remedies_the_null_array_refusal_names_load() {
 
 /// What the NULL-array refusal does not reach: an empty array, a NULL element and a column without NULL lists load as they did.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_empty_array_a_null_element_and_a_table_without_null_arrays_still_load() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (out, db, tbl, _t) = load_array_table("INT[]", "'{}'", "'{1,NULL,3}'", None);
     assert!(
@@ -2271,10 +2239,9 @@ fn an_empty_array_a_null_element_and_a_table_without_null_arrays_still_load() {
 
 /// The remedy the date refusal names, a String column, delivers 2300-01-01 as the source holds it.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_date_cast_to_text_in_the_query_keeps_the_value_clickhouse_cannot_hold() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_strd");
@@ -2308,10 +2275,9 @@ fn a_date_cast_to_text_in_the_query_keeps_the_value_clickhouse_cannot_hold() {
 /// A column added between the first full pass and the first delta: the adoption refuses,
 /// and the remedy its message names must keep the baseline rows in the view.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_added_before_the_first_delta_is_refused_and_its_remedy_keeps_the_baseline() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_addcol", 5);
     let db = Db::new("rivet_chtest");
@@ -2354,10 +2320,9 @@ fn a_column_added_before_the_first_delta_is_refused_and_its_remedy_keeps_the_bas
 /// An incremental first pass followed by an idle run: the load lands the table and
 /// exits 0 — an empty delta is "up to date", not a failure.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_idle_incremental_run_after_the_first_pass_loads_cleanly() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_idle", 5);
     let db = Db::new("rivet_chtest");
@@ -2401,8 +2366,7 @@ fn load_line(url: &str, db: &Db, extra: &str) -> String {
 #[test]
 #[ignore = "live: requires clickhouse (named collections) + minio + postgres"]
 fn a_timestamp_clickhouse_cannot_hold_is_refused_when_pulled_too() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::Minio);
+    let (clickhouse, _minio, _pg) = needs::<(ClickHouse, Minio, Postgres)>();
     ensure_minio_bucket(S3_BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_farpull");
@@ -2415,7 +2379,7 @@ fn a_timestamp_clickhouse_cannot_hold_is_refused_when_pulled_too() {
     let _t = PgTable::adopt(tbl.clone());
     let db = Db::new("rivet_chtest");
     let rig = on_s3(Rig::pg_batch(&tbl).mode("full")).top_line(&load_line(
-        CLICKHOUSE_HTTP_URL.get(),
+        &clickhouse.url(),
         &db,
         ", named_collection: rivet_stand_minio",
     ));
@@ -2533,17 +2497,16 @@ impl LossyProxy {
 /// again, and the load completes: the second copy carries the same key and version, so
 /// the view still equals the source row for row.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_lost_insert_answer_is_resent_and_the_cdc_view_still_matches_the_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_lost", 5);
     let db = Db::new("rivet_chtest");
     let proxy = LossyProxy::start(1);
     let rig = Rig::mysql_cdc(&tbl)
         .cdc("initial: snapshot")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     rig.run_ok();
     load(&rig);
@@ -2558,10 +2521,9 @@ fn a_lost_insert_answer_is_resent_and_the_cdc_view_still_matches_the_source() {
 /// When every answer is lost the retries end: the load fails after exactly five attempts
 /// at the first part and says so.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_lostall", 3);
     let db = Db::new("rivet_chtest");
@@ -2572,7 +2534,7 @@ fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
             &[Leftover::LoadAttempt],
             "every INSERT reached ClickHouse and only the answers were lost: the load did attempt the write",
         )
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     rig.run_ok();
     let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
@@ -2590,10 +2552,9 @@ fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
 /// swap table is a plain MergeTree, so a second copy would double the rows. The load
 /// fails, the old table keeps serving, and the next load replaces it with the source.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_lostfull", 5);
     let db = Db::new("rivet_chtest");
@@ -2604,7 +2565,7 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
             &[Leftover::LoadAttempt],
             "the INSERT reached ClickHouse and only its answer was lost: the load did attempt the write",
         )
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     let table = format!("{}.{tbl}", db.0);
     let loaded = || clickhouse_rows(&format!("SELECT id, v FROM {table} ORDER BY id FORMAT TSV"));
@@ -2644,10 +2605,9 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
 /// every part inserted, swap exchanged in) leaves either the old table or the new one,
 /// never a mix, and the next load serves the source exactly.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_killed_at_each_fault_point_re_runs_to_the_source() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_fullcrash", 6);
     let db = Db::new("rivet_chtest");
@@ -2718,10 +2678,9 @@ fn partition_key(db: &Db, name: &str) -> String {
 /// A partitioned whole-table load: the table carries the declared key, each row sits in the
 /// month PostgreSQL itself names for it (a 1950 row included), and the data equals the source.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_load_into_clickhouse_is_partitioned_by_month_as_declared() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_part_full");
@@ -2735,9 +2694,9 @@ fn a_full_load_into_clickhouse_is_partitioned_by_month_as_declared() {
     let db = Db::new("rivet_chtest");
     let rig = Rig::pg_batch(&tbl)
         .mode("full")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL.get(),
+            &clickhouse.url(),
             &db,
             ", partition: { column: created_at, granularity: month }",
         ));
@@ -2777,10 +2736,9 @@ fn a_full_load_into_clickhouse_is_partitioned_by_month_as_declared() {
 /// source's latest row per key — also under a session that turns the cross-partition
 /// `FINAL` off, since the view pins it.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = conn();
     let tbl = unique_name("rivet_ch_part_cdc");
@@ -2796,9 +2754,9 @@ fn a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key() {
     let db = Db::new("rivet_chtest");
     let rig = Rig::mysql_cdc(&tbl)
         .cdc("initial: snapshot")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL.get(),
+            &clickhouse.url(),
             &db,
             ", partition: { column: event_at, granularity: month }",
         ));
@@ -2852,10 +2810,9 @@ fn a_cdc_log_partitioned_by_a_moving_column_serves_one_latest_row_per_key() {
 /// edited between two loads; the row inserted in between is what the second load carries,
 /// since a load with nothing new is up to date before it compares a partition.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_changed_partition_is_refused_before_it_touches_the_change_log() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = conn();
     let tbl = unique_name("rivet_ch_part_moved");
@@ -2869,14 +2826,14 @@ fn a_changed_partition_is_refused_before_it_touches_the_change_log() {
     let db = Db::new("rivet_chtest");
     let by = |granularity: &str| {
         load_line(
-            CLICKHOUSE_HTTP_URL.get(),
+            &clickhouse.url(),
             &db,
             &format!(", partition: {{ column: created_at, granularity: {granularity} }}"),
         )
     };
     let mut rig = Rig::mysql_cdc(&tbl)
         .cdc("initial: snapshot")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&by("month"));
     rig.run_ok();
     load(&rig);
@@ -2910,19 +2867,18 @@ fn a_changed_partition_is_refused_before_it_touches_the_change_log() {
 /// A partitioned incremental export: the first pass lands a partitioned table, the first
 /// delta adopts it as the log (same key, so no refusal), and the view serves the source.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_part_inc", 5);
     let db = Db::new("rivet_chtest");
     let rig = Rig::pg_batch(&tbl)
         .mode("incremental")
         .export_line("cursor_column: updated_at")
-        .dest_gcs(BUCKET, &unique_name("chload"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(
-            CLICKHOUSE_HTTP_URL.get(),
+            &clickhouse.url(),
             &db,
             ", partition: { column: updated_at, granularity: month }",
         ));
@@ -2967,21 +2923,12 @@ enum Store {
 }
 
 impl Store {
-    /// The service is up and the bucket/container exists.
+    /// The bucket or container exists.
     fn ready(self) {
         match self {
-            Store::Gcs => {
-                require_alive(LiveService::FakeGcs);
-                ensure_gcs_bucket(BUCKET);
-            }
-            Store::S3 => {
-                require_alive(LiveService::Minio);
-                ensure_minio_bucket(S3_BUCKET);
-            }
-            Store::Azure => {
-                require_alive(LiveService::Azurite);
-                ensure_azure_container(AZ_CONTAINER);
-            }
+            Store::Gcs => ensure_gcs_bucket(BUCKET),
+            Store::S3 => ensure_minio_bucket(S3_BUCKET),
+            Store::Azure => ensure_azure_container(AZ_CONTAINER),
         }
     }
 
@@ -3031,7 +2978,6 @@ impl Store {
 /// part and no manifest: a sibling RUN would make the load refuse two exports under one
 /// prefix (`ensure_single_export`), a second guard that hides the boundary.
 fn a_cleaned_prefix_spares_its_sibling(store: Store) {
-    require_alive(LiveService::ClickHouse);
     store.ready();
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_sib", 5);
     let db = Db::new("rivet_chtest");
@@ -3100,20 +3046,23 @@ fn a_cleaned_prefix_spares_its_sibling(store: Store) {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn cleanup_and_gc_on_gcs_spare_a_sibling_prefix() {
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     a_cleaned_prefix_spares_its_sibling(Store::Gcs);
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + minio + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn cleanup_and_gc_on_s3_spare_a_sibling_prefix() {
+    let (_clickhouse, _minio, _pg) = needs::<(ClickHouse, Minio, Postgres)>();
     a_cleaned_prefix_spares_its_sibling(Store::S3);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + azurite + postgres, and the az CLI on PATH"]
 fn cleanup_and_gc_on_azure_spare_a_sibling_prefix() {
+    let (_clickhouse, _azurite, _pg) = needs::<(ClickHouse, Azurite, Postgres)>();
     a_cleaned_prefix_spares_its_sibling(Store::Azure);
 }
 
@@ -3121,10 +3070,9 @@ fn cleanup_and_gc_on_azure_spare_a_sibling_prefix() {
 /// must accumulate: each run's delta joins the earlier rows, and a run with no new key
 /// leaves the table as it was rather than replacing it with nothing.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyset_incremental_export_into_clickhouse_accumulates_every_run() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_ksinc", 100);
     let db = Db::new("rivet_chtest");
@@ -3172,8 +3120,6 @@ fn a_keyset_incremental_export_into_clickhouse_accumulates_every_run() {
 /// A `keyset_incremental` export from `engine` into ClickHouse: the first run loads the
 /// table, a delta joins it, and a run with no new key leaves it as it was (#399).
 fn a_keyset_incremental_export_accumulates_in_clickhouse(engine: SqlEngine) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
     engine.alive();
     ensure_gcs_bucket(BUCKET);
     let (id, v, int) = (engine.col("id"), engine.col("v"), engine.int64());
@@ -3234,21 +3180,24 @@ fn a_keyset_incremental_export_accumulates_in_clickhouse(engine: SqlEngine) {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyset_incremental_export_from_mysql_accumulates_in_clickhouse() {
+    let (_clickhouse, _gcs, _mysql) = needs::<(ClickHouse, FakeGcs, Mysql)>();
     a_keyset_incremental_export_accumulates_in_clickhouse(SqlEngine::Mysql);
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyset_incremental_export_from_sql_server_accumulates_in_clickhouse() {
+    let (_clickhouse, _gcs, _mssql) = needs::<(ClickHouse, FakeGcs, Mssql)>();
     a_keyset_incremental_export_accumulates_in_clickhouse(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyset_incremental_export_from_oracle_accumulates_in_clickhouse() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, Oracle)>();
     a_keyset_incremental_export_accumulates_in_clickhouse(SqlEngine::Oracle);
 }
 
@@ -3265,11 +3214,9 @@ const MONGO_PORT: u16 = 27017;
 
 /// A Mongo `resume` export's ClickHouse load appends each run's new documents, never replaces the table.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_resume_export_into_clickhouse_accumulates_every_run() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
-    require_alive(LiveService::Mongo);
+    let (_clickhouse, _gcs, _mongo) = needs::<(ClickHouse, FakeGcs, Mongo)>();
     ensure_gcs_bucket(BUCKET);
     let mdb = unique_name("chmresume");
     let m = MongoTest::connect(MONGO_PORT, &mdb);
@@ -3308,10 +3255,9 @@ fn a_mongo_resume_export_into_clickhouse_accumulates_every_run() {
 
 /// A range refusal writes nothing and claims nothing: a foreign table created under the target's name afterwards is still refused by the next load, untouched.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_range_refusal_claims_nothing_so_a_table_made_after_it_stays_foreign() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let mut c = pg_connect();
     let tbl = unique_name("rivet_ch_claim");
@@ -3443,8 +3389,7 @@ fn mssql_nested_table(prefix: &str) -> (String, String, MssqlCdcTable) {
 }
 
 fn mssql_nested_cell(shape: impl Fn(Rig) -> Rig) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (table, ci, _guard) = mssql_nested_table("rivet_ch_nest");
     let source = || {
@@ -3485,10 +3430,9 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_ms
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_mysql() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_nest", 5);
     let change = || {
@@ -3511,10 +3455,9 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_my
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_postgres() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_nest");
     let slot = unique_name("rivet_ch_slot");
@@ -3591,8 +3534,7 @@ fn a_rollback_to_the_pinned_release_loads_the_tables_this_tree_created_once_drop
 
 /// The doc's rollback from this tree to the release `as_old` resolves; with no copy (nothing migrated) it skips, or fails when `must_migrate`.
 fn rolled_back_to(as_old: fn(&Rig) -> Option<Rig>, must_migrate: bool) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (ta, _a, _c) = pg_batch_seeded("rivet_ch_rb_a", 5);
     let (tb, _b, _d) = pg_batch_seeded("rivet_ch_rb_b", 3);
@@ -3699,10 +3641,9 @@ fn entries(doc: &serde_json::Value) -> Vec<(String, String, Option<String>, i64)
 /// a failed table carries the error object whose exit code is the process's; a name the config does
 /// not load is refused by code.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (one, _t1, mut c1) = pg_batch_seeded("rivet_ch_doc_a", 3);
     let (two, _t2, mut c2) = pg_batch_seeded("rivet_ch_doc_b", 5);
@@ -3833,10 +3774,9 @@ fn load_and_compact_report_each_selected_table_as_the_warehouse_holds_it() {
 /// `rows_inserted`, and `files` / `runs` are the Parquet parts and runs staged in the bucket.
 /// ClickHouse bills nothing and reports no DML, so those keys are `null`, never 0.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_digest_is_what_clickhouse_logged_for_its_queries() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_digest", 7);
     let db = Db::new("rivet_chtest");
@@ -4080,8 +4020,8 @@ fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + postgres + RIVET_MIGRATION_CARRIER_BIN"]
 fn a_state_the_pinned_older_release_wrote_loads_after_this_trees_migration() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, gcs, pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_v37_up");
     let mut c = pg_connect();
@@ -4095,9 +4035,9 @@ fn a_state_the_pinned_older_release_wrote_loads_after_this_trees_migration() {
     let rig = Rig::pg_batch(&tbl)
         .query(&format!("SELECT ref_no, v FROM {tbl}"))
         .export_named(&tbl)
-        .dest_gcs(BUCKET, &unique_name("chv37"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("chv37"), &gcs.url())
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: auto }}",
             db.0
         ));
@@ -4114,7 +4054,7 @@ fn a_state_the_pinned_older_release_wrote_loads_after_this_trees_migration() {
         &[
             "init",
             "--source",
-            POSTGRES_URL,
+            &pg.url(),
             "--table",
             &tbl,
             "-o",
@@ -4155,10 +4095,9 @@ fn a_state_the_pinned_older_release_wrote_loads_after_this_trees_migration() {
 /// ClickHouse load takes both into one change log, so the view holds every value of the new
 /// column, read back over ClickHouse's own HTTP client (#644).
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_added_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_with_every_value() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let db = Db::new("rivet_chtest");
     let mut scn = CdcScenario::mysql_with("hot_add_ch", "id BIGINT PRIMARY KEY, v INT", |r, _| {
@@ -4284,9 +4223,7 @@ fn assert_snapshot_rows_version_zero_and_changes_strictly_ordered(db: &Db) {
 }
 
 fn require_mongo_cdc_into_clickhouse() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
-    require_alive(LiveService::MongoRs);
+    let (_clickhouse, _gcs, _mongo_rs) = needs::<(ClickHouse, FakeGcs, MongoRs)>();
     ensure_gcs_bucket(BUCKET);
     let server = MongoTest::connect(mongo_rs_port(), "admin");
     println!("mongo-server: {}", server.server_version());
@@ -4294,7 +4231,7 @@ fn require_mongo_cdc_into_clickhouse() {
 
 /// Snapshot, then inserts, updates, a delete and a same-key transaction: ClickHouse equals Mongo.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_basic");
@@ -4329,7 +4266,7 @@ fn a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
 
 /// One transaction (one clusterTime) writing two keys several times, its eight events delivered across runs each killed after one acked event; ClickHouse equals Mongo.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_transaction_cut_mid_tie_loads_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_tie");
@@ -4371,7 +4308,7 @@ fn a_mongo_transaction_cut_mid_tie_loads_in_source_order() {
 
 /// The same transaction with a surviving key, the first run killed after its checkpoint is saved and before its ack.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_run_killed_mid_tie_resumes_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_kill");
@@ -4411,7 +4348,7 @@ fn a_mongo_run_killed_mid_tie_resumes_in_source_order() {
 
 /// The same transaction, the first run killed after its parts are written and before its checkpoint: the replay stamps the same positions.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_run_killed_before_its_checkpoint_replays_the_same_tie_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_replay");
@@ -4450,7 +4387,7 @@ fn a_mongo_run_killed_before_its_checkpoint_replays_the_same_tie_in_source_order
 
 /// An update read back after its document was deleted, and updates whose lookup image is the latest state.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_update_looked_up_after_a_delete_loads_as_deleted() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_lookup");
@@ -4478,7 +4415,7 @@ fn a_mongo_update_looked_up_after_a_delete_loads_as_deleted() {
 
 /// One transaction spanning the captured and an uncaptured collection, then more writes.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_transaction_across_collections_loads_the_captured_one_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_multi");
@@ -4526,7 +4463,7 @@ fn strip_ordinal(v: &mut serde_json::Value) {
 
 /// A checkpoint an older rivet wrote (no `ct`, no `ord`) is adopted: the stream continues and loads in source order.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_checkpoint_from_before_the_ordinal_is_adopted_and_loads_in_source_order() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_old");
@@ -4626,7 +4563,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
 
 /// A re-snapshot after a stream, loaded over the log that still holds the stream: refused with the log untouched; after the printed TRUNCATE the view is the source.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated() {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_resnap");
@@ -4761,16 +4698,14 @@ fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
 
 /// MySQL: the re-baseline anchors past a delete it never streams; the load waits for the printed TRUNCATE.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = seeded("rivet_ch_rebase", 3);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chrebase");
-    let rig =
-        into_clickhouse(Rig::mysql_cdc(&tbl), &db).dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = into_clickhouse(Rig::mysql_cdc(&tbl), &db).dest_gcs(BUCKET, &prefix, &gcs.url());
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: tbl.clone(),
@@ -4787,10 +4722,9 @@ fn a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() 
 
 /// PostgreSQL: the slot is dropped, a key is deleted while it is gone, and the re-baseline loads after the printed TRUNCATE.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_truncate() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pgrebase");
     let slot = unique_name("rivet_ch_slot");
@@ -4804,8 +4738,7 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chrebase");
-    let rig =
-        into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, &gcs.url());
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: tbl.clone(),
@@ -4825,10 +4758,9 @@ fn a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_trun
 
 /// A PostgreSQL unresolved-label refusal on a warehouse-loaded stream: the printed remedy followed literally, truncate included, loads the source; without the truncate the load is refused.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_pglabel");
     let slot = unique_name("rivet_ch_label_slot");
@@ -4845,8 +4777,7 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
     let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chlabel");
-    let rig =
-        into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+    let rig = into_clickhouse(Rig::pg_cdc(&tbl, &slot), &db).dest_gcs(BUCKET, &prefix, &gcs.url());
     let view = format!("{}.{tbl}", db.0);
     rig.run_ok();
     load(&rig);
@@ -4905,8 +4836,7 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_msrebase");
@@ -4925,7 +4855,7 @@ fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_trunca
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chrebase");
     let rig = into_clickhouse(Rig::mssql_cdc(&table, &ci).cdc("until_current: true"), &db)
-        .dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(BUCKET, &prefix, &gcs.url());
     a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
         RebaselineSource {
             table: table.clone(),
@@ -4948,9 +4878,7 @@ fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_trunca
 }
 
 fn require_mongo_shard_into_clickhouse() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
-    require_alive(LiveService::MongoShard);
+    let (_clickhouse, _gcs, _mongos) = needs::<(ClickHouse, FakeGcs, MongoShard)>();
     ensure_gcs_bucket(BUCKET);
     let server = MongoTest::connect(mongo_shard_port(), "admin");
     assert!(server.is_mongos(), "the shard stand answers through mongos");
@@ -5080,22 +5008,21 @@ const NAIVE_AS_WRITTEN: &str =
 
 /// A naive source timestamp reads back as written on a server in Asia/Tokyo, full and CDC.
 #[test]
-#[ignore = "live: requires clickhouse-tz + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_naive_timestamp_reads_back_as_written_on_a_server_in_another_zone() {
-    require_alive(LiveService::ClickHouseTz);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouseTz, FakeGcs, MysqlCdc)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = naive_mysql("rivet_ch_tz");
     for (leg, rig) in [
         ("full", Rig::mysql_cdc(&tbl).into_full_batch()),
         ("cdc", Rig::mysql_cdc(&tbl).cdc("initial: snapshot")),
     ] {
-        let db = Db::on(CLICKHOUSE_TZ_HTTP_URL, "rivet_chtz");
+        let db = Db::on(&clickhouse.url(), "rivet_chtz");
         let rig = batch_into_clickhouse(rig, &db);
         rig.run_ok();
         load(&rig);
         let got = clickhouse_rows_tsv_at(
-            CLICKHOUSE_TZ_HTTP_URL,
+            &clickhouse.url(),
             &format!(
                 "SELECT toString(ts), toString(toDate(ts)) FROM {}.{tbl} \
                  WHERE id IN (1, 2) ORDER BY id FORMAT TSV",
@@ -5108,19 +5035,19 @@ fn a_naive_timestamp_reads_back_as_written_on_a_server_in_another_zone() {
 
 /// A zone-less change log keeps loading with a warning naming the ALTER that fixes it.
 #[test]
-#[ignore = "live: requires clickhouse-tz + fake-gcs + mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_zone_less_change_log_keeps_loading_and_its_warning_names_the_remedy() {
-    require_alive(LiveService::ClickHouseTz);
-    require_alive(LiveService::FakeGcs);
+    let (clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouseTz, FakeGcs, MysqlCdc)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _guard) = naive_mysql("rivet_ch_tzold");
-    let db = Db::on(CLICKHOUSE_TZ_HTTP_URL, "rivet_chtz");
+    let db = Db::on(&clickhouse_url, "rivet_chtz");
     let rig = into_clickhouse(Rig::mysql_cdc(&tbl), &db);
     rig.run_ok();
     load(&rig);
     let changes = format!("{}.{tbl}__changes", db.0);
     ch_at(
-        CLICKHOUSE_TZ_HTTP_URL,
+        &clickhouse_url,
         &format!("ALTER TABLE {changes} MODIFY COLUMN ts Nullable(DateTime64(6))"),
     );
 
@@ -5147,7 +5074,7 @@ fn a_zone_less_change_log_keeps_loading_and_its_warning_names_the_remedy() {
     let view = format!("{}.{tbl}", db.0);
     assert_eq!(
         clickhouse_rows_tsv_at(
-            CLICKHOUSE_TZ_HTTP_URL,
+            &clickhouse_url,
             &format!("SELECT toUnixTimestamp64Micro(ts) FROM {view} ORDER BY id FORMAT TSV"),
         ),
         "1704067200000000\n1719790215500000\n1735689599250000",
@@ -5155,12 +5082,12 @@ fn a_zone_less_change_log_keeps_loading_and_its_warning_names_the_remedy() {
     );
 
     ch_at(
-        CLICKHOUSE_TZ_HTTP_URL,
+        &clickhouse_url,
         &format!("ALTER TABLE {changes} MODIFY COLUMN `ts` Nullable(DateTime64(6, 'UTC'))"),
     );
     assert_eq!(
         clickhouse_rows_tsv_at(
-            CLICKHOUSE_TZ_HTTP_URL,
+            &clickhouse_url,
             &format!(
                 "SELECT toString(ts), toString(toDate(ts)) FROM {view} WHERE id IN (1, 2) \
                  ORDER BY id FORMAT TSV"
@@ -5174,10 +5101,9 @@ fn a_zone_less_change_log_keeps_loading_and_its_warning_names_the_remedy() {
 /// A ClickHouse load over `https://` to a server whose certificate a private CA signed: refused
 /// with the TLS cause until `load.ca_file` names that CA, then the rows land and read back.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_https", 3);
     let db = Db::new("rivet_chtest");
@@ -5186,7 +5112,7 @@ fn a_load_over_https_trusts_a_private_ca_only_through_ca_file() {
     let over_https = |extra: &str| {
         Rig::pg_batch(&tbl)
             .mode("full")
-            .dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT)
+            .dest_gcs(BUCKET, &prefix, &gcs.url())
             .top_line(&format!(
                 "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTPS_URL}\", database: {}, \
                  user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id]{extra} }}",
@@ -5261,14 +5187,14 @@ fn edit_checkpoint(rig: &Rig, edit: impl FnOnce(&mut serde_json::Value)) {
 
 /// A keyed export of ids that differ only by BSON type is refused before the snapshot writes, and the warehouse holds nothing.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write() {
     mixed_id_snapshot_is_refused_before_any_write(PK_EXPLICIT);
 }
 
 /// A load that leaves `pk` at its default keys the view on `_id` too: a snapshot of ids that differ only by BSON type is refused before it writes.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write() {
     mixed_id_snapshot_is_refused_before_any_write(PK_DEFAULT);
 }
@@ -5304,14 +5230,14 @@ fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
 
 /// A keyed stream refuses the event that would add a second `_id` type, keeps what it delivered before, and refuses again on the next run.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type() {
     mixed_id_stream_refuses_a_second_type(PK_EXPLICIT);
 }
 
 /// A load that leaves `pk` at its default refuses the event that would add a second `_id` type, as an explicit `pk: [_id]` does.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type() {
     mixed_id_stream_refuses_a_second_type(PK_DEFAULT);
 }
@@ -5345,14 +5271,14 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
 
 /// The checkpoint records the `_id` types it delivered; one without the record resumes and gains it, and a record of two types stops run and load.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes() {
     mixed_id_checkpoint_records_types(PK_EXPLICIT);
 }
 
 /// A load that leaves `pk` at its default records the `_id` types in the checkpoint too, and a record of two types stops run and load.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes() {
     mixed_id_checkpoint_records_types(PK_DEFAULT);
 }
@@ -5392,7 +5318,7 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
 
 /// An export of one `_id` type keeps its delivered rows and its `__pos` shape with the new record in the checkpoint.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_uniform_objectid_mongo_cdc_export_delivers_what_it_delivered_before() {
     use mongodb::bson::{doc, oid::ObjectId};
     require_mongo_cdc_into_clickhouse();
@@ -5432,7 +5358,7 @@ const GOLDEN_UNIFORM_OID_ROWS: &str = "65a1b2c3d4e5f60718293a01\ta\t_data,rt,ct,
 
 /// An export with no keyed `load:` still delivers every id type and only warns.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unkeyed_mongo_cdc_export_of_mixed_id_types_still_runs_with_a_warning() {
     use mongodb::bson::doc;
     require_mongo_cdc_into_clickhouse();
@@ -5461,8 +5387,7 @@ fn an_unkeyed_mongo_cdc_export_of_mixed_id_types_still_runs_with_a_warning() {
 
 /// A PostgreSQL CDC export of `(id, v, a INT[])` into ClickHouse, ids 1..=5 holding `{id}`, plus `extra` as one more `VALUES` tuple.
 fn cdc_array_stream(extra: Option<&str>) -> (String, Slot, PgTable, Db, Rig, postgres::Client) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
     ensure_gcs_bucket(BUCKET);
     let tbl = unique_name("rivet_ch_cdcarr");
     let slot = unique_name("rivet_ch_cdcarr_slot");
@@ -5521,7 +5446,7 @@ fn rebaseline_into_clickhouse(rig: &Rig, db: &Db, tbl: &str, changes_exist: bool
 
 /// A NULL array captured after the baseline is refused with the CDC remedy, stays refused after the source is fixed, and loads after the printed re-baseline.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_loads() {
     let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(None);
     let view = format!("{}.{tbl}", db.0);
@@ -5555,7 +5480,7 @@ fn a_cdc_null_array_refusal_names_the_rebaseline_not_a_query_and_the_rebaseline_
 
 /// A NULL array in the baseline itself is refused with the same CDC remedy, and loads after the source is fixed and the stream re-baselined.
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_holding_a_null_array_is_refused_with_the_rebaseline_and_loads_after_it() {
     let (tbl, _slot, _tbl_guard, db, rig, mut c) = cdc_array_stream(Some("(6, 6, NULL)"));
     let view = format!("{}.{tbl}", db.0);

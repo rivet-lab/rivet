@@ -58,7 +58,7 @@ fn terms(engine: SourceType) -> Terms {
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
-pub(crate) fn check_tx_buffer_caps(
+pub fn check_tx_buffer_caps(
     engine: SourceType,
     rows: usize,
     bytes: usize,
@@ -118,11 +118,7 @@ impl TxBuffer {
     }
 
     /// An empty buffer at explicit `(row, byte)` caps.
-    pub(crate) fn with_caps(
-        engine: SourceType,
-        spill_dir: Option<PathBuf>,
-        caps: (usize, usize),
-    ) -> Self {
+    pub fn with_caps(engine: SourceType, spill_dir: Option<PathBuf>, caps: (usize, usize)) -> Self {
         Self {
             engine,
             spill_dir,
@@ -162,24 +158,24 @@ impl TxBuffer {
     }
 
     /// Drop everything buffered and spilled: a transaction that is re-read, deferred or discarded.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.head.clear();
         self.bytes.reset();
         self.spill = None;
     }
 
     /// The in-memory head, in arrival order.
-    pub(crate) fn head(&self) -> &[ChangeEvent] {
+    pub fn head(&self) -> &[ChangeEvent] {
         &self.head
     }
 
     /// Rows on disk, `None` while nothing has spilled.
-    pub(crate) fn spilled_rows(&self) -> Option<usize> {
+    pub fn spilled_rows(&self) -> Option<usize> {
         self.spill.as_ref().map(SpillFile::len)
     }
 
     /// Close ONE transaction at `commit`: the head to deliver now, then the tail to [`replay`].
-    pub(crate) fn close_transaction(
+    pub fn close_transaction(
         &mut self,
         commit: &Position,
         at: &dyn Display,

@@ -1,5 +1,6 @@
 //! A keyed load's key and order columns are admitted by the type they land as (docs/operator-contract-matrix.yaml, load_key_columns_admitted_by_landed_type): an incremental cursor that lands as text, and a primary-key column that lands finer-collapsed, are refused by code before the warehouse is touched, and the named remedy delivers the source.
 
+use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -356,15 +357,17 @@ fn mssql_exact_key_is_admitted(kind: WarehouseKind) {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_cursor_is_refused_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_number_cursor_is_refused(WarehouseKind::ClickHouse);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_integer_cursor_is_admitted_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_neighbour_cursor_is_admitted(
         WarehouseKind::ClickHouse,
         "NUMBER(10,0)",
@@ -377,8 +380,9 @@ fn an_oracle_integer_cursor_is_admitted_into_clickhouse() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_text_cursor_is_admitted_into_clickhouse() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
     oracle_neighbour_cursor_is_admitted(
         WarehouseKind::ClickHouse,
         "VARCHAR2(10)",
@@ -422,32 +426,37 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_key_lands_at_its_precision_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_query_key_lands_at_its_precision_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse() {
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     mssql_exact_key_is_admitted(WarehouseKind::ClickHouse);
 }
 

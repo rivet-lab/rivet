@@ -1,3 +1,5 @@
+//! An in-process PostgreSQL server that records what one client sends.
+
 use std::io::{Read, Write};
 
 /// What the server answers to every prepared statement.
@@ -15,8 +17,7 @@ pub enum Answer {
 }
 
 /// A PostgreSQL server for one client: every simple query is answered (with an error when it says `fail`); a prepared statement is recorded and the connection closed. The statements are handed over when the client leaves.
-#[cfg(test)]
-pub(crate) fn recording_server() -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+pub fn recording_server() -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
     serve(None)
 }
 
@@ -279,7 +280,6 @@ pub const BEGIN_PINNED: &str = "BEGIN; SET LOCAL TimeZone = 'UTC'; SET LOCAL Dat
      SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'";
 
 /// What opens a pinned read of the server's text of a value.
-#[cfg(test)]
-pub(crate) const BEGIN_PINNED_TEXT: &str = "BEGIN; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
+pub const BEGIN_PINNED_TEXT: &str = "BEGIN; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
      SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'; \
      SET LOCAL extra_float_digits = 3";

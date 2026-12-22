@@ -9,6 +9,7 @@
 //! run reads about itself (`Rig::damage`, `Rig::edit_state`) and grade the next command through
 //! `Rig::delivers_or_refuses`.
 
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -45,7 +46,7 @@ pub(crate) fn mongo_rig(tag: &str) -> (Rig, MongoDbGuard) {
 
 /// [`mongo_rig`] over `docs` documents.
 fn mongo_rig_of(tag: &str, docs: i64) -> (Rig, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -972,7 +973,7 @@ fn mongo_live_leaving(tag: &str, also: &[Leftover]) -> (Rig, MongoTest, MongoDbG
 
 /// [`mongo_live_leaving`] over `docs` documents.
 fn mongo_live_of(tag: &str, also: &[Leftover], docs: i64) -> (Rig, MongoTest, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -1122,6 +1123,11 @@ enum Store {
 
 /// The bucket of a live range-checkpoint export removed once it holds an object, then created again empty.
 fn bucket_removed(store: Store) {
+    let endpoint = match store {
+        Store::S3 => needs::<(Postgres, Minio)>().1.url(),
+        Store::Gcs => needs::<(Postgres, FakeGcs)>().1.url(),
+        Store::Azure => needs::<(Postgres, Azurite)>().1.url(),
+    };
     let engine = SqlEngine::Pg;
     let (_table, rig, _guard) = live(engine, "sab_bucket", Shape::RangeCheckpoint);
     let bucket = unique_name("sab-bucket").replace('_', "-");
@@ -1130,7 +1136,7 @@ fn bucket_removed(store: Store) {
         Store::S3 => {
             ensure_minio_bucket(b);
             (
-                rig.dest_s3(b, "p", MINIO_ENDPOINT),
+                rig.dest_s3(b, "p", &endpoint),
                 vec![
                     ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
                     ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
@@ -1140,7 +1146,7 @@ fn bucket_removed(store: Store) {
         }
         Store::Gcs => {
             ensure_gcs_bucket(b);
-            (rig.dest_gcs(b, "p", FAKE_GCS_ENDPOINT), Vec::new())
+            (rig.dest_gcs(b, "p", &endpoint), Vec::new())
         }
         Store::Azure => {
             ensure_azure_container(b);
@@ -1823,7 +1829,7 @@ fn continuing(kind: SourceType, tag: &str) -> Continuing {
             }
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            let _mongo = needs::<Mongo>();
             let db = unique_name(tag);
             let guard = MongoDbGuard {
                 port: MONGO_PORT,
@@ -1915,6 +1921,7 @@ fn cursor_source_respelled(kind: SourceType) {
 
 /// RIVET_STATE_CURSOR_DESTINATION_MISMATCH across stores: an incremental export that delivered to a local directory, then its destination is an S3 bucket; `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket.
 fn cursor_destination_moved_to_another_store() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
     let engine = SqlEngine::Pg;
     let (table, _guard) = seeded(engine, "sab_store");
     let first = tempfile::tempdir().unwrap();
@@ -1930,7 +1937,7 @@ fn cursor_destination_moved_to_another_store() {
         ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
         ("AWS_EC2_METADATA_DISABLED", "true"),
     ];
-    let mut rig = rig.dest_s3(&bucket, "p", MINIO_ENDPOINT);
+    let mut rig = rig.dest_s3(&bucket, "p", &minio.url());
     let refused = Refused::by_code("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
     rig.refuses_twice_and_walks_out(
         &["run"],
@@ -1982,7 +1989,7 @@ fn cursor_stored_before_destinations_were_recorded(engine: SqlEngine) {
 
 /// [`continues_then_refuses_a_moved_destination`] for a MongoDB `resume` export.
 fn cursor_stored_before_destinations_were_recorded_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_adopt");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2470,7 +2477,7 @@ fn collection_changed_under_a_held_read(
     held: usize,
     under: UnderHold,
 ) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_ddl_held");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2574,7 +2581,7 @@ const OTHER_DOCS: i64 = 10;
 
 /// A resumable keyset MongoDB export refused after its first page because its collection was dropped and created again with other ids: the next run delivers exactly the new collection, or is refused by code until the operator's remedy, after which a run delivers exactly the new collection.
 fn collection_created_again_with_other_ids_after_a_refused_resume() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sab_ddl_other");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -2760,7 +2767,7 @@ fn hostile(engine: SqlEngine, values: &[(&str, &str)]) {
 
 /// Each value alone in a collection of its own, exported whole twice: delivered as the source holds it, or a loud failure both times.
 fn hostile_mongo(values: Vec<(&str, mongodb::bson::Bson)>) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     for (what, value) in values {
         let db = unique_name("sab_hostile");
         let _guard = MongoDbGuard {
@@ -3263,20 +3270,23 @@ fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_lo
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_s3_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     bucket_removed(Store::S3);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_gcs_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _gcs) = needs::<(Postgres, FakeGcs)>();
     bucket_removed(Store::Gcs);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     bucket_removed(Store::Azure);
 }
 
@@ -3341,7 +3351,7 @@ fn a_second_incremental_run_beside_a_live_one_delivers_or_refuses(kind: SourceTy
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_parts_are_named_after_their_run_mongo() {
     parallel_parts_named_by_their_run_mongo();
 }
@@ -3732,8 +3742,9 @@ fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_mo
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     cursor_destination_moved_to_another_store();
 }
 
@@ -3871,7 +3882,7 @@ fn a_table_dropped_under_a_live_run_delivers_or_fails_loudly(kind: SourceType) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_a_keyset_page_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some(KEYSET_RESUME),
@@ -3883,13 +3894,13 @@ fn a_collection_dropped_before_a_keyset_page_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_a_full_scan_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(None, None, the_full_scan, 1, UnderHold::Dropped);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -3901,7 +3912,7 @@ fn a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_a_later_keyset_page_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some(KEYSET_RESUME),
@@ -3913,13 +3924,13 @@ fn a_collection_created_again_under_a_later_keyset_page_is_refused_by_code_mongo
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo() {
     collection_created_again_with_other_ids_after_a_refused_resume();
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_a_full_scan_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         None,
@@ -3931,7 +3942,7 @@ fn a_collection_created_again_under_a_full_scan_is_refused_by_code_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -3943,7 +3954,7 @@ fn a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_created_again_before_the_workers_connect_is_refused_by_code_mongo() {
     collection_changed_under_a_held_read(
         Some("page_size: 1000"),
@@ -3955,7 +3966,7 @@ fn a_collection_created_again_before_the_workers_connect_is_refused_by_code_mong
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_collection_dropped_after_its_run_delivered_is_graded_against_it_put_back_mongo() {
     collection_dropped_after_the_run_ended();
 }
