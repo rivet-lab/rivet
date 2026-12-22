@@ -255,7 +255,7 @@ fn check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_d
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]
 fn a_postgres_json_interval_oid_enum_array_is_delivered_as_a_list_of_its_elements() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("tp_arr_wire");
     let ty = format!("{table}_st");
     let mut c = pg_connect();

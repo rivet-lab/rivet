@@ -140,7 +140,7 @@ fn incremental_rig(table: &str, out_dir: &std::path::Path) -> Rig {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_json_flag_prints_aggregate_summary_to_stdout() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(20);
     let out = tempfile::tempdir().unwrap();
@@ -183,7 +183,7 @@ fn run_json_flag_prints_aggregate_summary_to_stdout() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_summary_output_writes_json_to_file() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -258,7 +258,7 @@ fn run_summary_output_creates_a_missing_parent_directory() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_param_flag_substitutes_in_query() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // Seed 50 rows; query will filter to id <= ${max_id} (30).
     let table = seed_pg_numeric_table(50);
@@ -306,7 +306,7 @@ fn run_param_flag_substitutes_in_query() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_multi_param_substitutes_multiple_variables() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // Seed 50 rows (ids 0–49); filter id >= ${min_id} AND id <= ${max_id}.
     let table = seed_pg_numeric_table(50);
@@ -356,7 +356,7 @@ fn run_multi_param_substitutes_multiple_variables() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_reconcile_flag_exits_zero_when_counts_match() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(25);
     let out = tempfile::tempdir().unwrap();
@@ -425,7 +425,7 @@ fn run_reconcile_flag_exits_zero_when_counts_match() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_without_reconcile_records_no_source_row_count() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(25);
     let out = tempfile::tempdir().unwrap();
@@ -575,7 +575,7 @@ fn run_reconcile_implies_validate_produces_manifest_verdict() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_parallel_exports_flag_runs_both_exports() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let t1 = seed_pg_numeric_table(10);
     let t2 = seed_pg_numeric_table(10);
@@ -625,7 +625,7 @@ fn run_parallel_exports_flag_runs_both_exports() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_parallel_export_processes_flag_runs_both_exports() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let t1 = seed_pg_numeric_table(10);
     let t2 = seed_pg_numeric_table(10);
@@ -1165,7 +1165,7 @@ fn state_reset_clears_export_state() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn state_chunks_shows_checkpoint_table() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(100);
     let out = tempfile::tempdir().unwrap();

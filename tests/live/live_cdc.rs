@@ -3643,7 +3643,7 @@ fn mysql_cdc_resume_captures_only_new_changes() {
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn cdc_run_is_recorded_in_state_db() {
-    let _mysql_cdc = needs::<MysqlCdc>();
+    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("rivet_cdc_regr");
     let _drop = Table(tbl.clone());
     let mut c = conn();

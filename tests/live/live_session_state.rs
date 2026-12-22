@@ -129,7 +129,7 @@ fn pg_check_reports_a_timestamptz_cursor_range_in_iso_utc_for_any_session() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_incremental_on_a_timestamptz_cursor_reads_each_row_once_across_runs_in_an_odd_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_inc", 300);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -151,7 +151,7 @@ fn pg_incremental_on_a_timestamptz_cursor_reads_each_row_once_across_runs_in_an_
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_date_window_chunks_read_each_row_once_in_an_odd_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_days", 400);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -166,7 +166,7 @@ fn pg_date_window_chunks_read_each_row_once_in_an_odd_session() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_an_odd_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_ks", 1000);
     pg_connect()
         .batch_execute(&format!(
@@ -255,7 +255,7 @@ fn mssql_date_window_chunks_read_each_row_once_for_a_day_first_login() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_chunks_on_a_day_the_query_computes_read_each_row_once_in_an_odd_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = unique_name("ss_qday");
     pg_connect()
         .batch_execute(&format!(
@@ -283,7 +283,7 @@ fn pg_chunks_on_a_day_the_query_computes_read_each_row_once_in_an_odd_session() 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_exported_instants_and_dates_equal_the_source_in_an_odd_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (t, _g) = pg_ts_table("ss_vals", 200);
     let role = OddPgRole::create(&[&format!("public.{t}")]);
     let rig = Rig::pg_batch(&format!("public.{t}"))
@@ -330,7 +330,7 @@ fn mysql_ts_rows(t: &str, ids: std::ops::RangeInclusive<i64>) {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_server_zone() {
     use mysql::prelude::Queryable;
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let _quiet = quiet_window_guard();
     let t = unique_name("ss_my");
     mysql_connect()

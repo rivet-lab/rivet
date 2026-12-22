@@ -638,7 +638,7 @@ fn same_named_incremental_configs_on_a_postgres_state_keep_their_own_cursor() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    let _stand = needs::<(Postgres, Mysql, PostgresState)>();
+    let _stand = needs::<((Postgres, Mysql), DuckDb, PostgresState)>();
     let name = unique_name("sn_inc");
     let mut pg = pg_connect();
     pg.batch_execute(&format!(

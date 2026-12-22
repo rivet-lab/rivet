@@ -171,7 +171,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (en_US collation)"]
 fn parallel_keyset_incremental_on_a_text_key_takes_keys_the_collation_ranks_higher() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("aud_txtkey");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -823,7 +823,7 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tokyo_session() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("aud_tzkey");
     let role = unique_name("rivet_tokyo");
     let mut c = pg_connect();
