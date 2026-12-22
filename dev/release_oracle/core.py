@@ -1040,15 +1040,10 @@ def rivet_bin() -> Path:
 _VERSION_STAMP = re.compile(r"\(([0-9a-f]{7,40})\)")
 
 
-def version_stamp(binary: Path) -> str:
-    """The commit `BINARY --version` prints, or "" when it prints none (an `unknown` build)."""
-    m = _VERSION_STAMP.search(run([str(binary), "--version"]).stdout)
-    return m.group(1) if m else ""
-
-
 def binary_stamp() -> str:
-    """The commit stamp of the gate's binary."""
-    return version_stamp(rivet_bin())
+    """The commit `rivet --version` prints for the gate's binary, or "" when it prints none (an `unknown` build)."""
+    m = _VERSION_STAMP.search(rivet("--version").stdout)
+    return m.group(1) if m else ""
 
 
 def file_sha256(path: Path) -> str:

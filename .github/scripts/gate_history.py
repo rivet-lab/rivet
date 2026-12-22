@@ -2,7 +2,7 @@
 """One line per graded run on the `gate-history` branch: the facts of the hosted gate half, the ref it was graded under, and what changed against the line before of that ref.
 
     gate_history.py seen   --sha SHA --event EVENT [--remote URL]                 write `seen=true|false` to $GITHUB_OUTPUT (true only for a schedule event on a sha already graded under this ref)
-    gate_history.py record --artifacts DIR --sha SHA --slices N --binary-sha256 HEX [--remote URL]    append the run's line to history.jsonl and push the branch (never any other branch)
+    gate_history.py record --artifacts DIR --sha SHA --slices N [--remote URL]    append the run's line to history.jsonl and push the branch (never any other branch)
     gate_history.py show   (--ref REF | --sha SHA) [--remote URL]                 print the lines of one ref (`refs/heads/main` or `main`) or of one sha (full or prefix)
     gate_history.py --self-test
 
@@ -79,7 +79,7 @@ def red_keys(log: str) -> list[str]:
     return sorted(keys)
 
 
-def history_line(root: Path, sha: str, slices: int, binary_sha256: str, ident: dict[str, str], previous: dict | None) -> dict:
+def history_line(root: Path, sha: str, slices: int, ident: dict[str, str], previous: dict | None) -> dict:
     """The line of `sha` graded by the run `ident`: per slice its facts, the sums, the red keys, and the delta against `previous`."""
     per, reds, skips = [], set(), set()
     for i in range(slices + 1):
@@ -96,7 +96,7 @@ def history_line(root: Path, sha: str, slices: int, binary_sha256: str, ident: d
         if code != 0 and not keys:
             reds.add(f"exit {code} with no red cell")
         skips.update("/".join(map(str, s)) for s in rec.get("skipped_env") or [])
-    ok = hosted.render(root, sha, slices, binary_sha256)[1]
+    ok = hosted.render(root, sha, slices)[1]
     before = set((previous or {}).get("red_keys", []))
     count = lambda k: sum(p.get(k) or 0 for p in per)  # noqa: E731
     who = {k: ident[k] for k in ("ref", "ref_name", "ref_type", "event", "run_id", "run_attempt", "run_url")}
@@ -144,7 +144,7 @@ def seen(sha: str, ref: str, event: str, remote: str, token: str) -> bool:
         return any(x.get("sha") == sha and x.get("ref") == ref for x in clone_branch(Path(tmp), remote, token))
 
 
-def record(root: Path, sha: str, slices: int, binary_sha256: str, remote: str, token: str, ident: dict[str, str]) -> str:
+def record(root: Path, sha: str, slices: int, remote: str, token: str, ident: dict[str, str]) -> str:
     """Append the line of the run `ident` and push the branch; `recorded`, `already recorded` (same sha, ref and run), or an error after the retries."""
     for _ in range(RETRIES):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,7 +152,7 @@ def record(root: Path, sha: str, slices: int, binary_sha256: str, remote: str, t
             lines = clone_branch(work, remote, token)
             if any(line_key(x) == (sha, ident["ref"], ident["run_id"]) for x in lines):
                 return "already recorded"
-            line = history_line(root, sha, slices, binary_sha256, ident, next((x for x in reversed(lines) if x.get("ref") == ident["ref"]), None))
+            line = history_line(root, sha, slices, ident, next((x for x in reversed(lines) if x.get("ref") == ident["ref"]), None))
             with (work / FILE).open("a") as f:
                 f.write(json.dumps(line, sort_keys=True) + "\n")
             git(work, "add", FILE)
@@ -226,13 +226,13 @@ def self_test() -> int:
         url = str(bare)
         tag = "refs/tags/v0.33.0"
         assert not seen(sha1, "refs/heads/main", "schedule", url, ""), "an empty remote has seen nothing"
-        assert record(green, sha1, 3, hosted.BINARY, url, "", ident()) == "recorded"
-        assert record(green, sha1, 3, hosted.BINARY, url, "", ident()) == "already recorded", "the same sha, ref and run is one line"
-        assert record(green, sha1, 3, hosted.BINARY, url, "", ident(run="8", event="workflow_dispatch")) == "recorded", "a second run of the sha under the same ref is not dropped"
-        assert record(green, sha1, 3, hosted.BINARY, url, "", ident(ref=tag, run="9", event="workflow_dispatch")) == "recorded", "the same sha under a second ref is not dropped"
+        assert record(green, sha1, 3, url, "", ident()) == "recorded"
+        assert record(green, sha1, 3, url, "", ident()) == "already recorded", "the same sha, ref and run is one line"
+        assert record(green, sha1, 3, url, "", ident(run="8", event="workflow_dispatch")) == "recorded", "a second run of the sha under the same ref is not dropped"
+        assert record(green, sha1, 3, url, "", ident(ref=tag, run="9", event="workflow_dispatch")) == "recorded", "the same sha under a second ref is not dropped"
         assert seen(sha1, "refs/heads/main", "schedule", url, "") and not seen(sha1, "refs/heads/main", "workflow_dispatch", url, ""), "only a schedule event skips a graded sha"
         assert not seen(sha1, "refs/heads/other", "schedule", url, ""), "a sha graded under other refs is not graded under this one"
-        assert record(red, sha2, 3, hosted.BINARY, url, "", ident(run="10", sha=sha1)) == "recorded"
+        assert record(red, sha2, 3, url, "", ident(run="10", sha=sha1)) == "recorded"
         with tempfile.TemporaryDirectory() as t2:
             lines = clone_branch(Path(t2), url, "")
         assert [(x["sha"][0], x["ref"], x["run_id"]) for x in lines] == [("a", "refs/heads/main", "7"), ("a", "refs/heads/main", "8"), ("a", tag, "9"), ("b", "refs/heads/main", "10")], lines
@@ -247,7 +247,7 @@ def self_test() -> int:
         quiet = slices_dir("quiet", {1: {"exit_code": 2}})
         for i in range(4):
             (quiet / f"slice-{i}" / "gate.log").write_text("  postgres   16     live             s3       PASS ok\n")
-        assert history_line(quiet, sha1, 3, hosted.BINARY, ident(), None)["red_keys"] == ["exit 2 with no red cell"], "an exit no red cell explains is a key without its slice"
+        assert history_line(quiet, sha1, 3, ident(), None)["red_keys"] == ["exit 2 with no red cell"], "an exit no red cell explains is a key without its slice"
         assert lines[2]["delta"]["against"] is None, "the first line of a ref has no line to differ from"
         assert [x["run_id"] for x in show(lines, "refs/heads/main", None)] == ["7", "8", "10"] and [x["run_id"] for x in show(lines, "v0.33.0", None)] == ["9"]
         assert [x["run_id"] for x in show(lines, None, "bbbb")] == ["10"] and [x["run_id"] for x in show(lines, "main", sha1)] == ["7", "8"], "show reads by ref or by sha"
@@ -261,12 +261,12 @@ def self_test() -> int:
             got = orig(work, remote, token)
             if state["n"] == 0:
                 state["n"] = 1
-                record(green, "c" * 40, 3, hosted.BINARY, remote, token, ident(run="11", sha="c" * 40))
+                record(green, "c" * 40, 3, remote, token, ident(run="11", sha="c" * 40))
             return got
 
         sys.modules[__name__].clone_branch = racing_clone
         try:
-            assert record(green, "d" * 40, 3, hosted.BINARY, url, "", ident(run="12", sha="d" * 40)) == "recorded"
+            assert record(green, "d" * 40, 3, url, "", ident(run="12", sha="d" * 40)) == "recorded"
         finally:
             sys.modules[__name__].clone_branch = orig
         with tempfile.TemporaryDirectory() as t3:
@@ -298,7 +298,6 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--sha")
     ap.add_argument("--ref")
     ap.add_argument("--slices", type=int)
-    ap.add_argument("--binary-sha256", help="the hash the build job reported, as hosted_gate_verdict.py takes it")
     ap.add_argument("--event", default="")
     ap.add_argument("--remote")
     ap.add_argument("--self-test", action="store_true")
@@ -324,13 +323,13 @@ def main(argv: list[str]) -> int:
             with open(env["GITHUB_OUTPUT"], "a") as f:
                 f.write(out + "\n")
         return 0
-    if ns.artifacts is None or not ns.slices or ns.binary_sha256 is None:
-        ap.error("record needs --artifacts, --slices and --binary-sha256")
+    if ns.artifacts is None or not ns.slices:
+        ap.error("record needs --artifacts and --slices")
     ident = identity(env)
     if not on_main(ns.sha, env):
         print(f"gate-history: {ns.sha[:12]} is not a main commit of a main run; nothing recorded")
         return 0
-    print(f"gate-history: {record(ns.artifacts, ns.sha, ns.slices, ns.binary_sha256, remote, token, ident)}")
+    print(f"gate-history: {record(ns.artifacts, ns.sha, ns.slices, remote, token, ident)}")
     return 0
 
 
