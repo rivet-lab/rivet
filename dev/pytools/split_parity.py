@@ -78,6 +78,9 @@ UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 PARQUET = b"PAR1"
 SQLITE = b"SQLite format 3\x00"
 UNATTRIBUTED = "unattributed"
+UNFINISHED = "unobserved (the recorder did not finish)"
+EXIT_WAIT_S = 1800
+NOTE_EXITSTATUS = 0x04000000
 STATE_FIXTURE = ROOT / "dev/cloud_legs/recordings/bigquery/state_run.sqlite"
 
 
@@ -447,7 +450,7 @@ def read_handle(fd: int) -> int | None:
 
 
 def exit_waiter(pid: int):
-    """A function that blocks up to its timeout until `pid` exits: a pidfd on Linux, a kqueue on macOS, else a sleep."""
+    """A function that blocks up to its timeout until `pid` exits: a pidfd on Linux, a kqueue on macOS (which returns the wait status, reaped or not), else a sleep."""
     import select
 
     if hasattr(os, "pidfd_open"):
@@ -455,13 +458,13 @@ def exit_waiter(pid: int):
             fd = os.pidfd_open(pid)
             poller = select.poll()
             poller.register(fd, select.POLLIN)
-            return lambda timeout: poller.poll(timeout * 1000)
+            return lambda timeout: (poller.poll(timeout * 1000), None)[1]
     if hasattr(select, "kqueue"):
         with contextlib.suppress(OSError):
             kq = select.kqueue()
-            ev = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
+            ev = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT | NOTE_EXITSTATUS)
             kq.control([ev], 0, 0)
-            return lambda timeout: kq.control(None, 1, timeout)
+            return lambda timeout: next((e.data for e in kq.control(None, 1, timeout) if e.fflags & NOTE_EXITSTATUS), None)
     return time.sleep
 
 
@@ -475,12 +478,13 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
         t.join()
     status, state = None, ""
     exited = exit_waiter(rivet)
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + EXIT_WAIT_S
     while time.monotonic() < deadline:
         state, status = zombie(reader, rivet)
+        if status is None:
+            status = exited(0 if state == "gone" else 0.05)
         if status is not None or state == "gone":
             break
-        exited(0.05)
     ended = time.time_ns()
     for dst, (handle, start) in files.items():
         keep[dst].extend(os.pread(handle, STREAM_CAP, start) if handle is not None else b"<the file this stream wrote to could not be reopened>")
@@ -510,7 +514,7 @@ def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
     record = claim(side, test, args)
     cfg = config_of(args, cwd)
     config_text = cfg.read_text(errors="replace") if cfg and cfg.is_file() else None
-    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(), "started_ns": window_start_ns(),
+    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": UNFINISHED, "tmp": tempfile.gettempdir(), "started_ns": window_start_ns(),
            "roots": [str(d) for d in roots(args, cwd, config_text)]}
     record.write_text(json.dumps(rec))
     pipes, writers, files = {}, {}, {}
@@ -572,6 +576,27 @@ def verdicts(junit: Path) -> dict[str, str]:
     return out
 
 
+def unfinished(side_dir: Path) -> list[Path]:
+    """The records of one side whose recorder has not written its result yet."""
+    out = []
+    for f in sorted((side_dir / "records").glob("*/*.json")):
+        try:
+            done = "stdout" in json.loads(f.read_text())
+        except json.JSONDecodeError:
+            done = False
+        if not done:
+            out.append(f)
+    return out
+
+
+def settle_recorders(side_dir: Path, limit: float) -> list[Path]:
+    """Wait up to `limit` seconds until every recorder of the side has written its result; the records still open after it."""
+    deadline = time.monotonic() + limit
+    while (left := unfinished(side_dir)) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return left
+
+
 def run_side(side: str, binary: Path, out: Path, nextest: list[str], reader: str) -> dict:
     """One nextest run with the shim over `binary`; its junit verdicts and wall time."""
     side_dir = out / side
@@ -586,6 +611,8 @@ def run_side(side: str, binary: Path, out: Path, nextest: list[str], reader: str
     t0 = time.monotonic()
     p = subprocess.run(argv, cwd=ROOT, env={**os.environ, "RIVET_BIN_OVERRIDE": str(shim)}, check=False)
     took = time.monotonic() - t0
+    for f in settle_recorders(side_dir, EXIT_WAIT_S):
+        print(f"split_parity: {side}: the recorder of {f} did not finish", flush=True)
     if junit.is_file():
         shutil.copy(junit, side_dir / "junit.xml")
     meta = {"side": side, "binary": str(binary), "version": version(binary),
@@ -634,7 +661,7 @@ def load_side(out: Path, side: str) -> tuple[dict, dict[str, dict[str, dict]], d
     for f in sorted((d / "records").glob("*/*.json")) if (d / "records").is_dir() else []:
         with contextlib.suppress(json.JSONDecodeError):
             text = f.read_text()
-            r = json.loads(text) if text else {"test": f.parent.name, "exit": None}
+            r = json.loads(text) if text else {"test": f.parent.name, "exit": UNFINISHED}
             recs[r.get("test", f.parent.name)][f.stem] = r
     return meta, recs, verdicts(d / "junit.xml")
 
@@ -754,7 +781,9 @@ def suite_masks(key: str, old, new, volatile: set[tuple]) -> bool:
 
 
 def grade_leaf(key: str, old, new, again, volatile: set[tuple]) -> str:
-    """same, suspect, differs or unstable for one leaf; a difference only in digit or hex runs, spacing or a cut word is suspect, which the rig oracle's own counts and values back."""
+    """same, suspect, differs or unstable for one leaf; an exit code is compared exactly, elsewhere a difference only in digit or hex runs, spacing or a cut word is suspect, which the rig oracle's own counts and values back."""
+    if key == "exit":
+        return "unstable" if new != again else "same" if old == new else "differs"
     g = grade_leaf_words(key, old, new, again, volatile)
     return "suspect" if g == "differs" and (form(old) == form(new) or cut_alike(form(old), form(new))) else g
 
@@ -1365,6 +1394,13 @@ def self_test() -> int:
         (work / "c.yaml").write_text(f"source: {{type: postgres}}\nexports:\n  - destination: {{type: local, path: {work}}}\n")
         reader = calibrate()
         assert decoded(probe_status(reader, 7)) == 7
+        slow = subprocess.Popen(["/bin/sh", "-c", "sleep 0.3; exit 9"])
+        waiter = exit_waiter(slow.pid)
+        assert slow.wait() == 9 and (sys.platform != "darwin" or decoded(waiter(5)) == 9), "the exit of a reaped process was lost"
+        (side / "records" / "t").mkdir(parents=True)
+        (side / "records" / "t" / "run.0.json").write_text(json.dumps({"exit": UNFINISHED}))
+        assert [f.name for f in settle_recorders(side, 0)] == ["run.0.json"]
+        shutil.rmtree(side / "records")
         shim = shim_script(side, fake, reader)
         p = subprocess.run([str(shim), "run", "-c", str(work / "c.yaml")], capture_output=True, text=True, timeout=60, check=False)
         assert (p.returncode, p.stdout, p.stderr) == (3, "hello\n", "warn\n"), (p.returncode, p.stdout, p.stderr)
@@ -1405,6 +1441,7 @@ def self_test() -> int:
         while time.monotonic() < deadline and '"stdout"' not in (late.read_text() if late.is_file() else ""):
             time.sleep(0.05)
         rec = json.loads(late.read_text())
+        assert settle_recorders(side, 20) == []
         assert rec["stdout"] == "hello\n" and rec["streams"]["1"] == "file" and (t / "said").read_text() == "hello\n", rec
         assert len(aligned({"<ROOT0>/m_1_20261221T1.json": {"text": "a 5"}, "<ROOT0>/m_2_20261221T2.json": {"text": "a 3"}})[1]["files.<ROOT0>/m_#.json"]) == 2
 
@@ -1433,6 +1470,8 @@ def self_test() -> int:
         assert [d["leaf"] for d in diff] == ["stdout:1"], diff
         assert "| mysql | 1 | 0 | 0 | 1 |" in (out / "report.md").read_text()
     base = {"test": "x", "args": ["run"], "exit": 0, "stdout": "", "files": {}}
+    five = {**base, "exit": 5}
+    assert [grade_record(*r, [], none)["verdict"] for r in ((base, five, five), (base, base, five), (five, five, five))] == ["differs", "unstable", "same"]
     assert grade_record(base, {**base, "exit": "unobserved (reaped by the test first)"}, base, [], none)["verdict"] == "unstable"
     unread = {**base, "files": {"<ROOT0>/p.parquet": {"unreadable": "ModuleNotFoundError: duckdb"}}}
     assert grade_record(unread, unread, unread, [], none)["verdict"] == "unstable"
