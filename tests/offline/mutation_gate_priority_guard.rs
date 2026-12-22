@@ -298,32 +298,15 @@ fn only_a_function_measured_at_zero_leaves_the_graded_class() {
 fn the_mutation_gate_actually_invokes_the_prioritiser() {
     reach_script();
     let mutate = job_shell("mutants-in-diff", 40);
-    for (needle, why) in [(
-        // The audit's oracle must be SCOPED to p2.txt. Reading
-        // `caught.txt` directly (`[ -s ... ]`, as this step did until
-        // 2026-08-22) grades kills on mutants that were never in the
-        // report-only class: cargo-mutants 27.1.0 cannot exclude a
-        // `Genre::StructField` mutant at all, so any the diff contains
-        // leak into the audit corpus whatever the P1 exclusions say. PR
-        // #265 failed `oracle-lied` on four such leaks with 0 of its 68
-        // graded mutants missed.
+    super::nonvacuity::require_needle(
+        &mutate,
+        "mutants.yml's `mutants-in-diff` shell",
         "audit p2.txt",
-        "the P2-audit's oracle, scoped to the class it audits; reading the audit run's \
-             caught.txt directly counts kills on mutants cargo-mutants could not exclude \
-             from that run as proof the classification lied",
-    )] {
-        super::nonvacuity::require_needle(
-            &mutate,
-            "mutants.yml's `mutants-in-diff` shell",
-            needle,
-            1,
-            &format!(
-                "The mutation gate must invoke `{needle}` — it is {why}. If the command moved, \
-                 re-point this guard at it; a prioritiser nobody calls leaves the workflow \
-                 grading the old undifferentiated pile while this file reports green."
-            ),
-        );
-    }
+        1,
+        "The mutation gate must invoke `audit p2.txt`, the P2-audit's oracle scoped to the class it audits: reading the \
+         audit run's caught.txt directly counts kills on mutants cargo-mutants could not exclude from that run as proof \
+         the classification lied.",
+    );
     super::nonvacuity::require_gate_self_test(CLASSIFY);
     super::nonvacuity::require_gate_self_test(REACH);
 }
