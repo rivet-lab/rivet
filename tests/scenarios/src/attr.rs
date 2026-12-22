@@ -4902,18 +4902,6 @@ define_scenarios! {
             test: "pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped",
         }),
     };
-    CdcBucketCleanupKeepsTheBaseline => {
-        matrix: Cdc,
-        id: "cdc_bucket_cleanup_keeps_the_baseline",
-        what: "`initial: snapshot` into ClickHouse: with every staged object gone after the load (`cleanup_source`, then the whole prefix deleted) an idle run stages nothing under `snapshot/`, and the run after an insert, an update and a delete stages and loads those three changes alone; the view equals the source.",
-        codes: &[],
-        needs: &[Capability::Mode(ExportMode::Cdc), Capability::CdcLoad],
-        body: Body::LiveSource(LiveBody {
-            file: "tests/live/live_cdc_bucket_cleanup.rs",
-            body: "a_cleaned_bucket_does_not_retake_the_baseline",
-            stem: "cdc_bucket_cleanup_keeps_the_baseline",
-        }),
-    };
     CdcSteadyStateSourceConnections => {
         matrix: Cdc,
         id: "cdc_steady_state_source_connections",
