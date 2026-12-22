@@ -15,7 +15,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test roast_part_loss -- --ignored`
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -315,9 +315,9 @@ fn rotated_parts_reach_the_destination_whole_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let e = SqlEngine::Oracle;
     let (t, _guard) = e.create(
         "rot_or",
