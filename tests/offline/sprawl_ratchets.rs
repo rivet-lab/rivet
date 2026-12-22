@@ -80,10 +80,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/apply_cmd.rs::run_apply_command#1", 252),
     ("src/pipeline/cdc/sink.rs::run_to_files#1", 210),
     (
-        "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
-        159,
-    ),
-    (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
         272,
     ),
