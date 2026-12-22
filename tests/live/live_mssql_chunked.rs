@@ -1,35 +1,6 @@
-//! Live regression: SQL Server chunked mode with `table:` shortcut auto-resolves
-//! `chunk_column` from PK and supports `chunk_size_memory_mb` — parity with
-//! the same path on Postgres/MySQL. SQL Server (MSSQL) twin of
-//! `tests/live_mysql_chunked.rs`.
+//! Live regressions: SQL Server keyset admission of `chunk_by_key` on unique indexes.
 
 use crate::common::*;
-use crate::live_mysql_chunked::{
-    AMOUNT_COLUMNS, a_memory_budget_shrinks_the_chunk, chunking_resolves_the_primary_key,
-};
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_chunked_auto_resolves_chunk_column_from_pk() {
-    require_alive(LiveService::Mssql);
-    let (table, _drop) = SqlEngine::Mssql.numeric_table(2_000);
-    chunking_resolves_the_primary_key(SqlEngine::Mssql, &table, AMOUNT_COLUMNS);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_chunk_size_memory_mb_derives_chunk_size() {
-    require_alive(LiveService::Mssql);
-    let (table, _drop) = SqlEngine::Mssql.numeric_table(20_000);
-    mssql_exec(&format!("UPDATE STATISTICS {table}"));
-    a_memory_budget_shrinks_the_chunk(
-        SqlEngine::Mssql,
-        &table,
-        "mem_budget",
-        "chunk_size_memory_mb: 1",
-        AMOUNT_COLUMNS,
-    );
-}
 
 /// Epic 18 A2: keyset (seek) pagination on a **non-PK** single-column unique
 /// NOT NULL index — parity with Postgres/MySQL, which already discover every

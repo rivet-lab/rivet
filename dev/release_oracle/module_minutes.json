@@ -94,7 +94,6 @@
   "live_mssql_reconcile_repair": {"tests": 7, "minutes": 0.29},
   "live_mssql_resume": {"tests": 7, "minutes": 0.35},
   "live_mssql_variant": {"tests": 2, "minutes": 0.36},
-  "live_mysql_chunked": {"tests": 2, "minutes": 0.06},
   "live_mysql_chunked_recovery": {"tests": 4, "minutes": 0.2},
   "live_mysql_crash_recovery": {"tests": 4, "minutes": 0.28},
   "live_mysql_reconcile_repair": {"tests": 7, "minutes": 0.21},

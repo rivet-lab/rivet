@@ -19,19 +19,19 @@ scenarios:
   # ── extraction modes ──────────────────────────────────────────────────────
   - id: mode_full
     what: "mode: full — one bounded cursor, one file, re-read each run"
-    postgres: { test: full_mode_repeated_run_accumulates_manifest_entries }
-    mysql:    { test: mysql_full_mode_repeated_run_accumulates_manifest_entries }
-    mssql:    { test: mssql_full_mode_repeated_run_accumulates_manifest_entries }
-    mongo:    { test: mongo_batch_two_rapid_runs_into_same_prefix_do_not_clobber }
+    postgres: { test: snapshot_full_postgres }
+    mysql:    { test: snapshot_full_mysql }
+    mssql:    { test: snapshot_full_mssql }
+    mongo:    { test: snapshot_full_mongo }
     oracle:   { test: every_seeded_oracle_table_exports_every_row }
 
   - id: mode_incremental
     what: "mode: incremental — WHERE cursor > last_value; re-run picks up only new rows"
     needs: [mode_incremental]
-    postgres: { test: incremental_third_run_picks_up_newly_inserted_rows }
-    mysql:    { test: mysql_incremental_third_run_picks_up_newly_inserted_rows }
-    mssql:    { test: mssql_incremental_third_run_picks_up_newly_inserted_rows }
-    oracle:   { test: an_incremental_timestamp_cursor_resumes_past_the_last_row }
+    postgres: { test: incremental_cursor_postgres }
+    mysql:    { test: incremental_cursor_mysql }
+    mssql:    { test: incremental_cursor_mssql }
+    oracle:   { test: incremental_cursor_oracle }
 
   - id: incremental_settle
     what: "exports[].settle — rows export only once older than `after` by the source clock; a separate settle column keeps the cursor below the first unsettled row (no out-of-order skip)"

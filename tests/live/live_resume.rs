@@ -16,6 +16,7 @@
 
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// Helper: materialize the rig's config into a dedicated dir (so the state DB
 /// lives next to it), return the dir + cfg path.
@@ -90,70 +91,6 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
             || stderr.contains("permission")
             || stderr.contains("denied"),
         "the error must name the state store / the write failure:\n{stderr}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn full_mode_repeated_run_accumulates_manifest_entries() {
-    // rivet names output files `<export>_<YYYYMMDD_HHMMSS_mmm>.parquet` with
-    // MILLISECOND granularity, so two back-to-back full runs get distinct names
-    // and neither clobbers the other (LocalDestination idempotent_overwrite would
-    // otherwise collapse a same-name pair). No sleep needed — that this passes
-    // rapid-fire is the run-uniqueness contract (regressed for months at
-    // second-granularity; see roast_rapid_incremental_runs_...).
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
-    let table = seed_pg_numeric_table(10);
-    let export_name = unique_name("qa12_full");
-
-    let rig = Rig::pg_batch(&export_name)
-        .query(&format!(
-            r#"SELECT id, name, amount FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("full")
-        .export_line(r#"columns: { amount: "decimal(12,2)" }"#)
-        .duckdb_oracle();
-    let cfg = rig.config_path();
-
-    let r1 = run_rivet_export(&cfg, &export_name);
-    assert!(r1.status.success(), "first full run failed");
-
-    let r2 = run_rivet_export(&cfg, &export_name);
-    assert!(r2.status.success(), "second full run failed");
-
-    let files = files_with_extension(&rig.out_dir(), "parquet");
-    assert_eq!(
-        files.len(),
-        2,
-        "full mode must produce one file per run; got {files:?}"
-    );
-    // Re-read the destination (not rivet's file count): two full runs of 10 rows
-    // each → 20 physical rows, distinct ids 0..10. Proves both re-exports
-    // materialised every row, not just that two files appeared.
-    // DuckDB, not the parquet crate rivet writes with — a fault in the shared
-    // encode/decode path would otherwise cancel out.
-    assert_eq!(
-        duckdb_parquet_rows(rig.oracle_dir()),
-        20,
-        "two full runs must each materialise all 10 rows"
-    );
-    assert_eq!(
-        duckdb_distinct_i64_set(rig.oracle_dir(), "id"),
-        (0..10).collect::<std::collections::BTreeSet<i64>>(),
-        "full re-export must hold every source id (0..10)"
-    );
-    // The parquet re-read above passes even if the manifest sidecar clobbered.
-    // Assert the dest manifest COPIES (`manifest-<run>.json`, what reconcile / a
-    // warehouse autoloader read) sum BOTH runs: pre-fix a shared prefix held one
-    // clobbered `manifest.json` (last run's rows only) → RED. This is the oracle
-    // the cell's name ("accumulates manifest entries") demands — and it is
-    // fix-sensitive, unlike the `file_log` ledger which accumulates regardless.
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        20,
-        "run-unique manifest copies must sum both runs' rows; a clobbered manifest is silent to the parquet re-read"
     );
 }
 
@@ -360,77 +297,6 @@ fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     assert_eq!(
         files_after_second, files_after_first,
         "incremental second run on unchanged source must not produce duplicates"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn incremental_third_run_picks_up_newly_inserted_rows() {
-    // After a clean incremental cycle, inserting new rows with higher
-    // updated_at values must be picked up by the next run — and only those.
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
-
-    let table_name = unique_name("qa12_inc2");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE TABLE {table_name} (
-            id BIGINT PRIMARY KEY,
-            updated_at TIMESTAMPTZ NOT NULL
-        );
-        INSERT INTO {table_name} (id, updated_at)
-        SELECT g, now() - (interval '1 minute') * (20 - g) FROM generate_series(1, 5) g;"
-    ))
-    .unwrap();
-    let _guard = PgTable::adopt(table_name.clone());
-
-    let export_name = unique_name("qa12_inc2_exp");
-    let rig = Rig::pg_batch(&export_name)
-        .query(&format!(r#"SELECT id, updated_at FROM {table_name}"#))
-        .mode("incremental")
-        .export_line("cursor_column: updated_at")
-        .duckdb_oracle();
-    let cfg = rig.config_path();
-
-    // Run #1 — exports rows 1..5.
-    assert!(run_rivet_export(&cfg, &export_name).status.success());
-    let files_1 = files_with_extension(&rig.out_dir(), "parquet").len();
-
-    // Insert new rows with higher updated_at.
-    c.batch_execute(&format!(
-        "INSERT INTO {table_name} (id, updated_at)
-         SELECT g, now() FROM generate_series(6, 10) g;"
-    ))
-    .unwrap();
-
-    // Sleep so file-name timestamp is distinct from run #1 (see
-    // full_mode_repeated_run_accumulates_manifest_entries for rationale).
-    // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-    // back-to-back sub-second runs must not collide — sleeping here would
-    // mask exactly that regression (matrix audit: sleep-masked class).
-
-    // Run #2 — must pick up rows 6..10.
-    assert!(run_rivet_export(&cfg, &export_name).status.success());
-    let files_2 = files_with_extension(&rig.out_dir(), "parquet").len();
-    assert_eq!(
-        files_2,
-        files_1 + 1,
-        "incremental must produce one additional file for new rows"
-    );
-    // Re-read the destination: after both runs the union must hold ids 1..=10
-    // exactly — proves the second run picked up the newly-inserted rows 6..10
-    // and the first run's rows are still present (no loss across runs).
-    assert_eq!(
-        duckdb_distinct_i64_set(rig.oracle_dir(), "id"),
-        (1..=10).collect::<std::collections::BTreeSet<i64>>(),
-        "after the second run the destination must hold ids 1..=10 exactly"
-    );
-    // DuckDB, not the parquet crate rivet writes with — a fault in the shared
-    // encode/decode path would otherwise cancel out.
-    assert_eq!(
-        duckdb_parquet_rows(rig.oracle_dir()),
-        10,
-        "two incremental runs must export each of the 10 rows exactly once"
     );
 }
 
@@ -806,3 +672,155 @@ fn a_batch_export_records_the_table_it_read_in_its_manifest() {
         m["source"]
     );
 }
+
+/// Two full runs into one prefix: each writes its own files, both hold every key and the manifest copies sum both runs.
+fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
+    require_alive(LiveService::DuckDb);
+    let seeded = seeded_full(kind, 100);
+    let (rig, key) = (&seeded.rig, seeded.key);
+    rig.run_ok();
+    let first = files_with_extension(&rig.out_dir(), "parquet").len();
+    rig.run_ok();
+    let second = files_with_extension(&rig.out_dir(), "parquet").len();
+    if let Some(parts) = seeded.parts {
+        assert_eq!(first, parts, "full mode must produce one file per run");
+    }
+    assert_eq!(
+        second,
+        2 * first,
+        "the second run adds as many files as the first and replaces none"
+    );
+    duckdb_assert_rows_and_distinct(
+        rig.oracle_dir(),
+        key,
+        200,
+        100,
+        "two rapid full runs must each materialise all 100 rows — no clobber",
+    );
+    assert_eq!(
+        duckdb_distinct_set(rig.oracle_dir(), key),
+        (1..=100).map(|i| i.to_string()).collect(),
+        "full re-export must hold every source key"
+    );
+    assert_eq!(
+        dir_manifest_copy_total_rows(&rig.out_dir()),
+        200,
+        "run-unique manifest copies must sum both rapid runs' rows; a clobbered manifest is silent to the parquet re-read"
+    );
+}
+
+/// The third incremental run delivers exactly the rows inserted after the first, and the unchanged second run adds no file.
+fn incremental_third_run_delivers_only_the_new_rows(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    require_alive(LiveService::DuckDb);
+    let (table, _guard) = e.table("qa12_inc2");
+    e.insert(&table, 1..=5, 10, None);
+    let stages = Stages::fresh();
+    let rig = e
+        .staged(
+            e.rig(&table),
+            "incremental",
+            &["cursor_column: server_time"],
+        )
+        .dest_path(stages.path().to_path_buf());
+    let delta = || {
+        rig.run_ok();
+        let added = stages.added();
+        let mut ids = duckdb_dir_parquet_ids(added.path());
+        ids.sort_unstable();
+        (files_with_extension(added.path(), "parquet").len(), ids)
+    };
+
+    assert_eq!(delta(), (1, (1..=5).collect()), "run 1 exports rows 1..=5");
+    assert_eq!(
+        delta(),
+        (0, Vec::new()),
+        "an unchanged source adds no file and no row"
+    );
+    e.insert(&table, 6..=10, 5, None);
+    assert_eq!(
+        delta(),
+        (1, (6..=10).collect()),
+        "incremental must produce one additional file holding exactly the new rows"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(stages.path()),
+        (1..=10).collect::<std::collections::BTreeSet<i64>>(),
+        "after the third run the destination must hold ids 1..=10 exactly"
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(stages.path()),
+        10,
+        "the runs together must export each of the 10 rows exactly once"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_full_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    full_runs_accumulate_in_one_prefix(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_full_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    full_runs_accumulate_in_one_prefix(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_full_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    full_runs_accumulate_in_one_prefix(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_full_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    full_runs_accumulate_in_one_prefix(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_full_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    full_runs_accumulate_in_one_prefix(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_third_run_delivers_only_the_new_rows(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_third_run_delivers_only_the_new_rows(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_third_run_delivers_only_the_new_rows(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_cursor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_third_run_delivers_only_the_new_rows(SourceType::Oracle)
+}
+
+// @generated end
