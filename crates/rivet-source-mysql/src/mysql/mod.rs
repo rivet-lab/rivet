@@ -144,7 +144,7 @@ impl MysqlSource {
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, max_exec_ms)?;
         let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
             if statement_timeout_s > 0 && is_statement_timeout(&e) {
-                crate::source::StatementDurationTimeout::mysql(statement_timeout_s).into()
+                super::StatementDurationTimeout::mysql(statement_timeout_s).into()
             } else {
                 anyhow::Error::new(e)
             }
@@ -348,7 +348,7 @@ fn introspect_mysql_on(
                AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
         (&schema, &table),
     )?;
-    let keyset_keys = crate::source::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
+    let keyset_keys = super::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
 
     let int_columns: Vec<String> = conn
         .exec::<(String,), _, _>(
@@ -727,11 +727,11 @@ fn mysql_run_export(
     cursor_param: Option<&str>,
     tuning: &SourceTuning,
     column_overrides: &ColumnOverrides,
-    sink: &mut dyn crate::source::BatchSink,
+    sink: &mut dyn super::BatchSink,
 ) -> Result<usize> {
     let wrap_timeout = |e: mysql::Error| -> anyhow::Error {
         if tuning.statement_timeout_s > 0 && is_statement_timeout(&e) {
-            crate::source::StatementDurationTimeout::mysql(tuning.statement_timeout_s).into()
+            super::StatementDurationTimeout::mysql(tuning.statement_timeout_s).into()
         } else {
             anyhow::Error::new(e)
         }
@@ -892,7 +892,7 @@ impl Catalog for MysqlSource {
     }
 }
 
-impl crate::source::Source for MysqlSource {
+impl super::Source for MysqlSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
@@ -923,8 +923,8 @@ impl crate::source::Source for MysqlSource {
 
     fn export(
         &mut self,
-        request: &crate::source::ExportRequest<'_>,
-        sink: &mut dyn crate::source::BatchSink,
+        request: &super::ExportRequest<'_>,
+        sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
         let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(target: "rivet::source::mysql",
