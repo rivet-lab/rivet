@@ -4,6 +4,7 @@ use percent_encoding::utf8_percent_encode;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
+use super::capability::{EngineCapabilities as _, url_form};
 use super::resolve::resolve_env_vars;
 use crate::secret::Secret;
 use crate::tuning::{TuningConfig, TuningProfile};
@@ -381,15 +382,9 @@ impl SourceConfig {
                 ),
             });
 
-        let port = self.port.unwrap_or(default_port(self.source_type));
-
-        let scheme = match self.source_type {
-            SourceType::Postgres => "postgresql",
-            SourceType::Mysql => "mysql",
-            SourceType::Mssql => "sqlserver",
-            SourceType::Oracle => "oracle",
-            SourceType::Mongo => "mongodb",
-        };
+        let form = url_form(self.source_type);
+        let port = self.port.unwrap_or(form.default_port);
+        let scheme = form.scheme;
 
         let user_enc = utf8_percent_encode(user, USERINFO);
         let host = bracket_ipv6(host);
@@ -575,24 +570,13 @@ pub fn source_state_key(source_type: SourceType, url: &str) -> String {
     canonical_source_key(&key)
 }
 
-/// The port an engine listens on when a URL names none.
-fn default_port(source_type: SourceType) -> u16 {
-    match source_type {
-        SourceType::Postgres => 5432,
-        SourceType::Mysql => 3306,
-        SourceType::Mssql => 1433,
-        SourceType::Oracle => 1521,
-        SourceType::Mongo => 27017,
-    }
-}
-
 /// A source key in the one spelling it is stored under.
 pub fn canonical_source_key(key: &str) -> String {
     let key = crate::redact::redact_keyword_passwords(key);
     let Some((engine, rest)) = key.split_once("://") else {
         return key;
     };
-    let Some(port) = SourceType::from_key_name(engine).map(default_port) else {
+    let Some(port) = SourceType::from_key_name(engine).map(|e| url_form(e).default_port) else {
         return key;
     };
     let (hosts, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
