@@ -163,16 +163,22 @@ fn log_chunk_boundaries_list(export_name: &str, chunks: &[(i64, i64)]) {
     }
 }
 
-/// Sparsity line from a scan-free row **estimate** (catalog stats, never `COUNT(*)`), and whether the range is sparse.
+/// Sparsity line from a scan-free row **estimate** (catalog stats, never `COUNT(*)`), and whether the boundaries are listed after it.
 fn chunk_sparsity_line(
     export_name: &str,
     chunk_column: &str,
     chunk_size: usize,
-    min_val: i64,
-    max_val: i64,
+    (min_val, max_val): (i64, i64),
     chunk_count: usize,
-    row_estimate: i64,
+    row_estimate: Option<i64>,
 ) -> (bool, String) {
+    let Some(row_estimate) = row_estimate else {
+        let line = format!(
+            "export '{}': {} BETWEEN window(s) from `{}` min..max (no scan-free row estimate available — sparsity check skipped, no COUNT(*))",
+            export_name, chunk_count, chunk_column,
+        );
+        return (chunk_count <= 24, line);
+    };
     let info = crate::plan::analysis::chunk_sparsity_from_counts(
         row_estimate,
         min_val,
@@ -411,33 +417,17 @@ pub(crate) fn detect_and_generate_chunks(
         }
     }
 
-    match row_estimate {
-        Some(est) => {
-            let (sparse, line) = chunk_sparsity_line(
-                export_name,
-                chunk_column,
-                chunk_size,
-                min_val,
-                max_val,
-                chunks.len(),
-                est,
-            );
-            log::info!("{line}");
-            if sparse {
-                log_chunk_boundaries_list(export_name, &chunks);
-            }
-        }
-        None => {
-            log::info!(
-                "export '{}': {} BETWEEN window(s) from `{}` min..max (no scan-free row estimate available — sparsity check skipped, no COUNT(*))",
-                export_name,
-                chunks.len(),
-                chunk_column,
-            );
-            if chunks.len() <= 24 {
-                log_chunk_boundaries_list(export_name, &chunks);
-            }
-        }
+    let (list, line) = chunk_sparsity_line(
+        export_name,
+        chunk_column,
+        chunk_size,
+        (min_val, max_val),
+        chunks.len(),
+        row_estimate,
+    );
+    log::info!("{line}");
+    if list {
+        log_chunk_boundaries_list(export_name, &chunks);
     }
 
     Ok(chunks)
@@ -1022,22 +1012,29 @@ mod tests {
         assert!(sparse_chunk_action(40, None, 100_000).is_none());
     }
 
-    /// The sparsity line names the fill, the empty share, the span and the windows for a sparse key, and the density for a dense one.
+    /// The sparsity line names the fill, the empty share, the span and the windows for a sparse key, the density for a dense one, and the window count without an estimate.
     #[test]
     fn the_sparsity_line_states_the_measured_numbers() {
-        let (sparse, line) = chunk_sparsity_line("e", "id", 10, 0, 1000, 100, 50);
+        let (sparse, line) = chunk_sparsity_line("e", "id", 10, (0, 1000), 100, Some(50));
         assert!(sparse);
         assert_eq!(
             line,
             "export 'e': sparse `id` range — ~5.00% of the min..max ID band contains rows (~95.0% of logical windows likely empty). \
              rows≈50 (est), span≈1000, chunk_size=10, ~100 logical windows, 100 BETWEEN chunks. Computed boundaries:"
         );
-        let (sparse, line) = chunk_sparsity_line("e", "id", 10, 0, 100, 10, 80);
+        let (sparse, line) = chunk_sparsity_line("e", "id", 10, (0, 100), 10, Some(80));
         assert!(!sparse);
         assert_eq!(
             line,
             "export 'e': `id` range looks dense enough for BETWEEN chunking (rows≈80 est, span≈100, density≈0.800000, 10 chunks); continuing"
         );
+        let (list, line) = chunk_sparsity_line("e", "id", 10, (0, 100), 24, None);
+        assert!(list);
+        assert_eq!(
+            line,
+            "export 'e': 24 BETWEEN window(s) from `id` min..max (no scan-free row estimate available — sparsity check skipped, no COUNT(*))"
+        );
+        assert!(!chunk_sparsity_line("e", "id", 10, (0, 100), 25, None).0);
     }
 
     #[test]
