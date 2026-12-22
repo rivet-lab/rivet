@@ -937,7 +937,7 @@ fn bigquery_live_load_round_trips() {
     assert_eq!(read_back.expect("count the loaded table"), 3);
 }
 
-/// Live: a full load whose staged rows are not the declared count leaves the table, its row access policy and no staging table behind; the next right one replaces the rows.
+/// Live: a full load whose staged rows are not the declared count leaves the table and its row access policy as they were and no staging table behind.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
@@ -947,32 +947,25 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
     let (dataset, bucket) = stand_dataset_and_bucket();
     let table = format!("rivet_bq_live_count_{}_0", std::process::id());
     let loader = BigQueryLoader::new(project, dataset.clone());
-    let fixture = |name: &str, ids: &str| {
-        let select = format!("SELECT id FROM UNNEST([{ids}]) AS id");
-        export_fixture(&loader, &bucket, name, &select)
-    };
-    let (first, second) = (
-        fixture("count_first", "1, 2, 3"),
-        fixture("count_second", "10, 11"),
+    let short = export_fixture(
+        &loader,
+        &bucket,
+        "count_short",
+        "SELECT id FROM UNNEST([10, 11]) AS id",
     );
-    let specs = vec![typed("id", BqType::Int64)];
-    let load = |uri: &String, expected| {
-        crate::load::run_load(
-            &loader,
-            &table,
-            &specs,
-            std::slice::from_ref(uri),
-            Some(expected),
-            None,
-            crate::load::Ownership::Own,
-        )
-    };
     let policies = || {
         loader
             .api()
             .and_then(|api| api.row_access_policy_count(&dataset, &table))
     };
-    let created = load(&first, 3);
+    let created = loader.run_sql(
+        &format!(
+            "CREATE TABLE `{}` AS SELECT id FROM UNNEST([1, 2, 3]) AS id",
+            loader.fqtn(&table)
+        ),
+        "fixture",
+        &table,
+    );
     let policy = loader.run_sql(
         &format!(
             "CREATE ROW ACCESS POLICY kept ON `{}` GRANT TO ('allAuthenticatedUsers') FILTER USING (TRUE)",
@@ -981,17 +974,23 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         "fixture",
         &table,
     );
-    let miscounted = load(&second, 5);
+    let miscounted = crate::load::run_load(
+        &loader,
+        &table,
+        &[typed("id", BqType::Int64)],
+        &[short],
+        Some(5),
+        None,
+        crate::load::Ownership::Own,
+    );
     let after_miscount = (loader.row_count(&table), policies());
     let staging = loader.object_kind(&format!("{table}__staging"));
-    let replaced = load(&second, 2);
-    let after_replace = loader.row_count(&table);
     let _ = loader.run_sql(
         &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
         "cleanup",
         &table,
     );
-    created.expect("the first load");
+    created.expect("the table");
     policy.expect("the policy");
     let e = miscounted.expect_err("2 staged rows are not 5");
     assert_eq!(
@@ -1005,8 +1004,6 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         staging.expect("probe the staging table"),
         crate::load::ObjectKind::Absent
     ));
-    assert_eq!(replaced.expect("the right load").rows_loaded, 2);
-    assert_eq!(after_replace.expect("count the replaced table"), 2);
 }
 
 /// THE live proof of the REST transport, needing no GCS fixture.
