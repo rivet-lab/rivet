@@ -1,0 +1,1 @@
+- **Harness: the two MySQL spatial stream-upgrade cells run the pinned 0.32.1 release, not the previous one.** They prove that rows streamed in the old form keep it across an upgrade. 0.34.0 already streams the new form, so with it as the previous release one cell was red on every full gate slice and the other no longer crossed the change.

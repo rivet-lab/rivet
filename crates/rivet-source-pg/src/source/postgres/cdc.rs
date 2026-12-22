@@ -4950,13 +4950,18 @@ mod tests {
         assert_eq!(slot_plugin_on(&mut c, &slot).unwrap(), None);
     }
 
-    /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics.
+    /// One scratch database with `setup_statements` applied: the catalog tuples one session open over `public.t` reads, counted once every other backend has exited and flushed its statistics; one measurement at a time on the server, a neighbour's DDL makes a session re-read its catalog.
     fn session_open_catalog_tuples(
         tag: &str,
         setup_statements: &[String],
         configured: &[String],
     ) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
+        admin
+            .batch_execute(
+                "SELECT pg_advisory_lock(hashtext('rivet_test_session_open_catalog_tuples'))",
+            )
+            .unwrap();
         let db = crate::object_name::unique_name(&format!("rivet_pgd_scan_{tag}"));
         let slot = db.clone();
         admin

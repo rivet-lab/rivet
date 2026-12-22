@@ -49,6 +49,9 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         Capability::Mode(ExportMode::Cdc) => Some(build("cdc", checkpointed, "")),
         Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(engine, mode), "")),
         Capability::RangeSplit => None,
+        Capability::PartitionBy => Some(
+            build("full", "    partition_by: ts\n", "").replace("\"p/\"", "\"p/{partition}/\""),
+        ),
         Capability::CdcLoad => Some(build(
             "cdc",
             checkpointed,
