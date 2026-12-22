@@ -1007,7 +1007,7 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
 /// it, not dropped.
 #[test]
 #[ignore = "live: requires docker compose mongo replica set"]
-fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
+fn mongo_cdc_delivers_a_column_added_to_the_source() {
     let _mongo = needs::<MongoRs>();
     let db = unique_name("hot_field");
     let m = MongoTest::connect(mongo_rs_port(), &db);

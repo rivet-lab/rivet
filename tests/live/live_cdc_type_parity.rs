@@ -2008,7 +2008,7 @@ fn census_violations(rig: &Rig, want: i64) -> Vec<String> {
 
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + duckdb"]
-fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn postgres_cdc_delivers_values_as_batch_does() {
     let ((_pg_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((PostgresCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use postgres::NoTls;
@@ -2137,7 +2137,7 @@ fn assert_ledger_delivered(st: &Stand, n: i64, mut bad: Vec<String>) {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn mysql_cdc_delivers_values_as_batch_does() {
     let ((_mysql_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((MysqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use mysql::prelude::Queryable;
@@ -2182,7 +2182,7 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + duckdb"]
-fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn mssql_cdc_delivers_values_as_batch_does() {
     let ((_mssql_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((MssqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
     let _serial = cross_process_serial("mssql_cdc");
@@ -2227,7 +2227,7 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + duckdb"]
-fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn oracle_cdc_delivers_values_as_batch_does() {
     let ((_oracle, _duckdb), (_clickhouse, _gcs)) =
         needs::<((Oracle, DuckDb), (ClickHouse, FakeGcs))>();
     let _serial = cross_process_serial("oracle_cdc");

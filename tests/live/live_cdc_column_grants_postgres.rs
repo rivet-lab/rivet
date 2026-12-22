@@ -219,7 +219,7 @@ fn change(op: &str, id: i64, name: &str) -> Change {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
-fn a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres() {
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres() {
     a_column_grant_role_delivers_only_what_it_may_read(
         "DEFAULT",
         vec![
