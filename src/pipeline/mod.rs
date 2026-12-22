@@ -53,7 +53,7 @@ mod sink;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
-pub use unit_driver::{BatchRunner, UnitPhase, runner_cells};
+pub use rivet_core::facade::runner::{BatchRunner, UnitPhase};
 pub(crate) mod validate;
 pub(crate) mod validate_cmd;
 pub(crate) mod validate_manifest;

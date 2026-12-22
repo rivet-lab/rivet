@@ -80,7 +80,7 @@ mod without_oracle {
         }
 
         fn columns_from_grants_boundary(&self) -> &'static str {
-            rivet_source_mysql::facade::mysql::MysqlEngine.columns_from_grants_boundary()
+            crate::source::mysql::MysqlEngine.columns_from_grants_boundary()
         }
 
         fn resolve_column_grants(

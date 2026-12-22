@@ -1,14 +1,16 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
-use super::ExportMode;
+use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
+use crate::runner::{BatchRunner, UnitPhase};
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
     ($cb:ident) => {
         $cb! {
             RangeSplit,
+            PartitionBy,
             CdcLoad,
             ContinuousCdc,
             CdcResumeWithoutCheckpoint,
@@ -57,6 +59,15 @@ pub(crate) struct UrlForm {
     pub(crate) scheme: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) default_port: u16,
+}
+
+/// How an engine cuts one keyset export for `parallel` workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysetFanOut {
+    /// Ranges of the key column, sampled with SQL.
+    KeyRanges,
+    /// Ranges of a collection's `_id`.
+    IdRanges,
 }
 
 /// What an engine answers for one capability.
@@ -109,6 +120,7 @@ impl Capability {
         match self {
             Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
             Capability::RangeSplit => "range_split".into(),
+            Capability::PartitionBy => "partition_by".into(),
             Capability::CdcLoad => "cdc_load".into(),
             Capability::ContinuousCdc => "continuous_cdc".into(),
             Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
@@ -176,6 +188,15 @@ pub trait EngineCapabilities {
     /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
     fn range_split(self) -> Answer;
 
+    /// Whether an export can be split by the values of `partition_by:`.
+    fn partition_by(self) -> Answer;
+
+    /// How a keyset export fans out across `parallel` workers.
+    fn keyset_fan_out(self) -> KeysetFanOut;
+
+    /// The `source.mongo:` options this engine honours, `None` where the block is ignored.
+    fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig>;
+
     /// Whether a CDC stream from this engine can load into a warehouse.
     fn cdc_load(self) -> Answer;
 
@@ -205,6 +226,7 @@ impl EngineCapabilities for SourceType {
         match capability {
             Capability::Mode(mode) => self.mode_answer(mode.as_str(), Some(mode)),
             Capability::RangeSplit => self.range_split(),
+            Capability::PartitionBy => self.partition_by(),
             Capability::CdcLoad => self.cdc_load(),
             Capability::ContinuousCdc => self.continuous_cdc(),
             Capability::CdcResumeWithoutCheckpoint => self.cdc_resume_without_checkpoint(),
@@ -258,6 +280,40 @@ impl EngineCapabilities for SourceType {
                 codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                 "this engine has no inline SQL range literal to split an export on",
             )),
+        }
+    }
+
+    fn partition_by(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                Answer::Supported
+            }
+            SourceType::Mongo => Answer::Refused(Refusal::new(
+                codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                format!(
+                    "partition_by is not supported on a {self:?} source — it builds SQL \
+                     min/max/NULL probes over the partition column. Drop `partition_by:` and \
+                     export the collection whole."
+                ),
+            )),
+        }
+    }
+
+    fn keyset_fan_out(self) -> KeysetFanOut {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                KeysetFanOut::KeyRanges
+            }
+            SourceType::Mongo => KeysetFanOut::IdRanges,
+        }
+    }
+
+    fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig> {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                None
+            }
+            SourceType::Mongo => block,
         }
     }
 
@@ -353,9 +409,101 @@ impl EngineCapabilities for SourceType {
     }
 }
 
+/// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
+pub trait RunnerCapabilities {
+    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
+    fn needs(self) -> Option<Capability>;
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    fn runs_on(self, source: SourceType) -> bool;
+
+    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool;
+}
+
+impl RunnerCapabilities for BatchRunner {
+    fn needs(self) -> Option<Capability> {
+        match self {
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                Some(Capability::Mode(ExportMode::Full))
+            }
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
+            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+        }
+    }
+
+    fn runs_on(self, source: SourceType) -> bool {
+        match self {
+            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
+            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
+            BatchRunner::Single
+            | BatchRunner::KeysetSequential
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => self
+                .needs()
+                .is_some_and(|capability| source.refusal(capability).is_none()),
+        }
+    }
+
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
+        match phase {
+            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
+            UnitPhase::CursorCommit => commits_cursor(self, mode),
+        }
+    }
+}
+
+/// Whether a successful run of `runner` in `mode` leaves a high-water the job commits as its cursor.
+fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
+    match runner {
+        BatchRunner::Single => match mode {
+            ExportMode::Incremental => true,
+            ExportMode::Full | ExportMode::Chunked | ExportMode::TimeWindow | ExportMode::Cdc => {
+                false
+            }
+        },
+        BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
+        BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedParallel
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::ChunkedParallelCheckpoint
+        | BatchRunner::MongoParallel => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_have_its_loop() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert_eq!(
+                    runner.runs_on(kind),
+                    runner != BatchRunner::MongoParallel,
+                    "{kind:?} {runner:?}"
+                );
+            }
+        }
+        for &runner in BatchRunner::ALL {
+            let on_mongo = matches!(
+                runner,
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+            );
+            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
+        }
+    }
 
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]
@@ -373,6 +521,7 @@ mod tests {
                 "mode_time_window",
                 "mode_cdc",
                 "range_split",
+                "partition_by",
                 "cdc_load",
                 "continuous_cdc",
                 "cdc_resume_without_checkpoint",
@@ -387,19 +536,17 @@ mod tests {
     #[test]
     fn a_document_store_supports_only_full_and_cdc() {
         for mode in ExportMode::ALL {
-            let mongo = SourceType::Mongo.refusal(Capability::Mode(mode));
-            assert_eq!(
-                mongo.is_none(),
-                matches!(mode, ExportMode::Full | ExportMode::Cdc),
-                "{mode:?}"
-            );
-            for engine in SourceType::ALL.into_iter().filter(|e| e.is_sql()) {
-                assert_eq!(
-                    engine.refusal(Capability::Mode(mode)),
-                    None,
-                    "{engine:?} {mode:?}"
-                );
-            }
+            let refused_by: Vec<SourceType> = SourceType::ALL
+                .into_iter()
+                .filter(|e| e.refusal(Capability::Mode(mode)).is_some())
+                .collect();
+            let want = match mode {
+                ExportMode::Full | ExportMode::Cdc => vec![],
+                ExportMode::Incremental | ExportMode::Chunked | ExportMode::TimeWindow => {
+                    vec![SourceType::Mongo]
+                }
+            };
+            assert_eq!(refused_by, want, "{mode:?}");
         }
     }
 
@@ -441,6 +588,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
+        assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
         assert_eq!(refused_by(Capability::CdcLoad), vec![Oracle]);
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
         assert_eq!(

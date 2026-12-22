@@ -1,5 +1,5 @@
 # Runner-coverage matrix: every per-export feature is applied on every export runner, not only the single-batch path.
-# The columns are `BatchRunner::ALL` (src/pipeline/unit_driver.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs; a runner added to the enum needs a cell in every row.
+# The columns are `BatchRunner::ALL` (crates/rivet-core/src/runner.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs; a runner added to the enum needs a cell in every row.
 # A cell is exactly one of:
 #   test: <fn>  the feature is applied on this runner and the named test proves it.
 #   na:   <why> the feature does not apply to this runner, or it is injected at a shared seam no runner can bypass.

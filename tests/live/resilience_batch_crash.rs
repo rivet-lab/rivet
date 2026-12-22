@@ -5,6 +5,7 @@
 use crate::common::need::{DuckDb, needs_source};
 use crate::common::*;
 use mysql::prelude::Queryable;
+use rivet::config::capability::RunnerCapabilities as _;
 use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
 use rivet_scenarios::leftover;
@@ -487,7 +488,7 @@ macro_rules! sql_runner {
         const $row: Runner = Runner {
             engine: SourceType::$engine,
             name: $name,
-            kind: leftover::column_runner(SourceType::$engine),
+            kind: BatchRunner::Single,
             mode: ExportMode::Incremental,
             id_column: "id",
             value_expr: "v",
@@ -512,7 +513,7 @@ sql_runner!(ORACLE, Oracle, "oracle");
 const MONGO: Runner = Runner {
     engine: SourceType::Mongo,
     name: "mongo",
-    kind: leftover::column_runner(SourceType::Mongo),
+    kind: BatchRunner::KeysetSequential,
     mode: ExportMode::Full,
     id_column: "_id",
     value_expr: "json_extract_string(document, '$.v')",
@@ -705,7 +706,7 @@ fn hook_stays_silent(runner: &'static Runner, phase: UnitPhase) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !stderr.contains(INJECTED),
-        "BatchRunner::reaches says {:?} in {:?} never reaches {}: the run of {} must succeed without the injection; stderr:\n{stderr}",
+        "RunnerCapabilities::reaches says {:?} in {:?} never reaches {}: the run of {} must succeed without the injection; stderr:\n{stderr}",
         runner.kind,
         runner.mode,
         phase.hook(),
@@ -725,7 +726,7 @@ fn runner_is_refused(runner: &'static Runner, phase: UnitPhase, kind: SourceType
         out.status.code() == Some(1)
             && stderr.contains("[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED]")
             && !stderr.contains(INJECTED),
-        "BatchRunner::runs_on says {kind:?} lacks {:?}: the run of {} must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before {}; stderr:\n{stderr}",
+        "RunnerCapabilities::runs_on says {kind:?} lacks {:?}: the run of {} must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before {}; stderr:\n{stderr}",
         runner.kind,
         runner.name,
         phase.hook()
