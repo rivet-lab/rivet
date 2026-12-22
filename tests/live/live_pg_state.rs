@@ -10,11 +10,13 @@
 //!
 //! The test database must exist; tables are created / migrated automatically.
 
+use crate::common::need::*;
 use rivet::state::{StateRef, StateStore};
 
 /// Open a Postgres-backed `StateStore` on `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
 fn pg_store() -> Option<StateStore> {
     let url = crate::common::pg_state_url()?;
+    let _postgres_state = needs::<PostgresState>();
     Some(StateStore::open_at_ref(&StateRef::Postgres(url.into())).expect("open pg state store"))
 }
 
@@ -484,6 +486,7 @@ fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
     let Some(admin_url) = crate::common::pg_state_url() else {
         return;
     };
+    let _postgres_state = needs::<PostgresState>();
     let name = format!(
         "rivet_migrace_{}",
         chrono::Utc::now().timestamp_micros().unsigned_abs()
@@ -555,6 +558,7 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     if !admin_url.starts_with("postgres") {
         return crate::common::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
     }
+    let _postgres_state = needs::<PostgresState>();
     let name = format!(
         "rivet_uow_{}",
         chrono::Utc::now().timestamp_micros().unsigned_abs()
@@ -597,6 +601,7 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
     let Some(good) = crate::common::pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let dead = "postgresql://rivet:rivet@127.0.0.1:1/rivet_state";
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_setup_state");
@@ -687,6 +692,7 @@ fn a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out
     let Some(url) = crate::common::pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let remote = crate::common::remote_spelling_of_loopback(&url);
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_state_tls");
@@ -751,8 +757,9 @@ fn a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out
 /// records the source key there, `run` keeps its cursor there, and nothing is created beside the
 /// config. A second state URL that would leave the file beside the config behind is refused.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sqlite_state_url_keeps_init_and_run_in_one_file_and_refuses_to_leave_state_behind() {
+    let postgres = needs::<Postgres>();
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_sqlite_url");
     c.batch_execute(&format!(
@@ -769,14 +776,14 @@ fn a_sqlite_state_url_keeps_init_and_run_in_one_file_and_refuses_to_leave_state_
     let cfg = cfg_dir.path().join("rivet.yaml");
     let envs = [
         ("RIVET_STATE_URL", url.as_str()),
-        ("DATABASE_URL", crate::common::POSTGRES_URL),
+        ("DATABASE_URL", &postgres.url()),
     ];
     let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
     let init = crate::common::run_rivet_env(
         &[
             "init",
             "--source",
-            crate::common::POSTGRES_URL,
+            &postgres.url(),
             "--table",
             &tbl,
             "--mode",
@@ -824,7 +831,7 @@ fn a_sqlite_state_url_keeps_init_and_run_in_one_file_and_refuses_to_leave_state_
         &["run", "-c", cfg.to_str().unwrap()],
         &[
             ("RIVET_STATE_URL", elsewhere.as_str()),
-            ("DATABASE_URL", crate::common::POSTGRES_URL),
+            ("DATABASE_URL", &postgres.url()),
         ],
     );
     assert_eq!(refused.status.code(), Some(5), "{}", said(&refused));
@@ -843,8 +850,9 @@ fn a_sqlite_state_url_keeps_init_and_run_in_one_file_and_refuses_to_leave_state_
 /// twice, a second empty file refused again, and unsetting the variable delivers from the state
 /// beside the config.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out() {
+    let _postgres = needs::<Postgres>();
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_sqlite_move");
     c.batch_execute(&format!(

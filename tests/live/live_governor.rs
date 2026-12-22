@@ -25,7 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{MssqlGovernor, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 use std::sync::Arc;
@@ -142,7 +142,7 @@ impl Drop for PressureWriter {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn governor_activates_and_run_completes() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     const N: usize = 1000;
     let table = seed_pg_numeric_table(i64::try_from(N).unwrap());
@@ -196,7 +196,7 @@ fn governor_activates_and_run_completes() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn governor_backs_off_under_concurrent_write_pressure() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -360,7 +360,7 @@ fn governor_does_not_deadlock_when_chunks_fail() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_governor_backs_off_under_concurrent_write_pressure() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -459,7 +459,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     use mysql::prelude::Queryable;
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     // Quiet window FIRST, then the mysql-globals lock (this test flips
     // server-wide tmp-table globals; a sibling restoring them mid-run could
     // deflate the spill delta below the activation guard).
@@ -666,7 +666,7 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     use mysql::prelude::Queryable;
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     // Quiet window FIRST (cross-engine CPU/pressure exclusion), then the
     // narrower mysql-globals lock — consistent order, no deadlock.
     let _quiet = quiet_window_guard();
@@ -753,7 +753,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 #[test]
 #[ignore = "live: requires docker-compose postgres"]
 fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -812,7 +812,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // Reproduced 2026-08-16: alone it passes in 12.98s; under a concurrent
     // commit driver it fails with CI's exact message and shed pattern
     // (4 -> 3 -> 2 -> 1). The governor was RIGHT both times; the fixture was not.
-    let _governor = needs::<MssqlGovernor>();
+    let (_governor, _duckdb) = needs::<(MssqlGovernor, DuckDb)>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -1036,6 +1036,7 @@ fn pg18_governor_samples_the_modern_checkpointer_catalog() {
         );
         return;
     }
+    needs::<()>();
     let _quiet = quiet_window_guard();
 
     let table = format!("gov_pg18_{}", std::process::id());
@@ -1147,7 +1148,7 @@ fn pg_modern_exec(sql: &str) {
 fn mysql_governor_backs_off_under_real_redo_pressure() {
     use mysql::prelude::Queryable;
 
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let _quiet = quiet_window_guard();
     let _globals = mysql_globals_guard();
 
@@ -1494,7 +1495,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     // writer to be the thing moving the counter. On the shared server it failed
     // by going inert — "committed 3 40-transaction batches (needs >= 5)" — a
     // loaded runner starving the fixture rather than the product misbehaving.
-    let _governor = needs::<MssqlGovernor>();
+    let (_governor, _duckdb) = needs::<(MssqlGovernor, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     // The exact counter `MssqlSource::sample_governor_pressure` reads — the
@@ -1670,7 +1671,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;
@@ -1773,7 +1774,7 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;

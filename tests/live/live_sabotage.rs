@@ -9,7 +9,7 @@
 //! run reads about itself (`Rig::damage`, `Rig::edit_state`) and grade the next command through
 //! `Rig::delivers_or_refuses`.
 
-use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, PostgresState, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -1177,6 +1177,7 @@ fn bucket_removed(store: Store) {
 
 /// The Postgres state database of a live range-checkpoint export closed to connections, its sessions ended, then opened again.
 fn postgres_state_cut_off() {
+    needs::<(Postgres, PostgresState)>();
     let (_table, rig, _guard) = live(SqlEngine::Pg, "sab_pgstate", Shape::RangeCheckpoint);
     let db = ScratchStateDb::new("sab_state");
     let url = db.url();
@@ -3791,6 +3792,7 @@ fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_sql
 #[ignore = "live: requires docker compose postgres + a PostgreSQL state server + RIVET_LEASE_CARRIER_BIN"]
 fn the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_postgres_state_postgres()
  {
+    needs::<(Postgres, PostgresState)>();
     old_runs_again_after_this_build_was_refused_beside_it(SqlEngine::Pg, true);
 }
 

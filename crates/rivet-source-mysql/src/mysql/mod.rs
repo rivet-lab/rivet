@@ -4,6 +4,7 @@ mod arrow_convert;
 pub(crate) mod cdc;
 mod column_grants;
 mod interface;
+mod preflight;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;

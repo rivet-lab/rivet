@@ -46,6 +46,7 @@ pub fn connect(
 
 /// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
 pub mod without_oracle {
+    use crate::source::preflight::{ExportProbe, ProbedSource};
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -186,6 +187,22 @@ pub mod without_oracle {
         ) -> Result<Vec<Box<dyn KeyRange>>> {
             Err(oracle_feature_missing())
         }
+
+        fn open_export_probe<'a>(
+            &self,
+            _source: ProbedSource<'a>,
+        ) -> Result<Box<dyn ExportProbe + 'a>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
     }
 }
 
@@ -243,6 +260,25 @@ mod without_oracle_tests {
             .err()
             .expect("a build without oracle refuses a key split");
         crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+    }
+
+    /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.
+    #[test]
+    fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
+        let source = crate::source::preflight::ProbedSource {
+            url: "oracle://u@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: false,
+        };
+        let probe = OracleFeatureMissing.open_export_probe(source).err();
+        let vetted = OracleFeatureMissing
+            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .err();
+        for refusal in [probe, vetted] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
     }
 }
 

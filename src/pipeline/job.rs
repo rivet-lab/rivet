@@ -4704,6 +4704,7 @@ mod harm_bracket_tests {
     use crate::source::engine_interface::{
         CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
     };
+    use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     use std::collections::HashMap;
     use std::path::Path;
@@ -4857,6 +4858,22 @@ mod harm_bracket_tests {
             parallel: usize,
         ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
             NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
+        }
+
+        fn open_export_probe<'a>(
+            &self,
+            source: ProbedSource<'a>,
+        ) -> crate::error::Result<Box<dyn ExportProbe + 'a>> {
+            NOTHING.open_export_probe(source)
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+        ) -> crate::error::Result<()> {
+            NOTHING.refuse_uncapturable_cdc_tables(url, tls, tables)
         }
     }
 

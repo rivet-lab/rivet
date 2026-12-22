@@ -106,7 +106,7 @@ fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() 
     // millisecond stamp to prevent exactly this. N rapid runs cannot each occupy
     // a distinct second, so a second-granularity stamp is guaranteed to lose at
     // least one delta. Assert the union of every run's rows survives.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const N: i64 = 6;
     let table_name = unique_name("clobber_inc");
     let mut c = pg_connect();
@@ -174,7 +174,7 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // THIS export's own connection, so no `ALTER DATABASE` that would pollute the
     // shared fixture for parallel tests) and prove the two-run union loses nothing.
     // RED before the `SET LOCAL TimeZone='UTC'` pin in pg_run_export.
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
     let table_name = unique_name("inc_tz");
     let mut c = pg_connect();
@@ -579,7 +579,7 @@ fn incremental_manifest_ships_contiguous_cursor_range() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_null_cursor_cell_is_refused_before_it_can_freeze_the_incremental_cursor() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = unique_name("null_cursor");
     let mut c = pg_connect();

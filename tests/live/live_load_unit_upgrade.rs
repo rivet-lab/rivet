@@ -12,7 +12,7 @@ const KEPT_SENTENCE: &str = "To keep microseconds, declare under the export's `c
 /// A load spec recorded at microseconds meets a nanosecond probe: `run` and `check` refuse twice with the warehouse unchanged, and the printed declaration then delivers the source.
 fn recorded_microseconds_refuse_a_nanosecond_run(kind: WarehouseKind) {
     let e = SqlEngine::Mssql;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "unit") else {
         return;
     };
