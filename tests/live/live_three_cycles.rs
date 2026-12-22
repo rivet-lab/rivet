@@ -393,6 +393,11 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         Vec::<String>::new(),
         "cycle 3 takes no baseline again over the emptied staging"
     );
+    if warehouse == WarehouseKind::ClickHouse {
+        crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
+            &w, &mut scn,
+        );
+    }
 }
 
 /// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.

@@ -4676,7 +4676,7 @@ struct RebaselineSource<'a> {
 }
 
 /// The `TRUNCATE TABLE ...` statement a refusal printed, without its `;`.
-fn printed_truncate(out: &std::process::Output) -> String {
+pub(crate) fn printed_truncate(out: &std::process::Output) -> String {
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
