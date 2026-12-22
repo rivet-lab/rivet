@@ -16,7 +16,7 @@
 //! - Batch below cap: export succeeds silently with no oversized-batch warning.
 //! - `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of the engine, measured over the probe's rows (ADR-0042 D6).
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -434,9 +434,9 @@ fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_memory_budget_logs_the_cap_line_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = seed_oracle_numeric_table(1200);
     let export = unique_name("bmp_cap_or");
     let rig = Rig::oracle_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));

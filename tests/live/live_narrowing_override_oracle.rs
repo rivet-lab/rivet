@@ -1,5 +1,6 @@
 //! The Oracle side of `live_narrowing_override`: a `columns:` time override over `TIMESTAMP(7..9)` is graded per result column on batch and on CDC.
 
+use crate::common::need::{Oracle, needs};
 use crate::common::*;
 use crate::live_narrowing_override::*;
 
@@ -21,9 +22,9 @@ fn table() -> OracleTable {
 
 /// An Oracle batch override is graded per result column: the table, an alias, a join and a CAST to a coarser type each draw the verdict their own column deserves.
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn an_oracle_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let t = table();
     let n = t.name();
     let cases: &[BatchCase] = &[
