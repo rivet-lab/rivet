@@ -1,484 +1,532 @@
+# CDC behaviour matrix: what a `mode: cdc` run must do, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
+#
+# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<engine>_<stem>` or
+# `<stem>_<engine>`.
+# A row that runs once names one test and claims only what it asserts: a fact of one engine, or per-engine tests that do not all exist or grade different
+# things. Such rows are not engine-complete: a new engine does not force a test for them.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
   - id: cdc_initial_snapshot_then_stream
-    what: "initial: snapshot covers pre-existing rows, then streams live changes"
-    postgres: { test: pg_cdc_initial_snapshot_covers_preexisting_rows_then_streams }
-    mysql:    { test: cdc_initial_snapshot_covers_preexisting_rows_then_streams }
-    mssql:    { test: mssql_cdc_initial_snapshot_covers_preexisting_rows_then_streams }
-    mongo:    { test: mongo_cdc_initial_snapshot_covers_preexisting_rows }
-    oracle:   { test: oracle_cdc_initial_snapshot_covers_preexisting_rows }
-
-  - id: cdc_insert_capture
-    what: "an INSERT is captured (op sequence / after-image)"
-    postgres: { test: streams_insert_update_delete }
-    mysql:    { test: streams_typed_insert_update_delete }
-    mssql:    { test: streams_change_operations }
-    mongo:    { test: mongo_cdc_capture_resume_and_until_current_drain }
-    oracle:   { test: oracle_cdc_resume_captures_only_new_changes }
-
-  - id: cdc_update_capture
-    what: "an UPDATE is captured with the full after-image (and before, where relevant)"
-    postgres: { test: pg_cdc_update_and_delete_carry_full_types }
-    mysql:    { test: cdc_update_and_delete_carry_full_types }
-    mssql:    { test: mssql_cdc_update_and_delete_carry_full_types }
-    mongo:    { test: mongo_cdc_update_and_delete_carry_document }
-    oracle:   { test: oracle_cdc_update_and_delete_carry_full_types }
-
-  - id: cdc_delete_capture
-    what: "a DELETE is captured with its before-image (not an empty after)"
-    postgres: { test: pg_cdc_update_and_delete_carry_full_types }
-    mysql:    { test: cdc_update_and_delete_carry_full_types }
-    mssql:    { test: mssql_cdc_update_and_delete_carry_full_types }
-    mongo:    { test: mongo_cdc_update_and_delete_carry_document }
-    oracle:   { test: oracle_cdc_update_and_delete_carry_full_types }
+    what: "`initial: snapshot`: the first run's snapshot holds the pre-existing rows. PostgreSQL, MySQL, SQL Server and Oracle also assert that the next run delivers the later insert alone; the MongoDB body asserts the snapshot only (500 documents)."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_initial_snapshot_covers_preexisting_rows }
+    mysql: { test: mysql_cdc_initial_snapshot_covers_preexisting_rows }
+    mssql: { test: mssql_cdc_initial_snapshot_covers_preexisting_rows }
+    oracle: { test: oracle_cdc_initial_snapshot_covers_preexisting_rows }
+    mongo: { test: mongo_cdc_initial_snapshot_covers_preexisting_rows }
 
   - id: cdc_resume_only_new_changes
-    what: "resume from the per-engine anchor (slot advance / binlog ckpt / from-LSN / resume token) — 2nd run captures ONLY new changes"
-    postgres: { test: pg_cdc_resume_captures_only_new_changes }
-    mysql:    { test: cdc_resume_captures_only_new_changes }
-    mssql:    { test: mssql_cdc_resume_captures_only_new_changes }
-    mongo:    { test: mongo_cdc_capture_resume_and_until_current_drain }
-    oracle:   { test: oracle_cdc_resume_captures_only_new_changes }
+    what: "new rows are delivered, and a second run from the stored position (PostgreSQL slot, MySQL binlog checkpoint, SQL Server from-LSN, MongoDB resume token, Oracle SCN checkpoint) delivers only the changes made since the first. PostgreSQL, MySQL, SQL Server and Oracle assert the ids and ops of the second run (`insert`; Oracle an `update` beside it); for MongoDB the two runs are the ones after an anchor run, and MongoDB asserts the first of them delivers every new document and the second none."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_resume_captures_only_new_changes }
+    mysql: { test: mysql_cdc_resume_captures_only_new_changes }
+    mssql: { test: mssql_cdc_resume_captures_only_new_changes }
+    oracle: { test: oracle_cdc_resume_captures_only_new_changes }
+    mongo: { test: mongo_cdc_resume_captures_only_new_changes }
+
+  - id: cdc_insert_capture_postgres
+    what: "PostgreSQL change stream, read directly: an INSERT, an UPDATE and a DELETE of one row decode as those three ops in commit order."
+    varies: none
+    cell: { test: streams_insert_update_delete }
+
+  - id: cdc_insert_capture_mysql
+    what: "MySQL change stream, read directly: an INSERT, an UPDATE and a DELETE decode as those three ops with typed after and before images and a binlog position."
+    varies: none
+    cell: { test: streams_typed_insert_update_delete }
+
+  - id: cdc_insert_capture_mssql
+    what: "SQL Server change stream, read directly: the change table yields an INSERT, an update after-image and a DELETE as those three ops."
+    varies: none
+    cell: { test: streams_change_operations }
+
+  - id: cdc_update_and_delete_capture
+    what: "an UPDATE and a DELETE each arrive as a change: the update carries the row as it now is and the delete names the removed row's key. PostgreSQL, MySQL and SQL Server compare the update column by column with a batch export of the row; Oracle asserts the columns the UPDATE did not touch and the whole deleted row; MongoDB asserts the post-image document and the `_id`. SQL Server also grades a legacy LOB delete as refused and the deleted values of the MAX types."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_update_and_delete_carry_the_row }
+    mysql: { test: mysql_cdc_update_and_delete_carry_the_row }
+    mssql: { test: mssql_cdc_update_and_delete_carry_the_row }
+    oracle: { test: oracle_cdc_update_and_delete_carry_the_row }
+    mongo: { test: mongo_cdc_update_and_delete_carry_the_row }
 
   - id: cdc_resume_idle_first_run
-    what: "idle first run captures 0 → change → next run captures it (no re-anchor to current)"
-    postgres: { test: pg_cdc_idle_first_run_then_change_is_captured_not_skipped }
-    mysql:    { test: cdc_idle_first_run_then_change_is_captured_not_skipped }
-    mssql:    { test: mssql_cdc_idle_first_run_then_change_is_captured_not_skipped }
-    mongo:    { test: mongo_cdc_idle_first_run_then_change_is_captured }
-    oracle:   { test: oracle_cdc_idle_first_run_then_change_is_captured }
+    what: "a first run that captures nothing still pins the position: a change made after it is captured by the next run, never skipped to the current position."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_idle_first_run_then_change_is_captured }
+    mysql: { test: mysql_cdc_idle_first_run_then_change_is_captured }
+    mssql: { test: mssql_cdc_idle_first_run_then_change_is_captured }
+    oracle: { test: oracle_cdc_idle_first_run_then_change_is_captured }
+    mongo: { test: mongo_cdc_idle_first_run_then_change_is_captured }
 
   - id: cdc_log_gone_before_first_changes_run
-    what: "a baseline, then the log loses changes before the first changes run (retention cleanup, a re-created capture instance, a dropped slot): the run refuses, twice, and the printed re-baseline remedy ends with destination = source. The same loss after one changes run is fail-loud-matrix `cdc_vanished_anchor_loud`. MySQL and Oracle forge the position instead of purging the server's log (a real purge is server-global and would break concurrent cells); PostgreSQL and MySQL refuse with exit 1 and no RIVET_ code."
-    postgres: { test: pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_gone }
-    mysql:    { test: cdc_resume_from_missing_binlog_fails_loudly_not_silently }
-    mssql:    { test: mssql_cleanup_past_unread_changes_before_the_first_changes_run_is_refused }
-    mongo:    { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo }
-    oracle:   { test: oracle_cdc_resume_past_log_retention_fails_loudly }
+    what: "the position the stream must resume from is gone before the first changes run (PostgreSQL slot dropped under a baseline; SQL Server change rows cleaned up; MongoDB oplog rolled past the resume token; MySQL a checkpoint naming a binlog file the server does not hold; Oracle a checkpoint set below the retained redo): the run fails instead of re-anchoring. All but MySQL also follow the printed re-baseline remedy and assert what the re-read baseline holds (SQL Server and MongoDB refuse twice first); MySQL asserts the failure and that no `_SUCCESS` is written. MySQL and Oracle forge the position instead of purging the server's log."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mysql: { test: mysql_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mssql: { test: mssql_cdc_log_gone_before_the_first_changes_run_is_refused }
+    oracle: { test: oracle_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mongo: { test: mongo_cdc_log_gone_before_the_first_changes_run_is_refused }
 
   - id: cdc_crash_at_least_once
-    what: "crash before checkpoint/ack (cdc_after_flush_before_ack hook) → re-read on resume, never lose"
-    postgres: { test: pg_cdc_crash_after_flush_before_ack_does_not_advance_the_slot }
-    mysql:    { test: cdc_crash_after_flush_before_ack_re_reads_on_resume }
-    mssql:    { test: mssql_cdc_crash_before_checkpoint_re_reads_on_resume }
-    mongo:    { test: mongo_cdc_crash_after_flush_before_ack_re_reads_on_resume }
-    oracle:   { test: oracle_cdc_crash_after_flush_before_ack }
+    what: "a crash after a part is flushed and before the checkpoint or ack (`cdc_after_flush_before_ack`) does not advance the resume position: the next run delivers the un-acked changes again, none lost."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume }
+    mysql: { test: mysql_cdc_crash_before_the_ack_is_reread_on_resume }
+    mssql: { test: mssql_cdc_crash_before_the_ack_is_reread_on_resume }
+    oracle: { test: oracle_cdc_crash_before_the_ack_is_reread_on_resume }
+    mongo: { test: mongo_cdc_crash_before_the_ack_is_reread_on_resume }
 
   - id: cdc_schema_drift
-    what: "a column added / renamed mid-stream is handled (re-resolve schema, map by name)"
-    postgres: { test: pg_cdc_column_added_mid_stream_is_captured }
-    mysql:    { test: cdc_picks_up_a_column_added_between_runs }
-    mssql:    { test: mssql_cdc_column_added_via_new_capture_instance_is_captured }
-    mongo:    { na: "schemaless — a new field rides the verbatim document blob; no fixed per-collection schema to drift" }
-    oracle:   { test: oracle_cdc_picks_up_a_column_added_between_runs }
+    what: "a column added to a captured table after the stream began is delivered with its value: PostgreSQL, MySQL and Oracle on the next run, SQL Server through a new capture instance; MongoDB has no column, and a field added while the run is open is in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_delivers_a_column_added_to_the_source }
+    mysql: { test: mysql_cdc_delivers_a_column_added_to_the_source }
+    mssql: { test: mssql_cdc_delivers_a_column_added_to_the_source }
+    oracle: { test: oracle_cdc_delivers_a_column_added_to_the_source }
+    mongo: { test: mongo_cdc_delivers_a_column_added_to_the_source }
 
-  - id: cdc_stop_after_column_roll
-    what: "a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it: that change is delivered, not acknowledged unwritten"
-    postgres: { test: pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
-    mysql:    { test: mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
-    mssql:    { na: "a capture instance never carries a column added after it was created, so a run open over one stops by code instead of rolling (mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code)" }
-    mongo:    { na: "schemaless — a field added while the run is open is a value in the document column; the run's schema never lacks a name, so no roll for a column occurs" }
-    oracle:   { na: "a run drains only to the SCN current at open and resolves its schema after it, so it never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code)" }
+  - id: cdc_stop_after_column_roll_postgres
+    what: "PostgreSQL: a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it, so the next run delivers that change."
+    varies: none
+    cell: { test: pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
 
-  - id: cdc_whole_db_multiplex
-    what: "one stream over many tables/collections, one anchor, resumes"
-    needs: [cdc_multi_table]
-    postgres: { test: pg_cdc_multi_table_stream_uses_one_slot_and_resumes }
-    mysql:    { test: cdc_multi_table_stream_one_binlog_connection_and_resumes }
-    mongo:    { na: "db.watch() is inherently a single whole-database stream; multi-collection routing is structural (mongo_cdc_mixed_transaction_ending_on_uncaptured_table)" }
-    oracle:   { test: oracle_cdc_two_tables_share_one_window_and_resume }
+  - id: cdc_stop_after_column_roll_mysql
+    what: "MySQL: a run stopped right after the roll a column added while it is open forces resumes at the commit before the change that caused it, so the next run delivers that change."
+    varies: none
+    cell: { test: mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
+
+  - id: cdc_column_added_while_a_run_is_open_mssql
+    what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column."
+    varies: none
+    cell: { test: mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code }
+
+  - id: cdc_column_added_before_an_unread_change_is_mined_oracle
+    what: "Oracle: a change written before an ADD COLUMN and mined after it is refused with RIVET_SOURCE_CDC_UNDECODABLE, nothing delivered and the checkpoint unmoved."
+    varies: none
+    cell: { test: oracle_cdc_a_change_older_than_an_alter_is_refused_by_code }
+
+  - id: cdc_whole_db_multiplex_postgres
+    what: "PostgreSQL: one export over two tables rides one slot, routes each table's changes to its own prefix, and a further run re-reads neither."
+    varies: none
+    cell: { test: pg_cdc_multi_table_stream_uses_one_slot_and_resumes }
+
+  - id: cdc_whole_db_multiplex_mysql
+    what: "MySQL: one export over two tables shares one binlog checkpoint, routes each table's changes to its own prefix, and a further run re-reads neither."
+    varies: none
+    cell: { test: cdc_multi_table_stream_one_binlog_connection_and_resumes }
+
+  - id: cdc_whole_db_multiplex_oracle
+    what: "Oracle: two tables in one export share one mining window and one checkpoint; one transaction over both lands in each table's prefix and a further run delivers only the later change."
+    varies: none
+    cell: { test: oracle_cdc_two_tables_share_one_window_and_resume }
+
+  - id: cdc_uncaptured_collection_in_a_mixed_transaction_mongo
+    what: "MongoDB: a transaction over a captured and an uncaptured collection delivers the captured change and none of the other. No body grades one MongoDB stream over several captured collections resuming: that half of the multi-table property is not covered here."
+    varies: none
+    cell: { test: mongo_cdc_mixed_transaction_ending_on_uncaptured_table }
 
   - id: cdc_seq_total_order
-    what: "__seq gives a total change order (shared commit position + intra-txn tiebreak) for correct current-state dedup"
-    postgres: { test: pg_cdc_intra_transaction_updates_get_distinct_seq }
-    mysql:    { test: cdc_intra_transaction_updates_get_distinct_seq }
-    mssql:    { test: mssql_cdc_intra_transaction_updates_get_distinct_seq }
-    mongo:    { na: "every change-stream event carries a distinct order-preserving resume token, so __seq is always 0; total order is __pos alone (mongo_cdc_soak_dedup_matches_source_current_state)" }
-    oracle:   { test: oracle_cdc_intra_transaction_updates_get_distinct_seq }
+    what: "the changes of one source transaction are ordered, so a current-state dedup over them keeps the last write: PostgreSQL, MySQL, SQL Server and Oracle assert that N updates of one key share one `__pos` with `__seq` 0..N-1 and the greatest holds the committed value; MongoDB asserts that a log with two-write transactions, deduped by (`__pos`, `__seq`), equals the source."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_orders_the_changes_of_one_transaction }
+    mysql: { test: mysql_cdc_orders_the_changes_of_one_transaction }
+    mssql: { test: mssql_cdc_orders_the_changes_of_one_transaction }
+    oracle: { test: oracle_cdc_orders_the_changes_of_one_transaction }
+    mongo: { test: mongo_cdc_orders_the_changes_of_one_transaction }
 
-  - id: cdc_until_current_bounded
-    what: "until_current: true — a bounded run TERMINATES at the open-time bound (position current when the stream opened), even under sustained concurrent writes"
-    postgres: { test: pg_cdc_until_current_terminates_under_sustained_writes }
-    mysql:    { test: cdc_until_current_terminates_under_sustained_writes }
-    mssql:    { test: mssql_cdc_until_current_terminates_under_sustained_writes }
-    mongo:    { test: roast_until_current_terminates_under_sustained_writes_and_keeps_backlog }
-    oracle:   { test: roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing }
+  - id: cdc_until_current_bounded_postgres
+    what: "PostgreSQL: an `until_current` run ends within 30 s while a writer keeps inserting, and delivers the whole backlog written before it."
+    varies: none
+    cell: { test: pg_cdc_until_current_terminates_under_sustained_writes }
 
-  - id: cdc_until_current_sharded_reads_every_write_before_the_run
-    what: "until_current: true on a sharded source — a run delivers every write committed before it started, even when one shard is idle and another lags; chunks moving and runs killed change no row of the destination"
-    postgres: { na: "a PostgreSQL source is one instance with one WAL; there is no second shard whose log can lag behind the position the first one reports" }
-    mysql:    { na: "a MySQL source is one binlog stream per server; the replication position is a single total order, so no shard can lag behind it" }
-    mssql:    { na: "a SQL Server source is one transaction log; its LSN order is total, so no second log can trail the position the first one reports" }
-    mongo:    { test: a_sharded_mongo_run_delivers_every_write_committed_before_it_started, note: "mongos merges the change streams of two shards; the end-to-end cell is a_sharded_mongo_stream_with_chunks_moving_and_runs_killed_loads_into_clickhouse_as_the_source" }
-    oracle:   { na: "an Oracle source is one redo stream per instance read through LogMiner; a single SCN order covers it, so no second stream can trail the position" }
+  - id: cdc_until_current_bounded_mysql
+    what: "MySQL: an `until_current` run ends while a writer keeps inserting, and delivers the whole backlog written before it."
+    varies: none
+    cell: { test: cdc_until_current_terminates_under_sustained_writes }
 
-  - id: cdc_sharded_source_below_6_0_opens_its_stream
-    what: "a CDC run on a sharded source of a version that has no pre-images (MongoDB 4.4 and 5.0) opens its change stream and delivers every write, instead of stopping on the server's refusal of the pre-image request"
-    postgres: { na: "a PostgreSQL source is one instance; its logical decoding takes no per-version option that a sharded layout rejects" }
-    mysql:    { na: "a MySQL source is one binlog stream; the binlog reader takes no per-version option that a sharded layout rejects" }
-    mssql:    { na: "a SQL Server source reads its capture tables; no per-version stream option exists to be rejected" }
-    mongo:    { test: a_sharded_mongo_run_delivers_every_write_committed_before_it_started, note: "the nightly mongo-versions job runs it on 4.4 and 5.0 against a two-shard cluster; the request rule is pinned by the_pre_image_request_follows_the_server_version" }
-    oracle:   { na: "an Oracle source is read through LogMiner; no per-version stream option exists to be rejected" }
+  - id: cdc_until_current_bounded_mssql
+    what: "SQL Server: an `until_current` run ends within 30 s while a writer keeps inserting, and delivers the whole backlog written before it."
+    varies: none
+    cell: { test: mssql_cdc_until_current_terminates_under_sustained_writes }
+
+  - id: cdc_until_current_bounded_mongo
+    what: "MongoDB: an `until_current` run ends within 6 s while a writer keeps upserting, and delivers the whole backlog written before it."
+    varies: none
+    cell: { test: roast_until_current_terminates_under_sustained_writes_and_keeps_backlog }
+
+  - id: cdc_sharded_mongo_run_delivers_every_write_committed_before_it_started
+    what: "MongoDB sharded source (mongos merges two shards' change streams): after each of four rounds of writes a run is made, and the loaded ClickHouse state equals the source, so a run delivers every write committed before it started. The nightly mongo-versions job runs it on 4.4 and 5.0 too, where the stream opens without pre-images; the request rule is pinned by the_pre_image_request_follows_the_server_version. Chunks moving and runs killed are a_sharded_mongo_stream_with_chunks_moving_and_runs_killed_loads_into_clickhouse_as_the_source."
+    varies: none
+    cell: { test: a_sharded_mongo_run_delivers_every_write_committed_before_it_started }
 
   - id: cdc_until_current_open_bound_two_runs
-    what: "DEFER-NOT-DROP: a writer commits through run 1, which terminates and captures a prefix; run 2 drains the tail; the distinct-id union re-read from the parquet equals the SOURCE id set. Termination is load-bearing on the open-time bound for PostgreSQL (continuous slot re-peek — the PG variant runs rollover: 5, the RED shape that hung the pre-bound code) AND MongoDB (a tailable change stream that never empty-polls under sustained writes — the cluster-time bound stops it; disabling the pin hangs the sustained-writes test); MySQL (NON_BLOCK EOF) and SQL Server (Agent scan-gap empty poll) terminate natively, so their bound is a precise-stop refinement and their test proves defer-not-drop (each verified fix-invariant for termination by a disable-bound probe)"
-    postgres: { test: roast_pg_until_current_open_bound_two_runs_lose_nothing }
-    mysql:    { test: roast_mysql_until_current_open_bound_two_runs_lose_nothing }
-    mssql:    { test: roast_mssql_until_current_open_bound_two_runs_lose_nothing }
-    mongo:    { test: roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing }
-    oracle:   { test: roast_oracle_cdc_until_current_open_bound_two_runs_lose_nothing }
+    what: "with a writer committing during run 1, an `until_current` run ends; run 2 drains the rest, and the two runs together hold every id the source holds: the tail is deferred to run 2, never dropped. SQL Server compares the count, sum, minimum and maximum of the ids, not each id. Oracle also asserts that run 1 delivers the backlog, so it has no cdc_until_current_bounded row."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_until_current_open_bound_two_runs_lose_nothing }
+    mysql: { test: mysql_cdc_until_current_open_bound_two_runs_lose_nothing }
+    mssql: { test: mssql_cdc_until_current_open_bound_two_runs_lose_nothing }
+    oracle: { test: oracle_cdc_until_current_open_bound_two_runs_lose_nothing }
+    mongo: { test: mongo_cdc_until_current_open_bound_two_runs_lose_nothing }
 
   - id: cdc_ndjson_bounded
-    what: "the NDJSON driver (rivet cdc without --output) under until_current: terminates at the open-time bound under a live writer and emits the whole pre-open backlog to stdout (no ack by design — stdout is not durable, ADR-0023)"
-    postgres: { test: roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog }
-    mysql:    { na: "one engine-independent driver loop (cdc::run) — anchored once on PostgreSQL, the engine whose Unbounded peek and open-time bound interact" }
-    mssql:    { na: "same driver loop — anchored once on PostgreSQL" }
-    mongo:    { na: "same driver loop — anchored once on PostgreSQL" }
-    oracle:   { na: "same driver loop (Oracle is always a bounded drain; `--stream` is refused) — anchored once on PostgreSQL; Oracle's NDJSON path runs in oracle_cdc_cli_resolves_the_source_from_env_and_file_alike" }
+    what: "the NDJSON driver (`rivet cdc` without `--output`) under a live writer ends and writes the whole backlog committed before it to stdout (ADR-0023: stdout is not durable). One engine-independent driver loop, graded on PostgreSQL; Oracle's NDJSON path runs in oracle_cdc_cli_resolves_the_source_from_env_and_file_alike."
+    varies: none
+    cell: { test: roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog }
 
   - id: cdc_empty_transaction_churn
-    what: "row-less transactions (DDL churn decodes as empty BEGIN/COMMIT) must not pin the replication anchor: a zero-yield run releases the data-free span"
-    postgres: { test: roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot }
-    mysql:    { na: "no consume-retention coupling — the binlog purges on the server's schedule regardless of reader position; an unread empty span costs nothing" }
-    mssql:    { na: "no consume-retention coupling — change-table retention is the cleanup job's, independent of the reader" }
-    mongo:    { na: "no consume-retention coupling — the oplog is a capped collection, trimmed regardless of resume tokens" }
-    oracle:   { na: "no consume-retention coupling — archived redo is purged on the DBA's own retention regardless of rivet's SCNs (ADR-0037 OR11); an unread empty span pins nothing" }
+    what: "PostgreSQL slot retention: row-less transactions (DDL churn) do not pin the slot, a run that captures nothing advances `confirmed_flush_lsn` past them."
+    varies: none
+    cell: { test: roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot }
 
   - id: cdc_bounded_reaches_open_bound_past_foreign_span
-    what: "a bounded run reaches the open-time bound in ONE pass even when a large UNCAPTURED-table transaction sits ahead of the captured data — the sink re-drain loop acks the consumed span so the peek slides past it (the density-below-1/3 gap: an uncaptured/empty span has an unbounded wire:capture ratio, so no fixed peek budget covers it)"
-    postgres: { test: roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction }
-    mysql:    { na: "the binlog stream advances its own read cursor regardless of routing, so an uncaptured span never re-reads or starves the reader — no slot-style consume coupling" }
-    mssql:    { na: "the change-table poll advances its own from-LSN cursor per batch, independent of what the sink captures — no re-read starvation" }
-    mongo:    { na: "the change stream advances its own resume token regardless of routing — no re-read starvation" }
-    oracle:   { na: "no peek budget to starve — each run mines [low_water, SCN at open] in one LogMiner query with the captured tables filtered server-side (SEG_OWNER/TABLE_NAME); the uncaptured-table leg is oracle_cdc_mixed_transaction_ending_on_uncaptured_table" }
+    what: "PostgreSQL slot peek: one bounded run captures every row of its table although a larger transaction on an uncaptured table sits ahead of them. The Oracle uncaptured-table leg is oracle_cdc_mixed_transaction_ending_on_uncaptured_table."
+    varies: none
+    cell: { test: roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction }
 
-  - id: cdc_large_transaction_atomic_across_crash
-    what: "a source transaction LARGER than rollover rolls + checkpoints as ONE unit (never split across parts): a crash mid-flush must not advance the resume position past the transaction and lose its tail — the adapter marks only the LAST event of a transaction committed, so the sink rolls only at the true commit boundary"
-    postgres: { test: roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
-    mysql:    { test: roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
-    mssql:    { test: roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
-    mongo:    { na: "each change-stream event carries its OWN unique resume token (cse.id) — even within a multi-document transaction (Mongo 4.0+) — so a mid-transaction roll checkpoints event K's token and resume continues at K+1, never skipping a tail. Unlike PG (all events of a transaction share the commit LSN) and MSSQL (all rows share __$start_lsn), there is no shared position to skip, so no last-of-transaction marking is needed" }
-    oracle:   { test: roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
+  - id: cdc_large_transaction_atomic_across_crash_postgres
+    what: "PostgreSQL: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; after the next run every row of it is delivered."
+    varies: none
+    cell: { test: roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
+
+  - id: cdc_large_transaction_atomic_across_crash_mysql
+    what: "MySQL: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; after the next run every row of it is delivered."
+    varies: none
+    cell: { test: roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
+
+  - id: cdc_large_transaction_atomic_across_crash_mssql
+    what: "SQL Server: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_checkpoint_before_ack`; after the next run every row of it is delivered."
+    varies: none
+    cell: { test: roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
+
+  - id: cdc_large_transaction_atomic_across_crash_oracle
+    what: "Oracle: a transaction of 12 rows, larger than `rollover: 5`, is crashed at `cdc_after_ack`; the crashed and the next run together hold every row of it."
+    varies: none
+    cell: { test: roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash }
 
   - id: cdc_type_fidelity
-    what: "values captured through CDC match the batch export (timestamps/decimals/uuid/json)"
-    postgres: { test: postgres_batch_and_cdc_deliver_every_ledger_row_alike }
-    mysql:    { test: mysql_batch_and_cdc_deliver_every_ledger_row_alike }
-    mssql:    { test: mssql_batch_and_cdc_deliver_every_ledger_row_alike }
-    mongo:    { na: "CDC and batch share the identical document_to_json serializer, so no per-op typing can diverge them — pinned once on the batch side (mongo_batch_type_fidelity_document_is_verbatim_extjson)" }
-    oracle:   { test: oracle_batch_and_cdc_deliver_every_ledger_row_alike }
+    what: "values delivered through CDC are the values the batch export delivers: PostgreSQL, MySQL, SQL Server and Oracle compare every ledger row of both; MongoDB asserts that the change stream's `document` renders a large Int64, a Decimal128 and nested non-ASCII JSON verbatim, the literals the batch export pins (mongo_batch_type_fidelity_document_is_verbatim_extjson)."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_delivers_values_as_batch_does }
+    mysql: { test: mysql_cdc_delivers_values_as_batch_does }
+    mssql: { test: mssql_cdc_delivers_values_as_batch_does }
+    oracle: { test: oracle_cdc_delivers_values_as_batch_does }
+    mongo: { test: mongo_cdc_delivers_values_as_batch_does }
 
   - id: cdc_silent_update_captured
-    what: "the CDC value prop: a column update that does NOT bump updated_at (the change a watermark / incremental `WHERE updated_at > last_seen` sync MISSES) is captured with its NEW after-image. Oracle: the source row's unchanged updated_at (proves the miss) + the parquet (proves the capture)"
-    postgres: { test: roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss }
-    mysql:    { na: "the same log-derived after-image — the binlog records the row change regardless of which columns moved; the update-capture + type-fidelity cells prove the after-image, this cell pins the watermark-miss framing once on PG" }
-    mssql:    { na: "same — the change table records the row change independent of updated_at; proven per-engine by update-capture, framed once on PG" }
-    mongo:    { na: "same — the change stream's full_document is the whole post-image regardless of which fields changed; framed once on PG" }
-    oracle:   { na: "same — LogMiner redo records the row change regardless of which columns moved; the after-image is proven by oracle_cdc_update_and_delete_carry_full_types, framed once on PG" }
+    what: "PostgreSQL: an update that does not bump `updated_at` (the change an incremental `WHERE updated_at > last_seen` sync misses) is captured with its new after-image. The after-image of an update on the other engines is row `cdc_update_and_delete_capture`."
+    varies: none
+    cell: { test: roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss }
 
-  - id: cdc_primary_key_change
-    what: "an UPDATE that changes the key (the declared `load.pk`, else the table's primary key) is written as a delete of the old key then an insert of the new row, at one `__pos` with the insert's `__seq` after the delete's (ADR-0030), so a latest-image-per-key merge holds only the new key. Oracle also renumbers keys in one statement (`id = id + 1`, logged 1->2 before 2->3) without losing a row whose images differ"
-    postgres: { test: pg_cdc_pk_changing_update_captures_and_does_not_brick, note: "the key is not the leading column, so an old key laid out under the wrong names goes RED; the ClickHouse cycle a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source flags the old key in the view, and the BigQuery base+buffer cycle a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres leaves one live row per key. An old image that does not carry every key column never splits (pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_update, pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split); a table whose changes carry no old image is warned about at open (pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image)" }
-    mysql:    { test: mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert, note: "a composite key read from the catalog; a value change beside it stays an update. The ClickHouse cycle a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source flags the old key in the view; the BigQuery base+buffer cycle a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_mysql leaves one live row per key" }
-    mssql:    { test: a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source, note: "the change table itself records a key update as a delete and an insert; the cycle flags the old key in the view" }
-    mongo:    { na: "_id is immutable, so a key change cannot be expressed" }
-    oracle:   { test: oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert, note: "rows that differ only in the key are told apart by the LogMiner ROWID (oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row); an index-organized or row-movement table has no stable ROWID and keeps the image rule (ADR-0030; a_renumber_over_equal_images_without_a_row_id_documents_the_lost_row); a row wider than 255 columns keeps its ROWID (oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused)" }
+  - id: cdc_primary_key_change_postgres
+    what: "PostgreSQL: an UPDATE that moves the key is a delete of the old key then an insert of the new row, at one `__pos` with the insert's `__seq` after the delete's (ADR-0030); the key is not the leading column. The load cycles a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source and a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres grade the merged table; an old image that does not carry every key column never splits (pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_update, pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split); a table whose changes carry no old image is warned about at open (pg_cdc_warns_about_a_table_whose_changes_carry_no_old_image)."
+    varies: none
+    cell: { test: pg_cdc_pk_changing_update_captures_and_does_not_brick }
+
+  - id: cdc_primary_key_change_mysql
+    what: "MySQL: a move of a composite key read from the catalog is a delete then an insert at one `__pos`, and a value change beside it stays an update. The load cycles a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source and a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_mysql grade the merged table."
+    varies: none
+    cell: { test: mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert }
+
+  - id: cdc_primary_key_change_mssql
+    what: "SQL Server: the change table records a key update as a delete and an insert; the ClickHouse cycle flags the old key deleted and the view matches the source."
+    varies: none
+    cell: { test: a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source }
+
+  - id: cdc_primary_key_change_oracle
+    what: "Oracle: a key update is a delete of the old key then an insert at one position, and one statement that renumbers keys (`id = id + 1`) loses no row. Rows that differ only in the key are told apart by the LogMiner ROWID (oracle_cdc_a_renumber_over_rows_with_equal_images_keeps_every_row); an index-organized or row-movement table has no stable ROWID and keeps the image rule (ADR-0030; a_renumber_over_equal_images_without_a_row_id_documents_the_lost_row); a row wider than 255 columns keeps its ROWID (oracle_cdc_a_key_move_of_a_row_wider_than_255_columns_is_captured_not_refused)."
+    varies: none
+    cell: { test: oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert }
 
   - id: cdc_bounded_on_standby_fails_loud
-    what: "bounded until_current CDC on a PostgreSQL STANDBY (in recovery) must fail LOUD with an actionable message — pg_current_wal_lsn() is unavailable and a logical slot cannot be created in recovery; the adapter checks pg_is_in_recovery() up front and names the escape (stream continuously / point at the primary). Requires the opt-in cdc-standby compose profile (python3 -m dev.pytools.cdc_stand standby)"
-    postgres: { test: roast_pg_cdc_bounded_on_a_standby_fails_loud }
-    mysql:    { na: "MySQL replicas are not 'in recovery' in this sense — a replica has its own binlog and SHOW MASTER STATUS works; reading CDC from a MySQL replica is a supported topology, not a fail-loud case" }
-    mssql:    { na: "SQL Server CDC reads change tables, which exist on the primary; an Always On secondary is read-only but CDC capture is a primary concern — no analogous recovery-mode fail" }
-    mongo:    { na: "a MongoDB secondary serves change streams fine (they read the oplog); reading CDC from a secondary is a supported topology, not a fail-loud case" }
-    oracle:   { gap: "cannot run on this stand: needs an Oracle Data Guard standby, which is an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). Whether a bounded drain pointed at a standby fails loud or mines is unknown" }
+    what: "PostgreSQL standby (in recovery): a bounded `until_current` run fails naming the standby and the escape (`until_current: false`), before creating a slot. Needs the opt-in cdc-standby profile (python3 -m dev.pytools.cdc_stand standby)."
+    varies: none
+    cell: { test: roast_pg_cdc_bounded_on_a_standby_fails_loud }
 
-  - id: cdc_failover_to_another_member
-    what: "a failover: the member rivet reads from fails and the SAME config is pointed at another member of the cluster. Nothing may be lost or duplicated silently: rivet either refuses loudly (no part, checkpoint unmoved) or continues with every change exactly once. A cell that does neither is a strict known defect, so the gate flips the day it is fixed"
-    postgres: { test: a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot, note: "with `cdc.checkpoint` the missing slot is refused. Two strict known defects: without a checkpoint a new slot is created with only a warning and the rows written during the switch are lost (a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch, graded by the rig oracle as undelivered rows); following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby)" }
-    mysql:    { test: a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates, note: "refused by server identity (server_uuid, then the GTID set); following the failover by GTID is a strict known defect (cdc_follows_a_failover_to_another_cluster_member_by_gtid)" }
-    mssql:    { test: mssql_checkpoint_follows_a_failover_to_the_secondary }
-    mongo:    { test: mongo_cdc_follows_a_failover_to_another_replica_set_member, note: "the resume token lives in the replica set's shared oplog, so the stream continues on another member; a primary election (stepdown) is not exercised: the stand's second member has priority 0" }
-    oracle:   { gap: "cannot run on this stand: needs an Oracle Data Guard standby, which is an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). What a failover does to an Oracle CDC checkpoint is unknown; another database is refused (oracle_cdc_checkpoint_from_another_database_is_refused)" }
+  - id: cdc_bounded_on_standby_oracle
+    what: "Oracle Data Guard standby: a bounded `until_current` run pointed at the standby."
+    varies: none
+    cell: { gap: "cannot run on this stand, it needs an Oracle Data Guard standby, an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). Whether a bounded drain pointed at an Oracle standby fails loud or mines is unknown" }
 
-  - id: cdc_oversized_transaction_bails_loud
-    what: "a transaction is buffered WHOLE (never split across parts), so an oversized one would OOM — each adapter caps its per-transaction buffer (max_tx_rows(), default 5M, and max_tx_bytes(), default 2 GiB of RESIDENT cost — at resident rates the byte cap fires first on any realistic row) and BY DEFAULT bails loudly naming the cap, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the same threshold spills the tail to disk instead and the run proceeds — the *_past_the_memory_cap_* tests cover that branch; these four cover the refusal, which is why they must run WITHOUT the env var. One shared helper but FOUR call sites — each adapter's own guard is RED-proven, not just the helper"
-    postgres: { test: roast_pg_cdc_oversized_transaction_bails_loud_not_oom }
-    mysql:    { test: roast_mysql_cdc_oversized_transaction_bails_loud_not_oom }
-    mssql:    { test: roast_mssql_cdc_oversized_transaction_bails_loud_not_oom }
-    mongo:    { na: "no per-transaction buffering — each change-stream event is one document, flushed independently; there is no whole-transaction buffer to bound" }
-    oracle:   { test: oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops }
+  - id: cdc_failover_to_another_member_postgres
+    what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: with `cdc.checkpoint` the missing slot is refused and no part is written. Two strict known defects beside it: without a checkpoint a new slot is created with only a warning and the rows written during the switch are not captured (a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch); following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby)."
+    varies: none
+    cell: { test: a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot }
+
+  - id: cdc_failover_to_another_member_oracle
+    what: "Oracle Data Guard failover: the SAME config pointed at another member after the switch."
+    varies: none
+    cell: { gap: "cannot run on this stand, it needs an Oracle Data Guard standby, an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). What a failover does to an Oracle CDC checkpoint is unknown; another database is refused (oracle_cdc_checkpoint_from_another_database_is_refused)" }
+
+  - id: cdc_failover_to_another_member_mysql
+    what: "MySQL failover, the SAME config pointed at another member of the cluster: refused with RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT by server identity, checkpoint unmoved and no part written; following the failover by GTID is a strict known defect (cdc_follows_a_failover_to_another_cluster_member_by_gtid)."
+    varies: none
+    cell: { test: a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates }
+
+  - id: cdc_failover_to_another_member_mssql
+    what: "SQL Server failover, the SAME config pointed at another member of the cluster: the secondary shares the primary's log, and the run resumes there after the primary's checkpoint with only the new change."
+    varies: none
+    cell: { test: mssql_checkpoint_follows_a_failover_to_the_secondary }
+
+  - id: cdc_failover_to_another_member_mongo
+    what: "MongoDB failover, the SAME config pointed at another member of the cluster: the resume token lives in the replica set's shared oplog, so the stream continues on another member with every change exactly once; a primary election (stepdown) is not exercised, the stand's second member has priority 0."
+    varies: none
+    cell: { test: mongo_cdc_follows_a_failover_to_another_replica_set_member }
+
+  - id: cdc_oversized_transaction_bails_loud_postgres
+    what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the tail spills to disk instead (the *_past_the_memory_cap_* tests)."
+    varies: none
+    cell: { test: roast_pg_cdc_oversized_transaction_bails_loud_not_oom }
+
+  - id: cdc_oversized_transaction_bails_loud_mysql
+    what: "MySQL: a transaction over the per-transaction cap fails the run naming the cap, that it is buffered whole and RIVET_CDC_MAX_TX_ROWS."
+    varies: none
+    cell: { test: roast_mysql_cdc_oversized_transaction_bails_loud_not_oom }
+
+  - id: cdc_oversized_transaction_bails_loud_mssql
+    what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole."
+    varies: none
+    cell: { test: roast_mssql_cdc_oversized_transaction_bails_loud_not_oom }
+
+  - id: cdc_oversized_transaction_bails_loud_oracle
+    what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused, and the next run reads it again, never skipped."
+    varies: none
+    cell: { test: oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops }
 
   - id: cdc_rebaseline_remedy_recovers
-    what: "a data-loss warning or refusal's re-baseline remedy, followed as printed from the state that printed it, recovers the rows the stream lost and leaves no removed row live in the destination (the default rig oracle grades the remedy run against the source; a truncated row goes out as a change part first). The text is checkpoint_identity::RECOVER, pinned by a hand-written literal; `re-snapshot (mode: full)` was refused for a CDC export and for a batch export into its destination"
-    postgres: { test: pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_gone }
-    mysql:    { test: mysql_missing_checkpoint_refusal_remedy_recovers_the_row_written_while_it_was_gone }
-    mssql:    { test: mssql_retention_gap_refusal_remedy_recovers_the_rows_the_cleanup_removed }
-    mongo:    { test: mongo_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_document_written_while_it_was_gone }
-    oracle:   { test: oracle_cdc_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix }
+    what: "the re-baseline remedy a data-loss warning or refusal prints, followed as printed from the state that printed it, delivers what the stream lost (Oracle, after a TRUNCATE: the remedy's baseline holds only the row written after it, so no removed row stays live). PostgreSQL's trigger is the slot-created warning, a run the body records as a known defect: the row written in the gap is undelivered until the remedy."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_rebaseline_remedy_recovers_the_lost_rows }
+    mysql: { test: mysql_cdc_rebaseline_remedy_recovers_the_lost_rows }
+    mssql: { test: mssql_cdc_rebaseline_remedy_recovers_the_lost_rows }
+    oracle: { test: oracle_cdc_rebaseline_remedy_recovers_the_lost_rows }
+    mongo: { test: mongo_cdc_rebaseline_remedy_recovers_the_lost_rows }
 
-  - id: cdc_lost_file_checkpoint_is_refused_not_reanchored
-    what: "a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5, nothing read or written, no checkpoint recreated) on every run, naming `rivet state reset -c <config> -e <export>`; the reset lifts it and the next run anchors at the current position. Before, the run anchored at the current position with a warning and exit 0, and the changes between the lost and the new position were never delivered (the rig oracle: source 2, delivered 1). A first run, and a stream under a baseline (refused earlier, by ensure_anchor), are unchanged"
-    postgres: { na: "the slot is the anchor on the server; a missing slot is refused by the PriorRun guard (pg_missing_slot_refusal cells)" }
-    mysql:    { test: mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored }
-    mssql:    { test: mssql_lost_checkpoint_is_refused_not_reanchored }
-    mongo:    { test: mongo_lost_checkpoint_is_refused_not_reanchored }
-    oracle:   { test: oracle_cdc_lost_checkpoint_is_refused_not_reanchored }
+  - id: cdc_lost_file_checkpoint_is_refused_not_reanchored_mysql
+    what: "MySQL: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated. PostgreSQL has no row here: its slot on the server is the anchor, and a missing slot is row `cdc_log_gone_before_first_changes_run`."
+    varies: none
+    cell: { test: mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored }
 
-  - id: cdc_state_reset_lifts_a_lost_checkpoint_refusal
-    what: "`rivet state reset -c <config> -e <export>` clears the record that makes a lost checkpoint file a refusal, so the stream anchors at the current position and continues (the remedy the refusal prints works from the state that printed it)"
-    postgres: { na: "the slot is the anchor on the server; there is no checkpoint file to lose" }
-    mysql:    { test: mysql_state_reset_lifts_a_lost_checkpoint_refusal }
-    mssql:    { test: mssql_state_reset_lifts_a_lost_checkpoint_refusal }
-    mongo:    { test: mongo_state_reset_lifts_a_lost_checkpoint_refusal }
-    oracle:   { test: oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal }
+  - id: cdc_lost_file_checkpoint_is_refused_not_reanchored_mssql
+    what: "SQL Server: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated."
+    varies: none
+    cell: { test: mssql_lost_checkpoint_is_refused_not_reanchored }
+
+  - id: cdc_lost_file_checkpoint_is_refused_not_reanchored_mongo
+    what: "MongoDB: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated."
+    varies: none
+    cell: { test: mongo_lost_checkpoint_is_refused_not_reanchored }
+
+  - id: cdc_lost_file_checkpoint_is_refused_not_reanchored_oracle
+    what: "Oracle: a changes-only stream whose checkpoint file is gone while the state DB records that the export wrote it is refused (RIVET_SOURCE_CDC_CHECKPOINT_INVALID, exit 5) on every run, naming the re-baseline remedy; nothing is written and no checkpoint is recreated."
+    varies: none
+    cell: { test: oracle_cdc_lost_checkpoint_is_refused_not_reanchored }
+
+  - id: cdc_state_reset_lifts_a_lost_checkpoint_refusal_mysql
+    what: "MySQL: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position."
+    varies: none
+    cell: { test: mysql_state_reset_lifts_a_lost_checkpoint_refusal }
+
+  - id: cdc_state_reset_lifts_a_lost_checkpoint_refusal_mssql
+    what: "SQL Server: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position."
+    varies: none
+    cell: { test: mssql_state_reset_lifts_a_lost_checkpoint_refusal }
+
+  - id: cdc_state_reset_lifts_a_lost_checkpoint_refusal_mongo
+    what: "MongoDB: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position."
+    varies: none
+    cell: { test: mongo_state_reset_lifts_a_lost_checkpoint_refusal }
+
+  - id: cdc_state_reset_lifts_a_lost_checkpoint_refusal_oracle
+    what: "Oracle: `rivet state reset` runs from the state that refused a lost checkpoint file, and the stream then runs again from the current position."
+    varies: none
+    cell: { test: oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal }
 
   - id: cdc_table_put_back_is_refused_until_rebaselined
-    what: "a table taken out of `tables:` and put back is not continued over its old baseline: the stream records the tables each run captures (the `export_state` row of the export and source, per destination), and a table outside the last run's set whose baseline is recorded done is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5, nothing read or written) on every run until its files are moved out and its `cdc_snapshot` row deleted; the next run then re-reads it and captures it again. Before, the changes made while it was out were lost with exit 0 (the rig oracle: 2 source rows not delivered, 2 delivered rows not in the source). Each green run is graded against the source by the default rig oracle"
-    needs: [cdc_multi_table]
-    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
-    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
-    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
-    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
+    what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source."
+    code: [RIVET_STATE_CDC_TABLE_REJOINED]
+    needs: [mode_cdc, cdc_multi_table]
+    postgres: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql }
+    oracle: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle }
+    mongo: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo }
 
   - id: cdc_table_switched_over_a_baseline_is_refused
-    what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused the same way, twice, with nothing written (before: exit 0 and the new table's baseline skipped on the first one's snapshot/_SUCCESS marker); pointed back, the stream continues and delivers the row written meanwhile"
-    postgres: { test: pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues }
-    mysql:    { test: mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues }
-    mssql:    { test: mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues }
-    mongo:    { test: mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues }
-    oracle:   { test: oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues }
+    what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused, twice, with nothing written; pointed back, the stream continues and delivers the row written meanwhile."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues }
+    mysql: { test: mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues }
+    mssql: { test: mssql_cdc_table_switched_over_a_baseline_is_refused_then_continues }
+    oracle: { test: oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues }
+    mongo: { test: mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues }
 
-  - id: cdc_grants_hidden_only_update_advances_the_checkpoint_and_delivers_no_row
-    what: "under columns_from: grants an update that changes only fields the account may not read delivers no row, and the checkpoint still moves past it"
-    postgres: { test: an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres }
-    mysql:    { test: an_update_of_hidden_columns_only_advances_the_checkpoint_mysql }
-    mssql:    { test: an_update_of_hidden_columns_only_delivers_no_row_and_the_next_change_is_delivered_mssql }
-    mongo:    { test: an_update_of_hidden_fields_only_advances_the_checkpoint_mongo }
-    oracle: { gap: "no cell yet: Oracle reads `columns_from: grants` (an_invisible_column_is_never_delivered_by_name_or_value_in_cdc_oracle), but an update that changes only invisible columns is not exercised" }
+  - id: cdc_grants_hidden_only_update_delivers_no_row_postgres
+    what: "PostgreSQL (REPLICA IDENTITY FULL): under `columns_from: grants` an update that changes only a column the account may not read delivers no row, and the other changes arrive."
+    varies: none
+    cell: { test: an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres }
+
+  - id: cdc_grants_hidden_only_update_delivers_no_row_oracle
+    what: "Oracle: under `columns_from: grants` an update that changes only a column the account may not read."
+    varies: none
+    cell: { gap: "no cell yet, Oracle reads `columns_from: grants` (a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle), but an update that changes only invisible columns is not exercised" }
+
+  - id: cdc_grants_hidden_only_update_delivers_no_row_mysql
+    what: "MySQL: under `columns_from: grants` an update of hidden columns only delivers no row and the checkpoint follows its commit (needs an exclusive stand)."
+    varies: none
+    cell: { test: an_update_of_hidden_columns_only_advances_the_checkpoint_mysql }
+
+  - id: cdc_grants_hidden_only_update_delivers_no_row_mssql
+    what: "SQL Server: under `columns_from: grants` an update of hidden columns only delivers no row, and the next change is delivered."
+    varies: none
+    cell: { test: an_update_of_hidden_columns_only_delivers_no_row_and_the_next_change_is_delivered_mssql }
+
+  - id: cdc_grants_hidden_only_update_delivers_no_row_mongo
+    what: "MongoDB: under a view account an update of hidden fields only delivers no row, and the checkpoint moves past it."
+    varies: none
+    cell: { test: an_update_of_hidden_fields_only_advances_the_checkpoint_mongo }
 
   - id: cdc_grants_no_hidden_value_reaches_a_delivered_change
-    what: "under columns_from: grants no change delivered by a CDC run carries a field the account may not read: not in an insert, an update's fields, a removal, a delete's pre-image, nor in the baseline snapshot"
-    postgres: { test: a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres }
-    mysql:    { test: a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql }
-    mssql:    { test: a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql }
-    mongo:    { test: a_view_account_delivers_no_hidden_field_in_cdc_mongo }
-    oracle: { test: an_invisible_column_is_never_delivered_by_name_or_value_in_cdc_oracle }
+    what: "under `columns_from: grants` (MongoDB: a view account) a CDC run delivers no column or field the account may not read, by name or value, from the baseline or from an insert, update or delete, and the readable ones arrive. SQL Server reads a capture instance that holds exactly the granted columns; Oracle's hidden column is INVISIBLE and no statement rivet sends names it."
+    needs: [mode_cdc]
+    postgres: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres }
+    mysql: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql }
+    mssql: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql }
+    oracle: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle }
+    mongo: { test: a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo }
 
   - id: cdc_mysql_grants_statement_naming_a_captured_table_is_refused
-    what: "under `columns_from: grants` a binlog statement whose bytes contain the name of a captured table (any case, any database, `ADD INDEX` and `ADD COLUMN` included) stops the stream before it with RIVET_SOURCE_CDC_UNDECODABLE (exit 5) naming the table and the re-baseline remedy, nothing past it delivered and the checkpoint kept, and the re-baseline gets past it; a statement that names none passes, a privilege statement marks one shared re-read that stops with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) only when a captured table's readable columns changed. Graded on 8.0, 8.4 and 8.4 with lower_case_table_names=1"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql }
-    mssql:    { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo:    { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle:   { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` an `ADD INDEX` statement naming a captured table stops the stream before it, naming the table and the remedy, and the printed remedy gets past it."
+    varies: none
+    cell: { test: an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql }
 
   - id: cdc_mysql_grants_truncate_spelled_in_another_case_or_folded_character_is_refused
-    what: "under columns_from: grants on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in capitals or with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5), nothing delivered past it; with lower_case_table_names=0 a Kelvin or U+0130 spelling names another table and is delivered as before. Graded on 8.0 and 8.4 with lower_case_table_names=0 and 1"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: a_truncate_spelled_with_a_character_the_server_folds_is_refused_under_the_policy_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in capitals or with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5); with lower_case_table_names=0 a Kelvin or U+0130 spelling names another table and is delivered as before, while capitals are still refused."
+    varies: none
+    cell: { test: a_truncate_spelled_with_a_character_the_server_folds_is_refused_under_the_policy_mysql }
 
   - id: cdc_mysql_grants_truncate_spelled_in_a_multibyte_client_character_set_is_refused
-    what: "under columns_from: grants on a server that folds case a TRUNCATE of a captured table written in a multibyte client character set with a character the server folds (gb18030 Kelvin 0x8136BF32, gb18030 U+0130 0x81309032, ujis U+0130 0x8FAAC4) is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5); the statement is matched on the bytes it was logged with, not on text decoded from them"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_under_the_policy_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` on a server that folds case a TRUNCATE of a captured table written in a multibyte client character set with a character the server folds (gb18030 Kelvin 0x8136BF32, gb18030 U+0130 0x81309032, ujis U+0130 0x8FAAC4) is refused: the statement is matched on the bytes it was logged with."
+    varies: none
+    cell: { test: a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_under_the_policy_mysql }
 
   - id: cdc_mysql_grants_column_rename_under_a_folded_spelling_is_refused
-    what: "under columns_from: grants on a server that folds case a RENAME COLUMN or a column swap on a captured table spelled with a character the server folds is refused with RIVET_SOURCE_CDC_UNDECODABLE (exit 5) and not delivered as nothing"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: a_column_renamed_or_swapped_under_a_folded_spelling_is_refused_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` on a server that folds case a RENAME COLUMN or a column swap on a captured table spelled with a folded character is refused with RIVET_SOURCE_CDC_UNDECODABLE and not delivered as nothing."
+    varies: none
+    cell: { test: a_column_renamed_or_swapped_under_a_folded_spelling_is_refused_mysql }
 
   - id: cdc_mysql_grants_non_ascii_comment_on_an_uncaptured_table_is_not_refused
-    what: "under columns_from: grants on a server that folds case a CREATE TABLE and an ALTER TABLE of a table the run does not capture, whose comment is Chinese or Cyrillic text, are delivered as before and not refused as naming a captured table: a non-ASCII character stands only for the letters the server folds (k and i)"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: a_non_ascii_comment_on_an_uncaptured_table_is_met_as_before_under_the_policy_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` creating and then altering an uncaptured table, with a comment in Chinese or Cyrillic text, is not refused, and the captured table's changes are delivered."
+    varies: none
+    cell: { test: a_non_ascii_comment_on_an_uncaptured_table_is_met_as_before_under_the_policy_mysql }
 
   - id: cdc_mysql_grants_uncaptured_rename_under_a_gbk_client_is_not_refused
-    what: "under columns_from: grants a RENAME TABLE between tables the run does not capture whose name holds a GBK character with a backtick trail byte (0x81 0x60) is delivered as before, not refused as a table this reader could not identify"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_is_met_as_before_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` a CREATE, RENAME and DROP of uncaptured tables whose name holds a GBK character with a backtick trail byte (0x81 0x60) are not refused."
+    varies: none
+    cell: { test: an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_is_met_as_before_mysql }
 
   - id: cdc_mysql_grants_dropped_database_with_a_captured_table_stops_as_before
-    what: "under columns_from: grants a DROP DATABASE of a database that holds a captured table stops the next run with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1) as before, nothing delivered and the checkpoint kept; re-creating the table, granting its columns and re-baselining delivers it"
-    postgres: { na: "no statement text in the logical stream: a DDL or privilege change arrives as a catalog change the per-batch grants re-read sees, and a TRUNCATE as a decoded change" }
-    mysql:    { test: a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_columns_stop_mysql }
-    mssql: { na: "no statement text in a change table: a DDL or privilege change is met by the per-batch grants re-read and the capture-instance check (cdc_mssql_grants_* rows below)" }
-    mongo: { na: "a MySQL binlog statement: a MongoDB change carries no statement text, and its fields are projected by the stream pipeline" }
-    oracle: { na: "a MySQL binlog statement and its case-folding rules (lower_case_table_names) have no counterpart on this engine" }
-
-  - id: cdc_mssql_grants_a_hidden_column_is_never_delivered
-    what: "under `columns_from: grants` a login that may SELECT only `id` and `name` of a captured table reads its capture instance (exactly those two columns) and delivers no `pass` column in the parts, the spill or any value, for the baseline and for inserts, updates and deletes; a login that may SELECT every column delivers every column"
-    postgres: { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mysql:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mssql:    { test: a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql }
-    mongo:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    oracle:   { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
+    what: "MySQL binlog statements: under `columns_from: grants` dropping the database that holds a captured table stops the next run with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1); re-creating the table, granting its columns and re-baselining gets past it."
+    varies: none
+    cell: { test: a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_columns_stop_mysql }
 
   - id: cdc_mssql_grants_a_capture_wider_than_the_grants_or_a_missing_key_is_refused
-    what: "under `columns_from: grants` a capture instance that holds a column the login may not SELECT, or leaves one out, is refused with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) naming the columns and the `sys.sp_cdc_enable_table @captured_column_list` remedy, and a key column the login may not SELECT is refused with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1), before anything is written"
-    postgres: { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mysql:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mssql:    { test: a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql }
-    mongo:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    oracle:   { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
+    what: "SQL Server capture instances: under `columns_from: grants` a capture instance that holds a column the login may not SELECT is refused with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) naming the column and `@captured_column_list`, one that leaves a granted column out is refused with the same code before any part is written, the narrowed instance delivers, and a key column the login may not SELECT is refused with RIVET_SOURCE_COLUMNS_UNREADABLE (exit 1)."
+    varies: none
+    cell: { test: a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql }
 
   - id: cdc_mssql_grants_a_column_revoked_between_runs_is_refused_by_the_next_run
-    what: "a column revoked from the login between two runs makes the instance wider than the grants: the next run is refused by RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and delivers nothing of the revoked column"
-    postgres: { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mysql:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mssql:    { test: a_column_revoked_between_runs_is_refused_by_the_next_run_mssql }
-    mongo:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    oracle:   { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
+    what: "SQL Server capture instances: a column revoked from the login between two runs: the next run is refused with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and delivers nothing of the revoked column."
+    varies: none
+    cell: { test: a_column_revoked_between_runs_is_refused_by_the_next_run_mssql }
 
   - id: cdc_mssql_grants_a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column
-    what: "a column revoked from the login while a run holds its drain open is seen at the next batch read: the run is refused with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) naming the lost column, nothing of the batch is delivered, and the next run is refused by the capture-instance check"
-    postgres: { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mysql:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mssql:    { test: a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column_mssql }
-    mongo:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    oracle:   { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
+    what: "SQL Server capture instances: a column revoked while a run is open: the run is refused with RIVET_SOURCE_CDC_GRANTS_CHANGED (exit 2) naming the lost column, nothing of the batch is delivered, and the next run is refused by the capture-instance check."
+    varies: none
+    cell: { test: a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column_mssql }
 
   - id: cdc_mssql_grants_a_batch_read_names_its_columns
-    what: "under `columns_from: grants` full, chunked and incremental batch reads of a column-grant login `SELECT` an explicit column list, never `*`, and `rivet check` passes"
-    postgres: { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mysql:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    mssql:    { test: a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql }
-    mongo:    { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
-    oracle:   { na: "the SQL Server capture-instance catalog (cdc.captured_columns) and the server's withholding of an over-wide instance have no counterpart on this engine" }
+    what: "SQL Server capture instances: under `columns_from: grants` full, chunked and incremental batch reads of a column-grant login pass `rivet check`, read every row and deliver no hidden column."
+    varies: none
+    cell: { test: a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql }
 
   - id: cdc_mysql_a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server
-    what: "without columns_from: grants on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5) naming the re-baseline, nothing delivered past it"
-    mysql:    { test: a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED."
+    varies: none
+    cell: { test: a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql }
 
   - id: cdc_mysql_a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream
-    what: "without columns_from: grants on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled with a character the server folds (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5) naming the re-baseline"
-    mysql:    { test: a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a TRUNCATE of a captured table spelled with a folded character (the Kelvin sign for k, U+0130 for i) is refused with RIVET_SOURCE_CDC_TRUNCATED."
+    varies: none
+    cell: { test: a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql }
 
   - id: cdc_mysql_a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server
-    what: "without columns_from: grants on a server with lower_case_table_names other than 0 a DROP TABLE of a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5), the destination is not left with a removed row live"
-    mysql:    { test: a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 dropping a captured table spelled in another case is refused with RIVET_SOURCE_CDC_TRUNCATED."
+    varies: none
+    cell: { test: a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql }
 
   - id: cdc_mysql_a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server
-    what: "without columns_from: grants on a server with lower_case_table_names other than 0 a statement-format write to a captured table spelled in another case stops the stream instead of being delivered as nothing"
-    mysql:    { test: a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: without `columns_from: grants` on a server with lower_case_table_names other than 0 a statement-format write to a captured table spelled in another case stops the stream instead of being delivered as nothing."
+    varies: none
+    cell: { test: a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql }
 
   - id: cdc_mysql_a_database_dropped_with_a_captured_table_stops_the_stream
-    what: "a DROP DATABASE or DROP SCHEMA of a database that holds a captured table, in the log being read, is refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5) and the re-baseline, nothing delivered past it"
-    mysql:    { test: a_database_dropped_with_a_captured_table_stops_the_stream_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: dropping the database (or schema) that holds a captured table is refused with RIVET_SOURCE_CDC_TRUNCATED, also spelled in another case on a folding server."
+    varies: none
+    cell: { test: a_database_dropped_with_a_captured_table_stops_the_stream_mysql }
 
   - id: cdc_mysql_on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running
-    what: "on a case-keeping server a drop of a same-named database spelled in another case is another database and leaves the stream running"
-    mysql:    { test: on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: on a server that keeps case, a TRUNCATE, and dropping a database, spelled in another case leave the stream running."
+    varies: none
+    cell: { test: on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql }
 
   - id: cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream
-    what: "ALTER TABLE ... TRUNCATE PARTITION and DROP PARTITION on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5), because the rows they take out have no row events"
-    mysql:    { test: a_partition_removed_from_a_captured_table_stops_the_stream_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED."
+    varies: none
+    cell: { test: a_partition_removed_from_a_captured_table_stops_the_stream_mysql }
 
   - id: cdc_mysql_a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream
-    what: "ALTER TABLE ... EXCHANGE PARTITION on a captured table, or an exchange that swaps one in, is refused with RIVET_SOURCE_CDC_TRUNCATED (exit 5)"
-    mysql:    { test: a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: an EXCHANGE PARTITION on another table that swaps a captured table in is refused with RIVET_SOURCE_CDC_TRUNCATED."
+    varies: none
+    cell: { test: a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql }
 
   - id: cdc_mysql_the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running
-    what: "the partition statements on a table the export does not capture leave the stream running"
-    mysql:    { test: the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: TRUNCATE, partition and DROP statements on tables the export does not capture leave the stream running."
+    varies: none
+    cell: { test: the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql }
 
   - id: cdc_mysql_the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds
-    what: "the re-baseline the partition stop message prints delivers the rows the source holds"
-    mysql:    { test: the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mysql }
-    postgres: { na: "no statement text in the logical stream: a TRUNCATE arrives as a decoded change and DROP DATABASE cannot run while the export's slot is active" }
-    mssql:    { na: "the log is a change table, not statements; the server refuses TRUNCATE on a table enabled for CDC" }
-    mongo:    { na: "no statement text in the change stream; a dropped collection or database is its own event" }
-    oracle:   { na: "LogMiner rows are decoded changes, not statement text the reader lexes" }
+    what: "MySQL binlog statements: the re-baseline a partition stop prints is followed and gets past the stop."
+    varies: none
+    cell: { test: the_rebaseline_a_partition_stop_prints_delivers_the_rows_the_source_holds_mysql }
 
   - id: cdc_drain_releases_pinned_wal
-    what: "the disk-fill harm: an un-consumed logical slot pins WAL (and holds catalog_xmin, blocking vacuum); a bounded drain must advance confirmed_flush past the drained span so pg_wal_lsn_diff(current, confirmed_flush_lsn) collapses (restart_lsn / catalog_xmin follow at the next checkpoint). Oracle: the server's pg_replication_slots, not rivet's counters"
-    postgres: { test: roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin }
-    mysql:    { na: "no consume-retention coupling — the binlog is purged on the server's own schedule (expire_logs_days / binlog_expire_logs_seconds) regardless of the reader's position; an unread binlog pins nothing the reader controls" }
-    mssql:    { na: "no consume-retention coupling — the change table is trimmed by the CDC cleanup job on its own schedule; the reader's from-LSN cursor does not pin it" }
-    mongo:    { na: "no consume-retention coupling — the oplog is a fixed-size capped collection, overwritten regardless of any resume token" }
-    oracle:   { na: "no consume-retention coupling — LogMiner reads redo and archived logs; nothing on the server is pinned for rivet (ADR-0037 OR11), and a purge past the checkpoint fails loud (oracle_cdc_resume_past_log_retention_fails_loudly)" }
+    what: "PostgreSQL slot retention: an un-consumed slot pins WAL, and a bounded drain advances `confirmed_flush_lsn` past the multi-MB backlog, read from the server's pg_replication_slots."
+    varies: none
+    cell: { test: roast_pg_cdc_drain_releases_pinned_wal_and_advances_xmin }
 
   - id: cdc_names_holding_separators
-    what: "a schema, table or column name holding the wire's own separators (`: `, `[`, `]:`, quotes) is delivered under its own name with its own value, never cut at the first separator, dropped, or shifted onto another column"
-    postgres: { test: pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped }
-    mysql:    { na: "row events are binary typed cells with column ordinals; no text line is cut" }
-    mssql:    { na: "change-table rows are typed driver columns addressed by name; no text line is cut" }
-    mongo:    { na: "change events are BSON documents; no text line is cut" }
-    oracle:   { na: "LogMiner rows are decoded through typed column lists, not one text line cut by separators" }
+    what: "PostgreSQL text wire: a relation in a schema whose name holds `: ` delivers its inserts, update and delete, never cut at the first separator."
+    varies: none
+    cell: { test: pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped }
 
   - id: cdc_steady_state_source_connections
-    what: "a steady-state CDC run opens no more source connections than the release before it: the run's own and the stream's (MongoDB six), the first-run proof riding the run's connection"
-    postgres: { test: pg_cdc_steady_state_run_opens_at_most_two_source_connections }
-    mysql:    { test: mysql_cdc_steady_state_run_opens_at_most_two_source_connections }
-    mssql:    { test: mssql_cdc_steady_state_run_opens_at_most_two_source_connections }
-    mongo:    { test: mongo_cdc_steady_state_run_opens_at_most_six_source_connections }
-    oracle:   { test: oracle_cdc_steady_state_run_opens_at_most_two_source_connections }
+    what: "a steady-state CDC run opens at most two source connections, the run's own and the change stream's (MongoDB at most six)."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_steady_state_run_opens_no_extra_source_connection }
+    mysql: { test: mysql_cdc_steady_state_run_opens_no_extra_source_connection }
+    mssql: { test: mssql_cdc_steady_state_run_opens_no_extra_source_connection }
+    oracle: { test: oracle_cdc_steady_state_run_opens_no_extra_source_connection }
+    mongo: { test: mongo_cdc_steady_state_run_opens_no_extra_source_connection }
 
   - id: cdc_flat_id_label
-    what: "the flat Mongo `_id` column of a CDC part is labelled by the BSON type the collection holds, not as an exact ObjectId"
-    postgres: { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mysql:    { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mssql:    { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
-    mongo:    { test: mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds }
-    oracle:   { na: "a SQL column has one declared type that the catalog names; only the flat Mongo `_id` column holds any BSON type per document" }
+    what: "MongoDB: the flat `_id` column is labelled by the BSON type the collection holds (ObjectId exact, numbers and strings as a logical string), not as an exact ObjectId."
+    varies: none
+    cell: { test: mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds }
 
   - id: cdc_session_open_catalog_cost
-    what: "a CDC session open reads the catalog rows of the captured tables' column types only, so the source tuples it returns do not grow with the other tables of the database, and a user type named like a built-in type first on the search path leaves the open and a batch export unchanged"
-    postgres: { test: live_a_session_open_does_not_read_the_types_of_uncaptured_tables, note: "a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged beside it for the batch statements" }
-    mysql:    { na: "MySQL reads no type catalog at the session open and has no user type or search path a cast name resolves through" }
-    mssql:    { na: "SQL Server reads no type catalog at the session open and has no search path a user type takes first" }
-    mongo:    { na: "MongoDB has no type catalog: a change stream event carries its own BSON types" }
-    oracle:   { na: "Oracle reads no type catalog at the session open and resolves a type name by schema, not by a search path" }
+    what: "PostgreSQL: a CDC session open reads the type catalog for the captured tables only, so the tuples it reads do not grow with a thousand uncaptured tables; a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged grades the batch statements."
+    varies: none
+    cell: { test: live_a_session_open_does_not_read_the_types_of_uncaptured_tables }

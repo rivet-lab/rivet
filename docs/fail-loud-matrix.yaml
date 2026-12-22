@@ -21,20 +21,10 @@ scenarios:
     varies: none
     cell: { test: pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates }
 
-  - id: cdc_vanished_anchor_loud__cdc_resume_from_missing_binlog_fails_loudly_not_silently
-    what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body."
-    varies: none
-    cell: { test: cdc_resume_from_missing_binlog_fails_loudly_not_silently }
-
   - id: cdc_vanished_anchor_loud__mssql_cdc_resume_past_retention_errors_not_a_silent_gap
     what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body."
     varies: none
     cell: { test: mssql_cdc_resume_past_retention_errors_not_a_silent_gap }
-
-  - id: cdc_vanished_anchor_loud__oracle_cdc_resume_past_log_retention_fails_loudly
-    what: "the condition of row `cdc_vanished_anchor_loud`, graded by this body."
-    varies: none
-    cell: { test: oracle_cdc_resume_past_log_retention_fails_loudly }
 
   - id: cdc_unroutable_configured_table_loud
     what: "a configured `table:` that NO change event can ever name (a PostgreSQL partitioned parent / view / matview; a MySQL VIEW, whose binlog Table_map names the BASE table; a SQL Server capture instance whose catalog identity differs) → loud AT OPEN, before any ack, never a 0-row `status: success` past an advanced cursor. Which LOUD is owed follows the error's permanence, and the split is load-bearing rather than a softening: a relation that EXISTS and can never emit under the configured name is a permanent error → BAIL (the three SQL engines; downgrading one to a warning is this shape's mutant). A name that is merely ABSENT and would become valid at the first write is pending, not wrong → loud WARNING naming what the catalog does hold (Mongo, where a collection is born on its first write; on the SQL engines the absent name is already loud through the schema probe, so no engine trades a bail for a warning)"
@@ -719,30 +709,6 @@ scenarios:
     varies: none
     cell: { test: a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle }
 
-  - id: refusal_state_cdc_table_rejoined
-    what: "RIVET_STATE_CDC_TABLE_REJOINED: a table removed from `tables:` and put back"
-    code: [RIVET_STATE_CDC_TABLE_REJOINED]
-    varies: none
-    cell: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
-
-  - id: refusal_state_cdc_table_rejoined__mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql
-    what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body."
-    code: [RIVET_STATE_CDC_TABLE_REJOINED]
-    varies: none
-    cell: { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
-
-  - id: refusal_state_cdc_table_rejoined__mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo
-    what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body."
-    code: [RIVET_STATE_CDC_TABLE_REJOINED]
-    varies: none
-    cell: { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
-
-  - id: refusal_state_cdc_table_rejoined__oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle
-    what: "the condition of row `refusal_state_cdc_table_rejoined`, graded by this body."
-    code: [RIVET_STATE_CDC_TABLE_REJOINED]
-    varies: none
-    cell: { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
-
   - id: refusal_dest_relative_path_moved
     what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal"
     code: [RIVET_DEST_RELATIVE_PATH_MOVED]
@@ -1299,3 +1265,21 @@ scenarios:
     code: [RIVET_VALIDATE_FAILED]
     varies: none
     cell: { test: run_validate_gate_gives_the_exit_rivet_validate_gives }
+
+  - id: cdc_log_gone_before_first_changes_run
+    what: "the position the stream must resume from is gone before the first changes run (PostgreSQL slot dropped under a baseline; SQL Server change rows cleaned up; MongoDB oplog rolled past the resume token; MySQL a checkpoint naming a binlog file the server does not hold; Oracle a checkpoint set below the retained redo): the run fails instead of re-anchoring. All but MySQL also follow the printed re-baseline remedy and assert what the re-read baseline holds (SQL Server and MongoDB refuse twice first); MySQL asserts the failure and that no `_SUCCESS` is written. MySQL and Oracle forge the position instead of purging the server's log."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mysql: { test: mysql_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mssql: { test: mssql_cdc_log_gone_before_the_first_changes_run_is_refused }
+    oracle: { test: oracle_cdc_log_gone_before_the_first_changes_run_is_refused }
+    mongo: { test: mongo_cdc_log_gone_before_the_first_changes_run_is_refused }
+
+  - id: cdc_table_put_back_is_refused_until_rebaselined
+    what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source."
+    code: [RIVET_STATE_CDC_TABLE_REJOINED]
+    needs: [mode_cdc, cdc_multi_table]
+    postgres: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql }
+    oracle: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle }
+    mongo: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo }

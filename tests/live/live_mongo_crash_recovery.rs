@@ -39,7 +39,7 @@ fn mongo_parallel_two_rapid_runs_into_same_prefix_do_not_clobber() {
     // 200 rows over 100 distinct is CORRECT here — two full
     // snapshots into one prefix — so neither "complete" nor "at least once" fits.
     duckdb_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "_id",
         200,
         100,

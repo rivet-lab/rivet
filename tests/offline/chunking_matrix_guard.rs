@@ -393,14 +393,14 @@ const MATRICES: &[(&str, usize)] = &[
     // CDC per-type value fidelity — the change-stream sibling of type-fidelity, the
     // axis where findings #2 (MSSQL MONEY>2^53), #3 (MySQL ENUM cross-db) and #4
     // (BIT(64) bit 63) lived: batch correct, CDC/edge sibling not. Workhorse cells
-    // cite each engine's ledger-generated *_batch_and_cdc_deliver_every_ledger_row_alike
+    // cite each engine's ledger-generated *_cdc_delivers_values_as_batch_does
     // (CDC==batch and both==source via DuckDB); edge scenarios cite the range-specific
     // tests. Row axis is
     // GENERATIVELY complete over RivetType (matrix_cdc_type_rows_cover_every_rivet_type).
     // 0 gaps: every (type × engine) cell is a test or a justified n/a.
     // Raised 0 -> 11 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 11 -> 5 (2026-09-30): the Oracle integer/float/decimal/date-time/text/binary
-    // cells are graded independently by oracle_batch_and_cdc_deliver_every_ledger_row_alike.
+    // cells are graded independently by oracle_cdc_delivers_values_as_batch_does.
     // Lowered 5 -> 1 (2026-10-08): four Oracle kinds CDC refuses at open are na.
     // Lowered 1 -> 0 (2026-10-08): the Oracle non-UTC-session cell asserts hard-coded UTC instants.
     // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
@@ -541,7 +541,7 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
     // ratchet-pin: matrix-weak-oracles (review 2027-02-01) sum
     // CDC value-decode — the differential debt was ground to 0: every (type × SQL
     // engine) cell is now an INDEPENDENT DuckDB-vs-source oracle (via the ledger-generated
-    // *_batch_and_cdc_deliver_every_ledger_row_alike tests) or a fail_loud/na,
+    // *_cdc_delivers_values_as_batch_does tests) or a fail_loud/na,
     // never the shared-decode *_matches_batch self-oracle. Ceiling 0: any new
     // differential CDC-type cell fails CI.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
@@ -2046,10 +2046,8 @@ fn a_refusal_row_set_that_misses_or_invents_a_code_is_reported() {
 /// A cell whose walk lives in tests/common (one body for every engine) is followed there.
 #[test]
 fn a_cited_test_reaches_the_shared_harness_body_it_calls() {
-    let body = test_closure(
-        "pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres",
-    )
-    .expect("the table-rejoined cell exists");
+    let body = test_closure("cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres")
+        .expect("the table-rejoined cell exists");
     assert_eq!(
         not_a_refusal_walk(&body, "RIVET_STATE_CDC_TABLE_REJOINED"),
         None
