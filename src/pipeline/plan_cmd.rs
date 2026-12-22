@@ -335,7 +335,7 @@ fn build_plan_artifact(
         config, &planned,
     ) {
         Ok(mut diag) => {
-            crate::preflight::overlay_measured_rows(
+            crate::plan::analysis::overlay_measured_rows(
                 &mut diag,
                 &planned,
                 config.source.source_type,
