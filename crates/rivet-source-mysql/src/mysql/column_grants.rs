@@ -33,7 +33,11 @@ pub(crate) fn denied_by_server(err: &anyhow::Error) -> Option<String> {
 }
 
 /// The columns of `db.table` the account may `SELECT` in table order, each judged by the server.
-pub fn readable_columns(conn: &mut mysql::Conn, db: &str, table: &str) -> Result<Vec<String>> {
+pub(crate) fn readable_columns(
+    conn: &mut mysql::Conn,
+    db: &str,
+    table: &str,
+) -> Result<Vec<String>> {
     let names: Vec<String> = conn.exec(
         seeded!(
             "column-grants-invisible-columns-read",
@@ -94,7 +98,7 @@ fn relation_of(
 }
 
 /// The readable columns of every configured table, keyed by its configured name.
-pub fn readable_columns_of(
+pub(crate) fn readable_columns_of(
     conn: &mut mysql::Conn,
     configured: &[String],
     own_db: &str,
@@ -170,7 +174,7 @@ impl KeyCatalog for MysqlKeys<'_> {
 }
 
 /// The readable columns of every configured table, and the key each table is told apart by must be readable.
-pub fn resolve_grants(
+pub(crate) fn resolve_grants(
     conn: &mut mysql::Conn,
     configured: &[String],
     own_db: &str,
@@ -195,7 +199,7 @@ pub fn resolve_grants(
 }
 
 #[cfg(test)]
-pub fn server_said(code: u16) -> anyhow::Error {
+pub(crate) fn server_said(code: u16) -> anyhow::Error {
     mysql::Error::MySqlError(mysql::MySqlError {
         state: "42000".into(),
         message: "SELECT command denied to user 'u'@'h' for column 'pass' in table 't'".into(),
@@ -220,7 +224,12 @@ mod tests {
         );
         let wrapped = server_said(1143).context("while reading the page");
         assert!(denied_by_server(&wrapped).is_some(), "found down the chain");
-        assert!(denied_by_server(&test_anyhow!("ERROR 1143 in the text")).is_none());
+        assert!(
+            denied_by_server(&anyhow::Error::from(std::io::Error::other(
+                "ERROR 1143 in the text"
+            )))
+            .is_none()
+        );
     }
 
     #[test]
@@ -229,7 +238,7 @@ mod tests {
         let coded = crate::source::column_grants::code_a_revoked_column(
             server_said(1143),
             "orders",
-            Some(&[&crate::source::mysql::MysqlEngine]),
+            Some(&[&crate::mysql::MysqlEngine]),
             true,
         );
         assert_eq!(crate::error::code_of(&coded), Some(code));
@@ -241,7 +250,7 @@ mod tests {
         let other = crate::source::column_grants::code_a_revoked_column(
             server_said(1054),
             "orders",
-            Some(&[&crate::source::mysql::MysqlEngine]),
+            Some(&[&crate::mysql::MysqlEngine]),
             true,
         );
         assert!(crate::error::code_of(&other).is_none());
@@ -260,7 +269,7 @@ mod tests {
         let coded = crate::source::column_grants::code_a_revoked_column(
             server_said(1143),
             "orders",
-            Some(&[&crate::source::mysql::MysqlEngine]),
+            Some(&[&crate::mysql::MysqlEngine]),
             false,
         );
         assert_eq!(crate::error::code_of(&coded), Some(code));
@@ -286,7 +295,7 @@ mod tests {
         let other = crate::source::column_grants::code_a_revoked_column(
             server_said(1054),
             "orders",
-            Some(&[&crate::source::mysql::MysqlEngine]),
+            Some(&[&crate::mysql::MysqlEngine]),
             false,
         );
         assert!(crate::error::code_of(&other).is_none());
@@ -294,7 +303,7 @@ mod tests {
         let kept = crate::source::column_grants::code_a_revoked_column(
             already,
             "orders",
-            Some(&[&crate::source::mysql::MysqlEngine]),
+            Some(&[&crate::mysql::MysqlEngine]),
             false,
         );
         assert_eq!(

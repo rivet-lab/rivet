@@ -1,12 +1,12 @@
 //! MySQL `Source` implementation.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+mod column_grants;
 mod interface;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
-pub mod fake_server;
+pub(crate) mod fake_server;
 mod folded_name;
 mod proxy;
 mod statement;
@@ -22,10 +22,10 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
@@ -143,7 +143,7 @@ impl MysqlSource {
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, max_exec_ms)?;
         let row: Option<mysql::Row> = guard.conn().query_first(sql).map_err(|e| {
             if statement_timeout_s > 0 && is_statement_timeout(&e) {
-                super::StatementDurationTimeout::mysql(statement_timeout_s).into()
+                crate::source::StatementDurationTimeout::mysql(statement_timeout_s).into()
             } else {
                 anyhow::Error::new(e)
             }
@@ -347,7 +347,7 @@ fn introspect_mysql_on(
                AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
         (&schema, &table),
     )?;
-    let keyset_keys = super::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
+    let keyset_keys = crate::source::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
 
     let int_columns: Vec<String> = conn
         .exec::<(String,), _, _>(
@@ -726,11 +726,11 @@ fn mysql_run_export(
     cursor_param: Option<&str>,
     tuning: &SourceTuning,
     column_overrides: &ColumnOverrides,
-    sink: &mut dyn super::BatchSink,
+    sink: &mut dyn crate::source::BatchSink,
 ) -> Result<usize> {
     let wrap_timeout = |e: mysql::Error| -> anyhow::Error {
         if tuning.statement_timeout_s > 0 && is_statement_timeout(&e) {
-            super::StatementDurationTimeout::mysql(tuning.statement_timeout_s).into()
+            crate::source::StatementDurationTimeout::mysql(tuning.statement_timeout_s).into()
         } else {
             anyhow::Error::new(e)
         }
@@ -781,7 +781,11 @@ fn mysql_run_export(
 
             if let Some(new) = ctl.cap_from_first_batch(
                 FirstBatch::of(&batch),
-                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb, None),
+                &CapRule::for_engine(
+                    SqlEngine::Mysql,
+                    tuning.batch_size_memory_mb,
+                    None::<ServerLimit>,
+                ),
             ) {
                 row_buf.reserve(new.saturating_sub(row_buf.capacity()));
             }
@@ -887,7 +891,7 @@ impl Catalog for MysqlSource {
     }
 }
 
-impl super::Source for MysqlSource {
+impl crate::source::Source for MysqlSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
@@ -918,10 +922,10 @@ impl super::Source for MysqlSource {
 
     fn export(
         &mut self,
-        request: &super::ExportRequest<'_>,
-        sink: &mut dyn super::BatchSink,
+        request: &crate::source::ExportRequest<'_>,
+        sink: &mut dyn crate::source::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
+        let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mysql)?;
         log::debug!(target: "rivet::source::mysql",
             "executing query (connection={}): {}",
             self.proxy_kind.log_label(),

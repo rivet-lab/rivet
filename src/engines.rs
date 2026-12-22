@@ -9,7 +9,7 @@ use crate::source::engine_interface::{EngineInterface, Engines};
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     match source_type {
         SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
-        SourceType::Mysql => &crate::source::mysql::MysqlEngine,
+        SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
         SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]
         SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
@@ -78,7 +78,7 @@ mod without_oracle {
         }
 
         fn columns_from_grants_boundary(&self) -> &'static str {
-            crate::source::mysql::MysqlEngine.columns_from_grants_boundary()
+            rivet_source_mysql::facade::mysql::MysqlEngine.columns_from_grants_boundary()
         }
 
         fn resolve_column_grants(

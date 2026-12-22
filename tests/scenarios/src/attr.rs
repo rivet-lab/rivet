@@ -3932,7 +3932,7 @@ define_scenarios! {
         what: "MySQL change stream, read directly: an INSERT, an UPDATE and a DELETE decode as those three ops with typed after and before images and a binlog position.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mysql/cdc.rs",
+            file: "crates/rivet-source-mysql/src/mysql/cdc.rs",
             test: "streams_typed_insert_update_delete",
         }),
     };
