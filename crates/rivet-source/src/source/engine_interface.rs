@@ -213,8 +213,11 @@ impl EngineInterface for ReadsNothing {
         &self,
         _url: &str,
         _tls: Option<&TlsConfig>,
-        _tables: &[String],
+        tables: &[String],
     ) -> Result<()> {
+        if tables.is_empty() {
+            return Ok(());
+        }
         Err(test_anyhow!("the test engine reads nothing"))
     }
 }

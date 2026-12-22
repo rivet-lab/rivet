@@ -675,7 +675,7 @@ pub fn build_suggestion(
 }
 
 /// Turn one engine's [`ProbeFacts`] into the export's [`ExportDiagnostic`].
-pub fn assemble_diagnostic(
+pub(crate) fn assemble_diagnostic(
     export: &ExportConfig,
     facts: ProbeFacts,
 ) -> super::diagnostic::ExportDiagnostic {
