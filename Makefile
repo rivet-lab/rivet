@@ -19,7 +19,7 @@ pr-ready:  ## Everything a PR must pass before it is opened; paste the summary b
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
 AST_GREP ?= ast-grep
-AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | grep -zE '\.rs$$|^(tests|benches|examples|fuzz)/|(^|/)src/'
+AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | python3 dev/pytools/rust_attrs.py
 
 .PHONY: lint-ast
 lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's tests, then a scan of every graded file git lists, read as Rust whatever its extension (no ignore file hides one; a symlink fails, ast-grep does not read through it).

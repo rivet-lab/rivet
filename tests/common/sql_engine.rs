@@ -124,6 +124,11 @@ fn stop(why: String) -> ! {
     std::panic::panic_any(why)
 }
 
+/// The name of the table `guard` drops, with the guard.
+fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::any::Any>) {
+    (name(&guard).to_string(), Box::new(guard))
+}
+
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
 fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
@@ -421,6 +426,18 @@ impl SqlEngine {
                 }
                 format!("UNISTR('{units}')")
             }
+        }
+    }
+
+    /// The engine's seeded numeric fixture of `rows` rows and its drop guard.
+    pub fn numeric_table(self, rows: i64) -> (String, Box<dyn std::any::Any>) {
+        self.drove();
+        match self {
+            SqlEngine::Mysql => named(super::seed_mysql_numeric_table(rows), MysqlTable::name),
+            SqlEngine::Pg => named(super::seed_pg_numeric_table(rows), PgTable::name),
+            SqlEngine::Mssql => named(super::seed_mssql_numeric_table(rows), MssqlTable::name),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => named(super::seed_oracle_numeric_table(rows), OracleTable::name),
         }
     }
 

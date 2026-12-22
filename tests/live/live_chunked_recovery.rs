@@ -23,7 +23,7 @@
 //!
 //! ## Related
 //!
-//! F5 in `tests/recovery.rs` covers the state-layer invariant (completed chunk
+//! F5 in `crates/rivet-state/tests/recovery.rs` covers the state-layer invariant (completed chunk
 //! data preserved after `reset_stale_running_chunk_tasks`) without a live DB.
 //!
 //! The parallel checkpoint path injects panic hooks at the same fault-point

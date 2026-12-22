@@ -960,14 +960,14 @@ fn check_param_flag_substitutes_in_query() {
 // rivet doctor
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn doctor_exits_zero_when_source_reachable() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(5);
+/// `rivet doctor` over a reachable source of `engine` exits 0 and prints an `[OK]` line.
+fn doctor_reports_a_reachable_source(engine: SqlEngine) {
+    let (table, _drop) = engine.numeric_table(5);
     let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
+    let rig = engine
+        .rig(&table)
+        .query(&format!("SELECT id, name FROM {table}"))
+        .dest_path(out.path().to_path_buf());
 
     let result = rig
         .run_after(&["doctor"], &[], Pairing::GreenOnly)
@@ -975,15 +975,22 @@ fn doctor_exits_zero_when_source_reachable() {
 
     assert!(
         result.status.success(),
-        "doctor must exit 0 when source is reachable; stderr:\n{}",
+        "doctor must exit 0 when the {engine:?} source is reachable; stderr:\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
 
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(
         stdout.contains("[OK]"),
-        "doctor output must contain '[OK]' lines; got:\n{stdout}"
+        "doctor output must contain '[OK]' lines for {engine:?}; got:\n{stdout}"
     );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn doctor_exits_zero_when_source_reachable() {
+    let _pg = needs::<Postgres>();
+    doctor_reports_a_reachable_source(SqlEngine::Pg);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1587,66 +1594,47 @@ fn journal_run_id_shows_specific_run() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn doctor_exits_zero_when_mysql_source_reachable() {
-    require_alive(LiveService::Mysql);
-
-    let table = seed_mysql_numeric_table(5);
-    let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::mysql_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .dest_path(out.path().to_path_buf());
-
-    let result = rig
-        .run_after(&["doctor"], &[], Pairing::GreenOnly)
-        .preflight;
-
-    assert!(
-        result.status.success(),
-        "doctor must exit 0 for reachable MySQL source; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("[OK]"),
-        "doctor output must contain '[OK]' for MySQL; got:\n{stdout}"
-    );
+    let _mysql = needs::<Mysql>();
+    doctor_reports_a_reachable_source(SqlEngine::Mysql);
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn check_mysql_basic_exits_zero() {
-    require_alive(LiveService::Mysql);
-
-    let table = seed_mysql_numeric_table(5);
+/// `rivet check` of an integer and text export of `engine` exits 0 and names the export.
+fn a_basic_check_exits_zero(engine: SqlEngine) {
+    let (table, _drop) = engine.numeric_table(5);
     let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::mysql_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
+    let rig = engine
+        .rig(&table)
+        .query(&format!("SELECT id, name FROM {table}"))
         .dest_path(out.path().to_path_buf());
 
     let result = rig
         .run_after(
-            &["check", "--export", table.name()],
-            &["--export", table.name()],
+            &["check", "--export", &table],
+            &["--export", &table],
             Pairing::SameRefusal,
         )
         .preflight;
 
     assert!(
         result.status.success(),
-        "check must exit 0 for MySQL int/varchar columns; stderr:\n{}",
+        "check must exit 0 for {engine:?} int/varchar columns; stderr:\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
 
-    // The type-report table always includes the export name in the "Export:" header line.
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(
-        stdout.contains(table.name()),
+        stdout.contains(&table),
         "check output must mention the export name; got:\n{stdout}"
     );
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_mysql_basic_exits_zero() {
+    let _mysql = needs::<Mysql>();
+    a_basic_check_exits_zero(SqlEngine::Mysql);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -4,6 +4,8 @@
 //! sensitive but intentionally loose: they only assert the module returns
 //! something sane on macOS / Linux, not exact byte counts.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 #[test]
 fn get_rss_returns_nonzero_value() {
     let rss = rivet_core::facade::resource::get_rss_mb();
