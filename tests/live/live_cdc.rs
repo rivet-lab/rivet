@@ -1,7 +1,7 @@
 //! Live CDC regression — locks the invariants the CDC build kept getting wrong.
 
 use crate::common::MysqlCdcTable as Table;
-use crate::common::need::{DuckDb, needs};
+use crate::common::need::{DuckDb, MysqlCdc, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -5873,7 +5873,7 @@ fn mysql_cdc_compressed_payload_in_stream_refuses_not_skips() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog)"]
 fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clobber() {
-    let _duckdb = needs::<DuckDb>();
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_roll");
     c.query_drop(format!(
@@ -5965,7 +5965,7 @@ fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clo
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog)"]
 fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
-    let _duckdb = needs::<DuckDb>();
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_csv");
     c.query_drop(format!(

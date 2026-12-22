@@ -598,7 +598,7 @@ fn exported_t(rig: &Rig) -> String {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read() {
-    let proxysql = needs::<ProxySqlTz>();
+    let (proxysql, mysql_tz) = needs::<(ProxySqlTz, MysqlTz)>();
     let (tbl, _t) = tz_table("rivet_tz_proxy");
     let mut rig = Rig::mysql_batch(&tbl)
         .source_url(&proxysql.url())
@@ -617,7 +617,7 @@ fn a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read() {
             Remedy::new(
                 "connect rivet to MySQL directly",
                 Then::DeliversTheSource,
-                |r| r.rebuilt(|b| b.source_url(MYSQL_TZ_URL)),
+                |r| r.rebuilt(|b| b.source_url(&mysql_tz.url())),
             ),
         ],
     );

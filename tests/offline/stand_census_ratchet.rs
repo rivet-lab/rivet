@@ -41,7 +41,7 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 782 -> 780 (2026-12-18): three hand Mongo cells of live_mode_transition.rs wrote `MongoTest::url(27017, ..)`; the one `LiveSource::Mongo` arm of tests/common/sql_engine.rs writes it for all of them.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
 // 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
-const PORT_LITERAL_PIN: usize = 738; // ratchet-pin: stand-port-literals (review 2027-02-01)
+const PORT_LITERAL_PIN: usize = 737; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.

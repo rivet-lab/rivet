@@ -11,7 +11,7 @@
 //!     docker compose --profile cdc --profile loaders up -d mysql-cdc duckdb clickhouse
 //!     cargo test --test live_suite -- --ignored
 
-use crate::common::need::{DuckDb, needs};
+use crate::common::need::{DuckDb, MongoRs, MssqlCdc, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -360,7 +360,7 @@ fn norm_decimal(s: &str) -> String {
 #[test]
 #[ignore = "live+gate-only: requires mssql-cdc, mongo-rs and duckdb together, which no CI job starts"]
 fn the_duckdb_oracle_reaches_sql_server_and_mongodb_too() {
-    let _duckdb = needs::<DuckDb>();
+    let (_mssql, _mongo, _duckdb) = needs::<(MssqlCdc, MongoRs, DuckDb)>();
     let tbl = unique_name("orc_reach").to_lowercase();
 
     // SQL Server: three rows, read through the community `mssql` ATTACH.

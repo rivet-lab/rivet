@@ -1,6 +1,6 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
-use crate::common::need::{DuckDb, Mongo, MongoRs, needs};
+use crate::common::need::{DuckDb, Mongo, MongoRs, MongoRs2A, MongoRs2B, needs};
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -1037,10 +1037,7 @@ fn mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling() {
 #[test]
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_streams_changes_from_a_secondary() {
-    for port in [27022u16, 27023] {
-        require_open(port, "the rs2 replica set");
-    }
-    let _duckdb = needs::<DuckDb>();
+    let (_primary, _secondary, _duckdb) = needs::<(MongoRs2A, MongoRs2B, DuckDb)>();
     let db = unique_name("cdc_secondary");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
