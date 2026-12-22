@@ -44,8 +44,8 @@ pub fn connect(
     of(source_type).connect(url, tls, mongo)
 }
 
-#[cfg(any(test, not(feature = "oracle")))]
-mod without_oracle {
+/// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its refusals.
+pub mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -60,7 +60,7 @@ mod without_oracle {
     use crate::source::preflight::{ExportProbe, ProbedSource};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
-    pub(super) struct OracleFeatureMissing;
+    pub struct OracleFeatureMissing;
 
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
