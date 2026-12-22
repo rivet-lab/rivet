@@ -257,6 +257,9 @@ pub trait EngineCapabilities {
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
 
+    /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
+    fn partition_move_without_old_value(self) -> Answer;
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
     where
@@ -441,6 +444,19 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn partition_move_without_old_value(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Answer::Supported
+            }
+            SourceType::Mysql => Answer::Refused(Refusal::new(
+                codes::SOURCE_CDC_PREREQUISITE,
+                "The server needs `binlog_row_image = FULL` \
+                 (`SET PERSIST binlog_row_image = FULL;`).",
+            )),
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -554,6 +570,13 @@ mod tests {
             vec![Mysql, Mssql, Oracle, Mongo]
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
+        assert_eq!(
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| e.partition_move_without_old_value() != Answer::Supported)
+                .collect::<Vec<_>>(),
+            vec![Mysql]
+        );
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 
