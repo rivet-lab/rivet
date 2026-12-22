@@ -24,7 +24,7 @@ DEFINER = re.compile(
     rf"|\bSELECT\b(?:(?!;|\bFROM\b)[\s\S])*?\bINTO\s+(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?(?:TABLE\s+)?(?:{_NAME}\.){{0,2}}[\[\"`#]?rivet_type_matrix\w*",
     re.I,
 )
-SEARCH = ("dev", "tests", "seeds", "docs", "examples", ".github", "src")
+SEARCH = ("dev", "tests", "seeds", "docs", "examples", ".github", "src", "crates")
 SUFFIXES = (".sql", ".py", ".rs", ".yaml", ".yml", ".md", ".json", ".sh", ".toml")
 SQLPLUS_LINE = 2499
 ORACLE_VERBS = frozenset({"ALTER", "CALL", "COMMENT", "CREATE", "DELETE", "DROP", "GRANT", "INSERT", "MERGE", "TRUNCATE", "UPDATE"})
@@ -293,7 +293,7 @@ def self_test() -> None:
         assert DEFINER.search(hand), f"the guard misses a hand copy spelled {hand!r}"
     for reader in ("SELECT * FROM rivet_type_matrix", "INSERT INTO rivet_type_matrix VALUES (1)", "SELECT COUNT(*) INTO n FROM rivet_type_matrix", "INSERT INTO rivet_type_matrix SELECT * FROM t"):
         assert not DEFINER.search(reader), f"a reader or writer is not a definer: {reader!r}"
-    assert "src" in SEARCH, "the guard does not search src/"
+    assert {"src", "crates"} <= set(SEARCH), "the guard does not search src/ and crates/"
     for engine in ENGINES:
         cols, text = all_columns(engine), generate(engine)
         assert not coverage_problems(engine, cols, text), f"{engine}: {coverage_problems(engine, cols, text)}"
