@@ -141,6 +141,59 @@ pub fn cap_floors(engine: SqlEngine) -> CapFloors {
     }
 }
 
+/// How one engine spells a date and a timestamp literal so it parses them whatever the session's date settings are.
+struct TemporalForm {
+    date_format: &'static str,
+    timestamp_format: &'static str,
+    date_keyword: &'static str,
+    timestamp_keyword: &'static str,
+}
+
+/// `engine`'s date and timestamp literal spelling: SQL Server reads `YYYYMMDD` and ISO `T` under any `DATEFORMAT`, Oracle needs the `DATE` / `TIMESTAMP` keyword under any NLS setting.
+fn temporal_form(engine: SqlEngine) -> TemporalForm {
+    match engine {
+        SqlEngine::Postgres | SqlEngine::Mysql => TemporalForm {
+            date_format: "%Y-%m-%d",
+            timestamp_format: "%Y-%m-%d %H:%M:%S",
+            date_keyword: "",
+            timestamp_keyword: "",
+        },
+        SqlEngine::Mssql => TemporalForm {
+            date_format: "%Y%m%d",
+            timestamp_format: "%Y-%m-%dT%H:%M:%S",
+            date_keyword: "",
+            timestamp_keyword: "",
+        },
+        SqlEngine::Oracle => TemporalForm {
+            date_format: "%Y-%m-%d",
+            timestamp_format: "%Y-%m-%d %H:%M:%S",
+            date_keyword: "DATE ",
+            timestamp_keyword: "TIMESTAMP ",
+        },
+    }
+}
+
+/// The `strftime` form of a date `engine` parses unambiguously inside a plain quoted literal.
+pub fn date_format(engine: SqlEngine) -> &'static str {
+    temporal_form(engine).date_format
+}
+
+/// A date as a SQL literal `engine` parses regardless of session settings.
+pub fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
+    let form = temporal_form(engine);
+    format!("{}'{}'", form.date_keyword, date.format(form.date_format))
+}
+
+/// A timestamp as a SQL literal `engine` parses regardless of session settings.
+pub fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String {
+    let form = temporal_form(engine);
+    format!(
+        "{}'{}'",
+        form.timestamp_keyword,
+        at.format(form.timestamp_format)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
