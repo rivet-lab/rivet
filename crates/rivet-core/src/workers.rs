@@ -3,35 +3,14 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The hard ceiling on worker threads.
-///
-/// Not the warehouse quota. BigQuery allows 100 concurrent interactive queries per
-/// PROJECT (rivet's loads are query jobs — `statement_type = LOAD_DATA`, measured in
-/// the job ledger), but that budget is shared with everything else in the project,
-/// and the STATE backend runs out long before it: every worker opens its own ledger
-/// connection. 16 keeps a default deployment well inside both — a Postgres state DB
-/// at the stock `max_connections` of 100, and a SQLite one where the writers
-/// serialise anyway.
+/// The hard ceiling on worker threads; each worker opens its own ledger connection.
 pub const MAX_POOL: usize = 16;
 
-/// Workers when the operator passes no `--pool` at all.
-///
-/// A LITERAL, not `MAX_POOL`, on purpose: the ceiling and the default are two
-/// decisions that happen to agree today, and writing the default as the ceiling
-/// would make any future raise of the ceiling silently raise what every unflagged
-/// run does. Defaulting this high was measured first — 16 workers over 16 tables
-/// on the default SQLite ledger lost no table and surfaced no lock error.
+/// Workers when the operator passes no `--pool`; a literal, so raising the ceiling does not raise the default.
 pub(crate) const DEFAULT_POOL: usize = 16;
 
-/// Worker threads to run `items` on: at least one, never more than there is work,
-/// never more than [`MAX_POOL`].
-///
-/// `None` is [`DEFAULT_POOL`]: the flag is an OVERRIDE, not an opt-in. `--pool 1`
-/// is the strictly sequential pass the loop made before the pool existed, and the
-/// CLI help promises exactly that, so it is pinned by a test.
+/// Worker threads to run `items` on: at least one, at most `items` and [`MAX_POOL`]; `None` is [`DEFAULT_POOL`].
 pub fn effective_pool(requested: Option<usize>, items: usize) -> usize {
-    // The upper bound is computed first: whichever is smaller, the work available or
-    // the ceiling — and never below 1, so the clamp below cannot invert.
     let ceiling = items.clamp(1, MAX_POOL);
     requested.unwrap_or(DEFAULT_POOL).clamp(1, ceiling)
 }
@@ -42,18 +21,7 @@ fn take_next<'a, T>(next: &AtomicUsize, items: &'a [T]) -> Option<(usize, &'a T)
     items.get(i).map(|item| (i, item))
 }
 
-/// Run `work` over every item on `workers` threads, returning one result per
-/// item **in item order** regardless of which worker finished when.
-///
-/// `init` runs once per worker thread, not once per item: the per-worker
-/// resource (a load's own `StateStore`) is opened as many times as there are
-/// workers — so `--pool 1` opens exactly one, as the sequential loop always did,
-/// and the [`DEFAULT_POOL`] of 16 opens up to sixteen. Per WORKER, not per item,
-/// is the guarantee; it is a ceiling on connections, not a promise of one.
-///
-/// Fault isolation is the contract this exists to keep: a failing item is
-/// recorded and the worker takes the next one, so one poisoned table can never
-/// abandon the tables behind it in the queue.
+/// Run `work` over every item on `workers` threads (`init` once per worker), one result per item in item order; a failure stops no other item.
 pub fn run_workers<T, W, R, E, I, F, P>(
     items: &[T],
     workers: usize,
@@ -74,14 +42,6 @@ where
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                // `init` is caught TOO, not just `work`. It opens a state store, so
-                // it is not panic-free by construction, and a panic here unwinds
-                // straight through `thread::scope` — discarding every result the
-                // other workers had already recorded, which is the exact loss the
-                // catch below exists to prevent. This worker then simply retires;
-                // its share of the queue is taken by the survivors, and if EVERY
-                // worker retires the fill-in after the join still answers for each
-                // item rather than returning a short vector.
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "a panic in init retires this worker instead of discarding the results"
@@ -91,14 +51,6 @@ where
                     return;
                 };
                 while let Some((i, item)) = take_next(&next, items) {
-                    // A PANIC in one item must not discard what the others already
-                    // did. Unwinding out of `thread::scope` skips the fold entirely,
-                    // so the run would exit without reporting the tables that had
-                    // already succeeded — after they had already changed the
-                    // warehouse. Caught here it becomes an ORDINARY failure for that
-                    // item: same fold, same aggregate, same isolation. It is not a
-                    // separate channel, because a separate channel is how it would
-                    // get lost a second time.
                     let run_item = || work(&resource, i, item);
                     #[expect(
                         clippy::disallowed_methods,
@@ -117,15 +69,6 @@ where
     });
     #[expect(clippy::unwrap_used)]
     let mut out = done.into_inner().unwrap();
-    // EVERY item gets an answer, even one no worker ever reached — a `init` panic
-    // that retires a worker (or all of them) must not silently return a SHORTER
-    // vector than the caller handed in: the caller folds these into the run's
-    // failures, so a missing entry reads as a table that quietly succeeded.
-    // Unconditional, with no `out.len() < items.len()` guard in front: the loop is
-    // already a no-op when nothing is missing, and the guard was a DECISION whose
-    // `<`/`<=` forms cannot be told apart — `out.len()` never exceeds `items.len()`
-    // (each index is pushed at most once), so the two differ only where the body
-    // does nothing. Deleting it is better than excusing it in `mutants.toml`.
     let seen: std::collections::HashSet<usize> = out.iter().map(|(i, _)| *i).collect();
     for (i, item) in items.iter().enumerate() {
         if !seen.contains(&i) {
@@ -168,15 +111,7 @@ pub fn run_each<T: Sync, R: Send>(
 mod tests {
     use super::*;
 
-    /// An `init` that panics retires its worker WITHOUT losing anyone's results,
-    /// and every item is still answered.
-    ///
-    /// `catch_unwind` used to wrap `work` only, so a panic in `init` — which opens a
-    /// state store and is not panic-free by construction — unwound through
-    /// `thread::scope` and discarded every result already recorded. Both halves are
-    /// asserted because each fails differently: with ALL inits panicking the old
-    /// shape aborted the run, and a naive fix that merely returns early would hand
-    /// the caller a SHORTER vector, which folds as "those tables quietly succeeded".
+    /// An `init` that panics retires its worker without losing a result, and every item is still answered.
     #[test]
     fn a_worker_whose_init_declines_takes_nothing_and_the_others_drain_the_queue() {
         let items: Vec<usize> = (0..20).collect();
@@ -199,8 +134,6 @@ mod tests {
     fn an_init_that_panics_loses_no_result_and_leaves_no_item_unanswered() {
         let items: Vec<usize> = (0..5).collect();
 
-        // Every worker's init panics: nothing is ever taken from the queue, and the
-        // fill-in must still answer for each item.
         let out = run_workers(
             &items,
             3,
@@ -219,8 +152,6 @@ mod tests {
             "an item no worker could reach is a FAILURE, not a silent success"
         );
 
-        // Only the FIRST worker's init panics: the survivors drain the queue, so
-        // every item is answered exactly once and none is answered twice.
         let inits = AtomicUsize::new(0);
         let out = run_workers(
             &items,
@@ -246,10 +177,6 @@ mod tests {
     }
 
     /// No requested size is [`DEFAULT_POOL`]; a request is clamped to [1, items].
-    ///
-    /// Both default cases are here on purpose. `None` against NINE items only
-    /// proves the item clamp — it stays green for any default at or above nine —
-    /// so the case with work to spare is what actually pins the default's value.
     #[test]
     fn effective_pool_clamps_to_at_least_one_and_at_most_the_work() {
         assert_eq!(
@@ -295,11 +222,7 @@ mod tests {
         );
     }
 
-    /// Every item runs EXACTLY once — never dropped, never run twice.
-    ///
-    /// Swept over several pool sizes because the bug this catches is a racing
-    /// cursor, which a single worker count cannot express: 1 is the sequential
-    /// path, 3 divides the work unevenly, and 8 exceeds it.
+    /// Every item runs exactly once at any pool size.
     #[test]
     fn every_item_runs_exactly_once_at_any_pool_size() {
         for workers in [1usize, 2, 3, 8] {
@@ -327,12 +250,7 @@ mod tests {
         }
     }
 
-    /// A failing item must not abandon the ones queued behind it.
-    ///
-    /// This is the contract the sequential loop's comment describes — a `?`
-    /// inside it abandoned every LATER table — and which no test drove: the
-    /// aggregation test hands `aggregate_load_failures` a vector the TEST built,
-    /// so it never observes the loop that produces one.
+    /// A failing item does not abandon the ones queued behind it.
     #[test]
     fn a_failing_item_does_not_abandon_the_others() {
         let items: Vec<usize> = (0..6).collect();
@@ -372,12 +290,7 @@ mod tests {
         assert_eq!(out[0].as_ref().unwrap_err(), "item 0 failed");
     }
 
-    /// Results are ordered by ITEM, not by completion.
-    ///
-    /// The fixture forces the completion order to differ from the item order —
-    /// item 0 cannot finish until item 1 has — so dropping the sort is RED here.
-    /// A fixture whose items happen to complete in order proves nothing about an
-    /// ordering guarantee.
+    /// Results are ordered by item, not by completion.
     #[test]
     fn results_come_back_in_item_order_whatever_the_completion_order() {
         let items: Vec<usize> = vec![0, 1];
@@ -402,12 +315,7 @@ mod tests {
         assert_eq!(out[1].as_ref().unwrap_err(), "from item 1");
     }
 
-    /// One worker runs the items IN ORDER — what `--pool 1` still guarantees.
-    ///
-    /// Asks for the single worker EXPLICITLY. It used to say `None` and call that
-    /// "the default path", which stopped being true the moment the default became
-    /// [`DEFAULT_POOL`] — a test that leans on a default to express its subject
-    /// starts grading the default instead of the subject.
+    /// One worker (`--pool 1`) runs the items in order.
     #[test]
     fn a_single_worker_runs_in_item_order() {
         let items: Vec<usize> = (0..5).collect();
@@ -431,8 +339,7 @@ mod tests {
         );
     }
 
-    /// `init` runs once per WORKER, not once per item — the per-worker resource
-    /// (a load's own state store) must not be opened per table.
+    /// `init` runs once per worker, not once per item.
     #[test]
     fn init_runs_once_per_worker_not_once_per_item() {
         let items: Vec<usize> = (0..20).collect();
@@ -468,17 +375,7 @@ mod tests {
         assert!(out.is_empty());
     }
 
-    /// A PANIC in one item must not discard what the others already did.
-    ///
-    /// RED against the pre-fix executor: an unwind out of `thread::scope` skipped
-    /// the fold entirely, so the run ended with NO aggregate at all — after the
-    /// other tables had already changed the warehouse. Panicking on exactly one
-    /// item and asserting the rest still ran is what distinguishes "caught and
-    /// reported" from "crashed politely".
-    ///
-    /// The panic hook is silenced for the duration: its default output is a
-    /// backtrace on stderr, which reads like a failed run in an otherwise green
-    /// suite.
+    /// A panic in one item does not discard what the others already did.
     #[test]
     fn a_panicking_item_is_recorded_and_the_others_still_report() {
         let items: Vec<usize> = (0..6).collect();

@@ -1,18 +1,18 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::PostgresEngine;
 mod from_parse;
-pub mod pgoutput;
+pub(crate) mod pgoutput;
 #[allow(dead_code)]
-pub mod publication;
-pub mod slot_retention;
-pub mod td_line;
+pub(crate) mod publication;
+pub(crate) mod slot_retention;
+pub(crate) mod td_line;
 #[allow(dead_code)]
-pub mod type_labels;
+pub(crate) mod type_labels;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
@@ -667,7 +667,8 @@ impl super::Source for PostgresSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
+        let built: BuiltQuery =
+            build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
         debug_assert!(
             built.cursor_param.is_none(),
             "Postgres path inlines cursor values as E'…' literals — binding is unused"

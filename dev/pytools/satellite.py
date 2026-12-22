@@ -863,14 +863,11 @@ def run_remote(args: argparse.Namespace) -> int:
     return rc
 
 
-def fake_pg_port(reply: bytes | None) -> int:
-    """Port of a one-shot listener that answers `reply` (closes at once when empty); a closed port when None."""
+def fake_pg_port(reply: bytes) -> int:
+    """Port of a one-shot listener that answers `reply` (closes at once when empty)."""
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     port = srv.getsockname()[1]
-    if reply is None:
-        srv.close()
-        return port
     srv.listen(1)
 
     def serve() -> None:
@@ -963,7 +960,9 @@ def self_test() -> int:
         assert built_verdict(fake, "aaaaaaa1" + "0" * 32, 0, 1.0, "", Path(tmp) / "v.log")[0] == PASS
         assert built_verdict(fake, "bbbbbbb2" + "0" * 32, 0, 1.0, "", Path(tmp) / "v.log")[0] == FAIL, "a binary of another sha is stale"
         assert built_verdict(Path(tmp) / "absent", "aaaaaaa1" + "0" * 32, 0, 1.0, "", Path(tmp) / "v.log")[0] == FAIL
-    assert not stand_pg_alive("127.0.0.1", fake_pg_port(None)), "a closed port is not a live postgres"
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        assert not stand_pg_alive("127.0.0.1", silent.getsockname()[1]), "a port nothing listens on is not a live postgres"
     for reply, alive in ((b"N", True), (b"S", True), (b"", False)):
         assert stand_pg_alive("127.0.0.1", fake_pg_port(reply)) is alive, f"reply {reply!r}"
     assert nextest_verdict(one, "RIVET-SKIP t - no creds\n")[0] == NOT_RUN, "a skipped cell is not a pass"
