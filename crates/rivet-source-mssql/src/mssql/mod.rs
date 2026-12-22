@@ -1571,6 +1571,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_narrow_first_batch_raises_the_probe_size_to_the_configured_one() {
+        use super::{AdaptiveBatchController, FirstBatch, cap_first_batch};
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let mut ctl = AdaptiveBatchController::new(&tuning, 1_000);
+        let narrow = FirstBatch::measured(500 * 64, 500);
+        assert_eq!(
+            cap_first_batch(&mut ctl, Some(narrow), Some(1)),
+            Some(1_000)
+        );
+    }
+
     /// A missing minimum LSN is a missing instance, an unreadable one or an unscanned one, by the catalog and the login's rights alone.
     #[test]
     fn an_instance_without_a_floor_is_classified_by_catalog_and_permission() {
