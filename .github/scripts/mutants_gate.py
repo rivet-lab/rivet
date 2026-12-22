@@ -233,7 +233,7 @@ def required_job_failures(jobs: dict) -> list[str]:
 def grade_failures(jobs: dict) -> list[str]:
     """The grade job publishes its verdict last and holds the shards on a held head."""
     bad: list[str] = []
-    for job in ("mutants-shard", "mutants-in-diff"):
+    for job in ("mutants-reach", "mutants-shard", "mutants-in-diff"):
         if "held != 'true'" not in str((jobs.get(job) or {}).get("if", "")):
             bad.append(f"mutants.yml: {job} does not stop on a held head, so an unlabeled push would run the expensive jobs")
     grade = jobs.get("mutants-in-diff") or {}
@@ -556,7 +556,7 @@ def grade_workflow(g: Grader) -> None:
         "`|| true` on the check": (run_line, run_line + " || true"),
         "`if: false` on the check step": (run_line, run_line + "\n        if: false"),
         "continue-on-error on the check step": (run_line, run_line + "\n        continue-on-error: true"),
-        "the plan diffing from the event base": ("          BASE_SHA: ${{ steps.scope.outputs.base }}\n          READY:", f"          BASE_SHA: {BASE_EXPR}\n          READY:"),
+        "the plan diffing from the event base": ("          BASE_SHA: ${{ steps.scope.outputs.base }}\n          MUTANTS_SCOPE:", f"          BASE_SHA: {BASE_EXPR}\n          MUTANTS_SCOPE:"),
         "the grade scope from the event base": (BASE_LINE, f'base="{BASE_EXPR}"'),
         "a renamed required context": ("    name: Mutants (changed lines)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]", "    name: Mutants (changed)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]"),
     }

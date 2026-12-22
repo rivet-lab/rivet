@@ -11,6 +11,7 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, opts_of_another_engine, resolve_checkpoint, with_setup_hint,
 };
 use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The MongoDB engine, as the shared source code asks it.
 pub struct MongoEngine;
@@ -122,5 +123,18 @@ impl EngineInterface for MongoEngine {
     ) -> Result<()> {
         let checkpoint = checkpoint.map(|raw| resolve_checkpoint(raw, config_dir));
         super::id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        Ok(super::preflight::open(source))
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<()> {
+        Ok(())
     }
 }

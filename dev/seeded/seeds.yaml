@@ -1496,6 +1496,23 @@ seeds:
         switch: position-below-log-start-moved-up
         cells: ["lib:a_position_below_the_low_watermark_always_reaches_the_refusal"]
 
+  - name: bucket-cleanup-retakes-the-baseline
+    class: "a CDC table's baseline counts as done only while its `_SUCCESS` object exists, so a cleaned bucket makes the next run read the whole table again"
+    history: "2026-12-22 - never seen in the product; planted because only SQL Server had a live cell that emptied the staging of an `initial: snapshot` stream; the release gate does it for the `backfill` recipes of MySQL and PostgreSQL (`stream_cell` in dev/release_oracle/field_state.py)"
+    scope: source
+    switch: bucket-cleanup-retakes-the-baseline
+    engines:
+      postgres:
+        cells: [cdc_into_clickhouse_three_cycles_postgres, cdc_into_duckdb_three_cycles_postgres]
+      mysql:
+        cells: [cdc_into_clickhouse_three_cycles_mysql, cdc_into_duckdb_three_cycles_mysql]
+      mssql:
+        cells: [cdc_into_clickhouse_three_cycles_mssql, cdc_into_duckdb_three_cycles_mssql]
+      mongo:
+        cells: [cdc_into_clickhouse_three_cycles_mongo, cdc_into_duckdb_three_cycles_mongo]
+      oracle:
+        cells: [cdc_into_duckdb_three_cycles_oracle]
+
   - name: baseline-mark-outlives-capture
     class: a CDC table's baseline mark outlives the capture it describes, so a table put back into the stream (or another table pointed at its destination) is continued with no baseline
     history: "2026-10-07 - a table removed from `tables:`, changed, and put back: exit 0, 2 source rows not delivered and 2 delivered rows not in the source, on PostgreSQL, MySQL, MongoDB and Oracle (v0.31.0)"

@@ -31,10 +31,11 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/pipeline/incarnation.rs", 1),
     ("src/pipeline/mongo_parallel.rs", 2),
     ("crates/rivet-plan/src/plan/build.rs", 2),
+    // 2026-12-22: the two sites of src/preflight/mod.rs became this one; no new exposure.
+    ("crates/rivet-plan/src/plan/preflight.rs", 1),
     ("src/preflight/cdc_health.rs", 1),
     // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
     ("src/preflight/doctor.rs", 3),
-    ("src/preflight/mod.rs", 2),
     ("src/preflight/type_report.rs", 3),
     // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
     ("crates/rivet-source/src/source/mod.rs", 2),
