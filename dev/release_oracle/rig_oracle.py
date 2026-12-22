@@ -259,11 +259,9 @@ def arrow_to_duck(delivery: str, text_forms: set[str]) -> str | None:
 @functools.cache
 def _ledger_doc() -> dict:
     """The parsed type ledger (`docs/type-capability-matrix.yaml`)."""
-    import yaml
+    from .core import ROOT, read_yaml
 
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
-        return yaml.safe_load(f)
+    return read_yaml(ROOT / "docs" / "type-capability-matrix.yaml")
 
 
 def server_text(engine: str) -> str | None:
