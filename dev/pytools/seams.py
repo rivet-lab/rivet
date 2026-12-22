@@ -48,6 +48,9 @@ OPTIONAL = {"source": {"clickhouse", "duckdb"}, "store": {"stdout"}}
 STATE_TABLES = r"(?:cdc_snapshot|chunk_run|chunk_task|export_harm|export_load_spec(?:_run)?|export_metrics|export_progression|export_schema|export_shape|export_state|file_manifest|keyset_range|load_run|load_spec_version|loaded_source_run|rivet_schema_version|run_aggregate|run_journal|run_shape|run_status|schema_version|state_lease|strategy_snapshot)\b"
 STATE_NOUNS = r"(?:chunk|cursor|progress|progression|state|resume|journal|run|lease|spec|snapshot|shape|schema|manifest|metrics|harm|aggregate|status|checkpoint|keyset|committed|verified|export_names)"
 
+SOURCE_MODULES = "crates/rivet-source/src/source/*"
+ENGINE_CRATES = "crates/rivet-source-*/src/*"
+
 
 class Seam(NamedTuple):
     """One row of the map: what to find, where, how to group it, the rules it serves and the incident line it must find."""
@@ -73,7 +76,7 @@ SEAMS: tuple[Seam, ...] = (
     Seam("object-store destinations (match arms)", (), "engine_arms", r"\bDestinationType::(\w+)", engines="store"),
     Seam("state backends (functions)", (), "engine_fns", engines="state"),
     Seam("state backends (match arms)", (), "engine_arms", r"\b(?:StateConn|StateRef)::(\w+)", engines="state"),
-    Seam("refusal sites", ("A refusal that prints a remedy is raised through its coded seam",), "exits", witness=(("crates/rivet-source/src/source/oracle/cdc.rs", r"return Err\(log_gap\(format!\("),)),
+    Seam("refusal sites", ("A refusal that prints a remedy is raised through its coded seam",), "exits", witness=(("crates/rivet-source-oracle/src/source/oracle/cdc.rs", r"return Err\(log_gap\(format!\("),)),
     Seam("guard reads its own history", ("A guard's own refusal must not become the evidence that lifts it",), "lines", r"\.has_landed_load\(|\bownership_of\(|\bhas_load_attempt\w*\(|(?i:\bload_run\b.*\bstatus\b|\bstatus\b.*\bload_run\b)", witness=(("src/load/ledger.rs", r"s\.has_landed_load\(fqtn\)"),)),
     Seam("stored-artifact guard refusals", ("A refusal that guards one entry point guards every sibling that reads the same record",), "lines", r"\bcodes::STATE_\w+", witness=(("src/pipeline/chunked/mod.rs", r"codes::STATE_CHUNK_PLAN_CHANGED"),)),
     Seam("lock acquire/release", ("A lock held through a file descriptor is released by an explicit unlock, never by close",), "lines", r"\bflock\b|\bfs2::|lock_exclusive|lock_shared|\bunlock\w*\(|\bLOCK_(?:EX|SH|UN|NB)\b|pg_(?:try_)?advisory_\w*|\bGET_LOCK\b|\bRELEASE_LOCK\b|sp_getapplock|sp_releaseapplock|DBMS_LOCK|\b(?:acquire|release|renew|take|drop)_\w*(?:lock|lease)\w*\(|\bstate_lease\b|\bLoadLease\w*", witness=(("crates/rivet-state/src/state/load_lease.rs", r"libc::flock\(file\.as_raw_fd\(\), libc::LOCK_UN\)"),)),
@@ -104,7 +107,7 @@ SEAMS: tuple[Seam, ...] = (
     Seam("destination reads (cost per kind)", ("A state-vs-destination check is argued by the read it costs",), "lines", r"\bimpl(?:<[^>]*>)?\s+(?:super::|crate::destination::)?Destination\s+for\b|\bfn (?:head|exists|stat|list_prefix|read\w*|get\w*)\(|\.head\(|\.exists\(|\.stat\(", ("crates/rivet-delivery/src/destination/*",), witness=(("crates/rivet-delivery/src/destination/local.rs", r"impl super::Destination for LocalDestination"),)),
     Seam("value-range planning", ("Work planned from a value range is bounded by what the range can hold",), "lines", r"\bchecked_(?:add|sub|mul|div)\b|\bsaturating_\w+|\bwrapping_\w+|\boverflowing_\w+|\b[iu](?:32|64|128)::(?:MAX|MIN)\b|\bdiv_ceil\b|\bstep_by\b|\bwhile \w+ <=? \w+_max\b|\bchunk_count\w*|\bPARTITIONED_\w+|\b\w+_windows\(|\.clamp\(", ("crates/rivet-plan/src/plan/*", "src/pipeline/*", "crates/rivet-source/src/source/*", "crates/rivet-state/src/state/keyset_range.rs", "crates/rivet-config/src/tuning/*", "src/load/*"), witness=(("src/load/cdc.rs", r"parse\(PARTITIONED_DAYS\.0\)"),)),
     Seam("empty-source branches", ("An empty source is a result, never a failure",), "lines", r"\bSOURCE_PROBE_UNREADABLE\b|\baggregate_sql\(|\bquery_scalar\(|\bread_key_span\b|(?i:\brows?_?(?:count|read|written|total|fetched)\s*==\s*0|\bEmptySource\b|\bempty_source\w*)", witness=(("src/pipeline/keyset.rs", r"crate::error::codes::SOURCE_PROBE_UNREADABLE,"), ("src/pipeline/partition_expand.rs", r"crate::error::codes::SOURCE_PROBE_UNREADABLE,"))),
-    Seam("result layout reads", ("A result is laid out by what it returned, not by what an earlier statement described",), "lines", r"\bresult_columns\(|\.columns\(\)|\.column_count\(\)|\bnum_columns\b|\.try_get\(\s*\d+|\.get::<[^>]+>\(\s*\d+|\.get\(\s*\d+\s*\)|\bdescribe\w*\(|\bResultSet\w*|\bstatement_truth\w*|\.column_names?\(", ("crates/rivet-source/src/source/*", "src/preflight/*", "src/init/*", "src/load/*"), witness=(("crates/rivet-source/src/source/oracle/mod.rs", r"let Some\(\(row_index, metas\)\) = result_columns\("),)),
+    Seam("result layout reads", ("A result is laid out by what it returned, not by what an earlier statement described",), "lines", r"\bresult_columns\(|\.columns\(\)|\.column_count\(\)|\bnum_columns\b|\.try_get\(\s*\d+|\.get::<[^>]+>\(\s*\d+|\.get\(\s*\d+\s*\)|\bdescribe\w*\(|\bResultSet\w*|\bstatement_truth\w*|\.column_names?\(", ("crates/rivet-source/src/source/*", "src/preflight/*", "src/init/*", "src/load/*"), witness=(("crates/rivet-source-oracle/src/source/oracle/mod.rs", r"let Some\(\(row_index, metas\)\) = result_columns\("),)),
     Seam("type and size boundaries", ("A type boundary is written once and tested at both sides of it",), "lines", r"\bdata_precision\b|\bNUMBER\(\d+|\bprecision\s*<=|\bconst \w+_(?:MAX|MIN)_\w+|\b(?:to|from)_arrow\w*|\barrow_type\w*|\bmap_type\w*|\btype_mapping\w*|\bddl_type\w*|\bbq_type\w*", ("crates/rivet-core/src/sql.rs", "crates/rivet-core/src/types/*", "crates/rivet-source/src/source/*", "src/load/*", "crates/rivet-delivery/src/format/*", "src/preflight/*", "crates/rivet-plan/src/plan/type_probe.rs", "src/init/*"), witness=(("crates/rivet-core/src/sql.rs", r"pub\(crate\) const ORACLE_RANGE_INT_MAX_PRECISION: u32"),)),
     Seam("generated config", ("A generated config names server objects the catalog holds, not a convention",), "lines", r"\bcdc\.(?:change_tables|captured_columns)\b|\byaml_scaffold\w*|\bscaffold\w*\(|\brender_\w*(?:yaml|config)\w*|\bserde_yaml::to_\w+|\bto_yaml\w*|\bwrite_config\w*", ("src/init/*", "src/cli/*", "crates/rivet-config/src/config/*"), witness=(("src/init/mssql.rs", r"capture_instance FROM cdc\.change_tables"),)),
     Seam("write-location upgrade", ("A change to where rivet writes is guarded at the upgrade, not only shimmed in the state",), "lines", r"\bDEST_RELATIVE_PATH_MOVED\b|\.path\b.*(?:join|resolve|canonicalize)|\bconfig_dir\b|\bcurrent_dir\(|(?i:\bfn\s+migrate\w*|\bADD\s+COLUMN\b|\bALTER\s+TABLE\b|\buser_version\b|\bschema_version\b|\bstate_path\w*|\bstate_url\w*|\bcopy_\w+_state\w*)", ("crates/rivet-state/src/state/*", "src/cli/*", "crates/rivet-config/src/config/*"), witness=(("crates/rivet-config/src/config/mod.rs", r"crate::error::codes::DEST_RELATIVE_PATH_MOVED,"),)),
@@ -198,11 +201,16 @@ class Tree:
         return {"path": path, "line": line, "kind": self.kind(path, line), "text": text[:160], "changed": False}
 
 
+def globs_read(seam: Seam) -> tuple[str, ...]:
+    """The seam's globs; a row that reads `rivet-source`'s engine modules also reads the engine crates split out of it (ADR-0044)."""
+    return (*seam.globs, ENGINE_CRATES) if SOURCE_MODULES in seam.globs else seam.globs
+
+
 def selected(tree: Tree, seam: Seam) -> list[str]:
     """Paths matching any glob of the seam and none of its excludes, minus files that match its `unless`."""
     out = []
     for p in tree.files:
-        if any(fnmatch.fnmatchcase(p, g) for g in seam.globs) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
+        if any(fnmatch.fnmatchcase(p, g) for g in globs_read(seam)) and not any(fnmatch.fnmatchcase(p, g) for g in seam.exclude):
             if not seam.unless or not re.search(seam.unless, tree.files[p]):
                 out.append(p)
     return out
@@ -519,6 +527,8 @@ def self_test() -> int:
     assert any("no line of src/a.rs matches" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/a.rs", "gone"),)),)))
     assert any("names no witness line" in p for p in witness_problems(seen, (ok[0]._replace(witness=()),)))
     assert any("not in the scanned tree" in p for p in witness_problems(seen, (ok[0]._replace(witness=(("src/b.rs", "x"),)),)))
+    split = Tree({"crates/rivet-source-mssql/src/mssql/cdc.rs": "fn start() {}\n"})
+    assert [selected(split, ok[0]._replace(globs=(g,))) for g in (SOURCE_MODULES, "src/*")] == [["crates/rivet-source-mssql/src/mssql/cdc.rs"], []]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for rel, text in files.items():

@@ -19,7 +19,7 @@
 //! test records a skip naming what is missing otherwise. The dataset and location default to the
 //! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 use super::helpers::{
@@ -456,7 +456,7 @@ exports:
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -624,7 +624,7 @@ fn bq_bare_type(t: &str) -> String {
 #[test]
 #[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
 fn bigquery_validates_oracle_type_matrix_parquet() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let Some(bq) = BqLive::from_env("bq_ora") else {
         return;
     };

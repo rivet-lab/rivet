@@ -36,8 +36,8 @@ const CEILINGS: &[(&str, usize)] = &[
     // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
     ("crates/rivet-source/src/source/mod.rs", 2),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),
-    ("crates/rivet-source/src/source/mssql/mod.rs", 1),
-    ("crates/rivet-source/src/source/oracle/mod.rs", 1),
+    ("crates/rivet-source-mssql/src/mssql/mod.rs", 1),
+    ("crates/rivet-source-oracle/src/source/oracle/mod.rs", 1),
     ("crates/rivet-state/src/state/copy.rs", 5),
     ("crates/rivet-state/src/state/load_lease.rs", 1),
     ("crates/rivet-state/src/state/mod.rs", 5),

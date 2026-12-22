@@ -7,14 +7,14 @@
 //! on `single`. Parallel-Mongo exports one `document` column, which is never
 //! null or duplicated, so its case trips `row_count_min` instead.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 const DUPLICATE: &str = "column 'v': 1 duplicate values out of 20 rows";
 
 /// Export a table with one duplicated `v` under `unique_columns: [v]`; return the run.
 fn pg_duplicate_run(tag: &str, text_key: bool, mode: &str, lines: &[&str]) -> std::process::Output {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name(tag);
     let (key, key_val) = if text_key {
         ("k TEXT PRIMARY KEY", "'k' || lpad(g::text, 4, '0')")
@@ -75,14 +75,14 @@ fn assert_failed_as_single_does(runner: &str, code: Option<i32>, stderr: &[u8], 
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_on_the_single_runner() {
     let r = pg_duplicate_run("qg_single", false, "full", &[]);
     assert_failed_as_single_does("single", r.status.code(), &r.stderr, DUPLICATE);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_keyset_pages() {
     let lines = ["chunk_by_key: k", "chunk_size: 3"];
     let r = pg_duplicate_run("qg_keyset", true, "chunked", &lines);
@@ -90,7 +90,7 @@ fn quality_gate_fails_a_duplicate_split_across_keyset_pages() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_parallel_keyset_ranges() {
     let lines = ["chunk_by_key: k", "chunk_size: 3", "parallel: 4"];
     let r = pg_duplicate_run("qg_keyset_par", true, "chunked", &lines);
@@ -98,7 +98,7 @@ fn quality_gate_fails_a_duplicate_split_across_parallel_keyset_ranges() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_chunks() {
     let lines = ["chunk_column: k", "chunk_size: 5"];
     let r = pg_duplicate_run("qg_chunked", false, "chunked", &lines);
@@ -106,7 +106,7 @@ fn quality_gate_fails_a_duplicate_split_across_chunks() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_parallel_chunks() {
     let lines = ["chunk_column: k", "chunk_size: 5", "parallel: 2"];
     let r = pg_duplicate_run("qg_chunked_par", false, "chunked", &lines);
@@ -114,7 +114,7 @@ fn quality_gate_fails_a_duplicate_split_across_parallel_chunks() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_checkpoint_chunks() {
     let lines = ["chunk_column: k", "chunk_size: 5", "chunk_checkpoint: true"];
     let r = pg_duplicate_run("qg_ckpt", false, "chunked", &lines);
@@ -122,7 +122,7 @@ fn quality_gate_fails_a_duplicate_split_across_checkpoint_chunks() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_parallel_checkpoint_chunks() {
     let lines = [
         "chunk_column: k",

@@ -11,32 +11,30 @@
 
 use std::time::Duration;
 
-use crate::common::need::{Minio, Postgres, needs};
+use crate::common::need::{Minio, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
 // ─── Toxiproxy scenarios ───────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn high_latency_does_not_cause_false_positive_transient_classification() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Toxiproxy);
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
-    let _toxic = toxi_add_latency("postgres", 200);
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
+    let _toxic = toxi_add_latency(&front, 200);
 
     let table = seed_pg_numeric_table(3);
     let export_name = unique_name("qa4A4_hilat");
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!("SELECT id FROM {}", table.name()))
         .mode("full")
         .export_line("tuning: {max_retries: 0}");
     let t0 = std::time::Instant::now();
     let out_run = rig.run_args(&["--export", &export_name]);
     let took = t0.elapsed();
-    toxi_reset_toxics("postgres");
+    toxi_reset_toxics(&front);
 
     assert!(
         out_run.status.success(),
@@ -60,18 +58,16 @@ fn high_latency_does_not_cause_false_positive_transient_classification() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + toxiproxy"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_export_recovers_after_mid_stream_connection_reset() {
     let _g = toxiproxy_guard();
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Toxiproxy);
-    ensure_toxi_proxy("postgres", 15432, "postgres:5432");
-    toxi_reset_toxics("postgres");
+    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_numeric_table(40);
     let export_name = unique_name("qa4A4_chunk");
     let rig = Rig::pg_batch(&export_name)
-        .source_url(POSTGRES_TOXI_URL)
+        .source_url(front.url())
         .query(&format!("SELECT id, name FROM {}", table.name()))
         .mode("chunked")
         .export_line("chunk_column: id")
@@ -89,12 +85,12 @@ fn chunked_export_recovers_after_mid_stream_connection_reset() {
             ("RIVET_TEST_PAUSE_MARKER", &marker_env),
         ],
     );
-    let reset = reset_peer_until("postgres", &marker, || {
+    let reset = reset_peer_until(&front, &marker, || {
         run.stderr_so_far().contains("retry 2/") || matches!(run.try_wait(), Ok(Some(_)))
     });
     let out_run = run.wait_with_output().expect("reap the run");
     let _ = std::fs::remove_file(&marker);
-    toxi_reset_toxics("postgres");
+    toxi_reset_toxics(&front);
 
     assert!(
         reset,

@@ -1,5 +1,6 @@
 //! Live regressions: SQL Server keyset admission of `chunk_by_key` on unique indexes.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 /// Epic 18 A2: keyset (seek) pagination on a **non-PK** single-column unique
@@ -8,9 +9,9 @@ use crate::common::*;
 /// PK as a keyset key, so `chunk_by_key: <unique non-PK col>` bailed with
 /// "not a usable keyset key"; now it runs via keyset.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_keyset_on_non_pk_unique_index() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     mssql_drop_table("a2_keyset_unique");
     mssql_exec(
@@ -53,9 +54,9 @@ fn mssql_keyset_on_non_pk_unique_index() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (batch stack :1433)"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_mssql_chunk_by_key_on_a_nullable_unique_key_bails_loud() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     mssql_drop_table("a2_keyset_nullable");
     mssql_exec(
         "CREATE TABLE a2_keyset_nullable (\

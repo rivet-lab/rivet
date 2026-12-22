@@ -504,7 +504,7 @@ pub(super) fn known(
     Ok(t)
 }
 
-/// The engine the source URL's scheme names ([`crate::config::SourceType::from_url_scheme`]), refused when it names none.
+/// The engine the source URL's scheme names ([`crate::config::capability::EngineCapabilities::from_url_scheme`]), refused when it names none.
 #[cfg(test)]
 pub(super) fn source_type_of(source_url: &str) -> Result<crate::config::SourceType> {
     known(

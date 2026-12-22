@@ -234,9 +234,9 @@ seeds:
         switch: keyset-key-by-catalog-order
         cells: ["lib:the_primary_key_comes_first_and_a_column_is_listed_once"]
       mssql:
-        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source/src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source-mssql/src/mssql/mod.rs); the shared seam is covered under mysql/postgres"
       oracle:
-        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source-oracle/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
       mongo:
         na: "no SQL catalog and no keyset key introspection; `_id` is the only key"
   - name: committed-every-event
@@ -4136,11 +4136,11 @@ seeds:
       mysql:
         na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source/src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-mssql/src/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
         na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-oracle/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"
@@ -6754,7 +6754,7 @@ seeds:
         patch: ca-file-second-trust-anchor/mssql.patch
         cells: [mssql_system_store_is_not_a_second_anchor]
       oracle:
-        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built"
+        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source-oracle/src/source/oracle/mod.rs), so no trust anchor is built"
       mongo:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
@@ -9289,7 +9289,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source/src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source-mssql/src/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:

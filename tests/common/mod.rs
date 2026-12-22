@@ -467,24 +467,52 @@ pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
     held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
 }
 
-/// The stand's pgBouncer (one server connection) for one cell alone, its readiness asked under the lock.
-pub fn pgbouncer_alone() -> held_lock::HeldLock {
-    let alone = cross_process_serial("pgbouncer");
-    require_alive(LiveService::PgBouncer);
-    alone
+/// The stand's pgBouncer (one server connection) and the PostgreSQL behind it, held by one cell alone.
+pub struct Pooled {
+    postgres: need::Held<need::Postgres>,
+    pooler: need::Held<need::PgBouncer>,
+    _alone: held_lock::HeldLock,
+}
+
+impl Pooled {
+    /// The PostgreSQL behind the pooler, reached directly.
+    pub fn postgres(&self) -> &need::Held<need::Postgres> {
+        &self.postgres
+    }
+
+    /// The pooler's DSN.
+    pub fn url(&self) -> String {
+        self.pooler.url()
+    }
+
+    /// A client of the pooler.
+    fn connect(&self) -> postgres::Client {
+        postgres::Client::connect(&self.url(), postgres::NoTls).expect("pgbouncer")
+    }
+}
+
+/// The one declaration of a pooler cell: PostgreSQL and pgBouncer, probed under the pooler's cross-process lock.
+pub fn pgbouncer_alone() -> Pooled {
+    let _alone = cross_process_serial("pgbouncer");
+    let (postgres, pooler) = need::needs::<(need::Postgres, need::PgBouncer)>();
+    Pooled {
+        postgres,
+        pooler,
+        _alone,
+    }
 }
 
 /// Make the pooler's one server connection forget every prepared statement.
-pub fn forget_pooled_statements() {
-    postgres::Client::connect(PGBOUNCER_URL, postgres::NoTls)
-        .expect("pgbouncer")
+pub fn forget_pooled_statements(pooled: &Pooled) {
+    pooled
+        .connect()
         .batch_execute("DEALLOCATE ALL")
         .expect("DEALLOCATE ALL through pgbouncer");
 }
 
 /// The backend behind the transaction pooler and every setting of its session with where it was set.
-pub fn pooled_session() -> (i32, Vec<(String, String, String)>) {
-    let mut c = postgres::Client::connect(PGBOUNCER_URL, postgres::NoTls).expect("pgbouncer");
+pub fn pooled_session(pooled: &Pooled) -> (i32, Vec<(String, String, String)>) {
+    let mut c = pooled.connect();
     let pid = c.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
     let settings = c
         .query(
@@ -499,15 +527,15 @@ pub fn pooled_session() -> (i32, Vec<(String, String, String)>) {
 }
 
 /// The pooled session after the pooler's one server connection gave back the text formats an earlier client set on it.
-pub fn pooled_session_without_set_formats() -> (i32, Vec<(String, String, String)>) {
-    postgres::Client::connect(PGBOUNCER_URL, postgres::NoTls)
-        .expect("pgbouncer")
+pub fn pooled_session_without_set_formats(pooled: &Pooled) -> (i32, Vec<(String, String, String)>) {
+    pooled
+        .connect()
         .batch_execute(
             "RESET TimeZone; RESET DateStyle; RESET IntervalStyle; RESET bytea_output; \
              RESET extra_float_digits",
         )
         .expect("RESET through pgbouncer");
-    let session = pooled_session();
+    let session = pooled_session(pooled);
     let formats = [
         "TimeZone",
         "DateStyle",

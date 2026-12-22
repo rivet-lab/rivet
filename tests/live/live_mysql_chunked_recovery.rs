@@ -20,12 +20,13 @@
 //! driver, fixture seeding (MySQL `seed_mysql_numeric_table`), and the
 //! YAML's `source.type`.
 
+use crate::common::need::{DuckDb, Mysql};
 use crate::common::*;
 
 // ─── C1: sequential — crash after chunk 0 complete → resume skips chunk 0 ────
 
 fn mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &StateCell) {
-    require_alive(LiveService::Mysql);
+    let _stand = state.needs::<(Mysql, DuckDb)>();
 
     let table = seed_mysql_numeric_table(150);
     let export = unique_name("my_c1_crash_complete");
@@ -110,7 +111,7 @@ fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
     // See the PG twin's module doc-comment for the load-bearing invariants
     // (std::thread::scope panic propagation, non-deterministic pre-crash
     // distribution, decisive post-resume manifest assertions).
-    require_alive(LiveService::Mysql);
+    let _stand = state.needs::<(Mysql, DuckDb)>();
 
     const ROW_COUNT: i64 = 400;
     const CHUNK_SIZE: i64 = 50;
@@ -223,7 +224,7 @@ fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 fn mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(
     state: &StateCell,
 ) {
-    require_alive(LiveService::Mysql);
+    let _stand = state.needs::<(Mysql, DuckDb)>();
 
     const ROW_COUNT: i64 = 150;
     const CHUNK_SIZE: i64 = 50;

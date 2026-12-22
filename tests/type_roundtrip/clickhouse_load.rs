@@ -14,6 +14,7 @@
 //!     `count(toUUID(uid))` succeeding across N rows proves N valid UUIDs.
 //!   * `isValidJSON(...)` returns 1 for valid JSON, 0 otherwise.
 
+use crate::common::need::{ClickHouse, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -34,10 +35,9 @@ fn ch_one(sql: &str) -> serde_json::Value {
 // ─── PostgreSQL matrix → Parquet → ClickHouse ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::ClickHouse);
+    let (_pg, _clickhouse) = needs::<(Postgres, ClickHouse)>();
 
     let table_name = unique_name("ch_pg");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -159,10 +159,9 @@ fn clickhouse_validates_postgres_type_matrix_parquet() {
 // ─── MySQL matrix → Parquet → ClickHouse ───────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mysql + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_mysql_type_matrix_parquet() {
-    require_alive(LiveService::Mysql);
-    require_alive(LiveService::ClickHouse);
+    let (_mysql, _clickhouse) = needs::<(Mysql, ClickHouse)>();
 
     let table_name = unique_name("ch_my");
     setup_mysql_matrix_table(&table_name);
@@ -249,10 +248,9 @@ fn clickhouse_validates_mysql_type_matrix_parquet() {
 // ─── SQL Server matrix → Parquet → ClickHouse ──────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn clickhouse_validates_mssql_type_matrix_parquet() {
-    require_alive(LiveService::Mssql);
-    require_alive(LiveService::ClickHouse);
+    let (_mssql, _clickhouse) = needs::<(Mssql, ClickHouse)>();
 
     let table_name = unique_name("ch_ms");
     setup_mssql_matrix_table(&table_name);

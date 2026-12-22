@@ -10,7 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -32,6 +32,20 @@ fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {
 }
 
 // ─── I1: schema-wide Postgres → seeded table name appears in YAML ─────────────
+
+/// The schema-wide scaffold of `url` declares `source_type` and holds a table `engine` just seeded.
+fn a_schema_wide_scaffold_finds(engine: SqlEngine, url: &str, source_type: &str) {
+    let (table, _guard) = engine.numeric_table(10);
+    let yaml = scaffold_that_runs(url, &table).yaml();
+    assert!(
+        yaml.contains(source_type),
+        "emitted YAML must contain '{source_type}'; got:\n{yaml}"
+    );
+    assert!(
+        yaml.contains(&table),
+        "seeded table '{table}' must be discovered by the schema-wide scan; got:\n{yaml}"
+    );
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -183,19 +197,7 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 #[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
     let mysql = needs::<Mysql>();
-
-    let table = seed_mysql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
-    assert!(
-        yaml.contains("type: mysql"),
-        "emitted YAML must contain 'type: mysql'; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must appear in emitted YAML; got:\n{yaml}",
-        table.name()
-    );
+    a_schema_wide_scaffold_finds(SqlEngine::Mysql, &mysql.url(), "type: mysql");
 }
 
 // ─── I5: unreachable DB URL → non-zero exit with actionable message ───────────
@@ -312,22 +314,10 @@ impl Drop for MysqlViewGuard {
 /// own arm, which is the difference between a live-guarded arm and an unguarded
 /// one.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mssql);
-
-    let table = seed_mssql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(MSSQL_URL, table.name()).yaml();
-    assert!(
-        yaml.contains("type: mssql"),
-        "emitted YAML must declare the mssql source; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must be discovered by the schema-wide scan; got:\n{yaml}",
-        table.name()
-    );
+    let mssql = needs::<Mssql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mssql, &mssql.url(), "type: mssql");
 }
 
 // ─── MongoDB: a whole-database init lists its collections in rivet's order ──
@@ -580,28 +570,23 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
 
 // ─── I10: SQL Server init leaves the system tables out; a reader without server grants runs quietly ──
 
-/// A database with CDC enabled holds `dbo.systranschemas`, a system table SQL Server ships and marks
-/// `is_ms_shipped`; a schema-wide init scaffolded it as an export (0.32.0 and earlier).
+/// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose mssql"]
 fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
-    enable_cdc_db();
+    let db = SqlEngine::Mssql.second_database("rivet_init_shipped");
+    SqlEngine::Mssql.exec(&format!("EXEC {}.sys.sp_cdc_enable_db", db.name));
     assert_eq!(
-        mssql_cdc_query_i64(
-            "SELECT COUNT(*) FROM sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1"
-        ),
+        mssql_query_i64(&format!(
+            "SELECT COUNT(*) FROM {}.sys.tables WHERE name = 'systranschemas' AND is_ms_shipped = 1",
+            db.name
+        )),
         1,
         "fixture: the CDC database holds the shipped dbo.systranschemas"
     );
-    // A user table of the cell's own, so the schema holds one whatever ran before on the stand.
     let table = unique_name("rivet_init_user");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!("CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY)"));
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: String::new(),
-    };
-    let yaml = scaffold_that_runs(mssql_cdc_url(), &table).yaml();
+    db.table_with(&table, 1..=3);
+    let yaml = scaffold_that_runs(&db.url(), &table).yaml();
     assert!(
         yaml.contains(&format!("  - name: {table}")),
         "the user table is scaffolded:\n{yaml}"

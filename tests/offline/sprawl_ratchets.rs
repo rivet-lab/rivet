@@ -117,7 +117,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/preflight/doctor.rs::doctor#1", 238),
     ("src/preflight/mod.rs::check#1", 203),
     (
-        "crates/rivet-source/src/source/mssql/arrow_convert.rs::build_array#1",
+        "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
         220,
     ),
     (
@@ -126,7 +126,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     ("crates/rivet-source/src/source/mysql/cdc.rs::fill#1", 228),
     (
-        "crates/rivet-source/src/source/oracle/arrow_convert.rs::build_column#1",
+        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,
     ),
 ]; // ratchet-pin: end
