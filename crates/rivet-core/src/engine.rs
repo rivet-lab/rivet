@@ -54,11 +54,6 @@ pub enum SourceType {
 }
 
 impl SourceType {
-    /// Whether this engine speaks SQL (the relational read seam.
-    pub const fn is_sql(self) -> bool {
-        !matches!(self, SourceType::Mongo)
-    }
-
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
     pub fn ledger_label(self) -> String {
         self.label().to_string()

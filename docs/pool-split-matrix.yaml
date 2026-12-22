@@ -12,7 +12,7 @@ engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
   - id: range_split_resume_after_source_growth
-    what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0."
+    what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0."
     needs: [range_split]
     postgres: { test: stand_pool_split_resume_grows_postgres }
     mysql: { test: stand_pool_split_resume_grows_mysql }

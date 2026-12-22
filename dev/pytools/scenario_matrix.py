@@ -31,7 +31,10 @@ def matrix_text(matrix: dict) -> str:
         raise AxisError(f"{name}: a row id is named twice: {sorted(i for i in ids if ids.count(i) > 1)}")
     out = [matrix["header"], f"axis: {matrix['axis']}\n", f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
     for row in matrix["rows"]:
-        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"  - id: {row['id']}\n")
+        if row.get("kind"):
+            out.append(f"    kind: {row['kind']}\n")
+        out.append(f"    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
         if row.get("codes"):
             out.append(f"    code: [{', '.join(row['codes'])}]\n")
         if row.get("needs"):
@@ -159,7 +162,7 @@ def difference(rel: str, have: str, want: str) -> str:
         message = f"{rel}:{line}: committed nothing, generated `{lines[line - 1]}`"
     while line < len(lines) and lines[line - 1].startswith("#["):
         line += 1
-    named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )(\w+)", text))]
+    named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )([\w-]+)", text))]
     return f"{message} (row `{named[-1]}`)" if named else message
 
 
@@ -207,7 +210,7 @@ FIXTURE = {
             "axis": "DestinationType",
             "columns": ["local", "s3"],
             "rows": [
-                {"id": "a_once", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
+                {"id": "a_once", "kind": "behaviour", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
                 {"id": "a_external", "what": "a body elsewhere", "axis": "once", "cells": [cell(None, "t_external", None)]},
                 {"id": "a_coded_external", "what": "a body elsewhere that raises codes", "axis": "once", "codes": ["RIVET_A", "RIVET_B"], "cells": [cell(None, "t_one", None)]},
                 {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
@@ -303,6 +306,7 @@ def self_test() -> None:
         assert "    local: { test: a_per_column_on_local }\n    s3: { test: a_per_column_on_s3 }\n" in text and "na:" not in text, text
         rust = (root / CELLS).read_text()
         assert "Scenario::APerColumn.run_cell(Some(Column::Destination(DestinationType::S3)));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
+        assert '  - id: a_once\n    kind: behaviour\n    what: "one body"\n' in text and text.count("kind:") == 1, text
         assert "    needs: [range_split]\n    local: { test: t_each_local }\n" in text and "t_each_s3" not in text, text
         assert '  - id: an_open\n    what: "no test yet"\n    varies: none\n    cell: { gap: "no stand: \\"x\\"" }\n' in text, text
         assert "t_external" not in rust and "t_each" not in rust, "a body elsewhere has no wrapper"
