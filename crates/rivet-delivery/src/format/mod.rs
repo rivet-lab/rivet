@@ -1,5 +1,5 @@
-pub mod csv;
-pub mod parquet;
+pub(crate) mod csv;
+pub(crate) mod parquet;
 
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
