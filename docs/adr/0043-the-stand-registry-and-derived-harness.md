@@ -490,6 +490,19 @@ Amended 2026-12-22 (owner): H15 is accepted and its PR 1 (the registry and its t
 - **Landing.** PR 7 to PR 10 land as one PR over main 3f90792. #1668 had deleted 25 of their cells; the shared chunking, keyset and resume bodies it added declare the engine's source and DuckDB (`alive_with::<DuckDb>()`, or `StateCell::needs_source::<N>()` where the cell also picks its state), so its 41 generated cells for them list their needs. The counts above were measured before that merge. On the merged tree the pins move `require_alive` 512 to 12, ignore reasons 2793 to 2340, port literals 737 to 682, DSN literals 436 to 426, `INSERT` 1482 to 1480 and `copied_lines` 3766 to 3737.
 - **Next family.** The CDC cells that declare nothing.
 
+### H3 as implemented (PR 11 of the migration: the cells that declared nothing)
+
+- **Family.** The live cells that listed no needs, mostly CDC: 731 hand-written cells and the shared bodies behind 99 generated ones, and the last 12 `require_alive` sites. No `#[test]` name is added, removed or renamed. In list mode every live cell now ends in its needs, except those that skip first (missing credential, a variable that is not set).
+- **One declaration, all servers.** Each cell names every entry it connects to in one call, as its first statement: the form H5 takes its file locks from.
+- **Stream source.** `needs_stream::<N>(engine)` declares the entry a stream of the engine reads (`Stand::stream_source`) and `N`; it is `needs_source` for CDC bodies. `an_engine_value_names_the_marker_of_its_stream_source` holds the registry to the markers.
+- **Warehouse values.** `WarehouseKind::needs_source` and `needs_stream` add ClickHouse and fake-gcs for the ClickHouse kind. 24 cells into ClickHouse listed only their source before. The five cells of `property_no_debris_after_stop.rs` list their stores.
+- **Removed.** `require_alive`, `LiveService`, `live()` and `live_addr()`. The guard over the `LiveService` names is replaced by `every_live_name_is_the_need_marker_of_its_entry` over the registry's `live:` names.
+- **Statement-seam stands.** `RIVET_TEST_MYSQL_STMT_STAND` names a service (`mysql-stmt-80`, `mysql-stmt-84`, `mysql-stmt-84-lctn1`) in place of a URL, so the cells declare it.
+- **Verdict contract.** Two proptest cells became `#[test]` functions, so a server that is down stops them once, ahead of the strategy. The ClickHouse leg of `live_cdc_oracle.rs` is mandatory: it skipped when the port was closed.
+- **Check.** Every cell whose list changed ran under `strace` on a stand of its own; the servers it contacted were compared with the servers it declares.
+- **Census.** `require_alive` 12 to 0 (count and pin deleted), ignore reasons that name a service 2340 to 1768, port literals 682 to 673, DSN literals 426 to 424, `CREATE TABLE` 1020 to 1016, `INSERT` 1478 to 1474 and `copied_lines` 3737 to 3728.
+- **Next.** H4 and H5.
+
 ### H2 as implemented (PR 2 of 2)
 
 - **Restart policies.** Every one of the 51 root containers carries `restart: unless-stopped` (0 of 51 before, 18 of 18 in `dev/stand` already). The 7 healthchecks of PR 1 left 0 containers without one in both files (re-measured: root 51 of 51, `dev/stand` 18 of 18). Only `restart:` lines were added to the compose file: no port, image, volume, environment or command moved.
