@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::manifest_writer;
 use super::summary::RunSummary;
+use super::unit_driver::ReachPhase as _;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -361,7 +362,7 @@ pub(crate) fn record_part(
     unit: UnitId,
 ) -> bool {
     if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
-        super::unit_driver::UnitPhase::FileWrite.reach();
+        super::UnitPhase::FileWrite.reach();
     }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
@@ -429,9 +430,9 @@ pub(crate) fn record_part(
     }
 
     if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
-        super::unit_driver::UnitPhase::FileWrite.reach();
+        super::UnitPhase::FileWrite.reach();
     }
-    super::unit_driver::UnitPhase::ManifestUpdate.reach();
+    super::UnitPhase::ManifestUpdate.reach();
     deduped
 }
 

@@ -11,6 +11,7 @@ pub mod keyset_key;
 pub mod mysql_wire;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
+pub mod preflight;
 pub mod query;
 #[cfg(any(test, feature = "testkit"))]
 pub mod statement_truth;

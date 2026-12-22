@@ -274,7 +274,7 @@ fn mongo_batch_parallel_objectid_and_string_id() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mtypes");
     let m = MongoTest::connect(PORT, &db);
@@ -318,7 +318,7 @@ fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_run_reconcile_matches_source_count() {
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mrecon");
     MongoTest::connect(PORT, &db).seed_int_id("bench", 3000);
 
@@ -409,7 +409,7 @@ fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
     // interaction: an EMPTY first run under snapshot must succeed reading 0 (a
     // 0-doc collection must not wedge), and a second run after the collection is
     // populated must read every doc under snapshot.
-    let _mongo = needs::<MongoRs>();
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let rs_port = mongo_rs_port();
     let db = unique_name("mrc_snap");
     let m = MongoTest::connect(rs_port, &db);
@@ -452,7 +452,7 @@ fn mongo_batch_no_cursor_timeout_false_empty_first_run_then_populated() {
     // interaction: an empty first run reads 0, and a second run over a populated,
     // page_size-paged collection reads everything — the flag must not truncate the
     // scan.
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     let db = unique_name("mnct");
     let m = MongoTest::connect(PORT, &db);
     // EMPTY, not absent: a batch export of an absent collection is refused (0.28).
@@ -480,7 +480,7 @@ fn mongo_batch_no_cursor_timeout_false_empty_first_run_then_populated() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mhetero");
     let m = MongoTest::connect(PORT, &db);
@@ -523,7 +523,7 @@ fn roast_resume_must_not_bypass_heterogeneous_id_guard() {
     // run 1 is then PERMANENTLY unexportable: the resumed filter
     // `{_id: {$gt: <int cursor>}}` is type-bracketed and matches none of them,
     // and every future run reports success with 0 rows — a forever-silent gap.
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mresumeht");
     let m = MongoTest::connect(PORT, &db);
@@ -563,7 +563,7 @@ fn roast_null_and_object_id_must_not_slip_past_the_bracket_guard() {
     // compared equal and slipped past ensure_uniform_id_type — while `$gt`
     // still cannot cross those BSON bands: the same silent loss the guard
     // exists to stop, in a new disguise (multi-agent hunt, confirmed live).
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::{Bson, doc};
     let db = unique_name("mnullobj");
     let m = MongoTest::connect(PORT, &db);
@@ -610,7 +610,7 @@ fn roast_nan_id_refused_for_keyset_and_parallel_full_scan_complete() {
     //  (b) parallel: every worker range `{$gte: lo, $lt: hi}` fails both bounds
     //      for NaN → the union of ranges is NOT the whole collection, the NaN
     //      doc silently vanishes while the run reports success.
-    let _mongo = needs::<Mongo>();
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("mnan");
     let m = MongoTest::connect(PORT, &db);

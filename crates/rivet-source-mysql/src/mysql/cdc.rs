@@ -514,7 +514,7 @@ impl MysqlChangeStream {
     }
 
     /// The readable columns of each configured table when the run takes them from grants.
-    pub fn readable_on(
+    pub(crate) fn readable_on(
         conn: &mut mysql::Conn,
         configured: &[String],
         columns_from_grants: bool,

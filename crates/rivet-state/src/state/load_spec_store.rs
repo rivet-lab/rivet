@@ -509,7 +509,7 @@ mod tests {
             "",
             &mine,
             Some(&["id".to_string()]),
-            "run_pg",
+            "run_mine",
         )
         .unwrap();
         s.record_load_spec(
@@ -518,41 +518,41 @@ mod tests {
             "",
             &theirs,
             Some(&["_id".to_string()]),
-            "run_mongo",
+            "run_theirs",
         )
         .unwrap();
 
         let by_name = s.load_spec("users", None, "").unwrap().unwrap();
-        assert_eq!(by_name.run_id.as_deref(), Some("run_mongo"), "last writer");
+        assert_eq!(by_name.run_id.as_deref(), Some("run_theirs"), "last writer");
 
-        let pg = s
-            .load_spec_of_run("users", None, "run_pg")
+        let own = s
+            .load_spec_of_run("users", None, "run_mine")
             .unwrap()
             .unwrap();
-        assert_eq!(pg.columns, mine);
-        assert_eq!(pg.primary_key, Some(vec!["id".to_string()]));
-        let mongo = s
-            .load_spec_of_run("users", None, "run_mongo")
+        assert_eq!(own.columns, mine);
+        assert_eq!(own.primary_key, Some(vec!["id".to_string()]));
+        let other = s
+            .load_spec_of_run("users", None, "run_theirs")
             .unwrap()
             .unwrap();
-        assert_eq!(mongo.columns, theirs);
+        assert_eq!(other.columns, theirs);
         assert!(
             s.load_spec_of_run("users", None, "run_never")
                 .unwrap()
                 .is_none(),
             "a run that recorded nothing pins nothing"
         );
-        s.record_load_spec("users", None, "", &mine, None, "run_pg")
+        s.record_load_spec("users", None, "", &mine, None, "run_mine")
             .unwrap();
         assert_eq!(
-            s.load_spec_of_run("users", None, "run_pg")
+            s.load_spec_of_run("users", None, "run_mine")
                 .unwrap()
                 .unwrap()
                 .primary_key,
             None
         );
         assert_eq!(
-            s.load_spec_of_run("users", None, "run_mongo")
+            s.load_spec_of_run("users", None, "run_theirs")
                 .unwrap()
                 .unwrap()
                 .primary_key,

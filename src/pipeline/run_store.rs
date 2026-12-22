@@ -1,6 +1,7 @@
 //! **Layer: Coordinator** — the single home for the runner-level post-finalize state writes.
 
 use super::summary::RunSummary;
+use super::unit_driver::ReachPhase as _;
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
@@ -54,7 +55,7 @@ impl<'a> RunStore<'a> {
             self.state
                 .update_with_column(&self.plan.progress_key(), cursor_val)?;
 
-            super::unit_driver::UnitPhase::CursorCommit.reach();
+            super::UnitPhase::CursorCommit.reach();
 
             log::info!(
                 "export '{}': cursor updated to '{}'",

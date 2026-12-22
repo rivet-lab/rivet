@@ -5,6 +5,7 @@
 //! Oracles: the source's own ids, the parts the Success manifests declare read back with
 //! Arrow, and the state DB re-read by the test.
 
+use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -347,6 +348,7 @@ fn a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
     engine: SqlEngine,
     other_source: bool,
 ) {
+    let _state = engine.alive_with::<PostgresState>();
     let mut s = Scenario::new(engine, RANGE, State::postgres("reset_chunks"));
     s.rig = s.rig.source_url_env(SOURCE_VAR);
     let export = s.rig.export_name().to_string();
@@ -624,8 +626,9 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Pg,
         State::postgres("reset_held"),
@@ -635,8 +638,9 @@ fn pg_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_parallel_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Pg,
         State::postgres("reset_held_par"),
@@ -690,8 +694,9 @@ fn pg_a_parallel_range_run_whose_tasks_alone_vanish_ends_gone() {
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_mysql, _postgres_state) = needs::<(Mysql, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Mysql,
         State::postgres("reset_held_mysql"),
@@ -712,8 +717,9 @@ fn mysql_a_range_run_whose_chunk_run_row_alone_vanishes_ends_gone() {
 }
 
 #[test]
-#[ignore = "live: requires mssql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_mssql, _postgres_state) = needs::<(Mssql, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Mssql,
         State::postgres("reset_held_mssql"),
@@ -735,8 +741,9 @@ fn mssql_a_range_run_whose_chunk_run_row_alone_vanishes_ends_gone() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_state_a_range_run_ends_gone_while_a_writer_still_holds_the_deletion() {
+    let (_oracle, _postgres_state) = needs::<(Oracle, PostgresState)>();
     a_run_that_loses_its_checkpoint_rows_ends_gone(
         SqlEngine::Oracle,
         State::postgres("reset_held_oracle"),
@@ -790,8 +797,9 @@ fn pg_a_range_run_whose_checkpoint_rows_vanish_fails_loudly() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
         SqlEngine::Pg,
         RANGE,
@@ -800,14 +808,16 @@ fn pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_killed_range_run_does_not_block_the_reset() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_killed_run_does_not_block_the_reset(SqlEngine::Pg, RANGE, State::postgres("reset_kill"));
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_range_run_whose_checkpoint_rows_vanish_fails_loudly() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_run_whose_checkpoint_rows_vanish_fails_loudly(SqlEngine::Pg, State::postgres("reset_vanish"));
 }
 
@@ -874,8 +884,9 @@ fn pg_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_state_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor(
         SqlEngine::Pg,
         State::postgres("reset_respelled"),

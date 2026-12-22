@@ -14,7 +14,7 @@
 //! Every test is `#[ignore = "live: ..."]` so the default offline `cargo test`
 //! skips them.
 
-use crate::common::need::{DuckDb, FakeGcs, Minio, Mysql, Postgres, Toxiproxy, needs};
+use crate::common::need::*;
 use crate::common::*;
 use postgres::NoTls;
 
@@ -124,8 +124,9 @@ fn toxiproxy_api_responds_with_json_version() {
 // ─── Harness-level sanity checks ─────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn unique_name_is_collision_free_across_repeated_calls() {
+    needs::<()>();
     let names: Vec<String> = (0..1000).map(|_| unique_name("t")).collect();
     let mut sorted = names.clone();
     sorted.sort();
@@ -196,6 +197,7 @@ fn mysql_table_guard_seeds_and_drops_table_cleanly() {
 #[test]
 #[ignore = "live: requires rivet binary built"]
 fn rivet_binary_reachable_via_env_constant() {
+    needs::<()>();
     // `run_rivet` uses CARGO_BIN_EXE_rivet which is auto-populated by cargo
     // when running integration tests.  A quick `rivet --version` proves the
     // constant points at the right file and the binary runs.

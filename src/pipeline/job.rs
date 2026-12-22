@@ -6,6 +6,7 @@ use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate
 use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
+use super::BatchRunner;
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
@@ -14,7 +15,7 @@ use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
 use super::summary::RunSummary;
-use super::unit_driver::BatchRunner;
+use super::unit_driver::runner_of;
 use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
@@ -1372,7 +1373,7 @@ fn run_batch_runner(
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
     let engines = meta.engines();
-    match BatchRunner::of(plan) {
+    match runner_of(plan) {
         BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
             config_path,
             state,
@@ -4696,6 +4697,7 @@ mod harm_bracket_tests {
     use crate::source::engine_interface::{
         CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
     };
+    use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     use std::collections::HashMap;
     use std::path::Path;
@@ -4787,6 +4789,22 @@ mod harm_bracket_tests {
             collection: &str,
         ) -> crate::error::Result<()> {
             NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
+        }
+
+        fn open_export_probe<'a>(
+            &self,
+            source: ProbedSource<'a>,
+        ) -> crate::error::Result<Box<dyn ExportProbe + 'a>> {
+            NOTHING.open_export_probe(source)
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+        ) -> crate::error::Result<()> {
+            NOTHING.refuse_uncapturable_cdc_tables(url, tls, tables)
         }
     }
 

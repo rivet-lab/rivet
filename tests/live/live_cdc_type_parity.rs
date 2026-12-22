@@ -2287,6 +2287,7 @@ fn oracle_cdc_delivers_values_as_batch_does() {
 #[test]
 #[ignore = "resolver-only, no stand"]
 fn a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
+    needs::<()>();
     use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
     use rivet_core::facade::types::{RivetType, derive_fidelity};
     let rivet_type = RivetType::Decimal {

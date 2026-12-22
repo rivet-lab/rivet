@@ -310,13 +310,13 @@ seeds:
     scope: source
     engines:
       postgres:
-        switch: pk-move-without-delete-postgres
+        switch: pk-move-without-delete
         cells:
           - pg_cdc_pk_changing_update_captures_and_does_not_brick
           - a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
           - a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres
       mysql:
-        switch: pk-move-without-delete-mysql
+        switch: pk-move-without-delete
         cells:
           - mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert
           - a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
@@ -327,7 +327,7 @@ seeds:
           - a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse
           - a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
       oracle:
-        switch: pk-move-without-delete-oracle
+        switch: pk-move-without-delete
         cells: [oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert]
       mongo:
         na: _id is immutable, so a key move cannot be expressed
@@ -1495,6 +1495,23 @@ seeds:
       lib:
         switch: position-below-log-start-moved-up
         cells: ["lib:a_position_below_the_low_watermark_always_reaches_the_refusal"]
+
+  - name: bucket-cleanup-retakes-the-baseline
+    class: "a CDC table's baseline counts as done only while its `_SUCCESS` object exists, so a cleaned bucket makes the next run read the whole table again"
+    history: "2026-12-22 - never seen in the product; planted because only SQL Server had a live cell that emptied the staging of an `initial: snapshot` stream; the release gate does it for the `backfill` recipes of MySQL and PostgreSQL (`stream_cell` in dev/release_oracle/field_state.py)"
+    scope: source
+    switch: bucket-cleanup-retakes-the-baseline
+    engines:
+      postgres:
+        cells: [cdc_into_clickhouse_three_cycles_postgres, cdc_into_duckdb_three_cycles_postgres]
+      mysql:
+        cells: [cdc_into_clickhouse_three_cycles_mysql, cdc_into_duckdb_three_cycles_mysql]
+      mssql:
+        cells: [cdc_into_clickhouse_three_cycles_mssql, cdc_into_duckdb_three_cycles_mssql]
+      mongo:
+        cells: [cdc_into_clickhouse_three_cycles_mongo, cdc_into_duckdb_three_cycles_mongo]
+      oracle:
+        cells: [cdc_into_duckdb_three_cycles_oracle]
 
   - name: baseline-mark-outlives-capture
     class: a CDC table's baseline mark outlives the capture it describes, so a table put back into the stream (or another table pointed at its destination) is continued with no baseline

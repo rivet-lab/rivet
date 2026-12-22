@@ -3,7 +3,7 @@
 //! The oracle is the server's own `HEX(ST_AsBinary(col))` read through a second client, never
 //! rivet's counters. A non-zero SRID is refused per value with its coded remedy.
 
-use crate::common::need::{ClickHouse, FakeGcs, Mysql, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -311,8 +311,9 @@ fn parquet_cdc_cells_of(
 
 /// CDC delivers every spatial type as the same standard-WKB hex the batch does, from the snapshot leg and from the binlog.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_and_binlog() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -355,8 +356,9 @@ fn a_cdc_run_delivers_every_spatial_type_as_the_servers_wkb_hex_from_snapshot_an
 
 /// A stream refuses an SRID value by code with the stream's remedy, and delivers nothing past it.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_refuses_a_spatial_value_with_an_srid_by_code_with_the_streams_remedy() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_srid");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -392,8 +394,9 @@ fn a_cdc_stream_refuses_a_spatial_value_with_an_srid_by_code_with_the_streams_re
 
 /// The stream's remedy delivers: `binary` carries the internal bytes the server holds, from the snapshot and from the binlog.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn the_stream_remedy_of_the_srid_refusal_delivers_what_the_server_holds() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_srid_fix");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -540,8 +543,9 @@ const CDC_DRIFT_FAIL: &str = "on_schema_drift: fail";
 
 /// A spatial column added to a stream is drift under `fail`: exit 4 naming the column, the baseline unchanged.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spatial_column_added_to_a_cdc_stream_is_drift_under_fail() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_add");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -564,8 +568,9 @@ fn a_spatial_column_added_to_a_cdc_stream_is_drift_under_fail() {
 
 /// Under `warn` the same added column is reported and delivered as the server's WKB hex.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spatial_column_added_to_a_cdc_stream_is_reported_and_delivered_under_warn() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_addw");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -592,6 +597,7 @@ fn a_spatial_column_added_to_a_cdc_stream_is_reported_and_delivered_under_warn()
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_PREV_RELEASE_BIN"]
 fn a_cdc_baseline_a_previous_release_wrote_for_a_spatial_column_is_not_drift_under_fail() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_old");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -631,9 +637,10 @@ fn a_cdc_baseline_a_previous_release_wrote_for_a_spatial_column_is_not_drift_und
 
 /// A row a previous release streamed for a spatial column keeps its form `\x` + hex of the server's SRID and WKB bytes; the row this build streams after it is the WKB hex, with no drift under `fail`.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_LEASE_CARRIER_BIN"]
+#[ignore = "live: requires docker compose stand + RIVET_LEASE_CARRIER_BIN"]
 fn rows_a_previous_release_streamed_for_a_spatial_column_keep_their_form_and_the_next_stream_row_is_wkb_hex()
  {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_mixed");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -953,8 +960,9 @@ fn a_binary_override_of_every_spatial_type_delivers_the_internal_bytes() {
 
 /// A stream whose spatial column is declared `text` delivers the batch's hex_wkb from the snapshot and from the binlog, and one declared `json` is refused by code.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_refused() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_decl");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();
@@ -1033,8 +1041,9 @@ fn a_cdc_run_over_a_spatial_column_declared_text_delivers_wkb_hex_and_json_is_re
 
 /// A stream the previous release ran with a spatial column declared `text` keeps its rows, reads no drift under `fail`, and delivers the standard hex from the upgrade on.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_LEASE_CARRIER_BIN"]
+#[ignore = "live: requires docker compose stand + RIVET_LEASE_CARRIER_BIN"]
 fn a_cdc_stream_a_previous_release_ran_over_a_spatial_column_declared_text_continues_in_wkb_hex() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("mysql_spatial_cdc_up");
     let _guard = MysqlCdcTable(table.clone());
     let mut c = cdc_conn();

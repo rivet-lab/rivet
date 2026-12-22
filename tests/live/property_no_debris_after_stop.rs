@@ -1,9 +1,10 @@
 //! Live matrix: a run stopped at every hook, then run again, leaves no debris and delivers what an uninterrupted run does.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_sabotage::{N, mongo_rig, seeded};
 use crate::property_no_debris_after_stop_axes as axes;
+use rivet::config::SourceType;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -61,13 +62,21 @@ pub(crate) enum Src {
 }
 
 impl Src {
-    /// Fail fast when the source's service is down.
+    /// Declare the source alone as the cell's need.
     pub(crate) fn alive(self) {
+        needs_source::<()>(self.kind());
+    }
+
+    /// Declare the source and every store, warehouse and state server the matrix turns to as the cell's needs.
+    pub(crate) fn needs_all(self) {
+        needs_source::<((ClickHouse, FakeGcs, Minio), (Azurite, PostgresState))>(self.kind());
+    }
+
+    /// The product's name of the source's engine.
+    pub(crate) fn kind(self) -> SourceType {
         match self {
-            Src::Sql(engine) => engine.alive(),
-            Src::Mongo => {
-                let _mongo = needs::<Mongo>();
-            }
+            Src::Sql(engine) => engine.source_type(),
+            Src::Mongo => SourceType::Mongo,
         }
     }
 
@@ -352,8 +361,6 @@ impl Drop for ChDb {
 
 /// A load cell: export to the fake-gcs stage, load into ClickHouse armed at the hook, load again, grade what ClickHouse holds.
 fn grade_load(src: Src, cell: &axes::Cell) -> (axes::Verdict, String, Option<axes::Left>) {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
     ensure_gcs_bucket(LOAD_BUCKET);
     let (base, _table, source, _guard) = src.seed();
     let db = ChDb::new();
@@ -592,7 +599,6 @@ fn grade(
             let export = rig.export_name().to_string();
             match value {
                 "s3" => {
-                    require_alive(LiveService::Minio);
                     ensure_minio_bucket(STORE_BUCKET);
                     rig = rig.dest_s3(STORE_BUCKET, &prefix, MINIO_ENDPOINT);
                     owned_envs.push(("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY.into()));
@@ -600,13 +606,11 @@ fn grade(
                     remote = Some(Remote::S3(format!("{prefix}/{export}/")));
                 }
                 "gcs" => {
-                    require_alive(LiveService::FakeGcs);
                     ensure_gcs_bucket(STORE_BUCKET);
                     rig = rig.dest_gcs(STORE_BUCKET, &prefix, FAKE_GCS_ENDPOINT);
                     remote = Some(Remote::Gcs(format!("{prefix}/{export}/")));
                 }
                 "azure" => {
-                    require_alive(LiveService::Azurite);
                     ensure_azure_container(STORE_BUCKET);
                     rig = rig.dest_azure(STORE_BUCKET, &prefix);
                     owned_envs.push(("RIVET_TEST_AZURITE_KEY", AZURITE_KEY.into()));
@@ -941,6 +945,7 @@ fn panic_text(p: &Box<dyn std::any::Any + Send>) -> String {
 
 /// Every cell of `engine`: one line each, the SIGTERM-versus-SIGKILL comparison, a summary; any RED fails the test.
 fn matrix(src: Src, name: &str) {
+    src.needs_all();
     let only = std::env::var("RIVET_NO_DEBRIS_AFTER_STOP_CELLS").ok();
     run_cells(src, name, only.is_none(), &|key| {
         only.as_deref().is_none_or(|o| key.contains(o))
@@ -949,7 +954,6 @@ fn matrix(src: Src, name: &str) {
 
 /// The cells of `engine` that `selected` names; `whole` when the run covers the engine's whole matrix, so no known-red entry may go unmet.
 pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&str) -> bool) {
-    src.alive();
     let all = axes::cells(Path::new(env!("CARGO_MANIFEST_DIR")), &[name.to_string()]);
     let mut verdicts = vec![];
     let mut reds: Vec<(String, String)> = vec![];

@@ -1,6 +1,6 @@
 //! SQL Server `xml` columns are delivered as the server's own text, batch and CDC.
 
-use crate::common::need::{Mssql, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 const COLS: &str = "id INT PRIMARY KEY, doc XML";
@@ -127,8 +127,9 @@ fn a_batch_export_delivers_xml_columns_as_the_source_renders_them() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_and_stream_deliver_the_same_xml_text_as_the_source_renders() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_xml", COLS, |r, _| r.cdc("initial: snapshot"));
     let table = sc.table.clone();
     for sql in inserts(&table, 1..=6) {
@@ -151,8 +152,9 @@ fn a_cdc_baseline_and_stream_deliver_the_same_xml_text_as_the_source_renders() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_stream_without_a_baseline_delivers_xml_text_as_the_source_renders() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let mut sc = CdcScenario::mssql_with("mssql_cdc_xml_s", COLS, |r, _| r);
     sc.rig.run_ok();
     let table = sc.table.clone();

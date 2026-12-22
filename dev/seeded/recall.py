@@ -108,7 +108,7 @@ def host_platform() -> str:
     return "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else sys.platform
 
 
-PHASE_TABLE = "src/pipeline/unit_driver.rs"
+PHASE_TABLE = "crates/rivet-core/src/runner.rs"
 PHASE_HOOK = re.compile(r"^\s*\w+ => (\w+), parks: (?:true|false);", re.M)
 RUNNER_TABLE = re.compile(r'=>\s*"[^"]*"\s*\[([^\]]*)\];')
 RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
@@ -989,7 +989,7 @@ def selector_self_test() -> None:
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "tests" / "live").mkdir(parents=True)
-        (root / "src" / "pipeline").mkdir(parents=True)
+        (root / PHASE_TABLE).parent.mkdir(parents=True)
         (root / "tests" / "live" / "scn.rs").write_text(macro)
         (root / PHASE_TABLE).write_text(table)
         assert generated_cell("scn", "second", "mongo_single", root) == "scn::second::mongo_single"

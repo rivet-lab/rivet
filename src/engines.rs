@@ -44,8 +44,8 @@ pub fn connect(
     of(source_type).connect(url, tls, mongo)
 }
 
-#[cfg(not(feature = "oracle"))]
-mod without_oracle {
+/// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its refusals.
+pub mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -58,9 +58,10 @@ mod without_oracle {
     use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
     use crate::source::oracle_feature_missing;
     use crate::types::{EngineTypes, UnreadTypes};
+    use crate::source::preflight::{ExportProbe, ProbedSource};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
-    pub(super) struct OracleFeatureMissing;
+    pub struct OracleFeatureMissing;
 
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
@@ -134,6 +135,58 @@ mod without_oracle {
         ) -> Result<()> {
             Ok(())
         }
+
+        fn open_export_probe<'a>(
+            &self,
+            _source: ProbedSource<'a>,
+        ) -> Result<Box<dyn ExportProbe + 'a>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+    }
+}
+
+#[cfg(test)]
+mod without_oracle_tests {
+    use super::without_oracle::OracleFeatureMissing;
+    use crate::source::engine_interface::EngineInterface as _;
+    use crate::source::preflight::ProbedSource;
+
+    /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.
+    #[test]
+    fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
+        let source = ProbedSource {
+            url: "oracle://u@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: false,
+        };
+        let probe = OracleFeatureMissing.open_export_probe(source).err();
+        let vetted = OracleFeatureMissing
+            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .err();
+        for refusal in [probe, vetted] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
+    }
+
+    /// A build without the `oracle` feature answers type questions as Oracle and reads no override.
+    #[test]
+    fn the_types_of_an_oracle_source_without_the_feature_read_nothing() {
+        use crate::types::override_table::Kind;
+        let types = OracleFeatureMissing.types();
+        assert_eq!(types.source_type(), crate::config::SourceType::Oracle);
+        assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
+        assert!(!types.reads_unmapped("NUMBER"));
     }
 }
 

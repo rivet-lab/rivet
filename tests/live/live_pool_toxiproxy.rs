@@ -458,7 +458,7 @@ fn pool_split_prefix_is_manifest_coherent() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const N: i64 = 300_000;
     let table = unique_name("pr_resume");
     let mut c = pg_connect();

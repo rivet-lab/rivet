@@ -178,7 +178,7 @@ macro_rules! cells {
             }
         }
 
-        ::rivet::for_each_unit_phase!(cells, $body, {
+        ::rivet_core::for_each_unit_phase!(cells, $body, {
             $($(#[cfg($($gate)*)])? $kind => $why [$($test: $row),+];)+
         });
     };

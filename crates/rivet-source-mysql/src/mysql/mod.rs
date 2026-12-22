@@ -6,6 +6,7 @@ pub(crate) mod cdc;
 mod column_grants;
 mod engine_types;
 mod interface;
+mod preflight;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;

@@ -5,7 +5,7 @@
     mutants_gate.py base           print the commit every mutants diff of this job starts from
     mutants_gate.py --self-test
 
-The self-test is graded against mutants of this file and of ci.yml (see the PR that introduced it).
+The self-test is graded against mutants of this file and of mutants.yml (see the PR that introduced it).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 CONTEXT = "mutants/graded"
-WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "mutants.yml"
 SURFACE = re.compile(r"(\.rs$|^tests/|^Cargo\.(toml|lock)$|^\.cargo/)")
 HEADER = re.compile(r"^diff --git a/(.*) b/(.*)$")
 POSITION = re.compile(r"^(@@ |index )")
@@ -209,41 +209,41 @@ def required_job_failures(jobs: dict) -> list[str]:
     steps = req.get("steps") or []
     checks = [s for s in steps if CHECK_LINE in str(s.get("run", ""))]
     if req.get("name") != "Mutants (changed lines)":
-        bad.append("ci.yml: mutants-required is not named 'Mutants (changed lines)', the required context")
+        bad.append("mutants.yml: mutants-required is not named 'Mutants (changed lines)', the required context")
     if str(req.get("if", "")).strip() != REQUIRED_IF:
-        bad.append("ci.yml: mutants-required must run on every pull_request and merge_group event, whatever its needs did")
+        bad.append("mutants.yml: mutants-required must run on every pull_request and merge_group event, whatever its needs did")
     if "continue-on-error" in req:
-        bad.append("ci.yml: mutants-required must not be continue-on-error")
+        bad.append("mutants.yml: mutants-required must not be continue-on-error")
     if len(checks) != 1:
-        return bad + ["ci.yml: mutants-required must run mutants_gate.py check in exactly one step"]
+        return bad + ["mutants.yml: mutants-required must run mutants_gate.py check in exactly one step"]
     step = checks[0]
     lines = [x.strip() for x in str(step["run"]).splitlines() if x.strip()]
     if CHECK_LINE not in lines or any(x.startswith(("exit", "set +e")) for x in lines):
-        bad.append("ci.yml: the mutants_gate.py check step must run the bare command, with nothing that can turn its exit into a pass")
+        bad.append("mutants.yml: the mutants_gate.py check step must run the bare command, with nothing that can turn its exit into a pass")
     if "if" in step or "continue-on-error" in step or "shell" in step:
-        bad.append("ci.yml: the mutants_gate.py check step must have no `if`, `continue-on-error` or `shell`")
+        bad.append("mutants.yml: the mutants_gate.py check step must have no `if`, `continue-on-error` or `shell`")
     if steps[-1] is not step:
-        bad.append("ci.yml: the mutants_gate.py check must be the last step of mutants-required")
+        bad.append("mutants.yml: the mutants_gate.py check must be the last step of mutants-required")
     env = step.get("env") or {}
-    bad += [f"ci.yml: the check step's {k} must be `{want}`, it is `{env.get(k)}`" for k, want in CHECK_ENV.items() if env.get(k) != want]
-    bad += [f"ci.yml: the check step passes {k}, which the gate does not read" for k in env if k not in CHECK_ENV]
+    bad += [f"mutants.yml: the check step's {k} must be `{want}`, it is `{env.get(k)}`" for k, want in CHECK_ENV.items() if env.get(k) != want]
+    bad += [f"mutants.yml: the check step passes {k}, which the gate does not read" for k in env if k not in CHECK_ENV]
     return bad
 
 
 def grade_failures(jobs: dict) -> list[str]:
     """The grade job publishes its verdict last and holds the shards on a held head."""
     bad: list[str] = []
-    for job in ("mutants-shard", "mutants-in-diff"):
+    for job in ("mutants-reach", "mutants-shard", "mutants-in-diff"):
         if "held != 'true'" not in str((jobs.get(job) or {}).get("if", "")):
-            bad.append(f"ci.yml: {job} does not stop on a held head, so an unlabeled push would run the expensive jobs")
+            bad.append(f"mutants.yml: {job} does not stop on a held head, so an unlabeled push would run the expensive jobs")
     grade = jobs.get("mutants-in-diff") or {}
     outputs = grade.get("outputs") or {}
-    bad += [f"ci.yml: mutants-in-diff output {k} must be `{want}`, it is `{outputs.get(k)}`" for k, want in GRADE_OUTPUTS.items() if outputs.get(k) != want]
+    bad += [f"mutants.yml: mutants-in-diff output {k} must be `{want}`, it is `{outputs.get(k)}`" for k, want in GRADE_OUTPUTS.items() if outputs.get(k) != want]
     runs = [s for s in grade.get("steps") or [] if s.get("id") == "grade"]
     lines = [x.strip() for x in str(runs[0].get("run", "")).splitlines() if x.strip()] if runs else []
     says = [n for n, x in enumerate(lines) if "say result" in x and "tool-error" not in x]
     if len(says) != 1 or lines[says[0]] != PUBLISH_LINE or lines[-1] != 'exit "$rc"' or any(x.startswith("say ") for x in lines[says[0] + 1:]):
-        bad.append("ci.yml: the grade step must publish `result` once, as its last `say`, right before `exit \"$rc\"`, so a crash earlier leaves no verdict")
+        bad.append("mutants.yml: the grade step must publish `result` once, as its last `say`, right before `exit \"$rc\"`, so a crash earlier leaves no verdict")
     return bad
 
 
@@ -256,15 +256,15 @@ def scope_failures(jobs: dict) -> list[str]:
         lines = [x.strip() for x in str(scope[0].get("run", "")).splitlines()] if scope else []
         env = scope[0].get("env") or {} if scope else {}
         if BASE_LINE not in lines or env.get("EVENT") != "${{ github.event_name }}" or env.get("BASE_SHA") != BASE_EXPR:
-            bad.append(f"ci.yml: the scope step of {job} must take its base from `mutants_gate.py base`")
+            bad.append(f"mutants.yml: the scope step of {job} must take its base from `mutants_gate.py base`")
         for step in steps:
             if step is not (scope[0] if scope else None) and "BASE_SHA" in str(step.get("run", "")) and (step.get("env") or {}).get("BASE_SHA") != "${{ steps.scope.outputs.base }}":
-                bad.append(f"ci.yml: {job} step '{step.get('name')}' must diff from steps.scope.outputs.base")
+                bad.append(f"mutants.yml: {job} step '{step.get('name')}' must diff from steps.scope.outputs.base")
     return bad
 
 
 def workflow_failures(text: str) -> list[str]:
-    """The properties of ci.yml that make the required check impossible to skip into a pass."""
+    """The properties of mutants.yml that make the required check impossible to skip into a pass."""
     import yaml
 
     jobs = (yaml.safe_load(text) or {}).get("jobs") or {}
@@ -295,7 +295,7 @@ def grade_key(g: Grader) -> None:
     """The key names the mutable surface, text and binary, and nothing else."""
     src = diff_of({"src/lib.rs": ["-old", "+new"]})
     g.expect("src is surface", bool(surface_diff(src)), True)
-    g.expect("docs and workflow are not", surface_diff(diff_of({"docs/a.md": ["+x"], ".github/workflows/ci.yml": ["+y"]})), [])
+    g.expect("docs and workflow are not", surface_diff(diff_of({"docs/a.md": ["+x"], ".github/workflows/mutants.yml": ["+y"]})), [])
     g.expect("tests fixture is surface", bool(surface_diff(diff_of({"tests/data/x.json": ["+1"]}))), True)
     g.expect("Cargo.lock is surface", bool(surface_diff(diff_of({"Cargo.lock": ["+1"]}))), True)
     g.expect("quoted path fails closed", bool(surface_diff('diff --git "a/s\\303.rs" "b/s\\303.rs"\n+x')), True)
@@ -363,7 +363,7 @@ def grade_decide(g: Grader) -> None:
 def grade_flow(g: Grader) -> None:
     """The whole `check` against a fake git and a fake GitHub."""
     src = diff_of({"src/lib.rs": ["-old", "+new"]})
-    docs = diff_of({"docs/a.md": ["+x"], ".github/workflows/ci.yml": ["+y"]})
+    docs = diff_of({"docs/a.md": ["+x"], ".github/workflows/mutants.yml": ["+y"]})
     statuses: dict[str, list[dict]] = {}
 
     def post(sha: str, description: str, creator: str = RECORDER, context: str = CONTEXT, state: str = "success") -> None:
@@ -534,7 +534,7 @@ def base_printed(tmp: str, event: str, base_sha: str) -> str:
 
 
 def grade_workflow(g: Grader) -> None:
-    """ci.yml keeps the required check unskippable, and the mutants of it are caught."""
+    """mutants.yml keeps the required check unskippable, and the mutants of it are caught."""
     live = WORKFLOW.read_text() if WORKFLOW.exists() else ""
     g.failures.extend(workflow_failures(live))
     if not live:
@@ -556,7 +556,7 @@ def grade_workflow(g: Grader) -> None:
         "`|| true` on the check": (run_line, run_line + " || true"),
         "`if: false` on the check step": (run_line, run_line + "\n        if: false"),
         "continue-on-error on the check step": (run_line, run_line + "\n        continue-on-error: true"),
-        "the plan diffing from the event base": ("          BASE_SHA: ${{ steps.scope.outputs.base }}\n          READY:", f"          BASE_SHA: {BASE_EXPR}\n          READY:"),
+        "the plan diffing from the event base": ("          BASE_SHA: ${{ steps.scope.outputs.base }}\n          MUTANTS_SCOPE:", f"          BASE_SHA: {BASE_EXPR}\n          MUTANTS_SCOPE:"),
         "the grade scope from the event base": (BASE_LINE, f'base="{BASE_EXPR}"'),
         "a renamed required context": ("    name: Mutants (changed lines)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]", "    name: Mutants (changed)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]"),
     }
@@ -565,7 +565,7 @@ def grade_workflow(g: Grader) -> None:
 
 
 def self_test() -> int:
-    """Grade the key, the decisions, the whole `check` flow and ci.yml."""
+    """Grade the key, the decisions, the whole `check` flow and mutants.yml."""
     g = Grader()
     for grade in (grade_key, grade_decide, grade_flow, grade_stale_base, grade_regrouped, grade_workflow):
         grade(g)

@@ -726,6 +726,53 @@ fn a_mongo_block_is_read_only_by_the_engine_that_honours_it() {
     assert_eq!(refused, [SourceType::Mongo]);
 }
 
+/// Engines whose config with `exports` is refused with `text` in the message.
+fn engines_refusing(exports: &str, text: &str) -> Vec<SourceType> {
+    SourceType::ALL
+        .into_iter()
+        .filter(|engine| {
+            let yaml = format!(
+                "source: {{ type: {}, host: h, user: u, password: p, database: d }}\nexports:\n{exports}",
+                engine.label()
+            );
+            Config::from_yaml(&yaml).is_err_and(|e| format!("{e:#}").contains(text))
+        })
+        .collect()
+}
+
+/// A bare and a schema-qualified spelling of one table collide only where a dot splits schema and table.
+#[test]
+fn a_bare_and_a_qualified_spelling_collide_only_on_sql_engines() {
+    let exports = "  - { name: c, mode: cdc, tables: [orders, sales.orders], format: parquet, \
+                   cdc: { checkpoint: ./c.ckpt }, destination: { type: local, path: ./out } }\n";
+    assert_eq!(
+        engines_refusing(exports, "can name the SAME relation"),
+        [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle
+        ]
+    );
+}
+
+/// A backfill recipe over a three-part name is refused only where a table name has at most two parts.
+#[test]
+fn a_three_part_backfill_table_is_refused_only_on_sql_engines() {
+    let exports = "  - { name: c, mode: cdc, table: app.v1.orders, format: parquet, \
+                   cdc: { checkpoint: ./c.ckpt, backfill: auto }, destination: { type: local, path: ./out } }\n\
+                   \x20 - { name: r, mode: full, table: app.v1.orders, format: parquet, destination: { type: local, path: ./out2 } }\n";
+    assert_eq!(
+        engines_refusing(exports, "must be `<name>` or `<schema>.<name>`"),
+        [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle
+        ]
+    );
+}
+
 #[test]
 fn mongo_parallel_plus_resume_is_rejected() {
     let yaml = r#"
