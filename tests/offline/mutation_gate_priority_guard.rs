@@ -42,6 +42,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const CI: &str = ".github/workflows/mutants.yml";
 const CLASSIFY: &str = ".github/scripts/mutants_classify.py";
+const REACH: &str = ".github/scripts/mutants_reach.sh";
 
 fn root() -> &'static str {
     env!("CARGO_MANIFEST_DIR")
@@ -110,6 +111,28 @@ fn job_shell(job: &str, floor: usize) -> String {
         &format!("non-comment shell lines in mutants.yml's `{job}` job"),
         "The job's steps parsed but its scripts did not — this guard is reading the workflow \
          wrong, and every needle below would miss against an empty haystack.",
+    );
+    shell
+}
+
+/// The non-comment lines of the partition script, which both `mutants-plan` and `mutants-reach` must run.
+fn reach_shell() -> String {
+    for (job, floor) in [("mutants-plan", 40), ("mutants-reach", 1)] {
+        assert!(
+            job_shell(job, floor).contains(&format!("bash {REACH}")),
+            "{CI}: job `{job}` does not run {REACH}, so its diff is never partitioned"
+        );
+    }
+    let shell = super::nonvacuity::subject_text(REACH)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    super::nonvacuity::require_enumerated(
+        shell.lines().count(),
+        30,
+        "non-comment lines of the partition script",
+        "The script was read but holds no commands, so every needle would miss an empty haystack.",
     );
     shell
 }
@@ -272,11 +295,7 @@ fn only_a_function_measured_at_zero_leaves_the_graded_class() {
 /// step from `gate-scripts`.
 #[test]
 fn the_mutation_gate_actually_invokes_the_prioritiser() {
-    let mutate = format!(
-        "{}\n{}",
-        job_shell("mutants-plan", 40),
-        job_shell("mutants-in-diff", 40)
-    );
+    let mutate = format!("{}\n{}", reach_shell(), job_shell("mutants-in-diff", 40));
     for (needle, why) in [
         (
             "mutants_classify.py reach",
@@ -387,7 +406,8 @@ fn every_state_the_prioritiser_can_publish_is_handled_by_the_workflow() {
 
     // Both jobs: the run job SETS these, the verdict job READS them.
     let shell = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
+        reach_shell(),
         job_shell("mutants-plan", 40),
         job_shell("mutants-in-diff", 40),
         job_shell("mutants-verdict", 20)

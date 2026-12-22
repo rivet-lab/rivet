@@ -36,7 +36,7 @@ Narrow live filters for Tier 3 (mutate X → run only its guards):
 
    Since 2026-08-21 the in-diff mutants are **prioritised before they are
    budgeted** (`.github/scripts/mutants_classify.py`, wired into the
-   `mutants-plan` job). `cargo llvm-cov --lib --bins` measures which
+   `mutants-reach` job; past the budget, into `mutants-plan`). `cargo llvm-cov --lib --bins` measures which
    functions the offline suite actually EXECUTES, and each mutant lands in one
    of two classes:
 
@@ -59,7 +59,7 @@ Narrow live filters for Tier 3 (mutate X → run only its guards):
    stub without executing it, which coverage cannot see.
 
    The graded set runs in up to eight `Mutants (shard N)` jobs (about ten mutants each) (`--shard k/N`,
-   dependencies reused through `--copy-target`); `Mutants (grade)`
+   built in place on the dependencies `mutants-deps` cached on main); `Mutants (grade)`
    grades their outcomes as one run, and the P2 audit rides in that same run
    rather than paying a second build.
 2. **Nightly: removed 2026-08-17.** The rotation over Tier 0-2 hit the job's
