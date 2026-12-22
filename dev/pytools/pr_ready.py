@@ -2002,7 +2002,7 @@ def self_test() -> int:
         names = [r[0] for r in branch_rows("HEAD", None, expiry=True)]
     assert "review dates" in names and asked == [True], f"the branch rules carry the review-dates row, graded as asked: {names} {asked}"
 
-    seam = ["crates/rivet-source/src/source/mysql/arrow_convert.rs", "tests/a.rs"]
+    seam = ["crates/rivet-source-mysql/src/mysql/arrow_convert.rs", "tests/a.rs"]
     full = ("## Invariants\n| # | touches |\n|---|---|\n| I1 | no credential |\n- I2: refused by code\n- I3: not applicable\n"
             "- I4: coded\n- I5: not applicable\n## Evidence\nx\n")
     assert invariants_verdict(["tests/a.rs", "dev/x.py"], "")[0] == "N/A", "a change off the seams needs no section"
