@@ -5,6 +5,7 @@
 use crate::common::need::{DuckDb, needs_source};
 use crate::common::*;
 use mysql::prelude::Queryable;
+use rivet::config::capability::RunnerCapabilities as _;
 use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
 use rivet_scenarios::leftover;
@@ -705,7 +706,7 @@ fn hook_stays_silent(runner: &'static Runner, phase: UnitPhase) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !stderr.contains(INJECTED),
-        "BatchRunner::reaches says {:?} in {:?} never reaches {}: the run of {} must succeed without the injection; stderr:\n{stderr}",
+        "RunnerCapabilities::reaches says {:?} in {:?} never reaches {}: the run of {} must succeed without the injection; stderr:\n{stderr}",
         runner.kind,
         runner.mode,
         phase.hook(),
@@ -725,7 +726,7 @@ fn runner_is_refused(runner: &'static Runner, phase: UnitPhase, kind: SourceType
         out.status.code() == Some(1)
             && stderr.contains("[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED]")
             && !stderr.contains(INJECTED),
-        "BatchRunner::runs_on says {kind:?} lacks {:?}: the run of {} must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before {}; stderr:\n{stderr}",
+        "RunnerCapabilities::runs_on says {kind:?} lacks {:?}: the run of {} must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before {}; stderr:\n{stderr}",
         runner.kind,
         runner.name,
         phase.hook()
