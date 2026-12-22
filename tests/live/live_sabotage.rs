@@ -9,7 +9,7 @@
 //! run reads about itself (`Rig::damage`, `Rig::edit_state`) and grade the next command through
 //! `Rig::delivers_or_refuses`.
 
-use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
+use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, PostgresState, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
