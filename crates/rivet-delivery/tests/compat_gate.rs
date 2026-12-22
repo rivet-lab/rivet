@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_delivery::manifest::RunManifest;
+use rivet_delivery::facade::manifest::RunManifest;
 
 const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

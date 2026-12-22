@@ -8,13 +8,12 @@ pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
-pub mod mysql;
-pub(crate) mod mysql_wire;
+pub mod mysql_wire;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
 pub mod query;
-#[cfg(test)]
-mod statement_truth;
+#[cfg(any(test, feature = "testkit"))]
+pub mod statement_truth;
 pub mod value_checksum;
 
 use arrow::datatypes::SchemaRef;

@@ -19,9 +19,9 @@ use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use arrow::record_batch::RecordBatch;
 use rivet_config::facade::config::CompressionType;
-use rivet_delivery::format::Format;
-use rivet_delivery::format::csv::CsvFormat;
-use rivet_delivery::format::parquet::ParquetFormat;
+use rivet_delivery::facade::format::Format;
+use rivet_delivery::facade::format::csv::CsvFormat;
+use rivet_delivery::facade::format::parquet::ParquetFormat;
 
 /// Write a batch to a temp file through the given writer factory; return the
 /// path for downstream assertions.  Any writer error is swallowed — the test
