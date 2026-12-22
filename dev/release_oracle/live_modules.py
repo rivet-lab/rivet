@@ -244,7 +244,11 @@ def git_live_sources(ref: str) -> tuple[dict[str, str], list[str]] | None:
     if names.returncode != 0:
         return None
     texts = {Path(n).stem: show(n) for n in names.stdout.split() if n.endswith(".rs")}
-    return {m: t for m, t in texts.items() if t is not None}, unit_phase_hooks(show(str(PHASE_TABLE)) or "")
+    table = subprocess.run(["git", "grep", "-l", "^macro_rules! for_each_unit_phase", ref, "--", "src", "crates"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    assert len(table) == 1, f"{ref} defines the unit-phase table in {table}, not in one file"
+    hooks = unit_phase_hooks(show(table[0].removeprefix(f"{ref}:")) or "")
+    assert hooks, f"no phase hook read from {table[0]}"
+    return {m: t for m, t in texts.items() if t is not None}, hooks
 
 
 def plan_counts(sources: dict[str, str], hooks: list[str], backends: list[tuple[str, str]] = ()) -> dict[str, int]:

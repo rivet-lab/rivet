@@ -315,7 +315,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .map(|(_, f)| *f)
 }
 
-/// The product file that defines `UnitPhase` and its hook names.
+/// The product file that fires the hook of every `UnitPhase`.
 pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
 
 /// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
