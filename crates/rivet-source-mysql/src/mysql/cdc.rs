@@ -391,7 +391,7 @@ impl MysqlChangeStream {
         conn: &mut mysql::Conn,
         configured: &[String],
     ) -> Result<()> {
-        use mysql::prelude::Queryable as _;
+        use mysql::prelude::Queryable as _; // probe
         let own_db_for_resolution: String = conn
             .query_first::<Option<String>, _>("SELECT DATABASE()")
             .ok()
