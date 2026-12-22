@@ -3341,6 +3341,19 @@ mod override_table_tests {
         );
     }
 
+    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
+    #[test]
+    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
+        use crate::types::{TextForm, TimeUnit};
+        let us = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
+        assert!(routed(beyond_day(), us.clone()));
+        assert!(!routed(beyond_day(), RivetType::Text));
+        assert!(!routed(column("time", us.clone()), us));
+    }
+
     /// A json override goes to the batch table over a type whose text is never JSON, bytes and a MySQL TIME, and over nothing else.
     #[test]
     fn a_json_override_is_the_batch_tables_pair_only_over_text_that_is_never_json() {
