@@ -15,7 +15,7 @@ pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
         SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => &without_oracle::OracleFeatureMissing,
-        SourceType::Mongo => &crate::source::mongo::MongoEngine,
+        SourceType::Mongo => &rivet_source_mongo::facade::source::mongo::MongoEngine,
     }
 }
 
