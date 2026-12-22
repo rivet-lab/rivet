@@ -221,7 +221,7 @@ jobs:
 
   history:
     name: Gate history line (${{ github.ref_name }})
-    needs: [plan, verdict]
+    needs: [plan, build, verdict]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.seen != 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -246,6 +246,7 @@ jobs:
       - name: Append the line of this sha to the gate-history branch
         env:
           SHA: ${{ needs.plan.outputs.sha }}
+          BINARY_SHA256: ${{ needs.build.outputs.sha256 }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/gate_history.py record --artifacts slices --sha "$SHA" --slices "$LIVE_SLICES" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/scripts/gate_history.py record --artifacts slices --sha "$SHA" --slices "$LIVE_SLICES" --binary-sha256 "$BINARY_SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
