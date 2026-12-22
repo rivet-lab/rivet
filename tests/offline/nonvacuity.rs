@@ -44,6 +44,20 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The repo-relative directories that hold one directory per engine module: the shared crate's `source` and the `src` of every engine crate `crates/rivet-source-*`.
+pub fn engine_module_parents() -> Vec<String> {
+    let mut crates: Vec<String> = std::fs::read_dir(repo_root().join("crates"))
+        .expect("read crates/")
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|name| name.starts_with("rivet-source-"))
+        .map(|name| format!("crates/{name}/src"))
+        .collect();
+    crates.sort();
+    crates.insert(0, "crates/rivet-source/src/source".to_string());
+    crates
+}
+
 /// Read a repo-relative subject file, failing loudly and by NAME when it is
 /// gone or empty.
 ///
