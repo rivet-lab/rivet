@@ -1913,6 +1913,13 @@ mod engine_interface_tests {
     }
 
     #[test]
+    fn the_partial_image_refusal_reaches_the_server_it_asks() {
+        let asked =
+            super::refuse_partial_row_image("sqlserver://u:p@127.0.0.1:1/db", "ci", None, false);
+        assert_names_refused_port(asked, MSSQL_CDC_HINT);
+    }
+
+    #[test]
     fn tiberius_config_dials_the_host_and_port_it_was_given() {
         let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
         assert_eq!(c.get_addr(), "db.example:14330");
