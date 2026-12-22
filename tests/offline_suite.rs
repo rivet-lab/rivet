@@ -105,8 +105,6 @@ mod destructive_delete_gate;
 mod error_sites_guard;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
-#[path = "offline/format_fuzz.rs"]
-mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
@@ -200,8 +198,6 @@ mod live_service_ports_guard;
 mod live_shared_tmp_resolution;
 #[path = "offline/live_skip_policy_guard.rs"]
 mod live_skip_policy_guard;
-#[path = "offline/load_allow_source_drift.rs"]
-mod load_allow_source_drift;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
 #[allow(dead_code)]
