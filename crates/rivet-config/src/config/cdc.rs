@@ -5,10 +5,8 @@ use crate::config::capability::EngineCapabilities as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::capability::{Capability, Refusal};
-use super::{
-    Config, DestinationType, ExportConfig, ExportMode, SourceType, overlapping_table_pair,
-};
+use super::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
+use super::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
 fn default_true() -> bool {
@@ -19,6 +17,41 @@ fn default_true() -> bool {
 pub const DEFAULT_PG_SLOT: &str = "rivet_slot";
 /// Default MySQL replica `server_id` when `cdc.server_id` is omitted (see [`DEFAULT_PG_SLOT`] for why this is a shared const).
 pub const DEFAULT_MYSQL_SERVER_ID: u32 = 4271;
+
+/// A server-side resource one CDC export holds alone, with the value it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum CdcResource {
+    Slot(String),
+    Publication(String),
+    ServerId(u32),
+}
+
+impl CdcResource {
+    /// Why exports `prev` and `name` cannot both hold this resource, and the key that separates them.
+    fn conflict(&self, prev: &str, name: &str) -> String {
+        match self {
+            CdcResource::Slot(slot) => format!(
+                "exports '{prev}' and '{name}': same PostgreSQL slot '{slot}' — a slot \
+                 has ONE consumer; each export's ack would advance it past changes \
+                 the other never read (silent data loss). Set a distinct `cdc.slot:` \
+                 per export (the default is '{DEFAULT_PG_SLOT}')."
+            ),
+            CdcResource::Publication(publication) => format!(
+                "exports '{prev}' and '{name}': same PostgreSQL publication \
+                 '{publication}' — a publication carries ONE export's tables, so \
+                 sharing it makes the second export's check see the first's tables as \
+                 drift. Set a distinct `cdc.publication:` per export (the default is \
+                 the export's slot name)."
+            ),
+            CdcResource::ServerId(sid) => format!(
+                "exports '{prev}' and '{name}': same MySQL server_id {sid} — the server \
+                 kills the older replica connection when a new one registers with \
+                 the same id. Set a distinct `cdc.server_id:` per export (the \
+                 default is {DEFAULT_MYSQL_SERVER_ID})."
+            ),
+        }
+    }
+}
 
 /// What the FIRST CDC run does before draining changes.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
@@ -544,9 +577,7 @@ impl Config {
     pub(super) fn validate_cdc_resource_conflicts(&self) -> crate::error::Result<()> {
         use std::collections::HashMap;
 
-        let mut slots: HashMap<String, &str> = HashMap::new();
-        let mut publications: HashMap<String, &str> = HashMap::new();
-        let mut server_ids: HashMap<u32, &str> = HashMap::new();
+        let mut held: HashMap<CdcResource, &str> = HashMap::new();
         let mut checkpoints: HashMap<String, &str> = HashMap::new();
 
         for e in self.exports.iter().filter(|e| e.mode == ExportMode::Cdc) {
@@ -576,53 +607,14 @@ impl Config {
                     );
                 }
             }
-            match self.source.source_type {
-                SourceType::Postgres => {
-                    let slot = cdc
-                        .and_then(|c| c.slot.clone())
-                        .unwrap_or_else(|| DEFAULT_PG_SLOT.to_string());
-                    if let Some(prev) = slots.insert(slot.clone(), &e.name) {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_CDC_RESOURCE_CONFLICT,
-                            "exports '{prev}' and '{}': same PostgreSQL slot '{slot}' — a slot \
-                             has ONE consumer; each export's ack would advance it past changes \
-                             the other never read (silent data loss). Set a distinct `cdc.slot:` \
-                             per export (the default is '{DEFAULT_PG_SLOT}').",
-                            e.name
-                        );
-                    }
-                    let publication = cdc
-                        .and_then(|c| c.publication.clone())
-                        .unwrap_or_else(|| slot.clone());
-                    if let Some(prev) = publications.insert(publication.clone(), &e.name) {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_CDC_RESOURCE_CONFLICT,
-                            "exports '{prev}' and '{}': same PostgreSQL publication \
-                             '{publication}' — a publication carries ONE export's tables, so \
-                             sharing it makes the second export's check see the first's tables as \
-                             drift. Set a distinct `cdc.publication:` per export (the default is \
-                             the export's slot name).",
-                            e.name
-                        );
-                    }
+            for resource in cdc_resources(self.source.source_type, cdc) {
+                if let Some(prev) = held.get(&resource) {
+                    return Err(crate::error::coded(
+                        crate::error::codes::CONFIG_CDC_RESOURCE_CONFLICT,
+                        resource.conflict(prev, &e.name),
+                    ));
                 }
-                SourceType::Mysql => {
-                    let sid = cdc
-                        .and_then(|c| c.server_id)
-                        .unwrap_or(DEFAULT_MYSQL_SERVER_ID);
-                    if let Some(prev) = server_ids.insert(sid, &e.name) {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_CDC_RESOURCE_CONFLICT,
-                            "exports '{prev}' and '{}': same MySQL server_id {sid} — the server \
-                             kills the older replica connection when a new one registers with \
-                             the same id. Set a distinct `cdc.server_id:` per export (the \
-                             default is {DEFAULT_MYSQL_SERVER_ID}).",
-                            e.name
-                        );
-                    }
-                }
-                SourceType::Mssql => {}
-                SourceType::Mongo | SourceType::Oracle => {}
+                held.insert(resource, &e.name);
             }
             if let Some(ckpt) = cdc.and_then(|c| c.checkpoint.as_deref())
                 && let Some(prev) = checkpoints.insert(
@@ -679,7 +671,7 @@ impl Config {
                         );
                     }
                 }
-                if self.source.source_type != SourceType::Mongo
+                if table_names(self.source.source_type) == TableNames::Qualified
                     && let Some((a, b)) = overlapping_table_pair(ts)
                 {
                     crate::config_bail!(
@@ -819,7 +811,8 @@ impl Config {
             let pairs = resolve_backfill(export, &self.exports).map_err(|why| {
                 crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why)
             })?;
-            if !self.source.source_type.is_sql() {
+            let names = table_names(self.source.source_type);
+            if names == TableNames::Literal {
                 for (captured, recipe) in &pairs {
                     if recipe.table.as_deref() != Some(captured.as_str()) {
                         crate::config::rule::rule_bail!(
@@ -836,7 +829,7 @@ impl Config {
                 }
             }
             for (table, recipe) in &pairs {
-                if self.source.source_type.is_sql()
+                if names == TableNames::Qualified
                     && let Some(t) = recipe.table.as_deref()
                 {
                     super::export::validate_table_shortcut_ident(&recipe.name, t)?;

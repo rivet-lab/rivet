@@ -42,7 +42,9 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 610 -> 570 (2026-12-21): docs/pool-split-matrix.yaml is generated from the scenario registry; its 40 prose na cells are deleted.
 // 570 -> 534 (2026-12-21): docs/chunking-matrix.yaml is generated from the scenario registry; its 36 prose na cells are deleted.
 // 534 -> 406 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; its 128 prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 406; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 406 -> 398 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
+// 398 -> 374 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; its 24 prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 374; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -60,7 +62,9 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 347 -> 306 (2026-12-21): the hand test cells of docs/chunking-matrix.yaml are scenario rows of the registry (ADR-0042 D8 amendment).
 // 306 -> 293 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 293 -> 258 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, so rows split into one row per test took their tests out of the count, and no test was deleted.
-const HAND_CELL_CEILING: u64 = 258; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 258 -> 250 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; two time-window tests are generated cells now, and the other six left the count because the census counts only rows naming two or more tests; no other test was deleted.
+// 250 -> 249 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, and no test was deleted.
+const HAND_CELL_CEILING: u64 = 249; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
@@ -69,7 +73,8 @@ const HAND_CELL_CEILING: u64 = 258; // ratchet-pin: harness-hand-cells (review 2
 // 1888 -> 1349 (2026-12-18): the generated cells of docs/sabotage-matrix.yaml are `@generated` regions.
 // 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
 // 1347 -> 1334 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const ENGINE_NAMED_FN_CEILING: u64 = 1334; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1334 -> 1332 (2026-12-22): the time-window cells call one body through generated cells.
+const ENGINE_NAMED_FN_CEILING: u64 = 1332; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rivet::cli_for_tests::Leaf;
 use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::load::LoadMode;
@@ -125,11 +126,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 10 -> 0 (2026-10-08): the Oracle arm of the chunking stand (Eng::Or) and the Oracle keyset incremental cells.
     ("docs/chunking-matrix.yaml", 0),
     // Export-STRATEGY flag × engine, verified on GOLDEN fixtures + a distilled
-    // GARBAGE profile (anonymized shape of a 200+-table field DB). Two layers:
-    // the offline scaffold_strategy oracle (all shapes) + the live chunking_stand
-    // (representative subset). Engine-specific garbage failure modes (unsigned
-    // cursor = MySQL, regclass-throw = PG, STRING_AGG cap = MSSQL) are one test
-    // + justified n/a. 0 gaps — every cell is a test or a justified n/a.
+    // Generated from the scenario registry: an offline replay of the distilled GARBAGE catalog and the live chunking_stand cells; an engine without a cell is refused by its row's `needs:`, or the row runs once.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 8 (2026-09-26): Oracle wide-table introspection + time_window proven live.
     // Lowered 8 -> 0 (2026-10-08): the Oracle stand cells, the distilled-catalog init cell and the CURRENT_SCHEMA cell.
@@ -206,11 +203,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 3 -> 1 (2026-09-29): Oracle checkpoint + spill cells are structurally `na`.
     // Raised 1 -> 2 (2026-11-04): the MySQL binlog TIME decoder is the patched mysql_common fork, with no fuzz target yet; closes with the fork decoder driven by the fuzz crate.
     ("docs/fuzz-matrix.yaml", 2),
-    // URL & credential safety — the userinfo encode/decode/redact class that
-    // regressed THREE times (round-1 MSSQL round-trip, round-3 redact_pg_url, and
-    // the general log redactor), each invisible to point tests. `test:` cells are
-    // round-trip + data-driven redaction sweeps; `na:` cells are driver-owned
-    // parses or state-URL seams that don't exist per engine. 0 gaps.
+    // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): oracle:// in the redaction sweep and a fields -> URL -> parse round-trip.
     ("docs/url-safety-matrix.yaml", 0),
@@ -225,11 +218,7 @@ const MATRICES: &[(&str, usize)] = &[
     // scenario asserts the combo is rejected at CONFIG-LOAD (check == run) AND a
     // legit form is not false-rejected. 0 gaps.
     ("docs/config-validation-matrix.yaml", 0),
-    // CLI-surface — CROSS-COMMAND contracts keyed on the state-inspect COMMAND
-    // (not engine/target). The 0.21.2 dogfood found the "wired into only some
-    // commands" class (typo'd -e accepted silently on files/chunks/progression
-    // while metrics/journal/reset rejected it). Makes each contract × command a
-    // cell so a NEW inspect command that skips it goes red, not silent. 0 gaps.
+    // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
     // CSV writer-fidelity — the TEXT-writer class round-7 opened: the CSV writer has
     // its own value rendering AND escaping that Parquet's binary path never exercises,
@@ -1106,6 +1095,11 @@ fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
                 .map(|m| m.ledger_str().to_string())
                 .collect(),
         ),
+        (
+            "Leaf",
+            None,
+            Leaf::ALL.iter().map(|l| l.path().to_string()).collect(),
+        ),
     ]
 }
 
@@ -1118,10 +1112,6 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     (
         DURABILITY_MATRIX,
         "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
-    ),
-    (
-        "docs/cli-surface-matrix.yaml",
-        "columns are the state-inspect report commands, a subset of the Role::Report leaves in src/cli/roles.rs, not one enum (2026-12-13)",
     ),
     (
         "docs/config-validation-matrix.yaml",

@@ -1,8 +1,8 @@
 paths:
   # 2026-11-05: 44 shellcheck findings present when actionlint was added, matched by code and file (a new finding of a listed code in a listed file still passes, any other code or file fails); closes as the scripts move to Python.
-  .github/workflows/ci.yml:
+  .github/workflows/mutants.yml:
     ignore:
-      - 'shellcheck reported issue in this script: SC(2015|2034|2044|2129):.+'
+      - 'shellcheck reported issue in this script: SC(2044|2129):.+'
   .github/workflows/glibc228.yml:
     ignore:
       - 'shellcheck reported issue in this script: SC2211:.+'

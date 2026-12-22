@@ -1,5 +1,6 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
+use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
@@ -50,9 +51,21 @@ define_matrix! {
         slug: "cdc",
         header: "# CDC behaviour matrix: what a `mode: cdc` run must do, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<engine>_<stem>` or\n# `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, or per-engine tests that do not all exist or grade different\n# things. Such rows are not engine-complete: a new engine does not force a test for them.\n\n"
     };
+    CliFlag => {
+        slug: "cli-flag",
+        header: "# Export-strategy flag matrix: what the read-strategy flags and the strategy decisions of init, plan and run do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A `kind: flag` row is keyed by its `--flag` (`flag:` in its declaration) and compared with the clap tree (tests/offline/cli_flag_matrix_guard.rs).\n# GOLDEN rows seed clean hand-authored shapes; GARBAGE rows seed an anonymized field shape. src/init/catalog_replay.rs replays init's pure strategy decision over\n# src/init/fixtures/hostile_catalog.json (schema and statistics, no rows); tests/live/chunking_stand.rs runs the flags through the binary on the docker databases.\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
+    CliSurface => {
+        slug: "cli-surface",
+        header: "# CLI surface matrix: a contract every command with the flag honours, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `Leaf::ALL` of src/cli/roles.rs, the leaves of the clap tree. The rows that say `Every command` sweep the leaves whose clap arguments hold the flag,\n# so a new command, or a new flag on one, is graded with no edit here. The other rows each name one narrower test.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
+    };
+    UrlSafety => {
+        slug: "url-safety",
+        header: "# URL and credential safety matrix: a password in a connection string survives the parse and reaches no output, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row that says every engine sweeps `SourceType::ALL` inside its one test. A row with an engine in its id grades that engine's own parser or server.\n# A row that runs once claims only what its test asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
     };
 }
 
@@ -62,6 +75,7 @@ pub enum Axis {
     Once,
     Destination,
     Source,
+    Command,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -69,6 +83,7 @@ pub enum Axis {
 pub enum Column {
     Destination(DestinationType),
     Source(SourceType),
+    Command(Leaf),
 }
 
 impl Column {
@@ -77,6 +92,7 @@ impl Column {
         match self {
             Column::Destination(d) => d.label(),
             Column::Source(s) => s.label(),
+            Column::Command(l) => l.path(),
         }
     }
 
@@ -85,6 +101,7 @@ impl Column {
         match self {
             Column::Destination(_) => "Destination",
             Column::Source(_) => "Source",
+            Column::Command(_) => "Command",
         }
     }
 
@@ -93,6 +110,7 @@ impl Column {
         match self {
             Column::Destination(d) => ("DestinationType", format!("{d:?}")),
             Column::Source(s) => ("SourceType", format!("{s:?}")),
+            Column::Command(l) => ("Leaf", format!("{l:?}")),
         }
     }
 }
@@ -102,7 +120,7 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source => "columns",
+            Axis::Destination | Axis::Source | Axis::Command => "columns",
         }
     }
 
@@ -120,6 +138,7 @@ impl Axis {
                 .copied()
                 .map(Column::Source)
                 .collect(),
+            Axis::Command => Leaf::ALL.iter().copied().map(Column::Command).collect(),
         }
     }
 }
@@ -127,10 +146,14 @@ impl Axis {
 /// The matrix's column enum name and its columns, as its file declares them.
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
+        Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking | Matrix::Cdc => {
-            ("SourceType", Axis::Source.columns())
-        }
+        Matrix::FailLoud
+        | Matrix::PoolSplit
+        | Matrix::Chunking
+        | Matrix::Cdc
+        | Matrix::CliFlag
+        | Matrix::UrlSafety => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -256,12 +279,13 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, prose, codes, needed capabilities and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
     pub also: &'static [Matrix],
     pub id: &'static str,
+    pub flag: Option<&'static str>,
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
@@ -303,7 +327,7 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination => self.needs.is_empty(),
+            Axis::Once | Axis::Destination | Axis::Command => self.needs.is_empty(),
         }
     }
 
@@ -315,7 +339,7 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) => false,
+                Column::Destination(_) | Column::Command(_) => false,
             })
             .collect()
     }
@@ -467,6 +491,16 @@ macro_rules! also_of {
     };
 }
 
+/// The `flag:` of a row, none when the row declares none.
+macro_rules! flag_of {
+    () => {
+        None
+    };
+    ($flag:literal) => {
+        Some($flag)
+    };
+}
+
 /// The `needs:` of a row, none when the row declares none.
 macro_rules! needs_of {
     () => {
@@ -482,6 +516,7 @@ macro_rules! define_scenarios {
         matrix: $matrix:ident,
         $(also: $also:expr,)?
         id: $id:literal,
+        $(flag: $flag:literal,)?
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
@@ -511,6 +546,7 @@ macro_rules! define_scenarios {
                         matrix: Matrix::$matrix,
                         also: also_of!($($also)?),
                         id: $id,
+                        flag: flag_of!($($flag)?),
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
@@ -2789,8 +2825,10 @@ define_scenarios! {
     };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
+        also: &[Matrix::CliFlag],
         id: "range_split_resume_after_source_growth",
-        what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
+        flag: "--split",
+        what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3671,6 +3709,7 @@ define_scenarios! {
     };
     ChunkingChunkCountN => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_count_n",
         what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
         codes: &[],
@@ -3682,8 +3721,9 @@ define_scenarios! {
     };
     ChunkingChunkByDays => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_by_days",
-        what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB).",
+        what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3748,6 +3788,7 @@ define_scenarios! {
     };
     ChunkingGuardSparseBailWarn => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_sparse_bail_warn",
         what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
         codes: &[],
@@ -3759,6 +3800,7 @@ define_scenarios! {
     };
     ChunkingGuardNullKeyedRangeBail => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_null_keyed_range_bail",
         what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
         codes: &[],
@@ -3802,6 +3844,7 @@ define_scenarios! {
     };
     ChunkingKeysetUnsignedKeyCompleteness => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "keyset_unsigned_key_completeness",
         what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2).",
         codes: &[],
@@ -4873,6 +4916,485 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
+        }),
+    };
+    CliInitModeFull => {
+        matrix: CliFlag,
+        id: "init_mode_forced_full",
+        flag: "--mode",
+        what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_full",
+        }),
+    };
+    CliInitModeIncremental => {
+        matrix: CliFlag,
+        id: "init_mode_forced_incremental",
+        what: "The config `rivet init --mode incremental` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_incremental",
+        }),
+    };
+    CliInitModeChunked => {
+        matrix: CliFlag,
+        id: "init_mode_forced_chunked",
+        what: "The config `rivet init --mode chunked` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_chunked",
+        }),
+    };
+    CliInitModeCdc => {
+        matrix: CliFlag,
+        id: "init_mode_forced_cdc",
+        what: "The config `rivet init --mode cdc` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_cdc",
+        }),
+    };
+    CliInitModeTimeWindowScaffold => {
+        matrix: CliFlag,
+        id: "init_mode_forced_time_window__scaffold",
+        what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/yaml_scaffold.rs",
+            test: "time_window_mode_scaffolds_time_column_and_days_window",
+        }),
+    };
+    CliInitMongoRefusesSqlModes => {
+        matrix: CliFlag,
+        id: "init_mode_refused__mongo",
+        what: "MongoDB: `rivet init --mode` incremental, chunked or time_window is refused with the modes MongoDB supports, and no config is written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init.rs",
+            test: "init_mongo_refuses_a_forced_mode_mongo_cannot_run",
+        }),
+    };
+    CliStrategyOnDistilledCatalog => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile",
+        what: "The `mode` / `chunk_by_key` / `cursor_column` scaffold of `rivet init` is a PURE function of catalog shape, locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK -> keyset(id); PK beats a present timestamp cursor; small keyed table -> full below the 100k threshold) by the OFFLINE oracle. The decision does not read the engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/catalog_replay.rs",
+            test: "scaffold_strategy_matches_every_distilled_field_shape",
+        }),
+    };
+    CliStrategyOnDistilledCatalogOracle => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile__oracle_live_catalog",
+        what: "Oracle: every distilled GARBAGE shape created on the server, `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects, except the decimal-key shapes: `NUMBER(p,0)` is an integer key on Oracle, so they page by `keyset(ID)` where the fixture says `full`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "init_scaffolds_every_distilled_field_shape_oracle",
+        }),
+    };
+    CliNonIntegerChunkColumnBails => {
+        matrix: CliFlag,
+        id: "noninteger_chunk_column_bails",
+        what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_non_integer_chunk_column_bail",
+        }),
+    };
+    CliNondefaultSchemaProbeDegrades => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__postgres",
+        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+        }),
+    };
+    CliCurrentSchemaUnqualifiedOracle => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "chunked_over_an_unqualified_table_resolved_through_current_schema_oracle",
+        }),
+    };
+    CliWideTableIntrospectionMssql => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__mssql",
+        what: "GARBAGE, SQL Server: a table wide enough that STRING_AGG over its column names exceeds 8000 bytes (Msg 9829, #21) still plans and exports chunked. PostgreSQL and MySQL read catalog rows with no STRING_AGG, so they have no such cap.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_wide_table_introspection_mssql",
+        }),
+    };
+    CliWideTableOracle => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__oracle_thousand_columns",
+        what: "Oracle: a 1000-column table with a LOB pages by key, and the zero-length-as-NULL degradation is warned.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "a_thousand_column_table_with_a_lob_pages_by_key",
+        }),
+    };
+    CliTimeWindow => {
+        matrix: CliFlag,
+        id: "time_window_bounded_range",
+        what: "GOLDEN: `mode: time_window` with a 40-day window over rows dated today, 30 and 60 days ago exports the first two dates and none of the third.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::TimeWindow)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_time_window_exports_only_the_rows_inside_it",
+            stem: "stand_time_window",
+        }),
+    };
+    CliTimeWindowOracleColumnTypes => {
+        matrix: CliFlag,
+        id: "time_window_date_and_timestamp_columns__oracle",
+        what: "Oracle: `mode: time_window` on DATE and TIMESTAMP columns reads only the rows inside the window.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "time_window_on_date_and_timestamp_reads_only_the_window",
+        }),
+    };
+    CliTimeWindowNumericHint => {
+        matrix: CliFlag,
+        id: "time_window_numeric_from_the_catalog__postgres",
+        what: "PostgreSQL: a `mode: time_window` export over `query:` with an undeclared NUMERIC column takes its type from the catalog and succeeds with no override.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_catalog_hints.rs",
+            test: "time_window_resolves_numeric_via_base_catalog_hint",
+        }),
+    };
+    CliKeysetKeyTypeExtractable => {
+        matrix: CliFlag,
+        id: "keyset_key_type_extractable",
+        what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_keyset_decimal_key_bails",
+        }),
+    };
+    CliMongoParallelNeedsPageSize => {
+        matrix: CliFlag,
+        id: "mongo_parallel_needs_page_size",
+        what: "MongoDB: `parallel: N` on a `mode: full` export without `source.mongo.page_size` is planned as one snapshot; with it, as keyset pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-plan/src/plan/build.rs",
+            test: "full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns",
+        }),
+    };
+    UrlUserinfoRoundtripMssql => {
+        matrix: UrlSafety,
+        id: "userinfo_roundtrip__mssql",
+        what: "SQL Server: a structured user with a backslash and a password with / : @ ? # ! % come back as exact plaintext from build_url_from_fields -> parse_mssql_url (round 1 regressed here).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "mssql_url_from_fields_roundtrips_through_parse_mssql_url",
+        }),
+    };
+    UrlUserinfoRoundtripOracle => {
+        matrix: UrlSafety,
+        id: "userinfo_roundtrip__oracle",
+        what: "Oracle: a structured user and password come back as exact plaintext (/ : @ ? # ! %) from build_url_from_fields -> parse_oracle_url.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-oracle/src/source/oracle/mod.rs",
+            test: "oracle_url_from_fields_roundtrips_through_parse_oracle_url",
+        }),
+    };
+    UrlEncodeUserinfoAtConstruction => {
+        matrix: UrlSafety,
+        id: "encode_userinfo_at_construction",
+        what: "build_url_from_fields percent-encodes / : @ ? # of the password, so a raw delimiter cannot make the URL ambiguous or defeat redaction (PostgreSQL URL; one USERINFO encode set serves every scheme).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/source.rs",
+            test: "build_url_percent_encodes_userinfo_so_delimiters_cant_leak",
+        }),
+    };
+    UrlRedactDelimiterPasswordEveryScheme => {
+        matrix: UrlSafety,
+        id: "redact_delimiter_password_every_engine_scheme",
+        what: "The general log redactor masks a password holding a URL delimiter under every scheme and scheme alias of `SourceType::ALL`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/capability.rs",
+            test: "every_engine_scheme_hides_a_password_with_a_delimiter_in_it",
+        }),
+    };
+    UrlRedactDelimiterPasswordGeneral => {
+        matrix: UrlSafety,
+        id: "redact_delimiter_password_general",
+        what: "The general log redactor masks a password in a postgresql:// URL holding a raw / ? # @ :, with and without a stray `@` in the query, bare, in an error and in a log line.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "redact_secrets_url_safety_matrix",
+        }),
+    };
+    UrlRedactQueryPasswordKeyAnySpelling => {
+        matrix: UrlSafety,
+        id: "redact_query_password_key_any_spelling",
+        what: "A URL query pair whose key names a password is masked by the general redactor, whatever the key's case and whatever pair comes before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "a_query_pair_whose_key_names_a_password_is_masked_in_any_case",
+        }),
+    };
+    UrlQueryPairPasswordPercentEncodedKey => {
+        matrix: UrlSafety,
+        id: "query_pair_password_percent_encoded_key",
+        what: "A query pair whose key is spelled with percent escapes (pass%77ord, %70wd) is read decoded and its value masked by the general redactor; a key that decodes to a non-secret stays.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "a_percent_encoded_query_key_that_names_a_password_is_masked",
+        }),
+    };
+    UrlRedactKeywordValuePasswordGeneral => {
+        matrix: UrlSafety,
+        id: "redact_keyword_value_password_general",
+        what: "The general redactor masks the password of a keyword/value string in every grammar: whitespace-ended (libpq), `;`-ended (ADO, JDBC), quoted and braced (ODBC), whatever the password is made of (@ / ? # = & : ; ' \" { , )).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "redact_secrets_keyword_value_matrix",
+        }),
+    };
+    UrlKeywordValuePasswordReachesNoSink => {
+        matrix: UrlSafety,
+        id: "keyword_value_password_reaches_no_sink",
+        what: "End to end on a command that fails before a server answers, on every engine: the password of every keyword/value form is in no sink: stdout, stderr, --json-errors, doctor (text and --json), init, the state DB, .rivet/runs reports.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/keyword_value_credentials.rs",
+            test: "a_keyword_value_password_reaches_no_sink_on_any_engine",
+        }),
+    };
+    UrlQueryPairPasswordReachesNoSink => {
+        matrix: UrlSafety,
+        id: "query_pair_password_reaches_no_sink",
+        what: "End to end on a command that fails before a server answers, on every engine: a password written as a URL query pair (password, PASSWORD, Password, pass%77ord, a percent-encoded value, sslpassword, a pair after another) is in no sink.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/keyword_value_credentials.rs",
+            test: "a_query_pair_password_reaches_no_sink_on_any_engine",
+        }),
+    };
+    UrlKeywordValueStringStillConnectsPostgres => {
+        matrix: UrlSafety,
+        id: "keyword_value_string_still_connects__postgres",
+        what: "PostgreSQL: a keyword/value string authenticates and delivers every row, unquoted and quoted with a space, and its password is in no sink of the succeeding path.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_keyword_value_credentials.rs",
+            test: "a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink",
+        }),
+    };
+    UrlKeywordValueStringIsRefusedMssql => {
+        matrix: UrlSafety,
+        id: "keyword_value_string_is_refused__mssql",
+        what: "SQL Server: a JDBC-property or ADO string is refused as before, and the refusal names it with the password masked.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "a_keyword_value_string_is_refused_and_its_error_redacts_the_password",
+        }),
+    };
+    UrlKeywordValueStateScopeAdopted => {
+        matrix: UrlSafety,
+        id: "keyword_value_state_scope_adopted",
+        what: "A cursor stored under a scope key that holds the unmasked password of a keyword/value string is adopted by the masked scope, not orphaned; another source and another export are untouched.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_cursor_stored_with_its_password_unmasked_is_adopted_by_the_masked_scope",
+        }),
+    };
+    UrlAtSignAfterTheAuthority => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority",
+        what: "An `@` in a URL's query or fragment is not a userinfo end: two hosts never share a source state key, on every engine's scheme.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/source.rs",
+            test: "an_at_sign_after_the_authority_does_not_make_two_hosts_one_source",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityMssqlParser => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority__mssql_parser",
+        what: "SQL Server: the URL parser never dials a host other than the one the loopback gate reads; an `@` only in the path is refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "the_loopback_gate_and_the_parser_dial_the_same_host",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityUpgrade => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority_upgrade",
+        what: "A cursor stored by an earlier release under the key an `@` in the query produced is refused under the key of the same URL now with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and `rivet state accept` continues from it (a PostgreSQL URL).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityLivePostgres => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority_live__postgres",
+        what: "PostgreSQL: two source URLs that differ before an `@` in their query are two sources: the second, delivered to a destination of its own, holds the table whole.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "two_hosts_with_an_at_in_the_query_are_two_sources_postgres",
+        }),
+    };
+    UrlQueryPairPasswordStateUrl => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_url",
+        what: "A RIVET_STATE_URL whose password is a query pair, at a state that answers: check, doctor, init and state copy (its note and its not-empty refusal) print it masked or not at all.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_the_state_url_reaches_no_output",
+        }),
+    };
+    UrlQueryPairPasswordStateUrlDead => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_url_dead",
+        what: "A RIVET_STATE_URL whose password is a query pair, at a state that does not answer: check, doctor, init and state copy print something, and never the password.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_a_dead_state_url_reaches_no_output",
+        }),
+    };
+    UrlQueryPairPasswordStateCopyNote => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_copy_note",
+        what: "The note `rivet state copy --to <pg url>` prints holds no query-pair password of the target URL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/copy.rs",
+            test: "the_done_note_holds_no_query_password_of_the_target",
+        }),
+    };
+    UrlQueryPairPasswordSourceUrlSucceedingPathPostgres => {
+        matrix: UrlSafety,
+        id: "query_pair_password_source_url_succeeding_path__postgres",
+        what: "PostgreSQL: a source URL whose password is a query pair, at a server that answers, is named by check, doctor, plan and run without the password.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_the_source_url_reaches_no_output",
+        }),
+    };
+    UrlMaskedPlanNeedsARecoveryPath => {
+        matrix: UrlSafety,
+        id: "masked_plan_needs_a_recovery_path",
+        what: "The gate of `rivet apply` refuses a plan whose source URL or keyword/value string holds a masked password and names the `url_env` remedy, unless the plan holds another way to the credential (url_env, password_env, a secret reference, host with user).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/apply_cmd.rs",
+            test: "redacted_url_gate_requires_a_recovery_path",
+        }),
+    };
+    CliSurfaceLastZeroEveryCommand => {
+        matrix: CliSurface,
+        id: "last_zero_is_not_an_empty_state",
+        what: "Every command with `--last` prints its empty-state text for `--last 1` on a state with no rows and not for `--last 0`, which asks for no rows.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "every_command_with_a_last_flag_tells_zero_rows_from_an_empty_state",
+        }),
+    };
+    CliSurfaceUnknownExportMetrics => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected__metrics",
+        what: "`rivet metrics`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/cli.rs",
+            test: "show_metrics_unknown_export_bails_with_known_names",
+        }),
+    };
+    CliSurfaceUnknownExportJournal => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected__journal",
+        what: "`rivet journal`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/cli.rs",
+            test: "show_journal_unknown_export_bails_with_known_names",
+        }),
+    };
+    CliSurfaceUnknownExportEveryCommand => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected",
+        what: "Every command with `--export` refuses a name the config does not define with RIVET_CLI_EXPORT_UNKNOWN and lists the names it knows, before any connect. The handlers of `state files`, `state chunks` and `state progression` are also graded by `cli_unknown_export_loud` of docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "every_command_with_an_export_flag_refuses_an_unknown_name",
+        }),
+    };
+    CliSurfaceZeroRowRequest => {
+        matrix: CliSurface,
+        id: "zero_row_request_predicate",
+        what: "The predicate `is_zero_row_request`: only a limit of 0 is a zero-row request.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/cli.rs",
+            test: "is_zero_row_request_only_for_last_zero",
+        }),
+    };
+    CliSurfaceEmptyLoads => {
+        matrix: CliSurface,
+        id: "empty_loads_message__state_loads",
+        what: "`rivet state loads`: the message of an empty list is absent for `--last 0`, names the `--target` that matched nothing, and says the ledger is empty otherwise.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/cli/dispatch.rs",
+            test: "empty_loads_message_distinguishes_zero_request_and_filter_miss",
+        }),
+    };
+    CliSurfaceStateRuns => {
+        matrix: CliSurface,
+        id: "missing_config_and_last_zero__state_runs",
+        what: "`rivet state runs` refuses a config that is not a file, and says `--last 0` shows no rows by construction.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "state_runs_refuses_a_missing_config_and_last_zero_tells_the_truth",
         }),
     };
 }

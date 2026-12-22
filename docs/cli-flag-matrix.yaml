@@ -1,154 +1,196 @@
-# CLI export-STRATEGY flag matrix — flag/behaviour × ENGINE, verified on both
-# GOLDEN fixtures (clean, hand-authored shapes) and a distilled GARBAGE profile
-# (the anonymized shape of a real 200+-table field DB: bigint/int/unsigned PKs,
-# dual created_at/updated_at, non-default schemas, sparse spans, wide tables).
+# Export-strategy flag matrix: what the read-strategy flags and the strategy decisions of init, plan and run do, mapped to the test that fixes it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
-# Two deterministic layers verify these cells — the existing infra, no bespoke
-# harness:
-#   * OFFLINE oracle — src/init/catalog_replay.rs replays `scaffold_strategy`
-#     (init/plan's PURE strategy decision) against src/init/fixtures/
-#     hostile_catalog.json, the distilled GARBAGE profile (schema + stats, ZERO
-#     row data). Engine-agnostic, so the strategy_selection row shares one test.
-#   * LIVE stand — tests/live/chunking_stand.rs seeds a representative SUBSET of
-#     each shape on the docker fixture DB (per-test unique tables, RAII cleanup)
-#     and runs the flag through the real binary. This is where engine-SPECIFIC
-#     behaviour lives (unsigned cursor = MySQL, regclass-throw = PG, STRING_AGG
-#     cap = MSSQL), so those rows are one `test:` engine + `na:` elsewhere.
+# A `kind: flag` row is keyed by its `--flag` (`flag:` in its declaration) and compared with the clap tree (tests/offline/cli_flag_matrix_guard.rs).
+# GOLDEN rows seed clean hand-authored shapes; GARBAGE rows seed an anonymized field shape. src/init/catalog_replay.rs replays init's pure strategy decision over
+# src/init/fixtures/hostile_catalog.json (schema and statistics, no rows); tests/live/chunking_stand.rs runs the flags through the binary on the docker databases.
 #
-# Cell = { test: <fn> } | { na: "<why the shape does not apply to this engine>" }
-#      | { gap: "<why, ratcheted>" }. Same drift-guard as the sibling ledgers
-# (tests/offline/chunking_matrix_guard.rs): every `test:` fn must exist, every
-# scenario covers every engine column, gaps ratcheted (shrink-only).
-#
-# `engines:` is the guard's generic column axis. Mongo pages `_id` and has no
-# SQL range/keyset knob, so the SQL-chunking rows are `na` there.
+# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.
+# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  - id: "--mode"
+  - id: --split
     kind: flag
-    what: "`rivet init --mode <mode>` forces the scaffolded extraction mode; the config it writes runs as written on every engine (Mongo takes `full` and refuses the SQL-only modes)."
-    postgres: { test: the_config_init_writes_runs_chunked_postgres }
-    mysql:    { test: the_config_init_writes_runs_chunked_mysql }
-    mssql:    { test: the_config_init_writes_runs_chunked_mssql }
-    mongo:    { test: the_config_init_writes_runs_full_mongo }
-    oracle:   { test: the_config_init_writes_runs_chunked_oracle }
-
-  - id: "--split"
-    kind: flag
-    what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports; a crashed unit resumes after the source grows and every original id is delivered."
+    what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0."
+    needs: [range_split]
     postgres: { test: stand_pool_split_resume_grows_postgres }
-    mysql:    { test: stand_pool_split_resume_grows_mysql }
-    mssql:    { test: stand_pool_split_resume_grows_mssql }
-    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — the engine capability seam (Capability::RangeSplit) leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
-    oracle:   { test: stand_pool_split_resume_grows_oracle }
+    mysql: { test: stand_pool_split_resume_grows_mysql }
+    mssql: { test: stand_pool_split_resume_grows_mssql }
+    oracle: { test: stand_pool_split_resume_grows_oracle }
 
-  - id: strategy_selection_on_garbage_profile
+  - id: chunk_count_n
     kind: behaviour
-    what: "init/plan `mode`/`chunk_by_key`/`cursor_column` scaffold is a PURE function of catalog shape — locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK → keyset(id); PK beats a present timestamp cursor; small keyed table → full below the 100k threshold) by the OFFLINE oracle. Engine-agnostic (the decision does not read the engine), so all columns share the one replay test."
-    postgres: { test: scaffold_strategy_matches_every_distilled_field_shape }
-    mysql:    { test: scaffold_strategy_matches_every_distilled_field_shape }
-    mssql:    { test: scaffold_strategy_matches_every_distilled_field_shape }
-    mongo:    { test: scaffold_strategy_matches_every_distilled_field_shape }
-    oracle:   { test: init_scaffolds_every_distilled_field_shape_oracle }
-
-  - id: noninteger_chunk_column_bails
-    kind: behaviour
-    what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text/decimal key — the #103 silent fractional-row-drop shape) must LOUDLY bail, never range-chunk. Tested on every SQL engine's introspection."
+    what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB)."
     needs: [mode_chunked]
-    postgres: { test: stand_non_integer_chunk_column_bail_postgres }
-    mysql:    { test: stand_non_integer_chunk_column_bail_mysql }
-    mssql:    { test: stand_non_integer_chunk_column_bail_mssql }
-    oracle:   { test: stand_non_integer_chunk_column_bail_oracle }
+    postgres: { test: stand_chunk_count_postgres }
+    mysql: { test: stand_chunk_count_mysql }
+    mssql: { test: stand_chunk_count_mssql }
+    oracle: { test: stand_chunk_count_oracle }
 
-  - id: sparse_key_warns_or_bails
+  - id: chunk_by_days
     kind: behaviour
-    what: "GARBAGE: a chunk_column whose SPAN vastly exceeds its row count (the field profile's gappy ids) explodes range chunking into near-empty windows — the planner must refuse where a scan-free estimate proves it (PG/MSSQL) and warn where it can only suspect it (MySQL)."
+    what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB)."
+    needs: [mode_chunked]
+    postgres: { test: stand_chunk_by_days_postgres }
+    mysql: { test: stand_chunk_by_days_mysql }
+    mssql: { test: stand_chunk_by_days_mssql }
+    oracle: { test: stand_chunk_by_days_oracle }
+
+  - id: guard_sparse_bail_warn
+    kind: behaviour
+    what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs."
+    needs: [mode_chunked]
     postgres: { test: stand_sparse_guard_postgres }
-    mysql:    { test: stand_sparse_guard_mysql }
-    mssql:    { test: stand_sparse_guard_mssql }
-    mongo:    { na: "no BETWEEN-over-span shape on the Mongo _id reader." }
-    oracle:   { test: stand_sparse_guard_oracle }
+    mysql: { test: stand_sparse_guard_mysql }
+    mssql: { test: stand_sparse_guard_mssql }
+    oracle: { test: stand_sparse_guard_oracle }
 
-  - id: null_keyed_chunk_bails
+  - id: guard_null_keyed_range_bail
     kind: behaviour
-    what: "GARBAGE: a chunk_column containing NULLs (a nullable non-PK key in the fleet) would silently drop the NULL rows from every BETWEEN window — the planner must bail. Every SQL engine."
+    what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows."
     needs: [mode_chunked]
     postgres: { test: stand_null_keyed_bail_postgres }
-    mysql:    { test: stand_null_keyed_bail_mysql }
-    mssql:    { test: stand_null_keyed_bail_mssql }
-    oracle:   { test: stand_null_keyed_bail_oracle }
+    mysql: { test: stand_null_keyed_bail_mysql }
+    mssql: { test: stand_null_keyed_bail_mssql }
+    oracle: { test: stand_null_keyed_bail_oracle }
 
   - id: keyset_unsigned_key_completeness
     kind: behaviour
-    what: "GARBAGE (engine-specific): the field DB CASTs id AS UNSIGNED, so keyset ids run PAST i64::MAX. The high-water cursor extraction (extract_last_cursor_value, #bc512a3) must read the unsigned key or keyset loses/duplicates the tail. Unsigned integers are a MySQL-only type."
-    postgres: { na: "PostgreSQL has no UNSIGNED integer type — bigint is signed." }
-    mysql:    { test: stand_keyset_unsigned_key_completeness_mysql }
-    mssql:    { na: "SQL Server bigint is signed; no UNSIGNED integer type." }
-    mongo:    { na: "Mongo keysets by _id, not a SQL unsigned integer key." }
-    oracle:   { na: "Oracle has no unsigned integer type — NUMBER is signed" }
+    what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2)."
+    varies: none
+    cell: { test: stand_keyset_unsigned_key_completeness_mysql }
 
-  - id: nondefault_schema_chunked_degrades
-    kind: behaviour
-    what: "GARBAGE (engine-specific): an UNQUALIFIED `table:` in a non-default schema (the field DB's fleet lives in its own schema, reached via search_path) makes the introspection probe — which assumes `public` and casts via a THROWING regclass — fail. The #103 routing then hard-bailed a formerly-working config; the fix degrades a probe FAILURE to the fast-path + a can't-verify warning. The search_path-resolved-unqualified-table shape is PG-specific."
-    postgres: { test: stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres }
-    mysql:    { na: "MySQL resolves the database from the URL, not a search_path schema; a --schema naming a different db is refused up front (init guard), not a silent probe throw." }
-    mssql:    { na: "MSSQL introspection targets the dbo schema explicitly; there is no search_path-resolved unqualified-table throw to degrade from." }
-    mongo:    { na: "Mongo has no schema namespace; the database is in the URL." }
-    oracle:   { test: chunked_over_an_unqualified_table_resolved_through_current_schema_oracle }
+  - id: --mode
+    kind: flag
+    what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written."
+    needs: [mode_full]
+    postgres: { test: the_config_init_writes_runs_full_postgres }
+    mysql: { test: the_config_init_writes_runs_full_mysql }
+    mssql: { test: the_config_init_writes_runs_full_mssql }
+    oracle: { test: the_config_init_writes_runs_full_oracle }
+    mongo: { test: the_config_init_writes_runs_full_mongo }
 
-  - id: wide_table_introspection
+  - id: init_mode_forced_incremental
     kind: behaviour
-    what: "GARBAGE (engine-specific): a wide table (the field profile has tables with very many columns) makes the MSSQL introspection STRING_AGG over the column names exceed 8000 bytes and raise Msg 9829 (#21), failing EVERY chunked/keyset plan for that table. The fix CONVERTs to nvarchar(max). STRING_AGG-based introspection is the MSSQL query pattern."
-    postgres: { na: "PG introspection reads pg_attribute rows directly — no STRING_AGG concatenation, no 8000-byte cap." }
-    mysql:    { na: "MySQL introspection reads information_schema.COLUMNS rows directly — no STRING_AGG cap." }
-    mssql:    { test: stand_wide_table_introspection_mssql }
-    mongo:    { na: "Mongo has no column introspection for SQL chunking." }
-    oracle:   { test: a_thousand_column_table_with_a_lob_pages_by_key }
+    what: "The config `rivet init --mode incremental` writes runs as written."
+    needs: [mode_incremental]
+    postgres: { test: the_config_init_writes_runs_incremental_postgres }
+    mysql: { test: the_config_init_writes_runs_incremental_mysql }
+    mssql: { test: the_config_init_writes_runs_incremental_mssql }
+    oracle: { test: the_config_init_writes_runs_incremental_oracle }
 
-  - id: chunk_by_days_date_windows
+  - id: init_mode_forced_chunked
     kind: behaviour
-    what: "GOLDEN: `chunk_by_days` on a DATE column slices half-open date windows (type-safe, no fractional-row-drop) — the alternative rivet steers date-keyed fleet tables toward. Every SQL engine."
+    what: "The config `rivet init --mode chunked` writes runs as written."
     needs: [mode_chunked]
-    postgres: { test: stand_chunk_by_days_postgres }
-    mysql:    { test: stand_chunk_by_days_mysql }
-    mssql:    { test: stand_chunk_by_days_mssql }
-    oracle:   { test: stand_chunk_by_days_oracle }
+    postgres: { test: the_config_init_writes_runs_chunked_postgres }
+    mysql: { test: the_config_init_writes_runs_chunked_mysql }
+    mssql: { test: the_config_init_writes_runs_chunked_mssql }
+    oracle: { test: the_config_init_writes_runs_chunked_oracle }
 
-  - id: chunk_count_exact_parts
+  - id: init_mode_forced_cdc
     kind: behaviour
-    what: "GOLDEN: `chunk_count: N` on a dense clean key emits EXACTLY N part files (the range is divided into N windows). Representative-engine coverage (MySQL + MSSQL); the PG range path shares the same generate_chunks seam, unit-tested in chunked/math.rs."
+    what: "The config `rivet init --mode cdc` writes runs as written."
+    needs: [mode_cdc]
+    postgres: { test: the_config_init_writes_runs_cdc_postgres }
+    mysql: { test: the_config_init_writes_runs_cdc_mysql }
+    mssql: { test: the_config_init_writes_runs_cdc_mssql }
+    oracle: { test: the_config_init_writes_runs_cdc_oracle }
+    mongo: { test: the_config_init_writes_runs_cdc_mongo }
+
+  - id: init_mode_forced_time_window__scaffold
+    kind: behaviour
+    what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config)."
+    varies: none
+    cell: { test: time_window_mode_scaffolds_time_column_and_days_window }
+
+  - id: init_mode_refused__mongo
+    kind: behaviour
+    what: "MongoDB: `rivet init --mode` incremental, chunked or time_window is refused with the modes MongoDB supports, and no config is written."
+    varies: none
+    cell: { test: init_mongo_refuses_a_forced_mode_mongo_cannot_run }
+
+  - id: strategy_selection_on_garbage_profile
+    kind: behaviour
+    what: "The `mode` / `chunk_by_key` / `cursor_column` scaffold of `rivet init` is a PURE function of catalog shape, locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK -> keyset(id); PK beats a present timestamp cursor; small keyed table -> full below the 100k threshold) by the OFFLINE oracle. The decision does not read the engine."
+    varies: none
+    cell: { test: scaffold_strategy_matches_every_distilled_field_shape }
+
+  - id: strategy_selection_on_garbage_profile__oracle_live_catalog
+    kind: behaviour
+    what: "Oracle: every distilled GARBAGE shape created on the server, `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects, except the decimal-key shapes: `NUMBER(p,0)` is an integer key on Oracle, so they page by `keyset(ID)` where the fixture says `full`."
+    varies: none
+    cell: { test: init_scaffolds_every_distilled_field_shape_oracle }
+
+  - id: noninteger_chunk_column_bails
+    kind: behaviour
+    what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked."
     needs: [mode_chunked]
-    postgres: { na: "PG shares the engine-agnostic generate_chunks seam (chunked/math.rs unit tests); the stand exercises it via chunk_by_days/sparse on PG instead of duplicating chunk_count." }
-    mysql:    { test: stand_chunk_count_mysql }
-    mssql:    { test: stand_chunk_count_mssql }
-    oracle:   { test: stand_chunk_count_oracle }
+    postgres: { test: stand_non_integer_chunk_column_bail_postgres }
+    mysql: { test: stand_non_integer_chunk_column_bail_mysql }
+    mssql: { test: stand_non_integer_chunk_column_bail_mssql }
+    oracle: { test: stand_non_integer_chunk_column_bail_oracle }
+
+  - id: nondefault_schema_chunked_degrades__postgres
+    kind: behaviour
+    what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe."
+    varies: none
+    cell: { test: stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres }
+
+  - id: nondefault_schema_chunked_degrades__oracle_current_schema
+    kind: behaviour
+    what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once."
+    varies: none
+    cell: { test: chunked_over_an_unqualified_table_resolved_through_current_schema_oracle }
+
+  - id: wide_table_introspection__mssql
+    kind: behaviour
+    what: "GARBAGE, SQL Server: a table wide enough that STRING_AGG over its column names exceeds 8000 bytes (Msg 9829, #21) still plans and exports chunked. PostgreSQL and MySQL read catalog rows with no STRING_AGG, so they have no such cap."
+    varies: none
+    cell: { test: stand_wide_table_introspection_mssql }
+
+  - id: wide_table_introspection__oracle_thousand_columns
+    kind: behaviour
+    what: "Oracle: a 1000-column table with a LOB pages by key, and the zero-length-as-NULL degradation is warned."
+    varies: none
+    cell: { test: a_thousand_column_table_with_a_lob_pages_by_key }
 
   - id: time_window_bounded_range
     kind: behaviour
-    what: "GOLDEN: `mode: time_window` pulls only a bounded time range (the field tool's time_based tier) — representative-engine coverage (MySQL + MSSQL)."
+    what: "GOLDEN: `mode: time_window` with a 40-day window over rows dated today, 30 and 60 days ago exports the first two dates and none of the third."
     needs: [mode_time_window]
-    postgres: { na: "time_window resolution is engine-agnostic (plan/contract.rs); the stand covers it on MySQL + MSSQL, and PG time-cursor handling is exercised by the incremental live suite." }
-    mysql:    { test: stand_time_window_mysql }
-    mssql:    { test: stand_time_window_mssql }
-    oracle:   { test: time_window_on_date_and_timestamp_reads_only_the_window }
+    postgres: { test: stand_time_window_postgres }
+    mysql: { test: stand_time_window_mysql }
+    mssql: { test: stand_time_window_mssql }
+    oracle: { test: stand_time_window_oracle }
+
+  - id: time_window_date_and_timestamp_columns__oracle
+    kind: behaviour
+    what: "Oracle: `mode: time_window` on DATE and TIMESTAMP columns reads only the rows inside the window."
+    varies: none
+    cell: { test: time_window_on_date_and_timestamp_reads_only_the_window }
+
+  - id: time_window_numeric_from_the_catalog__postgres
+    kind: behaviour
+    what: "PostgreSQL: a `mode: time_window` export over `query:` with an undeclared NUMERIC column takes its type from the catalog and succeeds with no override."
+    varies: none
+    cell: { test: time_window_resolves_numeric_via_base_catalog_hint }
 
   - id: keyset_key_type_extractable
     kind: behaviour
-    what: "GARBAGE (dogfood): `chunk_by_key` must refuse a key type the keyset CURSOR cannot read (`decimal`/`numeric`) at PLAN time — a loud bail naming the type, NOT a partial write then a mid-run 'could not read the key value' failure. The keyset_keys introspection excludes decimal/numeric on every SQL engine so the planner never offers an un-advanceable key."
+    what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written."
+    needs: [mode_chunked]
     postgres: { test: stand_keyset_decimal_key_bails_postgres }
-    mysql:    { test: stand_keyset_decimal_key_bails_mysql }
-    mssql:    { test: stand_keyset_decimal_key_bails_mssql }
-    mongo:    { na: "Mongo keysets by `_id` (always extractable); no user chunk_by_key type to refuse." }
-    oracle:   { test: stand_keyset_decimal_key_bails_oracle }
+    mysql: { test: stand_keyset_decimal_key_bails_mysql }
+    mssql: { test: stand_keyset_decimal_key_bails_mssql }
+    oracle: { test: stand_keyset_decimal_key_bails_oracle }
 
   - id: mongo_parallel_needs_page_size
     kind: behaviour
-    what: "GARBAGE (dogfood): `parallel: N` on a Mongo `mode: full` export fans out the `_id`-range reader, which requires `source.mongo.page_size`. Without it the export is a single cursor and `parallel: N` is a NO-OP — rivet must WARN, not silently drop it (Mongo-only; the SQL engines fan out via chunk/keyset)."
-    postgres: { na: "SQL parallelism is via chunked/keyset runners, not a Mongo _id-range fan-out." }
-    mysql:    { na: "SQL parallelism is via chunked/keyset runners." }
-    mssql:    { na: "SQL parallelism is via chunked/keyset runners." }
-    mongo:    { test: full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns }
-    oracle:   { na: "SQL parallelism is via chunked/keyset runners, not a Mongo _id-range fan-out" }
+    what: "MongoDB: `parallel: N` on a `mode: full` export without `source.mongo.page_size` is planned as one snapshot; with it, as keyset pages."
+    varies: none
+    cell: { test: full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns }

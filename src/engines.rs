@@ -44,8 +44,8 @@ pub fn connect(
     of(source_type).connect(url, tls, mongo)
 }
 
-#[cfg(not(feature = "oracle"))]
-mod without_oracle {
+/// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
+pub mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -61,7 +61,7 @@ mod without_oracle {
     use crate::source::oracle_feature_missing;
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
-    pub(super) struct OracleFeatureMissing;
+    pub struct OracleFeatureMissing;
 
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
@@ -186,6 +186,63 @@ mod without_oracle {
         ) -> Result<Vec<Box<dyn KeyRange>>> {
             Err(oracle_feature_missing())
         }
+    }
+}
+
+#[cfg(test)]
+mod without_oracle_tests {
+    use super::without_oracle::OracleFeatureMissing;
+    use crate::source::engine_interface::EngineInterface as _;
+    use std::path::Path;
+
+    const URL: &str = "oracle://u@127.0.0.1:1/app";
+
+    /// A build without the `oracle` feature reads no CDC baseline, slot, keyed table or incarnation of an Oracle source.
+    #[test]
+    fn the_pipeline_answers_of_an_oracle_less_build_are_empty() {
+        let plan = crate::plan::test_support::test_plan();
+        let config = crate::config::Config::from_yaml(
+            "source: { type: oracle, url: \"oracle://u@127.0.0.1:1/app\" }\nexports:\n  - name: e\n    table: t\n    format: parquet\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("config");
+        let export = &config.exports[0];
+        let tables = vec!["t".to_string()];
+        let baseline = OracleFeatureMissing
+            .cdc_baseline_reads(URL, None, "e", &tables, None)
+            .expect("baseline");
+        assert!(baseline.is_empty(), "{baseline:?}");
+        assert!(
+            !OracleFeatureMissing
+                .cdc_slot_exists(URL, "s", None)
+                .expect("slot")
+        );
+        OracleFeatureMissing
+            .drop_cdc_slot(URL, "s", None)
+            .expect("drop");
+        assert!(
+            OracleFeatureMissing
+                .cdc_keyed_tables(&config, export)
+                .is_empty()
+        );
+        OracleFeatureMissing
+            .recorded_cdc_key_types(None, &tables)
+            .expect("key types")
+            .refuse_mixed_on_source(URL, None)
+            .expect("nothing to refuse");
+        assert_eq!(
+            OracleFeatureMissing
+                .collection_incarnation(URL, None, "t")
+                .expect("incarnation"),
+            None
+        );
+        OracleFeatureMissing
+            .refuse_unloadable_checkpoint_keys(None, Path::new("."), "t")
+            .expect("no checkpoint keys");
+        let split = OracleFeatureMissing
+            .split_key_ranges(URL, &plan.source, "t", None, 2)
+            .err()
+            .expect("a build without oracle refuses a key split");
+        crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
     }
 }
 
