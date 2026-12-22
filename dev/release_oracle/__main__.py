@@ -75,6 +75,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    prebuilt,
     properties,
     property_no_secret_in_output,
     readiness,
@@ -241,6 +242,7 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
     from .core import FULL_GATE, HOSTED_SHARD_GATE, REDUCED_GATE, half_gate
     reduced = (ns.engines or ns.versions or ns.no_cloud or ns.latest_only or ns.no_clean or ns.fast_clean
                or ns.without_prev_release_comparison or ns.without_replica_topologies
+               or (ns.prebuilt and live_shard(ns) is None)
                or (config or gate_config(ns)) != CANONICAL_CONFIG)
     if reduced:
         return REDUCED_GATE
@@ -421,7 +423,11 @@ def _gate_kind_self_test() -> None:
             assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/3"])) == HOSTED_SHARD_GATE, f"slice {i}/3 does not write the slice record kind"
         assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
         workflow = (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text()
-        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES"' in workflow, "the hosted workflow does not run the graded target"
+        taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64]
+        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256"' in workflow, "the hosted workflow does not run the graded target"
+        assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
+        for argv in (full, argv_of("release-oracle-island"), hosted):
+            assert gate_kind(parse_args([*argv, "--hosted", *taken])) == REDUCED_GATE, f"a binary built elsewhere still makes a tag record: {argv}"
         _switch_is_recorded_knob_check(GRADING_KNOBS)
         _narrowed_run_has_no_tag_self_test(argv_of("release-oracle-full"))
         assert "--island" not in argv_of("release-oracle-full") and "--island" in argv_of("release-oracle-island")
@@ -1104,6 +1110,7 @@ def _stages_self_test() -> None:
     _halves_self_test()
     _nightly_gate_stages_self_test()
     _nightly_island_parts_self_test()
+    prebuilt.self_test()
     release_path.hygiene_self_test()
     property_no_silent_null.self_test()
     property_no_silent_null_grants.self_test()
@@ -2170,6 +2177,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "dependency recompile. NOT a cache: no external keying heuristic can "
                          "return a stale artifact. The tag verdict should still use the full "
                          "clean (default); this is for fast pre-tag hunt passes.")
+    ap.add_argument("--prebuilt", default="", metavar="FILE",
+                    help="grade the binary another job of this workflow built from this commit with `prebuilt build` instead of building it "
+                         "(hosted runs only; alone it is no record a tag reads, except in a slice of the hosted half)")
+    ap.add_argument("--prebuilt-sha256", default="", metavar="HEX", help="the SHA-256 that job reported for --prebuilt; another file is refused")
     ap.add_argument("--state-url", default="",
                     help="state backend for EVERY cell (default: SQLite beside each config). "
                          "A gate pass grades ONE backend; run it twice to grade both.")
@@ -2189,12 +2200,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             ap.error(str(e))
         if ns.half != HOSTED:
             ap.error("--live-shard slices the hosted half: it needs --half hosted")
+    if (ns.prebuilt or ns.prebuilt_sha256) and not (ns.prebuilt and ns.prebuilt_sha256 and ns.hosted):
+        ap.error("--prebuilt FILE, --prebuilt-sha256 HEX and --hosted go together")
+    if ns.prebuilt and (ns.no_clean or ns.fast_clean):
+        ap.error("--prebuilt builds nothing: --no-clean and --fast-clean do not apply")
     if ns.bless_local:
         ns.no_cloud = True
     return ns
 
 
-def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
+def clean_tree_and_build(led: Ledger, *, fast: bool = False, handed: tuple[str, str] | None = None) -> bool:
     """Step ZERO: gate a binary built from nothing.
 
     A release must be graded on a tree with no history in it. `cargo package`
@@ -2219,6 +2234,9 @@ def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
     can hand back a stale object — it is cargo's normal, sound incremental build
     with the one known liar deleted. The full clean stays the default for the tag
     verdict; `fast` is for the fast pre-tag hunt passes.
+
+    `handed=(FILE, SHA256)` takes the binary another job built with this same function
+    from the same commit (`prebuilt.build`), by its hash and its commit stamp.
     """
     led.phase("Clean tree — the gate builds the binary it grades")
     for stale in ("/tmp/rivet_conc", "/tmp/rivet_iso", "/tmp/rivet_sweep", "/tmp/rivet_cdc_sweep"):
@@ -2230,6 +2248,13 @@ def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
     # coverage profiles keep their caches (cargo's fingerprints grade them honestly,
     # and wiping them cost every later cargo stage a cold build).
     shutil.rmtree(target_dir() / "package", ignore_errors=True)
+    if handed:
+        if why := prebuilt.adopt(Path(handed[0]), handed[1]):
+            led.failed("-", "-", "clean_tree", "-", f"clean tree: the prebuilt binary is refused: {why}")
+            return False
+        led.passed("-", "-", "clean_tree", "-",
+                   f"clean tree: release profile + target/package removed and the binary the build job built from nothing at this commit taken by its SHA-256 {handed[1]} ({rivet_bin()})")
+        return True
     if not fast and not run(["cargo", "clean", "--release"], cwd=ROOT, timeout=600).ok:
         led.failed("-", "-", "clean_tree", "-",
                    "clean tree: `cargo clean --release` failed — the gate cannot vouch for "
@@ -2375,7 +2400,8 @@ def island_functions(table: Sequence[Stage]) -> frozenset[str]:
 
 def build_stages(ns: argparse.Namespace, built: dict) -> list[Stage]:
     """The clean build and what only waits beside it."""
-    build = [Stage("clean tree", lambda led: built.update(ok=clean_tree_and_build(led, fast=ns.fast_clean)),
+    build = [Stage("clean tree", lambda led: built.update(ok=clean_tree_and_build(
+        led, fast=ns.fast_clean, handed=(ns.prebuilt, ns.prebuilt_sha256) if ns.prebuilt else None)),
                    frozenset({CARGO}))] if not ns.no_clean else []
     return [*build, Stage("object stores", start_stores, frozenset({"the object-store fakes"}))]
 
