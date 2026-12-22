@@ -1177,6 +1177,7 @@ fn bucket_removed(store: Store) {
 
 /// The Postgres state database of a live range-checkpoint export closed to connections, its sessions ended, then opened again.
 fn postgres_state_cut_off() {
+    needs::<(Postgres, PostgresState)>();
     let (_table, rig, _guard) = live(SqlEngine::Pg, "sab_pgstate", Shape::RangeCheckpoint);
     let db = ScratchStateDb::new("sab_state");
     let url = db.url();

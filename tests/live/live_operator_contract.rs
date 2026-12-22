@@ -1893,7 +1893,7 @@ fn plan_refused_and_unsealed(rig: Rig, want: Refused) {
 
 /// Mac report E: `doctor` is not green for a CDC export on a server whose `wal_level` the run refuses.
 fn doctor_agrees_on_a_server_without_logical_wal() {
-    let _pg = needs::<Postgres>();
+    needs::<(Postgres, PostgresCdc)>();
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
@@ -2802,6 +2802,7 @@ fn plan_refuses_a_password_the_source_rejects(kind: SourceType) {
 fn an_unusable_state_url_is_refused_and_each_remedy_runs(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
+            needs::<(Postgres, PostgresState)>();
             let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_stateurl", 10);
             let state = ScratchStateDb::new("oc_stateurl");
             unusable_state_url_on(SqlEngine::Pg.rig(&table), Some(&state.url()));
