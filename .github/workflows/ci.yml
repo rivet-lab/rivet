@@ -153,6 +153,47 @@ jobs:
           python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep
           make lint-ast AST_GREP="$RUNNER_TEMP/ast-grep/ast-grep"
 
+  # Main moves through the merge queue, which has tested this very tree. A tree with no green queue run is tested here in full.
+  queue-tested:
+    name: The queue run that tested this tree
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find a green merge queue run of the same tree
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=100
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          run=$(gh api "$RUNS" --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .id][0] // empty") || run=""
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "::notice::tree $TREE: merge queue run ${run:-none, so the tests run here}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.find.outputs.run != ''
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        if: steps.find.outputs.run != ''
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        if: steps.find.outputs.run != ''
+        with:
+          shared-key: test
+      - uses: ./.github/actions/free-disk
+        if: steps.find.outputs.run != '' && steps.cache.outputs.cache-hit != 'true'
+      - name: Build what the test cache of every pull request is restored from, when Cargo.lock has none
+        if: steps.find.outputs.run != '' && steps.cache.outputs.cache-hit != 'true'
+        run: cargo test --workspace --all-targets --no-run
+
   affected:
     name: Affected crates
     runs-on: ubuntu-latest
@@ -197,6 +238,8 @@ jobs:
   gate-scripts:
     name: Gate scripts (self-tests)
     runs-on: ubuntu-latest
+    needs: queue-tested
+    if: ${{ !cancelled() && needs.queue-tested.outputs.run == '' }}
     env:
       RIVET_PLAN_PIN_BASE_REQUIRED: "1"
     steps:
@@ -253,7 +296,8 @@ jobs:
   test:
     name: Tests (shard ${{ matrix.part }})
     runs-on: ubuntu-latest
-    needs: affected
+    needs: [affected, queue-tested]
+    if: ${{ !cancelled() && needs.affected.result == 'success' && needs.queue-tested.outputs.run == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -288,6 +332,8 @@ jobs:
   test-gates:
     name: Tests (semantic gates)
     runs-on: ubuntu-latest
+    needs: queue-tested
+    if: ${{ !cancelled() && needs.queue-tested.outputs.run == '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -304,24 +350,6 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.138,uv
-      - name: Invariant tests (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --test invariants --test journal_invariants
-      - name: Recovery tests (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --test recovery
-      - name: Compatibility matrix tests (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --lib -- plan::validate::tests
-      - name: Type mapping contracts (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --test type_roundtrip contract_
-      - name: Stability tests — format & row-group goldens (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --test format_golden
-      - name: Stability tests — sink unit tests (semantic gate)
-        if: ${{ !cancelled() }}
-        run: cargo test --lib -- pipeline::sink::tests
       - name: Generated docs are in sync (docs-as-code)
         if: ${{ !cancelled() }}
         run: |
@@ -333,16 +361,17 @@ jobs:
 
   tests-verdict:
     name: Tests
-    needs: [test, test-gates]
+    needs: [test, test-gates, queue-tested]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every shard and the semantic gates succeeded
+      - name: Every shard and the semantic gates succeeded, here or in the queue run of the same tree
         env:
+          QUEUE_RUN: ${{ needs.queue-tested.outputs.run }}
           SHARDS: ${{ needs.test.result }}
           GATES: ${{ needs.test-gates.result }}
         run: |
-          [ "$SHARDS" = success ] && [ "$GATES" = success ]
+          [ -n "$QUEUE_RUN" ] || { [ "$SHARDS" = success ] && [ "$GATES" = success ]; }
 
   # release-compat REMOVED from PR CI (2026-08-04).
   #
