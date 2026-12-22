@@ -33,10 +33,12 @@ fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {
 
 // ─── I1: schema-wide Postgres → seeded table name appears in YAML ─────────────
 
-/// The schema-wide scaffold of `url` declares `source_type` and holds a table `engine` just seeded.
-fn a_schema_wide_scaffold_finds(engine: SqlEngine, url: &str, source_type: &str) {
-    let (table, _guard) = engine.numeric_table(10);
-    let yaml = scaffold_that_runs(url, &table).yaml();
+/// The schema-wide scaffold of a database of the cell's own, where no other cell's DDL deadlocks the scan, declares `source_type` and holds the table just seeded.
+fn a_schema_wide_scaffold_finds(engine: SqlEngine, source_type: &str) {
+    let db = engine.second_database("rivet_init_scan");
+    let table = unique_name("rivet_init_user");
+    db.table_with(&table, 1..=10);
+    let yaml = scaffold_that_runs(&db.url(), &table).yaml();
     assert!(
         yaml.contains(source_type),
         "emitted YAML must contain '{source_type}'; got:\n{yaml}"
@@ -196,8 +198,8 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
-    let mysql = needs::<Mysql>();
-    a_schema_wide_scaffold_finds(SqlEngine::Mysql, &mysql.url(), "type: mysql");
+    let _mysql = needs::<Mysql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mysql, "type: mysql");
 }
 
 // ─── I5: unreachable DB URL → non-zero exit with actionable message ───────────
@@ -316,8 +318,8 @@ impl Drop for MysqlViewGuard {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_discovers_seeded_table() {
-    let mssql = needs::<Mssql>();
-    a_schema_wide_scaffold_finds(SqlEngine::Mssql, &mssql.url(), "type: mssql");
+    let _mssql = needs::<Mssql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mssql, "type: mssql");
 }
 
 // ─── MongoDB: a whole-database init lists its collections in rivet's order ──
