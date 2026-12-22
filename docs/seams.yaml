@@ -104,7 +104,7 @@ seams:
   - id: keyset-key-type
     owner: crates/rivet-source/src/source/keyset_key.rs::keyset_key_refusal
     reads: "which delivered column types a keyset seek can key: the cursor must read the last value and re-bind it as a literal that orders as the stored value"
-    also_in: [crates/rivet-source/src/source/mod.rs, src/init/mod.rs]
+    also_in: [crates/rivet-source/src/source/mod.rs, crates/rivet-source/src/source/init/table.rs]
     bypass:
       - "not_keyset :"
       - ". not_keyset ="

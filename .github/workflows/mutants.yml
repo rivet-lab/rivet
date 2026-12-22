@@ -650,7 +650,7 @@ jobs:
       # `check_uniqueness`, `check_memory`, … — 13 mutants in six other files).
       # "Only the one it names" is keyed on the SITE — (file, function) — since
       # the bare name is not an identity here: `density_probe` is defined in
-      # both src/init/mysql.rs and src/init/postgres.rs, and the name-keyed
+      # both crates/rivet-source-mysql/src/mysql/init.rs and crates/rivet-source-pg/src/source/postgres/init.rs, and the name-keyed
       # version of this check called that "1 function" and passed. Entries that
       # legitimately span files are declared in the checker's MULTI_SITE_OK.
       - name: Every exclusion triages exactly one real, declared site

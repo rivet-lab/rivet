@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod init;
 mod interface;
 pub use interface::MssqlEngine;
 mod proxy;

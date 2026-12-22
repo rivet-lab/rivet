@@ -8,14 +8,14 @@ use crate::source::oracle::OracleSource;
 
 use crate::types::ColumnOverrides;
 
-use super::{ColumnInfo, TableInfo};
+use crate::source::init::{self, ColumnInfo, TableInfo};
 
-pub(super) fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<OracleSource> {
+fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<OracleSource> {
     OracleSource::connect_with_tls(url, tls)
 }
 
 /// The owner init reads when none is given: the session's current schema.
-pub(super) fn current_schema(conn: &mut OracleSource) -> Result<String> {
+fn current_schema(conn: &mut OracleSource) -> Result<String> {
     conn.query_scalar("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")?
         .ok_or_else(|| {
             crate::error::coded(
@@ -26,7 +26,7 @@ pub(super) fn current_schema(conn: &mut OracleSource) -> Result<String> {
 }
 
 /// `schema`, or the session's current schema for an unqualified / `public` placeholder.
-pub(super) fn resolve_schema(conn: &mut OracleSource, schema: Option<&str>) -> Result<String> {
+fn resolve_schema(conn: &mut OracleSource, schema: Option<&str>) -> Result<String> {
     match explicit_owner(schema) {
         Some(owner) => Ok(owner),
         None => current_schema(conn),
@@ -45,7 +45,7 @@ fn lit(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-pub(super) fn list_tables(conn: &mut OracleSource, schema: &str) -> Result<Vec<String>> {
+fn list_tables(conn: &mut OracleSource, schema: &str) -> Result<Vec<String>> {
     conn.query_list(&format!(
         "SELECT object_name FROM all_objects WHERE owner = '{}' \
            AND object_type IN ('TABLE', 'VIEW') AND object_name NOT LIKE 'BIN$%' \
@@ -55,12 +55,12 @@ pub(super) fn list_tables(conn: &mut OracleSource, schema: &str) -> Result<Vec<S
 }
 
 /// Introspect `schema.table` (catalog-exact names), asking LogMiner's catalog only for a CDC scaffold.
-pub(super) fn introspect(
+fn introspect(
     conn: &mut OracleSource,
     schema: &str,
     table: &str,
     cdc: bool,
-) -> Result<super::Introspected> {
+) -> Result<init::Introspected> {
     let mut columns = columns_of(conn, schema, table)?;
     let (mut schema, mut table) = (schema.to_string(), table.to_string());
     if columns.is_empty()
@@ -89,10 +89,10 @@ pub(super) fn introspect(
     }
     let probe = Catalog::type_mappings(
         conn,
-        &super::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
+        &init::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );
-    let unreadable = super::probe_keyset_refusals(SourceType::Oracle, &mut columns, probe, || {
+    let unreadable = init::probe_keyset_refusals(SourceType::Oracle, &mut columns, probe, || {
         crate::source::oracle::declared_wider_columns(
             conn,
             &format!("'{}'", lit(&schema)),
@@ -188,8 +188,8 @@ fn capped_count_sql(schema: &str, table: &str) -> String {
 }
 
 /// The estimate for a table with no optimizer stats.
-fn unanalyzed_estimate(counted: i64) -> crate::init::density::DensityProbe {
-    use crate::init::density::{DensityProbe, EstimateMethod};
+fn unanalyzed_estimate(counted: i64) -> init::density::DensityProbe {
+    use init::density::{DensityProbe, EstimateMethod};
     DensityProbe {
         rows: counted,
         density: 0.0,
@@ -217,9 +217,11 @@ fn synonym_target(
         lit(name),
         lit(schema)
     ))?;
-    Ok(rows.into_iter().next().and_then(|r| match r.as_slice() {
-        [Some(o), Some(t)] => Some((o.clone(), t.clone())),
-        _ => None,
+    Ok(rows.into_iter().next().and_then(|r| {
+        let [Some(o), Some(t)] = r.as_slice() else {
+            return None;
+        };
+        Some((o.clone(), t.clone()))
     }))
 }
 
@@ -256,9 +258,11 @@ fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<
         ))?;
         let single: Vec<String> = uniques
             .iter()
-            .filter_map(|r| match r.as_slice() {
-                [_, Some(col), Some(n)] if n == "1" => Some(col.clone()),
-                _ => None,
+            .filter_map(|r| {
+                let [_, Some(col), Some(n)] = r.as_slice() else {
+                    return None;
+                };
+                (n == "1").then(|| col.clone())
             })
             .collect();
         promote_unique_key(&mut cols, &single);
@@ -318,10 +322,10 @@ fn catalog_type(data_type: &str, precision: Option<u32>, scale: Option<i32>) -> 
 }
 
 /// Read one `--table` of the owner `--schema` names, or of the current schema.
-pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+fn introspect_table(req: &init::TableRequest<'_>) -> Result<TableInfo> {
     let mut conn = connect(req.url, req.tls)?;
     let owner = resolve_schema(&mut conn, req.schema)?;
-    super::require_readable(introspect(
+    init::require_readable(introspect(
         &mut conn,
         &owner,
         &crate::sql::oracle_catalog_name(req.name),
@@ -330,23 +334,28 @@ pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<
 }
 
 /// Read every table of the owner the filter keeps, matching the filter case-folded.
-pub(super) fn scan(
-    req: &super::engine::ScanRequest<'_>,
-    unreadable: &mut Vec<String>,
-) -> Result<Vec<TableInfo>> {
+fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec<TableInfo>> {
     let mut conn = connect(req.url, req.tls)?;
     let owner = resolve_schema(&mut conn, req.schema)?;
-    let mut names = super::catalog_order(list_tables(&mut conn, &owner)?);
+    let mut names = init::catalog_order(list_tables(&mut conn, &owner)?);
     names.retain(|n| req.filter.matches_folded(n));
     let mut out = Vec::with_capacity(names.len());
     for n in names {
-        if let Some(info) =
-            super::scan_step(introspect(&mut conn, &owner, &n, req.cdc), unreadable)?
+        if let Some(info) = init::scan_step(introspect(&mut conn, &owner, &n, req.cdc), unreadable)?
         {
             out.push(info)
         }
     }
     Ok(out)
+}
+
+/// What `rivet init` reads from and writes for Oracle.
+pub(super) fn answers() -> init::InitEngine {
+    init::InitEngine {
+        introspect_table,
+        scan,
+        ..init::oracle_without_driver()
+    }
 }
 
 #[cfg(test)]
@@ -510,14 +519,14 @@ mod tests {
         assert_eq!(catalog_type("DATE", None, None), "datetime");
         assert_eq!(catalog_type("TIMESTAMP(6)", None, Some(6)), "timestamp(6)");
         assert_eq!(catalog_type("VARCHAR2", None, None), "varchar2");
-        assert!(!super::super::is_coarse_stamp_type(&catalog_type(
+        assert!(!init::is_coarse_stamp_type(&catalog_type(
             "DATE", None, None
         )));
     }
 
     #[test]
     fn a_never_analyzed_table_is_counted_up_to_a_cap_and_marked_unverified_there() {
-        use crate::init::density::EstimateMethod;
+        use init::density::EstimateMethod;
         let below = unanalyzed_estimate(150_000);
         assert_eq!(
             (below.rows, below.method),
@@ -552,53 +561,22 @@ mod tests {
         assert!(column_info(&row(["X", "NUMBER", "0", "0", "Y", "", ""])[..6]).is_none());
     }
 
+    /// A stamp finer than a microsecond is refused as a cursor at run, so init marks it.
     #[test]
-    fn init_cursors_only_columns_the_oracle_run_accepts() {
-        let row = |v: [&str; 7]| -> Vec<Option<String>> {
-            v.iter()
-                .map(|c| (!c.is_empty()).then(|| c.to_string()))
-                .collect()
+    fn init_marks_the_stamps_the_oracle_run_refuses_as_a_cursor() {
+        let stamp = |data_type: &str, scale: &str| {
+            let row = ["UPDATED_AT", data_type, "0", "1", "N", "", scale]
+                .map(|c| (!c.is_empty()).then(|| c.to_string()));
+            let column = column_info(&row).unwrap();
+            assert!(init::is_timestamp_type(&column.data_type));
+            (column.data_type, column.not_cursor)
         };
-        let table = |pk: [&str; 7], stamp: [&str; 7]| TableInfo {
-            cdc_capture_instance: None,
-            cdc_unmineable: None,
-            schema: "RIVET".into(),
-            table: "T".into(),
-            row_estimate: 500_000,
-            total_bytes: None,
-            columns: vec![
-                column_info(&row(pk)).unwrap(),
-                column_info(&row(stamp)).unwrap(),
-            ],
-            density: None,
-        };
-        let ts9 = ["UPDATED_AT", "TIMESTAMP(9)", "0", "1", "N", "", "9"];
-        let info = table(["ID", "VARCHAR2", "1", "1", "N", "", ""], ts9);
+        assert_eq!(stamp("TIMESTAMP(9)", "9"), ("timestamp(9)".into(), true));
+        assert_eq!(stamp("TIMESTAMP(6)", "6"), ("timestamp(6)".into(), false));
         assert_eq!(
-            info.chosen_cursor_column(),
-            None,
-            "a TIMESTAMP(9) cursor is refused at run"
+            stamp("TIMESTAMP(6) WITH TIME ZONE", "6"),
+            ("timestamp(6) with time zone".into(), false)
         );
-        assert_eq!(info.best_cursor_column(), None);
-        let nullable_ts6 = ["UPDATED_AT", "TIMESTAMP(6)", "0", "1", "Y", "", "6"];
-        let created9 = ["CREATED_AT", "TIMESTAMP(9)", "0", "0", "N", "", "9"];
-        let info = table(nullable_ts6, created9);
-        assert_eq!(
-            super::super::candidates::suggest_cursor_fallback(&info),
-            None,
-            "a TIMESTAMP(9) coalesce fallback is refused at run too"
-        );
-        let tstz = [
-            "UPDATED_AT",
-            "TIMESTAMP(6) WITH TIME ZONE",
-            "0",
-            "1",
-            "N",
-            "",
-            "6",
-        ];
-        let info = table(["ID", "VARCHAR2", "1", "1", "N", "", ""], tstz);
-        assert_eq!(info.chosen_cursor_column().as_deref(), Some("UPDATED_AT"));
     }
 
     #[test]

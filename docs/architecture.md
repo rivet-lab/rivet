@@ -374,7 +374,8 @@ src/
     schema.rs               Schema migrations v1 → v4+
 
   init/                   `rivet init` scaffolding + discovery artifact
-    mod.rs, artifact.rs, candidates.rs, postgres.rs, mysql.rs, yaml_scaffold.rs
+    mod.rs, artifact.rs, candidates.rs, yaml_scaffold.rs
+                              (catalog reads: `init.rs` of each engine crate, shared parts in rivet-source `source/init/`)
 
   bin/
     rivet-mcp.rs            Dedicated MCP stdio binary (Claude Desktop / Claude Code integration)

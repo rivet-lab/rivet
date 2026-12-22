@@ -10,6 +10,7 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::init::InitEngine;
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -42,6 +43,9 @@ impl Engines {
 pub trait EngineInterface: Sync {
     /// The engine this interface answers for.
     fn source_type(&self) -> SourceType;
+
+    /// What `rivet init` reads from this engine's catalog and writes in a config for it.
+    fn init(&self) -> InitEngine;
 
     /// A reader connected to a source of this engine at a resolved `url`.
     fn connect(
@@ -116,6 +120,10 @@ pub struct ReadsNothing(pub SourceType);
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
         self.0
+    }
+
+    fn init(&self) -> InitEngine {
+        crate::source::init::oracle_without_driver()
     }
 
     fn connect(

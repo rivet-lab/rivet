@@ -20,6 +20,10 @@ impl EngineInterface for OracleEngine {
         SourceType::Oracle
     }
 
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
+    }
+
     fn connect(
         &self,
         url: &str,

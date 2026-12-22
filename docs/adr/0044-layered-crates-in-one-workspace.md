@@ -230,7 +230,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `plan/` | `rivet-plan` | none | crate table | 5 |
 | `pipeline/` | `rivet-pipeline` | `UnitPhase` and `BatchRunner` go to `rivet-core` | crate table | 6 |
 | `preflight/` | `rivet` (the bin) | the column-plan pieces go to `rivet-plan` (step 5), each engine probe to its engine crate (step 3); the check report assembly and `doctor` stay | crate table | stays |
-| `init/` | `rivet` (the bin) | none | crate table | stays |
+| `init/` | `rivet` (the bin) | the catalog reads and engine facts live in each engine crate's `init.rs`, their shared parts in `rivet-source` `source/init/` (ADR-0042) | crate table | stays |
 | `cli/` | `rivet` (the bin) | none | crate table | stays |
 | `engines.rs` | `rivet` (the bin) | its callers in `pipeline`, `plan`, `preflight` and `init` take the engine as a value from the bin before `rivet-pipeline` and `rivet-plan` are extracted (Rule 7) | the engine assembly (Rule 7): `of` hands out each engine module's `EngineInterface`, `create_source` and `connect` | stays |
 | `main.rs` | `rivet` (the bin) | none | crate table | stays |

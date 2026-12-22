@@ -4,6 +4,7 @@ pub mod cdc;
 pub mod column_grants;
 pub mod cursor_plan;
 pub mod engine_interface;
+pub mod init;
 pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;

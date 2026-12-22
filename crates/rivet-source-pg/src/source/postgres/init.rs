@@ -4,10 +4,10 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::types::ColumnOverrides;
 
-use super::{ColumnInfo, TableInfo};
+use crate::source::init::{self, ColumnInfo, TableInfo};
 
 /// Open the one client shared across the whole init run (`list_tables` plus every per-table `introspect`.
-pub(super) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
+fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
     let from_url;
     let tls = match tls {
         Some(t) => Some(t),
@@ -20,7 +20,7 @@ pub(super) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
 }
 
 /// Tables and views in a PostgreSQL schema (`information_schema`).
-pub(super) fn list_tables(client: &mut Client, schema: &str) -> Result<Vec<String>> {
+fn list_tables(client: &mut Client, schema: &str) -> Result<Vec<String>> {
     let rows = client.query(
         "SELECT table_name FROM information_schema.tables
          WHERE table_schema = $1 AND table_type IN ('BASE TABLE', 'VIEW')
@@ -43,14 +43,10 @@ const LEADING_BTREE_KEY_SQL: &str = "SELECT a.attname
        AND i.indisvalid AND i.indisready
        AND i.indpred IS NULL";
 
-pub(super) fn introspect(
-    client: &mut Client,
-    schema: &str,
-    table: &str,
-) -> Result<super::Introspected> {
+fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::Introspected> {
     let row_estimate: i64 = client
         .query_opt(
-            "SELECT reltuples::bigint FROM pg_class
+            "SELECT reltuples::pg_catalog.int8 FROM pg_class
              WHERE relname = $1 AND relnamespace = (
                  SELECT oid FROM pg_namespace WHERE nspname = $2
              )",
@@ -62,7 +58,7 @@ pub(super) fn introspect(
 
     let total_bytes: Option<i64> = client
         .query_opt(
-            "SELECT pg_total_relation_size(c.oid)::bigint
+            "SELECT pg_total_relation_size(c.oid)::pg_catalog.int8
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
              WHERE c.relname = $1 AND n.nspname = $2 AND c.relkind IN ('r','p','m')",
             &[&table, &schema],
@@ -98,7 +94,7 @@ pub(super) fn introspect(
     )?;
 
     if col_rows.is_empty() {
-        return Err(super::table_not_found(&format!("{schema}.{table}")));
+        return Err(init::table_not_found(&format!("{schema}.{table}")));
     }
 
     #[expect(clippy::as_conversions)]
@@ -124,12 +120,12 @@ pub(super) fn introspect(
             }
         })
         .collect();
-    let unreadable = super::probe_keyset_refusals(
+    let unreadable = init::probe_keyset_refusals(
         SourceType::Postgres,
         &mut columns,
         crate::source::postgres::type_mappings_on(
             client,
-            &super::select_all(crate::sql::dialect::SqlEngine::Postgres, &[schema, table]),
+            &init::select_all(crate::sql::dialect::SqlEngine::Postgres, &[schema, table]),
             &ColumnOverrides::default(),
         ),
         || Ok(Vec::new()),
@@ -149,8 +145,8 @@ pub(super) fn introspect(
 }
 
 /// First-run density probe (#148), PostgreSQL leg.
-pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
-    use super::density::*;
+fn density_probe(client: &mut Client, info: &mut init::TableInfo) {
+    use init::density::*;
 
     const PG_PROBE_LINE: i64 = 5_000_000;
     let catalog = info.row_estimate;
@@ -163,7 +159,7 @@ pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
         let counted = (catalog < 1_000_000)
             .then(|| {
                 client
-                    .query_one(&format!("SELECT COUNT(*)::bigint FROM {rel}"), &[])
+                    .query_one(&format!("SELECT COUNT(*)::pg_catalog.int8 FROM {rel}"), &[])
                     .ok()
                     .and_then(|r| r.try_get::<_, i64>(0).ok())
             })
@@ -193,7 +189,7 @@ pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
     };
     let kq = q_ident(&key);
     let Ok(row) = client.query_one(
-        &format!("SELECT MIN({kq})::bigint, MAX({kq})::bigint FROM {rel}"),
+        &format!("SELECT MIN({kq})::pg_catalog.int8, MAX({kq})::pg_catalog.int8 FROM {rel}"),
         &[],
     ) else {
         return;
@@ -217,7 +213,7 @@ pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
         }
     }
     let sampled: i64 = counts.iter().sum();
-    if !super::density::probe_trustworthy(sampled, offsets.len()) {
+    if !init::density::probe_trustworthy(sampled, offsets.len()) {
         info.density = Some(DensityProbe {
             rows: catalog,
             density: 0.0,
@@ -241,9 +237,9 @@ pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
 }
 
 /// Read one `--table` and probe its density.
-pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+fn introspect_table(req: &init::TableRequest<'_>) -> Result<TableInfo> {
     let mut client = connect(req.url, req.tls)?;
-    let mut info = super::require_readable(introspect(
+    let mut info = init::require_readable(introspect(
         &mut client,
         req.schema.unwrap_or("public"),
         req.name,
@@ -253,19 +249,16 @@ pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<
 }
 
 /// Read every table of the schema the filter keeps, probing each one's density.
-pub(super) fn scan(
-    req: &super::engine::ScanRequest<'_>,
-    unreadable: &mut Vec<String>,
-) -> Result<Vec<TableInfo>> {
-    let sch = super::named_schema(req.schema).unwrap_or("public");
+fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec<TableInfo>> {
+    let sch = init::named_schema(req.schema).unwrap_or("public");
     let mut client = connect(req.url, req.tls)?;
-    let names = super::retain_filtered(
-        super::catalog_order(list_tables(&mut client, sch)?),
+    let names = init::retain_filtered(
+        init::catalog_order(list_tables(&mut client, sch)?),
         req.filter,
     );
     let mut out = Vec::with_capacity(names.len());
     for n in names {
-        if let Some(mut info) = super::scan_step(introspect(&mut client, sch, &n), unreadable)? {
+        if let Some(mut info) = init::scan_step(introspect(&mut client, sch, &n), unreadable)? {
             density_probe(&mut client, &mut info);
             out.push(info)
         }
@@ -274,9 +267,29 @@ pub(super) fn scan(
 }
 
 /// The scope a schema scan reports: the schema, `public` when none is named.
-pub(super) fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
-    let sch = super::named_schema(schema).unwrap_or("public");
+fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
+    let sch = init::named_schema(schema).unwrap_or("public");
     Ok(format!("PostgreSQL schema \"{sch}\""))
+}
+
+/// What `rivet init` reads from and writes for PostgreSQL.
+pub(super) fn answers() -> init::InitEngine {
+    init::InitEngine {
+        introspect_table,
+        scan,
+        schema_scope,
+        table_scope: init::quoted_schema_table,
+        header_names_schema: true,
+        relation_names_schema: true,
+        path_names_schema: true,
+        unquoted: init::Unquoted::FoldsLower,
+        cdc_baseline: init::CdcBaseline::RecipesInPublic,
+        cdc_stream: init::CdcStream::Slot,
+        full_reads_table: true,
+        table_only: false,
+        standby_drains_unbounded: true,
+        wide_rows_one_worker: false,
+    }
 }
 
 #[cfg(test)]

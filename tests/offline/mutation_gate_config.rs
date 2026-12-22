@@ -32,8 +32,8 @@
 //!   triage claim — it says "this mutant is equivalent, ignore it" about
 //!   nothing, and the mutant it meant to triage is still graded);
 //! * does an entry match mutants at more than one SITE — `(file, function)`,
-//!   not the bare name (`density_probe` is defined in both src/init/mysql.rs
-//!   and src/init/postgres.rs, so a name-keyed answer says "one function" for
+//!   not the bare name (`density_probe` is defined in both crates/rivet-source-mysql/src/mysql/init.rs
+//!   and crates/rivet-source-pg/src/source/postgres/init.rs, so a name-keyed answer says "one function" for
 //!   an entry reaching two modules)? Entries that legitimately span files are
 //!   declared in that script's `MULTI_SITE_OK`, which NAMES THE FILES the entry
 //!   may reach along with the reason one triage argument covers them: a bare

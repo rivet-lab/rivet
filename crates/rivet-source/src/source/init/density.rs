@@ -2,7 +2,7 @@
 
 /// How a snapshot's row figure was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EstimateMethod {
+pub enum EstimateMethod {
     /// Below the triage line — the catalog figure is accepted as-is (no strategy boundary is near.
     CatalogTriaged,
     /// The engine's catalog figure is near-exact by construction (MSSQL `sys.partitions`).
@@ -16,7 +16,7 @@ pub(crate) enum EstimateMethod {
 }
 
 impl EstimateMethod {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             EstimateMethod::CatalogTriaged => "catalog-triaged",
             EstimateMethod::CatalogExact => "catalog-exact",
@@ -29,7 +29,7 @@ impl EstimateMethod {
 
 /// One probe's outcome, carried on `TableInfo` and recorded in the snapshot.
 #[derive(Debug, Clone)]
-pub(crate) struct DensityProbe {
+pub struct DensityProbe {
     /// The estimate init's decisions now stand on.
     pub rows: i64,
     /// Rows per key-unit across the sampled windows (1.0 = perfectly dense autoincrement.
@@ -42,23 +42,23 @@ pub(crate) struct DensityProbe {
 }
 
 /// Tables claimed below this are candidates for tier-0 trust.
-pub(crate) const TRIAGE_ROWS: i64 = 50_000;
+const TRIAGE_ROWS: i64 = 50_000;
 
 /// Tier-0's honesty gate, pure for the mutation gate.
-pub(crate) fn span_agrees_with_claim(catalog_rows: i64, span: i64) -> bool {
+fn span_agrees_with_claim(catalog_rows: i64, span: i64) -> bool {
     span <= catalog_rows.saturating_mul(4).max(1_000)
 }
 /// Tier 0: is the catalog's small row claim trusted without probing?
-pub(crate) fn catalog_claim_trusted(catalog_rows: i64, span: i64) -> bool {
+pub fn catalog_claim_trusted(catalog_rows: i64, span: i64) -> bool {
     catalog_rows < TRIAGE_ROWS && span_agrees_with_claim(catalog_rows, span)
 }
 
 /// Default probe shape: ~1–2 s per table on a real index at any size.
-pub(crate) const PROBE_K: usize = 50;
-pub(crate) const PROBE_W: i64 = 10_000;
+pub const PROBE_K: usize = 50;
+pub const PROBE_W: i64 = 10_000;
 
 /// The K stratified window starts over `[min, max]`, each window `w` wide.
-pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
+pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
     let span = max.saturating_sub(min).saturating_add(1);
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
@@ -84,13 +84,13 @@ pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i6
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
 #[expect(clippy::as_conversions)]
-pub(crate) fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
+pub fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
     k > 0 && sampled_rows >= k as i64
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
 #[expect(clippy::as_conversions)]
-pub(crate) fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
+pub fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
     let span = max.saturating_sub(min).saturating_add(1);
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);

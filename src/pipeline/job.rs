@@ -4712,6 +4712,10 @@ mod harm_bracket_tests {
             SourceType::Postgres
         }
 
+        fn init(&self) -> crate::source::init::InitEngine {
+            NOTHING.init()
+        }
+
         fn connect(
             &self,
             _url: &str,
