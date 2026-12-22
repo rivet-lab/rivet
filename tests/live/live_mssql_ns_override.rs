@@ -1,5 +1,6 @@
 //! A SQL Server value a `timestamp_ns` override cannot hold is refused by code, never written as NULL.
 
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 /// One column type under its override: the in-range values, and the values past the nanosecond range.
@@ -62,9 +63,9 @@ fn rig_for(table: &str, ovr: &str) -> Rig {
 
 /// A value past 1677-09-21..2262-04-11 under the override is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for case in CASES {
         for past in case.past {
             let (table, _guard) = table_of(case.ty, &[case.plain, past]);
@@ -124,9 +125,9 @@ fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql(
 
 /// A `datetimeoffset` past the nanosecond range is refused with the datetimeoffset wording, and the batch remedies the text names deliver.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of(
         "DATETIMEOFFSET(7)",
         &[
@@ -175,9 +176,9 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset
 
 /// A table of in-range values and a NULL delivers every value at its 100 ns tick and the NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn in_range_values_under_the_override_keep_every_digit_and_null_stays_null() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for case in CASES {
         let (table, _guard) = table_of(case.ty, case.in_range);
         let rig = rig_for(&table, case.ovr);
@@ -251,9 +252,9 @@ const TEXT_CASES: &[TextCase] = &[
 
 /// A temporal column declared `text` delivers the server's own `CONVERT(varchar, v, style)` text (style 121, and 120 for SMALLDATETIME, whose precision is the minute) for every value, the year 0001 and 9999 included, and NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_temporal_column_declared_text_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for case in TEXT_CASES {
         let (table, _guard) = table_of(case.ty, case.values);
         let rig = Rig::mssql_batch(&table).export_line("columns: {v: text}");
@@ -285,9 +286,9 @@ fn a_temporal_column_declared_text_is_delivered_as_the_servers_text() {
 
 /// An integer, decimal or money column declared `text` on a batch export delivers the server's own `CONVERT` text for every value, and NULL as NULL.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_numeric_column_declared_text_is_delivered_as_the_servers_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     for (ty, values, oracle) in CDC_TYPED_TEXT {
         let (table, _guard) = table_of(ty, values);
         let rig = Rig::mssql_batch(&table).export_line("columns: {v: text}");
@@ -746,9 +747,9 @@ fn cdc_stream_past(ty: &str) -> Option<(&'static str, &'static str)> {
 
 /// What a batch export delivers for a `datetimeoffset(7)` with a 100 ns digit: `text` keeps the server's text, `timestamp_tz` drops the digit.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (table, _guard) = table_of(
         "DATETIMEOFFSET(7)",
         &["'2300-01-01 00:00:00.0000001 +02:00'"],

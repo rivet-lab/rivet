@@ -296,21 +296,55 @@ fn rotation_reaches_destination(rig: Rig, what: &str) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn rotated_parts_reach_the_destination_whole_mssql() {
-    require_alive(LiveService::Mssql);
-    let e = SqlEngine::Mssql;
-    let (t, _guard) = e.create(
-        "rot_ms",
-        "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} SELECT n, REPLICATE(CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST(n AS VARCHAR(20))), 2), 32) \
+/// The 1,000-row table one engine rotates: its name prefix, columns, row source and the name a failure says.
+struct Payload {
+    prefix: &'static str,
+    columns: &'static str,
+    rows: &'static str,
+    what: &'static str,
+}
+
+/// SQL Server's rotation table.
+const MSSQL_PAYLOAD: Payload = Payload {
+    prefix: "rot_ms",
+    columns: "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
+    rows: "SELECT n, REPLICATE(CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST(n AS VARCHAR(20))), 2), 32) \
          FROM (SELECT TOP 1000 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n \
-               FROM sys.all_objects a CROSS JOIN sys.all_objects b) s"
-    ));
-    rotation_reaches_destination(e.rig(&t), "mssql rotation");
+               FROM sys.all_objects a CROSS JOIN sys.all_objects b) s",
+    what: "mssql rotation",
+};
+
+/// Oracle's rotation table.
+#[cfg(feature = "oracle")]
+const ORACLE_PAYLOAD: Payload = Payload {
+    prefix: "rot_or",
+    columns: "id NUMBER(18) PRIMARY KEY, payload VARCHAR2(1100) NOT NULL",
+    rows: "SELECT level, RPAD(TO_CHAR(level) || '-', 1000, TO_CHAR(level * 7919)) \
+         FROM dual CONNECT BY level <= 1000",
+    what: "oracle rotation",
+};
+
+/// MySQL's rotation table.
+const MYSQL_PAYLOAD: Payload = Payload {
+    prefix: "rot_my",
+    columns: "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
+    rows: "WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 1000) \
+         SELECT n, REPEAT(MD5(n), 32) FROM seq",
+    what: "mysql rotation",
+};
+
+/// The table of `payload` on `e` rotates into several parts, and every row reaches the destination.
+fn rotated_parts_reach_the_destination_whole(e: SqlEngine, payload: Payload) {
+    let (t, _guard) = e.create(payload.prefix, payload.columns);
+    e.exec(&format!("INSERT INTO {t} {}", payload.rows));
+    rotation_reaches_destination(e.rig(&t), payload.what);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rotated_parts_reach_the_destination_whole_mssql() {
+    let _mssql = needs::<Mssql>();
+    rotated_parts_reach_the_destination_whole(SqlEngine::Mssql, MSSQL_PAYLOAD);
 }
 
 #[cfg(feature = "oracle")]
@@ -318,16 +352,7 @@ fn rotated_parts_reach_the_destination_whole_mssql() {
 #[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_oracle() {
     let _oracle = needs::<Oracle>();
-    let e = SqlEngine::Oracle;
-    let (t, _guard) = e.create(
-        "rot_or",
-        "id NUMBER(18) PRIMARY KEY, payload VARCHAR2(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} SELECT level, RPAD(TO_CHAR(level) || '-', 1000, TO_CHAR(level * 7919)) \
-         FROM dual CONNECT BY level <= 1000"
-    ));
-    rotation_reaches_destination(e.rig(&t), "oracle rotation");
+    rotated_parts_reach_the_destination_whole(SqlEngine::Oracle, ORACLE_PAYLOAD);
 }
 
 #[test]
@@ -346,14 +371,5 @@ fn rotated_parts_reach_the_destination_whole_mongo() {
 #[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mysql() {
     let _mysql = needs::<Mysql>();
-    let e = SqlEngine::Mysql;
-    let (t, _guard) = e.create(
-        "rot_my",
-        "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 1000) \
-         SELECT n, REPEAT(MD5(n), 32) FROM seq"
-    ));
-    rotation_reaches_destination(e.rig(&t), "mysql rotation");
+    rotated_parts_reach_the_destination_whole(SqlEngine::Mysql, MYSQL_PAYLOAD);
 }

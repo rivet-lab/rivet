@@ -59,9 +59,9 @@ fn a_decimal_under_float8_is_delivered_or_refused_never_rounded_mysql() {
 
 /// SQL Server money under float8 delivers a value the double prints back and refuses one it would round.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_money_under_float8_is_delivered_or_refused_never_rounded_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let make = |values: &[&str]| {
         let table = unique_name("dec_f8_ms");
         mssql_exec(&format!(

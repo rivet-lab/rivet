@@ -10,7 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -32,6 +32,20 @@ fn scaffold_that_runs(url: &str, table: &str) -> InitConfig {
 }
 
 // ─── I1: schema-wide Postgres → seeded table name appears in YAML ─────────────
+
+/// The schema-wide scaffold of `url` declares `source_type` and holds a table `engine` just seeded.
+fn a_schema_wide_scaffold_finds(engine: SqlEngine, url: &str, source_type: &str) {
+    let (table, _guard) = engine.numeric_table(10);
+    let yaml = scaffold_that_runs(url, &table).yaml();
+    assert!(
+        yaml.contains(source_type),
+        "emitted YAML must contain '{source_type}'; got:\n{yaml}"
+    );
+    assert!(
+        yaml.contains(&table),
+        "seeded table '{table}' must be discovered by the schema-wide scan; got:\n{yaml}"
+    );
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -183,19 +197,7 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
 #[ignore = "live: requires docker compose stand"]
 fn init_mysql_schema_wide_discovers_seeded_table() {
     let mysql = needs::<Mysql>();
-
-    let table = seed_mysql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(&mysql.url(), table.name()).yaml();
-    assert!(
-        yaml.contains("type: mysql"),
-        "emitted YAML must contain 'type: mysql'; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must appear in emitted YAML; got:\n{yaml}",
-        table.name()
-    );
+    a_schema_wide_scaffold_finds(SqlEngine::Mysql, &mysql.url(), "type: mysql");
 }
 
 // ─── I5: unreachable DB URL → non-zero exit with actionable message ───────────
@@ -312,22 +314,10 @@ impl Drop for MysqlViewGuard {
 /// own arm, which is the difference between a live-guarded arm and an unguarded
 /// one.
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_discovers_seeded_table() {
-    require_alive(LiveService::Mssql);
-
-    let table = seed_mssql_numeric_table(10);
-
-    let yaml = scaffold_that_runs(MSSQL_URL, table.name()).yaml();
-    assert!(
-        yaml.contains("type: mssql"),
-        "emitted YAML must declare the mssql source; got:\n{yaml}"
-    );
-    assert!(
-        yaml.contains(table.name()),
-        "seeded table '{}' must be discovered by the schema-wide scan; got:\n{yaml}",
-        table.name()
-    );
+    let mssql = needs::<Mssql>();
+    a_schema_wide_scaffold_finds(SqlEngine::Mssql, &mssql.url(), "type: mssql");
 }
 
 // ─── MongoDB: a whole-database init lists its collections in rivet's order ──
