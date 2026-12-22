@@ -136,7 +136,7 @@ class the claim holds — as a measurement now, not an assurance.
 
 Every loop above measures the PRODUCT. Nothing measured the harness, so a guard
 could rot for months with every signal a reader has still reading green — three
-did (see `tests/offline/nonvacuity.rs`). The `harness-metrics` job in ci.yml now
+did (see `tests/offline/nonvacuity.rs`). The `harness-metrics` job in mutants.yml now
 emits one JSON per run (`.github/scripts/harness_metrics.py`, uploaded as the
 `harness-metrics` artifact, one-line summary in the job log):
 
