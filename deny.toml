@@ -54,6 +54,7 @@ multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
 deny = [
+    # @generated begin: python3 -m dev.pytools.layer_bans --write
     { crate = "rivet-core", wrappers = ["rivet-cli", "rivet-config", "rivet-delivery", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake", "rivet-plan", "rivet-source", "rivet-state"] },
     { crate = "rivet-config", wrappers = ["rivet-cli", "rivet-delivery", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake", "rivet-plan", "rivet-source", "rivet-state"] },
     { crate = "rivet-state", wrappers = ["rivet-cli", "rivet-delivery", "rivet-load", "rivet-plan"] },
@@ -66,6 +67,7 @@ deny = [
     { crate = "rivet-plan", wrappers = ["rivet-cli"] },
     { crate = "rivet-cli", wrappers = ["rivet-scenarios"] },
     { crate = "rivet-scenarios", wrappers = ["rivet-cli"] },
+    # @generated end
     { crate = "sqlparser" },
     { crate = "sql-parse" },
     { crate = "sqlite3-parser" },
