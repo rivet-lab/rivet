@@ -2529,7 +2529,7 @@ define_scenarios! {
         what: "a wire value no override can read ends as an internal type-builder stop, never a NULL",
         codes: &[codes::INTERNAL_TYPE_BUILDER],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mssql/arrow_convert.rs",
+            file: "crates/rivet-source-mssql/src/mssql/arrow_convert.rs",
             test: "a_foreign_cell_in_a_native_column_is_an_internal_stop",
         }),
     };
@@ -2726,10 +2726,10 @@ define_scenarios! {
     NamedCredentialS3AmbientProfile => {
         matrix: Destination,
         id: "named_credential_never_falls_back_to_an_ambient_identity_s3_ambient_profile",
-        what: "a named S3 `aws_profile` that is missing, overridden by another ambient AWS_PROFILE, or holds no static keys or web-identity role is `RIVET_DEST_CREDENTIALS_INVALID` before any request; siblings in tests/s3_named_profile.rs; a named access_key_env / secret_key_env that is unset is refused by read_credential_env.",
+        what: "a named S3 `aws_profile` that is missing, overridden by another ambient AWS_PROFILE, or holds no static keys or web-identity role is `RIVET_DEST_CREDENTIALS_INVALID` before any request; siblings in crates/rivet-delivery/tests/s3_named_profile.rs; a named access_key_env / secret_key_env that is unset is refused by read_credential_env.",
         codes: &[],
         body: Body::External(External {
-            file: "tests/s3_named_profile.rs",
+            file: "crates/rivet-delivery/tests/s3_named_profile.rs",
             test: "an_ambient_aws_profile_that_differs_is_refused_before_any_request",
         }),
     };

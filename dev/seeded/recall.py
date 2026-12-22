@@ -201,7 +201,8 @@ def parse_manifest(doc: dict, patch_dir: Path = HERE, root: Path = ROOT) -> list
 
 def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     """Declared cells with no `fn <name>(` in the tree — a renamed test would otherwise grade as absent forever."""
-    live, lib = _fn_names(root / "tests"), _fn_names(root / "src") | _fn_names(root / "crates")
+    live = _fn_names(root / "tests").union(*(_fn_names(d) for d in sorted(root.glob("crates/*/tests"))))
+    lib = _fn_names(root / "src") | _fn_names(root / "crates")
     out = []
     for r in rows:
         for c in r.cells:
@@ -448,10 +449,10 @@ class Cargo:
         self.skipped: dict[str, str] = {}
 
     def binaries(self, cells) -> list[str]:
-        """The nextest binary flags these cells need: `--lib` for `lib:` cells, else the top-level tests/<name>.rs defining the cell, else offline_suite for a cell under tests/offline, else live_suite."""
+        """The nextest binary flags these cells need: `--lib` for `lib:` cells, else the top-level tests/<name>.rs or crates/*/tests/<name>.rs defining the cell, else offline_suite for a cell under tests/offline, else live_suite."""
         if not cells:
             return ["--lib"]
-        tops = sorted((self.tree / "tests").glob("*.rs"))
+        tops = sorted((self.tree / "tests").glob("*.rs")) + sorted(self.tree.glob("crates/*/tests/*.rs"))
         offline = "\n".join(f.read_text() for f in sorted((self.tree / "tests" / "offline").glob("*.rs")))
         picked: list[tuple[str, ...]] = []
         for c in cells:
@@ -1157,6 +1158,9 @@ def self_test() -> int:
         probe = Cargo.__new__(Cargo)
         probe.tree = Path(td)
         assert probe.binaries(["offline_cell", "live_cell", "lib:u1"]) == ["--test", "top_level", "--test", "live_suite", "--lib"]
+        (Path(td) / "crates" / "k" / "tests").mkdir(parents=True)
+        (Path(td) / "crates" / "k" / "tests" / "moved.rs").write_text("fn crate_cell() {}\n")
+        assert probe.binaries(["crate_cell"]) == ["--test", "moved"], probe.binaries(["crate_cell"])
         assert probe.binaries(["live_cell", "other_live"]) == ["--test", "live_suite"]
         assert probe.binaries([]) == ["--lib"]
         (Path(td) / "src").mkdir()

@@ -14,7 +14,7 @@
 //! Every test is `#[ignore = "live: ..."]` so the default offline `cargo test`
 //! skips them.
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{DuckDb, FakeGcs, Minio, Mysql, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -66,9 +66,9 @@ fn mysql_primary_is_reachable() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose minio"]
+#[ignore = "live: requires docker compose stand"]
 fn minio_endpoint_responds_to_health_probe() {
-    require_alive(LiveService::Minio);
+    let _minio = needs::<Minio>();
     // MinIO's live endpoint returns 200 for an anonymous GET; we only assert
     // the TCP-level reachability + that the HTTP response line looks valid.
     use std::io::{Read, Write};
@@ -86,9 +86,9 @@ fn minio_endpoint_responds_to_health_probe() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn fake_gcs_endpoint_responds_to_probe() {
-    require_alive(LiveService::FakeGcs);
+    let _gcs = needs::<FakeGcs>();
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
@@ -213,9 +213,9 @@ fn rivet_binary_reachable_via_env_constant() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn a_dir_restaged_under_one_label_never_reuses_a_container_path() {
-    require_alive(LiveService::DuckDb);
+    let _duckdb = needs::<DuckDb>();
     let src = tempfile::tempdir().unwrap();
     let names = ["part#0_chunk0.csv", "part#1_chunk0.csv"];
     let mut seen: Vec<String> = Vec::new();
