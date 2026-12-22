@@ -647,7 +647,7 @@ fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str])
         .get(0);
     assert_eq!(source, 37, "source count");
     duckdb_declared_assert_complete(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         source,
         "rows written only by the drift-FAILED run must be re-exported under a SUCCESS \

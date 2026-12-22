@@ -163,7 +163,7 @@ fn changes(parts: &[arrow::record_batch::RecordBatch]) -> Vec<(String, i64, Stri
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql() {
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
     let table = unique_name("cg");
     let _table = MysqlCdcTable(table.clone());
     let mut c = root();

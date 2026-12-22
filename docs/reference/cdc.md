@@ -1245,5 +1245,5 @@ engines. What remains:
   above precision 38 (`Decimal256`) — is byte-identical to the batch export.
   A PostgreSQL `numeric` with no declared precision and a numeric array are the
   server's text in both modes. Enforced per engine by the live
-  `*_batch_and_cdc_deliver_every_ledger_row_alike` tests, generated from that
+  `*_cdc_delivers_values_as_batch_does` tests, generated from that
   ledger.

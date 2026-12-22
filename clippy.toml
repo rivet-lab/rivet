@@ -1,5 +1,6 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+allow-panic-in-tests = true
 disallowed-macros = [
     { path = "anyhow::bail", reason = "a product failure carries a registered Code: rivet_bail! or config_bail!" },
     { path = "anyhow::ensure", reason = "a product failure carries a registered Code: rivet_bail! or config_bail!" },

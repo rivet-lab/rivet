@@ -26,7 +26,7 @@ fn seed() -> PgTable {
 /// DuckDB over every shipped part: at least `min_parts`, all rows present, and each
 /// part's note names exactly the distinct days that part holds.
 fn assert_every_part_notes_its_partitions(rig: &Rig, min_parts: usize) {
-    let glob = format!("{}/**/*.parquet", rig.oracle_dir());
+    let glob = format!("{}/**/*.parquet", rig.duckdb_dir());
     let rows = |sql: String| -> Vec<Vec<String>> {
         duckdb_run_sql_json(&sql)["rows"]
             .as_array()
@@ -253,7 +253,7 @@ fn mongo_cdc_says_its_parts_cannot_be_budgeted_by_a_declared_partition() {
         "the unbudgeted parts must be said:\n{said}"
     );
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "the change is still captured"
     );
 }

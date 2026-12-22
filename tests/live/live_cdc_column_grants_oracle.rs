@@ -148,7 +148,7 @@ fn unreadable_table(label: &str) -> OracleTable {
 
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn an_invisible_column_is_never_delivered_by_name_or_value_in_cdc_oracle() {
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table("ogr_cdc", HIDDEN_PASS);
     let d = tempfile::tempdir().unwrap();
