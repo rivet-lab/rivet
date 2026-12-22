@@ -3,7 +3,7 @@
 //! language reads dates day-first. The dev stand is UTC/ISO/us_english everywhere, so a
 //! value rendered to text and re-injected as a literal is only graded here.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 const PW: &str = "Rivet_Passw0rd!";
@@ -325,10 +325,10 @@ fn mysql_ts_rows(t: &str, ids: std::ops::RangeInclusive<i64>) {
 /// cursor reads each row once across runs. The rig's default oracle grades every exported
 /// instant against the source (RED without the session's UTC pin: each shifts by 9 h).
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_server_zone() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let _quiet = quiet_window_guard();
     let t = unique_name("ss_my");
     mysql_connect()

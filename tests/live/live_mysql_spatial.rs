@@ -3,6 +3,7 @@
 //! The oracle is the server's own `HEX(ST_AsBinary(col))` read through a second client, never
 //! rivet's counters. A non-zero SRID is refused per value with its coded remedy.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -97,9 +98,9 @@ fn rig(table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_parquet_export_delivers_every_spatial_type_as_the_servers_wkb_hex() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial");
     let _guard = create_and_seed(&table);
     let want = source_wkb_hex(&table);
@@ -110,9 +111,9 @@ fn a_batch_parquet_export_delivers_every_spatial_type_as_the_servers_wkb_hex() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_csv_export_delivers_every_spatial_type_as_the_servers_wkb_hex() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_csv");
     let _guard = create_and_seed(&table);
     let want = source_wkb_hex(&table);
@@ -150,9 +151,9 @@ fn seed_srid(table: &str) -> MysqlTable {
 
 /// A value with an SRID other than 0 is refused by code naming the column and both remedies, and nothing is written.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spatial_value_with_an_srid_is_refused_by_code_with_its_remedies() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_srid");
     let _guard = seed_srid(&table);
     let refused = rig(&table);
@@ -179,9 +180,9 @@ fn a_spatial_value_with_an_srid_is_refused_by_code_with_its_remedies() {
 
 /// The refusal's remedies deliver: `binary` writes the internal bytes the server holds, and `ST_AsBinary(col)` with `ST_SRID(col)` writes the server's WKB and SRID.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedies_of_the_srid_refusal_deliver_what_the_server_holds() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_srid_fix");
     let _guard = seed_srid(&table);
     let held: Vec<(i32, String, String, u32)> = mysql_connect()
@@ -749,10 +750,10 @@ fn shapes_from_the_server(table: &str, col: &str) -> Vec<Option<String>> {
 
 /// MULTILINESTRING, MULTIPOLYGON, an empty and a nested collection, a polygon of 640 KB and NULL are delivered as the server's ST_AsBinary hex.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn the_multi_types_a_large_polygon_empty_and_nested_collections_and_null_are_delivered_as_the_servers_wkb_hex()
  {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_shapes");
     let _guard = seed_shapes(&table, 40_000);
     let rig = rig(&table).query(&format!("SELECT id, mls, mpg, g FROM {table}"));
@@ -772,9 +773,9 @@ fn the_multi_types_a_large_polygon_empty_and_nested_collections_and_null_are_del
 
 /// Under `max_value_mb: 1` a 640 KB geometry is delivered like a `binary` column, whose hex is twice the ceiling, and one over the ceiling is refused by code.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spatial_value_is_held_to_the_value_ceiling_on_its_bytes_like_a_binary_column() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let held = unique_name("mysql_spatial_ceiling_ok");
     let _g1 = seed_shapes(&held, 40_000);
     let ok = rig(&held)
@@ -862,9 +863,9 @@ fn text_form_of(dir: &std::path::Path, col: &str) -> Option<String> {
 
 /// A column of any of the 8 spatial types declared `text` is delivered as the standard-WKB hex of an undeclared column, labelled hex_wkb, in parquet and csv.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet_and_csv() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_text");
     let _guard = seed_ascii_spatial(&table);
     for (col, _) in ALL_SPATIAL {
@@ -896,9 +897,9 @@ fn a_text_override_of_every_spatial_type_delivers_the_servers_wkb_hex_in_parquet
 
 /// A column of any of the 8 spatial types declared `json` is refused by its coded wire mismatch by `check` and by the run alike, and nothing is written.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_json");
     let _guard = seed_ascii_spatial(&table);
     for (col, _) in ALL_SPATIAL {
@@ -926,9 +927,9 @@ fn a_json_override_of_every_spatial_type_is_refused_by_code_before_any_write() {
 
 /// `binary` over a spatial column keeps delivering the internal bytes the server holds.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_binary_override_of_every_spatial_type_delivers_the_internal_bytes() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name("mysql_spatial_binary");
     let _guard = seed_ascii_spatial(&table);
     for (col, _) in ALL_SPATIAL {

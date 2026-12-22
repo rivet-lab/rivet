@@ -256,9 +256,9 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 
 | Source | Meaning | Matrices |
 |---|---|---|
-| P, product type | rows are the values of a product enum or a product schema that exists today (decision 1) | 9 |
+| P, product type | rows are the values of a product enum or a product schema that exists today (decision 1) | 8 |
 | A, product type to add | rows are the values of a product enum not yet written; the type is listed below | 9 |
-| S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 12 |
+| S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
 | R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
 
 **Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
@@ -283,7 +283,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
 | durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`src/pipeline/unit_driver.rs:45`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
-| fail-loud | P | `codes::ALL` (`crates/rivet-core/src/error.rs:762`) whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal | `SourceType::ALL` | capability answer; a code no engine can reach is a finding, not a cell | none |
+| fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
 | load-mode | S | scenario attribute | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`), replacing the hand `full`, `incremental`, `cdc` keys | `Capability::CdcLoad` | none |
@@ -319,7 +319,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
 | a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | url-safety |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
-| scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 12 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
+| scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 13 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
 | typed gate-check id | `dev/release_oracle` (ADR-0043 H10) | the `sc_*` and `verify_*` name scan | release-gate |
 
 **Reports and their source of truth (decision 2).**
@@ -348,8 +348,8 @@ A report's guard checks that the file equals its generator's output and that eve
 
 | Group | First lands | Matrices, one PR each | Waits for ADR-0044 |
 |---|---|---|---|
-| 0 | nothing; types exist | fail-loud, mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
-| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety (with its capability); then the scenario rows of the group 0 and 2 matrices | no |
+| 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
+| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety (with its capability); then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
 | 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |
@@ -362,12 +362,13 @@ A report's guard checks that the file equals its generator's output and that eve
 
 Groups 0 to 6 may run in parallel within the WIP cap.
 
-**Rows with no product enum.** The 12 S matrices and the scenario rows of six P and A matrices have no product type that lists them. Their rows are test bodies, declared once by the scenario attribute. Owner decision 1 allows this only as a harness axis; rule 18 names it as the second source.
+**Rows with no product enum.** The 13 S matrices and the scenario rows of six P and A matrices have no product type that lists them. Their rows are test bodies, declared once by the scenario attribute. Owner decision 1 allows this only as a harness axis; rule 18 names it as the second source.
 
 **Owner decisions, 2026-12-21.**
 
-1. The 12 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
+1. The 13 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
 2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test.
+3. (2026-12-21, after the first fail-loud generator was found vacuous) fail-loud moves from P to S: its rows are the conditions, each a scenario body that triggers the condition through the product and declares the code it must raise, and a body never constructs the error it grades. Completeness comes from `codes::ALL`: a code whose `ErrorKind` is Refusal, Integrity or Internal with no row turns the guard RED, and no exception list stands in for a missing condition test.
 
 ### D9 - Enforcement
 

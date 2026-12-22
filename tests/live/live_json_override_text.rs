@@ -1,6 +1,6 @@
 //! A column declared `json` in `columns:` is delivered as the text it holds when that text is JSON, and refused by code (exit 5, nothing written) when it is not.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{Mongo, Mysql, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -323,9 +323,9 @@ fn a_json_override_delivers_json_text_or_refuses_by_code_oracle() {
 
 /// The refusal names the column, the declared type and the text remedy, and that remedy delivers the same value.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn the_remedy_of_the_json_refusal_delivers_the_text_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let eng = Eng::Mysql;
     let (table, _guard) = eng.table("VARCHAR(64)", "'abc'");
     let said = {

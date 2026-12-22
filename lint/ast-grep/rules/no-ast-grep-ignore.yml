@@ -2,13 +2,6 @@ id: no-ast-grep-ignore,unnameable
 language: rust
 severity: error
 message: "an ast-grep suppression comment: fix the site, or change the rule in lint/ast-grep/rules/"
-files:
-  - "**/*.rs"
-  - "**/src/**"
-  - "tests/**"
-  - "benches/**"
-  - "examples/**"
-  - "fuzz/**"
 rule:
   any:
     - kind: line_comment

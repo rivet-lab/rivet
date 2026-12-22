@@ -4,7 +4,7 @@ use crate::error::Result;
 
 mod cdc_snapshot_store;
 mod checkpoint;
-pub mod copy;
+pub(crate) mod copy;
 mod cursor;
 mod file_log;
 mod journal_store;
@@ -21,7 +21,7 @@ mod migrations;
 use migrations::{migrate, migrate_pg};
 /// The role of each state table, read by the failed-run oracle of the scenario harness (not an API).
 #[doc(hidden)]
-pub mod for_tests {
+pub(crate) mod for_tests {
     pub use super::migrations::{TABLE_ROLES, TableRole};
 }
 mod progression;
@@ -57,8 +57,6 @@ pub use schema::{
     PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns, schema_change_between,
     schema_fingerprint,
 };
-#[allow(unused_imports)]
-pub use shape::ShapeWarning;
 
 const STATE_DB_NAME: &str = ".rivet_state.db";
 

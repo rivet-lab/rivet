@@ -51,7 +51,7 @@ pub mod source {
     pub use rivet_source::source::*;
     pub use rivet_source_mssql::facade::mssql;
 }
-pub use rivet_state::state;
+pub use rivet_state::facade::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
 // API contract — same "internal, may change at any patch" disclaimer applies.

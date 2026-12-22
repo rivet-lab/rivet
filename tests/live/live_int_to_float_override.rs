@@ -1,6 +1,6 @@
 //! An integer column under a `float4`/`float8` override is delivered as the same numbers, refused by code, or never written as NULL.
 
-use crate::common::need::{Mongo, Postgres, needs};
+use crate::common::need::{Mongo, Mysql, Postgres, needs};
 use crate::common::*;
 
 const NOT_EXACT: &str = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
@@ -55,9 +55,9 @@ fn mysql_rig(table: &str, columns: &str) -> Rig {
 
 /// MySQL INT columns, the primary key among them, under float4/float8 are delivered as the inserted numbers, NULL only where the source is NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (table, _guard) = mysql_table("INT", &VALUES);
     let rig = mysql_rig(&table, "id: float8, i: float8, j: float4");
     rig.run_ok();
@@ -73,9 +73,9 @@ fn an_int_column_declared_float_is_delivered_with_its_values_mysql() {
 
 /// One integer type under a float override: the largest value the float holds is delivered, the next one up is refused by code before any part is written.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let cases: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "INT",
@@ -125,9 +125,9 @@ fn an_integer_past_the_floats_integer_range_is_refused_never_rounded_mysql() {
 
 /// A value of a kind the declared type's converter does not read is refused by code, never written as NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     for (ty, value, ovr) in [
         ("DOUBLE", "1.5", "int8"),
@@ -156,9 +156,9 @@ fn a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql() {
 
 /// Text under an override that parses, and decimal and float under a float override, are read as on every release: the value.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn text_and_decimal_under_a_float_or_int_override_read_as_before_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("ovf_my_text");
     let mut c = mysql_connect();
@@ -198,9 +198,9 @@ fn text_and_decimal_under_a_float_or_int_override_read_as_before_mysql() {
 
 /// A text value that does not parse under a float override is refused by code and nothing is written, never NULL.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unparsable_text_under_a_float_override_is_refused_never_nulled_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     use mysql::prelude::Queryable;
     let table = unique_name("ovf_my_abc");
     let mut c = mysql_connect();

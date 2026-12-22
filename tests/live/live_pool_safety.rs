@@ -41,7 +41,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
@@ -278,9 +278,9 @@ fn mysql_session_max_execution_time(pool: &mysql::Pool) -> u64 {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_session_vars_clean_after_successful_export() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let pool = single_conn_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -319,9 +319,9 @@ fn mysql_session_vars_clean_after_successful_export() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_session_vars_clean_after_failed_export() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let pool = single_conn_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -415,9 +415,9 @@ fn mysql_direct_connection_classified_as_direct() {
     // the false-positive guard for the new CONNECTION_ID() check —
     // single-conn pools to a direct backend always reuse the same physical
     // backend, so `cid1 == cid2` and the classifier returns `Direct`.
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
-    let source = MysqlSource::connect(MYSQL_URL).expect("connect directly to MySQL");
+    let source = MysqlSource::connect(&mysql.url()).expect("connect directly to MySQL");
     assert_eq!(
         source.proxy_kind(),
         MysqlProxyKind::Direct,
