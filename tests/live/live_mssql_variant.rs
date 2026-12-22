@@ -345,7 +345,7 @@ fn a_batch_export_labels_hierarchyid_hex_bytes_and_keeps_the_clr_hex_of_every_va
 
 /// Runs a chunked export keyed on a hierarchyid PK of `rows` rows and asserts the refusal: exit 1, its code, its text, no part written.
 fn assert_hierarchyid_key_refused(rows: usize, chunk_size: Option<usize>) {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("mssql_hier_key");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (h hierarchyid NOT NULL PRIMARY KEY, v INT NOT NULL)"

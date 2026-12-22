@@ -1018,7 +1018,7 @@ fn add_int_keys(table: &str, lo: i64, hi: i64) {
 
 /// Three runs of a keyset-incremental export (`extra` lines added): 1000 rows, nothing new, then only the 500 added keys.
 fn keyset_incremental_three_runs(prefix: &str, extra: &[&str]) {
-    require_alive(LiveService::Oracle);
+    let _stand = needs::<(Oracle, DuckDb)>();
     let t = int_key_table(prefix, 1_000);
     let out = tempfile::tempdir().unwrap();
     let mut rig = Rig::oracle_batch(t.name())

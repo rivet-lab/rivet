@@ -4,7 +4,7 @@
 //!
 //! Oracles: the exit and `Error:` line of the real binary; the relation names are the operator's.
 
-use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Mongo, Postgres, needs};
 use crate::common::*;
 use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
 use rivet::config::SourceType;
@@ -94,7 +94,7 @@ fn missing_column_exits_by_its_code(engine: SqlEngine, words: &[&str]) {
 
 /// [`missing_relation_exits_by_its_code`] over a MongoDB collection.
 fn missing_collection_exits_by_its_code(names: &[&str]) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("sc_absent");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -284,7 +284,7 @@ fn a_missing_relation_named_plainly_exits_by_its_code_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_missing_collection_named_plainly_exits_by_its_code_mongo() {
     missing_collection_exits_by_its_code(&NAMED_PLAINLY);
 }
@@ -382,7 +382,7 @@ fn an_unresolvable_source_host_exits_retryable(kind: SourceType) {
             an_unresolvable_sql_host_exits_retryable(engine);
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            let _mongo = needs::<Mongo>();
             an_unresolvable_host_exits_retryable(
                 Rig::mongo_batch("sc_dns")
                     .source_url(&format!(

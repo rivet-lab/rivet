@@ -21,6 +21,7 @@
 //! driver, fixture seeding (MSSQL `seed_mssql_numeric_table`), and the
 //! YAML's `source` block (MSSQL forces TLS with a self-signed dev cert).
 
+use crate::common::need::{DuckDb, Mssql};
 use crate::common::*;
 
 // ─── State-DB inspection helpers (identical to the MySQL/PG twin) ────────────
@@ -28,7 +29,7 @@ use crate::common::*;
 // ─── C1: sequential — crash after chunk 0 complete → resume skips chunk 0 ────
 
 fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &StateCell) {
-    require_alive(LiveService::Mssql);
+    let _stand = state.needs::<(Mssql, DuckDb)>();
 
     let table = seed_mssql_numeric_table(150);
     let export = unique_name("ms_c1_crash_complete");
@@ -107,7 +108,7 @@ fn mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: 
 fn mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
     state: &StateCell,
 ) {
-    require_alive(LiveService::Mssql);
+    let _stand = state.needs::<(Mssql, DuckDb)>();
 
     let table = seed_mssql_numeric_table(150);
     let export = unique_name("ms_c2_crash_file");
@@ -201,7 +202,7 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
     // See the PG twin's module doc-comment for the load-bearing invariants
     // (std::thread::scope panic propagation, non-deterministic pre-crash
     // distribution, decisive post-resume manifest assertions).
-    require_alive(LiveService::Mssql);
+    let _stand = state.needs::<(Mssql, DuckDb)>();
 
     const ROW_COUNT: i64 = 400;
     const CHUNK_SIZE: i64 = 50;
@@ -314,7 +315,7 @@ fn mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 fn mssql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(
     state: &StateCell,
 ) {
-    require_alive(LiveService::Mssql);
+    let _stand = state.needs::<(Mssql, DuckDb)>();
 
     const ROW_COUNT: i64 = 150;
     const CHUNK_SIZE: i64 = 50;

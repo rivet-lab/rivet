@@ -6430,14 +6430,13 @@ fn assert_nothing_delivered(rig: &Rig) {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres() {
-    let _alone = pgbouncer_alone();
+    let alone = pgbouncer_alone();
     let engine = SqlEngine::Pg;
-    engine.alive();
     let (table, _guard) = engine.range_table("guar_pool_cdc");
     let slot = unique_name("guar_pool_slot");
-    let _slot = Slot::on(POSTGRES_URL, slot.clone());
-    let before = pooled_session_without_set_formats();
-    let rig = Rig::pg_cdc(&table, &slot).source_url(PGBOUNCER_URL);
+    let _slot = Slot::on(&alone.postgres().url(), slot.clone());
+    let before = pooled_session_without_set_formats(&alone);
+    let rig = Rig::pg_cdc(&table, &slot).source_url(&alone.url());
     for cycle in 1..=2 {
         let out = rig.run();
         assert!(
@@ -6446,7 +6445,7 @@ fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_p
         );
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
         assert_eq!(
-            pooled_session(),
+            pooled_session(&alone),
             before,
             "cycle {cycle}: the refused CDC run changed the session of the pooled connection"
         );

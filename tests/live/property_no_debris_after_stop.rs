@@ -1,5 +1,6 @@
 //! Live matrix: a run stopped at every hook, then run again, leaves no debris and delivers what an uninterrupted run does.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use crate::live_sabotage::{N, mongo_rig, seeded};
 use crate::property_no_debris_after_stop_axes as axes;
@@ -64,7 +65,9 @@ impl Src {
     pub(crate) fn alive(self) {
         match self {
             Src::Sql(engine) => engine.alive(),
-            Src::Mongo => require_alive(LiveService::Mongo),
+            Src::Mongo => {
+                let _mongo = needs::<Mongo>();
+            }
         }
     }
 

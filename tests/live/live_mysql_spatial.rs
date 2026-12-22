@@ -464,7 +464,7 @@ fn geometry_by_id(
 const SPATIAL_DELIVERED_FROM: [u64; 3] = [0, 34, 0];
 
 fn upgrade_over_a_refused_baseline(policy: &str) {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let table = unique_name(&format!("mysql_spatial_up_{policy}"));
     let _guard = create_and_seed(&table);
     let want: Vec<_> = source_wkb_hex(&table)

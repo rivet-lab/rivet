@@ -47,30 +47,7 @@ pub fn pg_modern_alive() -> bool {
     need::opt_in_alive(stand::stand(), "pg18-batch")
 }
 
-/// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
-/// Use this for retry / chaos tests that need to inject latency, timeouts or
-/// RST mid-connection.
-pub const POSTGRES_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15432/rivet";
-
-/// The Postgres STATE ledger (`postgres-state`, :5433) through Toxiproxy on
-/// :15433. `rivet load --pool N` never touches the source — every worker opens
-/// its own connection to the LEDGER — so the ledger is the only link a pooled
-/// load can be throttled or dropped on.
-pub const POSTGRES_STATE_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15433/rivet_state";
-
-/// [`POSTGRES_STATE_TOXI_URL`], or `RIVET_TEST_STATE_TOXI_URL` when the release gate points
-/// the ledger at its own per-run database.
-pub fn postgres_state_toxi_url() -> String {
-    std::env::var("RIVET_TEST_STATE_TOXI_URL")
-        .unwrap_or_else(|_| POSTGRES_STATE_TOXI_URL.to_string())
-}
-
-/// pgBouncer in transaction mode with pool_size=1, port :6432.
-/// Opt in: docker compose --profile pool up -d pgbouncer
-pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
-
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
-pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
 /// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
@@ -163,19 +140,6 @@ pub fn mysql_reset_root_url() -> &'static str {
 /// ProxySQL in front of `mysql-tz` that answers every `SET time_zone` with OK and never forwards it (`proxysql-tz`, :6097).
 pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
 
-/// Standalone Mongo (`mongo` service :27017) routed through Toxiproxy on :27019 —
-/// for retry / fault-injection tests. Seed via the direct :27017 driver
-/// (`MongoTest::connect(27017, …)`); point rivet at this URL so its reads cross
-/// the proxy and can be cut / delayed mid-scan. Proxy is created on demand with
-/// `ensure_toxi_proxy("mongo", 27019, "mongo:27017")`.
-pub fn mongo_toxi_url(db: &str) -> String {
-    super::drove(SourceType::Mongo);
-    // serverSelectionTimeoutMS bounds how long a connect waits on a dead upstream
-    // (the `..._fails_cleanly..` test) — 5s is well above the ~600ms mid-scan
-    // outage window the recovery test needs to survive.
-    format!("mongodb://127.0.0.1:27019/{db}?directConnection=true&serverSelectionTimeoutMS=5000")
-}
-
 /// Base URLs for the Rig's Mongo constructors. Batch tests override the db via
 /// `.source_url(&MongoTest::url(PORT, &db))` (each uses a unique db); the replica
 /// set needs `directConnection=true` (port-mapped single node).
@@ -260,8 +224,6 @@ pub const AZURITE_KEY: &str =
     "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
 /// Connection string for the `az` CLI (container provisioning, read-back).
 pub const AZURITE_CONN_STRING: &str = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
-
-pub const TOXIPROXY_API: &str = "http://127.0.0.1:8474";
 
 // ─── ClickHouse + DuckDB (Parquet validators — ADR-0014 §4) ────────────────
 
@@ -536,11 +498,7 @@ pub fn require_url_reachable(url: &str, service: &str) {
 #[derive(Debug, Copy, Clone)]
 pub enum LiveService {
     Postgres,
-    PostgresToxi,
-    /// The Postgres state ledger through Toxiproxy. TCP :15433.
-    PostgresStateToxi,
     Mysql,
-    MysqlToxi,
     /// SQL Server source engine. TCP :1433.
     Mssql,
     /// SQL Server dedicated to the concurrency-governor canaries. TCP :1435.
@@ -582,42 +540,36 @@ pub enum LiveService {
 
 impl LiveService {
     /// Every live service in declaration order; a variant added without a slot here fails to compile.
-    pub const ALL: [LiveService; 25] = {
+    pub const ALL: [LiveService; 22] = {
         const fn slot(s: LiveService) -> usize {
             match s {
                 LiveService::Postgres => 0,
-                LiveService::PostgresToxi => 1,
-                LiveService::PostgresStateToxi => 2,
-                LiveService::Mysql => 3,
-                LiveService::MysqlToxi => 4,
-                LiveService::Mssql => 5,
-                LiveService::MssqlGovernor => 6,
-                LiveService::Oracle => 7,
-                LiveService::Mongo => 8,
-                LiveService::MongoRs => 9,
-                LiveService::MongoShard => 10,
-                LiveService::MongoAuth => 11,
-                LiveService::MongoAuthRs => 12,
-                LiveService::Minio => 13,
-                LiveService::FakeGcs => 14,
-                LiveService::Azurite => 15,
-                LiveService::Toxiproxy => 16,
-                LiveService::PgBouncer => 17,
-                LiveService::ProxySql => 18,
-                LiveService::MysqlTz => 19,
-                LiveService::MysqlReset => 20,
-                LiveService::ProxySqlTz => 21,
-                LiveService::DuckDb => 22,
-                LiveService::ClickHouse => 23,
-                LiveService::ClickHouseTz => 24,
+                LiveService::Mysql => 1,
+                LiveService::Mssql => 2,
+                LiveService::MssqlGovernor => 3,
+                LiveService::Oracle => 4,
+                LiveService::Mongo => 5,
+                LiveService::MongoRs => 6,
+                LiveService::MongoShard => 7,
+                LiveService::MongoAuth => 8,
+                LiveService::MongoAuthRs => 9,
+                LiveService::Minio => 10,
+                LiveService::FakeGcs => 11,
+                LiveService::Azurite => 12,
+                LiveService::Toxiproxy => 13,
+                LiveService::PgBouncer => 14,
+                LiveService::ProxySql => 15,
+                LiveService::MysqlTz => 16,
+                LiveService::MysqlReset => 17,
+                LiveService::ProxySqlTz => 18,
+                LiveService::DuckDb => 19,
+                LiveService::ClickHouse => 20,
+                LiveService::ClickHouseTz => 21,
             }
         }
         let all = [
             LiveService::Postgres,
-            LiveService::PostgresToxi,
-            LiveService::PostgresStateToxi,
             LiveService::Mysql,
-            LiveService::MysqlToxi,
             LiveService::Mssql,
             LiveService::MssqlGovernor,
             LiveService::Oracle,

@@ -5,6 +5,7 @@
 //! metadata only; its values are read once, after the last cycle, through a client the loader does
 //! not use.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
@@ -189,7 +190,7 @@ fn batch_cycles(mode: ExportMode, target: ExportTarget, kind: SourceType) {
 
 /// MongoDB's whole-table export, three cycles into `kind`.
 fn three_mongo_full_cycles(kind: WarehouseKind) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let Some(mut w) = Warehouse::of(kind, "cyc_mongo") else {
         return;
     };

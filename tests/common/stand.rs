@@ -1142,6 +1142,8 @@ pub struct Entry {
     pub seed_sql: Option<String>,
     pub seed: Seed,
     pub live: Vec<(String, Probe)>,
+    /// The services this proxy stands in front of, each with the endpoint its traffic enters by.
+    pub fronts: Vec<(String, Endpoint)>,
     pub image: Option<String>,
 }
 
@@ -1234,7 +1236,7 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 17] = [
+const ENTRY_KEYS: [&str; 18] = [
     "role",
     "primary",
     "stream",
@@ -1252,6 +1254,7 @@ const ENTRY_KEYS: [&str; 17] = [
     "seed_sql",
     "seed",
     "live",
+    "fronts",
 ];
 const SEED_SUFFIXES: [&str; 3] = [".sql", ".js", "/"];
 
@@ -1632,6 +1635,32 @@ fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>,
     Ok(out)
 }
 
+/// The `fronts` map of a proxy: each service it forwards to and the container port it listens on for it.
+fn fronts_of(
+    service: &ComposeService,
+    f: &Fields,
+    role: Role,
+) -> Result<Vec<(String, Endpoint)>, StandError> {
+    let name = service.name.as_str();
+    let Some(value) = f.get("fronts") else {
+        return Ok(Vec::new());
+    };
+    let map = value
+        .as_mapping()
+        .filter(|_| role == Role::Proxy)
+        .ok_or_else(|| bad(name, "fronts", value))?;
+    map.iter()
+        .map(|(key, port)| {
+            let behind = key
+                .as_str()
+                .filter(|k| is_token(k))
+                .ok_or_else(|| bad(name, "fronts", key))?;
+            let endpoint = endpoint_of(service, port_of(name, "fronts", port)?)?;
+            Ok((behind.to_string(), endpoint))
+        })
+        .collect()
+}
+
 fn entry_of(
     service: &ComposeService,
     project: &str,
@@ -1709,6 +1738,7 @@ fn entry_of(
         seed_sql: f.text("seed_sql")?.map(str::to_string),
         seed: seed_of(&f, role, subject)?,
         live: live_of(service, &f)?,
+        fronts: fronts_of(service, &f, role)?,
         image: service
             .image_spec
             .as_deref()
@@ -1815,6 +1845,17 @@ fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
                 });
             }
         }
+        for (behind, _) in &entry.fronts {
+            if !entries
+                .iter()
+                .any(|e| &e.service == behind && e.primary.is_some())
+            {
+                return Err(StandError::UnknownService {
+                    file: entry.file.clone(),
+                    service: behind.clone(),
+                });
+            }
+        }
         if let Some(gate) = &entry.gate
             && let Some(first) = before.iter().find(|e| e.gate.as_ref() == Some(gate))
         {
@@ -1905,6 +1946,18 @@ impl Stand {
             .ok_or_else(|| StandError::NotInStand {
                 name: format!("primary source of {}", engine.label()),
             })
+    }
+
+    /// Every proxied service as (the host port of its front, its own host port).
+    pub fn fronted_ports(&self) -> Vec<(u16, u16)> {
+        self.entries
+            .iter()
+            .flat_map(|e| &e.fronts)
+            .filter_map(|(behind, front)| {
+                let own = self.entry(behind).ok()?.host_port()?;
+                Some((front.host_port, own))
+            })
+            .collect()
     }
 
     /// The entry and the probe a `LiveService` variant names, by the variant's name.
