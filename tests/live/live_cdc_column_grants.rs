@@ -1116,6 +1116,7 @@ fn an_update_of_hidden_columns_only_advances_the_checkpoint_mysql() {
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "hidden-only update",
         |t, _| t.to_string(),
@@ -1138,6 +1139,7 @@ fn an_update_of_an_uncaptured_table_advances_the_checkpoint_under_the_policy_mys
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "uncaptured update",
         |_, o| o.to_string(),
@@ -1160,6 +1162,7 @@ fn a_visible_update_and_a_mixed_transaction_advance_the_checkpoint_as_before_mys
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "visible update",
         |t, _| t.to_string(),

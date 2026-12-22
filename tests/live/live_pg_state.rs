@@ -16,6 +16,7 @@ use rivet::state::{StateRef, StateStore};
 /// Open a Postgres-backed `StateStore` on `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
 fn pg_store() -> Option<StateStore> {
     let url = crate::common::pg_state_url()?;
+    let _postgres_state = needs::<PostgresState>();
     Some(StateStore::open_at_ref(&StateRef::Postgres(url.into())).expect("open pg state store"))
 }
 
@@ -485,6 +486,7 @@ fn pg_several_writers_migrating_one_database_at_once_all_succeed() {
     let Some(admin_url) = crate::common::pg_state_url() else {
         return;
     };
+    let _postgres_state = needs::<PostgresState>();
     let name = format!(
         "rivet_migrace_{}",
         chrono::Utc::now().timestamp_micros().unsigned_abs()
@@ -556,6 +558,7 @@ fn pg_a_chunk_run_whose_task_insert_fails_is_not_left_open() {
     if !admin_url.starts_with("postgres") {
         return crate::common::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
     }
+    let _postgres_state = needs::<PostgresState>();
     let name = format!(
         "rivet_uow_{}",
         chrono::Utc::now().timestamp_micros().unsigned_abs()
@@ -598,6 +601,7 @@ fn check_doctor_and_init_refuse_a_state_that_does_not_answer() {
     let Some(good) = crate::common::pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let dead = "postgresql://rivet:rivet@127.0.0.1:1/rivet_state";
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_setup_state");
@@ -688,6 +692,7 @@ fn a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out
     let Some(url) = crate::common::pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, PostgresState)>();
     let remote = crate::common::remote_spelling_of_loopback(&url);
     let mut c = crate::common::pg_connect();
     let tbl = crate::common::unique_name("rivet_state_tls");

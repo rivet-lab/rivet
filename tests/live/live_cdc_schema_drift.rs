@@ -805,6 +805,7 @@ fn mysql_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("hot_add_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });
@@ -824,6 +825,7 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("hot_add_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });

@@ -1464,6 +1464,7 @@ fn one_export_name_on_two_sources() {
     let Some(state) = pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, Mysql, PostgresState)>();
     let name = unique_name("oc_twosrc");
     let (pg_table, _pg) = id_v_table(SqlEngine::Pg, "oc_twosrc", ROWS);
     let (my_table, _my) = id_v_table(SqlEngine::Mysql, "oc_twosrc", ROWS);

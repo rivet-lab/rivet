@@ -1082,6 +1082,7 @@ fn a_generated_cdc_config_drives_run_load_compact_postgres() {
     let Some(bq) = BqLive::from_env("init_cdc_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("init_cdc_pg");
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
@@ -1115,6 +1116,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mysql() {
     let Some(bq) = BqLive::from_env("init_cdc_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("init_cdc_my");
     let pool = mysql::Pool::new(mysql_cdc_url()).expect("mysql-cdc");
     pool.get_conn()
@@ -1149,6 +1151,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mssql() {
     let Some(bq) = BqLive::from_env("init_cdc_ms") else {
         return;
     };
+    let _mssql_cdc = needs::<MssqlCdc>();
     let table = unique_name("init_cdc_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
@@ -1193,6 +1196,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
     let Some(bq) = BqLive::from_env("init_cdc_mg") else {
         return;
     };
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("init_cdc_mg");
     let _db = MongoDbGuard {
         port: mongo_rs_port(),
@@ -1764,6 +1768,7 @@ fn a_0_30_cdc_state_copied_to_postgres_continues_its_stream_and_owns_its_tables(
     let Some(bq) = BqLive::from_env("state_copy_my") else {
         return;
     };
+    let _stand = needs::<(MysqlCdc, PostgresState)>();
     let table = unique_name("state_copy_my");
     let pool = mysql::Pool::new(mysql_cdc_url()).expect("mysql-cdc");
     let exec = |sql: &str| pool.get_conn().unwrap().query_drop(sql).unwrap();

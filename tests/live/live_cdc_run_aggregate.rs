@@ -328,6 +328,7 @@ impl TwoHolders {
     /// The two tables seeded, the PostgreSQL slot made after its rows so its stream starts empty.
     fn new(label: &str) -> Self {
         use mysql::prelude::Queryable as _;
+        let _stand = needs::<(PostgresCdc, MysqlCdc, PostgresState)>();
         let name = unique_name(label);
         let ids = |n: i64| -> String {
             (1..=n)

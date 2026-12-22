@@ -1,6 +1,6 @@
 //! `rivet compact` on Snowflake: the buffer folds into the base inside one transaction, graded by the rig's DuckDB reader and the source, never by rivet's counters.
 
-use crate::common::need::{MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 fn said_of(out: &std::process::Output) -> String {
@@ -80,6 +80,20 @@ fn shape(rig: Rig, table: &str, pk: &str, sf: &SfLive) -> Rig {
         .also_batch_export("baseline", table, "full")
         .dest_gcs_live(&sf.bucket, &sf.prefix)
         .top_line(&sf.load_line(&format!(", pk: [{pk}]")))
+}
+
+/// A stream of `engine` over `(id, v)` shaped for `sf`, its stand entry declared.
+fn id_v_stream(engine: SqlEngine, label: &str, sf: &SfLive) -> CdcScenario {
+    needs_stream::<()>(engine.source_type());
+    let cols = "id BIGINT PRIMARY KEY, v INT";
+    let shaped = |r: Rig, t: &str| shape(r, t, "id", sf);
+    match engine {
+        SqlEngine::Pg => CdcScenario::pg_with(label, cols, shaped),
+        SqlEngine::Mysql => CdcScenario::mysql_with(label, cols, shaped),
+        SqlEngine::Mssql => CdcScenario::mssql_with(label, cols, shaped),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => CdcScenario::oracle_cols_with(label, cols, shaped),
+    }
 }
 
 /// Baseline, a delta of inserts, an update and a delete, a key repeated in the buffer, an insert deleted in the same buffer, then a replay of an already merged buffer from `__merging`: the base ends as the source, once.
@@ -241,9 +255,7 @@ fn snowflake_baseline_without_the_flag_lands_live_postgres() {
     let Some(sf) = SfLive::from_env("sfb_pg") else {
         return;
     };
-    let scn = CdcScenario::pg_with("sfb_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Pg, "sfb_pg", &sf);
     a_baseline_staged_without_the_flag_lands_live(scn, "id", "id", &sf);
 }
 
@@ -253,9 +265,7 @@ fn snowflake_baseline_without_the_flag_lands_live_mysql() {
     let Some(sf) = SfLive::from_env("sfb_my") else {
         return;
     };
-    let scn = CdcScenario::mysql_with("sfb_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Mysql, "sfb_my", &sf);
     a_baseline_staged_without_the_flag_lands_live(scn, "id", "id", &sf);
 }
 
@@ -265,9 +275,7 @@ fn snowflake_baseline_without_the_flag_lands_live_mssql() {
     let Some(sf) = SfLive::from_env("sfb_ms") else {
         return;
     };
-    let scn = CdcScenario::mssql_with("sfb_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Mssql, "sfb_ms", &sf);
     a_baseline_staged_without_the_flag_lands_live(scn, "id", "id", &sf);
 }
 
@@ -288,9 +296,7 @@ fn snowflake_compact_cycle_postgres() {
     let Some(sf) = SfLive::from_env("sfc_pg") else {
         return;
     };
-    let scn = CdcScenario::pg_with("sfc_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Pg, "sfc_pg", &sf);
     snowflake_compact_cycle(scn, "id", "v", &sf);
 }
 
@@ -300,9 +306,7 @@ fn snowflake_compact_cycle_mysql() {
     let Some(sf) = SfLive::from_env("sfc_my") else {
         return;
     };
-    let scn = CdcScenario::mysql_with("sfc_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Mysql, "sfc_my", &sf);
     snowflake_compact_cycle(scn, "id", "v", &sf);
 }
 
@@ -312,9 +316,7 @@ fn snowflake_compact_cycle_mssql() {
     let Some(sf) = SfLive::from_env("sfc_ms") else {
         return;
     };
-    let scn = CdcScenario::mssql_with("sfc_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
-        shape(r, t, "id", &sf)
-    });
+    let scn = id_v_stream(SqlEngine::Mssql, "sfc_ms", &sf);
     snowflake_compact_cycle(scn, "id", "v", &sf);
 }
 

@@ -293,6 +293,7 @@ fn mysql_cdc_a_dropped_and_recreated_captured_table_is_refused_not_merged() {
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn a_cdc_export_altered_between_runs_loads_into_bigquery_or_refuses_by_column() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_mixed") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };
@@ -367,6 +368,7 @@ fn a_cdc_export_altered_between_runs_loads_into_bigquery_or_refuses_by_column() 
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn compact_after_a_source_alter_carries_the_new_column_into_the_base() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_compact") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };
@@ -433,6 +435,7 @@ fn compact_after_a_source_alter_carries_the_new_column_into_the_base() {
 #[test]
 #[ignore = "live+gate-only: requires mysql-cdc + BigQuery creds (panics without them; no CI job has them)"]
 fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let Some(bq) = BqLive::from_env("aud_cleanup") else {
         panic!("no Google credential for the registry's warehouse: this cell cannot run");
     };

@@ -205,6 +205,7 @@ fn full_cdc_cycle_mysql() {
     let Some(bq) = BqLive::from_env("cycle_mysql") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("cycle_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });
@@ -217,6 +218,7 @@ fn full_cdc_cycle_postgres() {
     let Some(bq) = BqLive::from_env("cycle_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("cycle_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });
@@ -229,6 +231,7 @@ fn full_cdc_cycle_mssql() {
     let Some(bq) = BqLive::from_env("cycle_ms") else {
         return;
     };
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     let scn = CdcScenario::mssql_with("cycle_ms", "id INT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
@@ -255,6 +258,7 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
     let Some(bq) = BqLive::from_env("rb_trunc_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("rb_trunc_pg");
     let slot = unique_name("rb_trunc_pg_slot");
     let _slot = Slot::new(slot.clone());

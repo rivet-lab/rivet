@@ -23,8 +23,9 @@
 //! Needs the CDC stands, `RIVET_TEST_STATE_URL` (Postgres) and the warehouse env
 //! (`BIGQUERY_TEST_PROJECT`, `RIVET_TEST_GCS_BUCKET`); SKIPS without them.
 
-use crate::common::need::{MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 use std::path::PathBuf;
 
 const EXPORT: &str = "users";
@@ -61,22 +62,34 @@ fn ids(k: i64, from: i64, to: i64) -> Vec<i64> {
 
 /// The legs of the fleet, shaped by `shape` (CDC or batch), seeded with five rows each.
 fn fleet(bq: &BqLive, shape: fn(Rig, &str, &BqLive, &str) -> Rig) -> Vec<Leg> {
+    let engines = [
+        SourceType::Mysql,
+        SourceType::Postgres,
+        SourceType::Mssql,
+        SourceType::Mongo,
+    ];
+    needs_streams::<PostgresState>(&engines);
     let mut legs = Vec::new();
     let cols = "id BIGINT PRIMARY KEY, v INT";
-    for (k, engine) in ["mysql", "postgres", "mssql", "mongo"]
-        .into_iter()
-        .enumerate()
-    {
+    for (k, kind) in engines.into_iter().enumerate() {
+        let engine = kind.label();
         let k = i64::try_from(k).unwrap();
         let ebq = dataset_for(bq, engine);
         let label = format!("same_{engine}");
-        let scn = match engine {
-            "mysql" => CdcScenario::mysql_with(&label, cols, |r, t| shape(r, t, &ebq, "id")),
-            "postgres" => CdcScenario::pg_with(&label, cols, |r, t| shape(r, t, &ebq, "id")),
-            "mssql" => CdcScenario::mssql_with(&label, "id INT PRIMARY KEY, v INT", |r, t| {
-                shape(r, t, &ebq, "id")
-            }),
-            _ => CdcScenario::mongo_with(&label, |r, t| shape(r, t, &ebq, "_id")),
+        let scn = match kind {
+            SourceType::Mysql => {
+                CdcScenario::mysql_with(&label, cols, |r, t| shape(r, t, &ebq, "id"))
+            }
+            SourceType::Postgres => {
+                CdcScenario::pg_with(&label, cols, |r, t| shape(r, t, &ebq, "id"))
+            }
+            SourceType::Mssql => {
+                CdcScenario::mssql_with(&label, "id INT PRIMARY KEY, v INT", |r, t| {
+                    shape(r, t, &ebq, "id")
+                })
+            }
+            SourceType::Oracle => unreachable!("the fleet holds no Oracle leg"),
+            SourceType::Mongo => CdcScenario::mongo_with(&label, |r, t| shape(r, t, &ebq, "_id")),
         };
         // The warehouse table is named after the SOURCE table, not the export.
         let cleanup = ebq.cleanup(&[&scn.table, &format!("{}__changes", scn.table)]);
@@ -596,7 +609,6 @@ fn same_named_configs_share_a_postgres_state_cdc_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    let _mongo = needs::<MongoRs>();
     let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, cdc_shape);
     cdc_cycle(legs, &state);
@@ -611,7 +623,6 @@ fn same_named_configs_share_a_postgres_state_batch_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    let _mongo = needs::<MongoRs>();
     let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, batch_shape);
     batch_cycle(legs, &state);
@@ -627,6 +638,7 @@ fn same_named_incremental_configs_on_a_postgres_state_keep_their_own_cursor() {
     let Some(state) = pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, Mysql, PostgresState)>();
     let name = unique_name("sn_inc");
     let mut pg = pg_connect();
     pg.batch_execute(&format!(

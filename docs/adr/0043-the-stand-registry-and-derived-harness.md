@@ -500,7 +500,7 @@ Amended 2026-12-22 (owner): H15 is accepted and its PR 1 (the registry and its t
 - **Statement-seam stands.** `RIVET_TEST_MYSQL_STMT_STAND` names a service (`mysql-stmt-80`, `mysql-stmt-84`, `mysql-stmt-84-lctn1`) in place of a URL, so the cells declare it.
 - **Verdict contract.** Two proptest cells became `#[test]` functions, so a server that is down stops them once, ahead of the strategy. The ClickHouse leg of `live_cdc_oracle.rs` is mandatory: it skipped when the port was closed.
 - **Check.** Every cell whose list changed ran under `strace` on a stand of its own; the servers it contacted were compared with the servers it declares.
-- **Census.** `require_alive` 12 to 0 (count and pin deleted), ignore reasons that name a service 2340 to 1768, port literals 682 to 673, DSN literals 426 to 424, `CREATE TABLE` 1020 to 1016, `INSERT` 1478 to 1474, DuckDB helper sites 610 to 600 and `copied_lines` 3737 to 3728.
+- **Census.** `require_alive` 12 to 0 (count and pin deleted), ignore reasons that name a service 2340 to 1768, port literals 682 to 673, DSN literals 426 to 424, `CREATE TABLE` 1020 to 1016, `INSERT` 1478 to 1474, DuckDB helper sites 610 to 600 and `copied_lines` 3737 to 3703.
 - **Next.** H4 and H5.
 
 ### H2 as implemented (PR 2 of 2)

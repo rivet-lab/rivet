@@ -251,18 +251,26 @@ fn named(entry: Result<&Entry, StandError>) -> (&'static str, &'static str) {
 
 /// [`needs`] of a body that takes its engine as a value: the engine's primary source, then `N`, in one declaration.
 pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
-    needs_beside::<N>(source_entry(engine))
+    needs_beside::<N>(&[source_entry(engine)])
 }
 
 /// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
 pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
-    needs_beside::<N>(stream_entry(engine))
+    needs_beside::<N>(&[stream_entry(engine)])
 }
 
-/// Declare the entry `(name, service)` and `N` as one declaration.
-fn needs_beside<N: Needs>((name, service): (&'static str, &'static str)) -> N::Held {
-    list_and_end(&[vec![(name, service)], N::entries()].concat());
-    probe_entry(name, service);
+/// [`needs`] of a body over the streams of several engines: the stream source of each of `engines`, then `N`, in one declaration.
+pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
+    let sources: Vec<_> = engines.iter().map(|e| stream_entry(*e)).collect();
+    needs_beside::<N>(&sources)
+}
+
+/// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
+fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
+    list_and_end(&[sources.to_vec(), N::entries()].concat());
+    for (name, service) in sources {
+        probe_entry(name, service);
+    }
     N::hold()
 }
 

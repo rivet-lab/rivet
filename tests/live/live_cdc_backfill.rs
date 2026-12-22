@@ -593,6 +593,7 @@ fn repeated_runs_of_one_config_append_only_the_delta_to_the_changelog() {
     let Some(bq) = BqLive::from_env("cdc_bf_repeat") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (tbl, _guard) = seeded("rivet_bf_bq", 5);
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);

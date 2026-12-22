@@ -25,7 +25,7 @@
 //!
 //! Run: `docker compose up -d postgres && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{MssqlGovernor, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 use std::sync::Arc;
@@ -1036,6 +1036,7 @@ fn pg18_governor_samples_the_modern_checkpointer_catalog() {
         );
         return;
     }
+    needs::<()>();
     let _quiet = quiet_window_guard();
 
     let table = format!("gov_pg18_{}", std::process::id());

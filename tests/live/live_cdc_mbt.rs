@@ -1508,6 +1508,7 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
         skip_live("RIVET_TINYFS_DIR not set — skipping (see the test doc for mounting)");
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let tiny = std::path::PathBuf::from(tiny);
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_enospc");

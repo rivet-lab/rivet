@@ -5122,6 +5122,7 @@ fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
         );
         return;
     }
+    let _pg_cdc_standby = needs::<PgCdcStandby>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("t_standby");
     let slot = unique_name("standby_slot");
@@ -5649,6 +5650,7 @@ fn mysql_cdc_refuses_a_compressed_binlog_instead_of_capturing_nothing() {
     if binlog_compression_needs_the_stand() {
         return;
     }
+    let _mysql = needs::<Mysql>();
     let _serial = quiet_window_guard();
     let root_url = MYSQL_URL.replace("rivet:rivet@", "root:rivet@");
     let _meta = RowMetadata::set(&root_url, "FULL");
@@ -5766,6 +5768,7 @@ fn mysql_cdc_compressed_payload_in_stream_refuses_not_skips() {
     if binlog_compression_needs_the_stand() {
         return;
     }
+    let _mysql = needs::<Mysql>();
     let _serial = quiet_window_guard();
     let root_url = MYSQL_URL.replace("rivet:rivet@", "root:rivet@");
     let _meta = RowMetadata::set(&root_url, "FULL");
@@ -7598,6 +7601,7 @@ fn a_bounded_run_emits_a_distinct_barrier_per_cycle() {
         );
         return;
     }
+    let _postgres_cdc = needs::<PostgresCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_barrier").to_lowercase();
     let slot = unique_name("rivet_barrier_slot").to_lowercase();
@@ -7824,6 +7828,7 @@ fn regenerate_the_pgoutput_fixture_from_the_rig_scenarios() {
         );
         return;
     }
+    let _postgres_cdc = needs::<PostgresCdc>();
 
     let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     let tbl = "rivet_pgout_fx";
@@ -7928,6 +7933,7 @@ fn a_rolled_back_prepared_transaction_is_never_published_postgres() {
         );
         return;
     }
+    let _postgres_cdc = needs::<PostgresCdc>();
 
     let _setting =
         PgSetting::set_with_restart("max_prepared_transactions", "10", "rivet-postgres-cdc-1");
