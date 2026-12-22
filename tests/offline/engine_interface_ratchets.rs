@@ -1480,8 +1480,8 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
 
 #[test]
 fn an_enum_is_engine_like_when_two_variants_name_or_start_with_an_engine() {
-    let engines: Vec<String> = ["Postgres", "Mysql", "Mssql", "Oracle", "Mongo"]
-        .map(String::from)
+    let engines: Vec<String> = rivet::config::SourceType::ALL
+        .map(|e| format!("{e:?}"))
         .to_vec();
     let like = |vs: &[&str]| {
         names_engines(

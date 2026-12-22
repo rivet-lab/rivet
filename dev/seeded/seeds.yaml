@@ -1157,7 +1157,7 @@ seeds:
       postgres:
         switch: unreadable-probe-read-as-no-rows
         cells:
-          - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_postgres
+          - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres
           - parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres
           - a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres
       mysql:
@@ -3248,7 +3248,7 @@ seeds:
         na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
-        - an_incremental_timestamp_cursor_resumes_past_the_last_row
+        - incremental_cursor_oracle
         - a_incremental_run_killed_at_each_point_recovers_oracle
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
@@ -3761,19 +3761,19 @@ seeds:
     engines:
       postgres:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_postgres
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres
       mysql:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mysql
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mysql
       mssql:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mssql
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mssql
       mongo:
         cells:
         - mongo_batch_keyset_no_loss_or_dup
       oracle:
         cells:
-        - parallel_keyset_incremental_on_a_number5_key_delivers_the_source_rows_oracle
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_oracle
   - name: max-file-size-never-checked
     class: the sink never asks whether the open part reached max_file_size, so one part holds the whole export
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -6654,7 +6654,7 @@ seeds:
         cells: [edge_oracle_types_export_losslessly, "lib:an_interval_is_delivered_as_labelled_iso8601_text_and_nothing_next_to_it_is"]
   - name: keyset-key-oracle-exact-number-refused
     class: "the keyset key check refuses every column delivered as text, so an Oracle NUMBER held as exact decimal text (a bare NUMBER, which main pages by correctly) stops with RIVET_PLAN_CHUNK_KEY_UNUSABLE on a table that read every row once before the check"
-    history: "RED on the PR head 2026-11-05: live_oracle keyset_over_a_bare_number_pk_reads_every_row_once and parallel_keyset_reads_every_row_once refused after the merge of #845, which delivers a bare NUMBER as decimal_plain text"
+    history: "RED on the PR head 2026-11-05: live_oracle keyset_over_a_bare_number_pk_reads_every_row_once and its parallel sibling (since deleted) refused after the merge of #845, which delivers a bare NUMBER as decimal_plain text"
     scope: source
     engines:
       postgres:

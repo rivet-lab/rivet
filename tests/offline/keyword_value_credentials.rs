@@ -204,7 +204,8 @@ fn leaks_of(engine: &str, form: &str, url: &str) -> (Vec<String>, Vec<String>) {
 
 /// Every command of `leaks_of` on each engine and form: the sinks that held the secret, after checking each cell wrote the sinks it grades.
 fn leaks_on_every_engine(forms_of: impl Fn(&str) -> Vec<(&'static str, String)>) -> Vec<String> {
-    let cells: Vec<(&str, &str, String)> = ["postgres", "mysql", "mssql", "mongo", "oracle"]
+    let cells: Vec<(&str, &str, String)> = rivet::config::SourceType::ALL
+        .map(rivet::config::SourceType::key_name)
         .into_iter()
         .flat_map(|engine| {
             forms_of(engine)
