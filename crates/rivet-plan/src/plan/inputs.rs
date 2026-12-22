@@ -120,8 +120,9 @@ fn infer_freshness_hint(
 mod tests {
     use super::*;
     use crate::config::{ExportConfig, SourceConfig, TimeColumnType};
+    use crate::plan::PlanDiagnostics;
+    use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
     use crate::plan::test_support::test_plan;
-    use crate::plan::{ChunkedPlan, IncrementalCursorPlan, PlanDiagnostics};
 
     fn export_cfg(name: &str) -> ExportConfig {
         let yaml =

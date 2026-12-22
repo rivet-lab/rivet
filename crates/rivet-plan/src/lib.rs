@@ -1,0 +1,26 @@
+//! Rivet's plan layer (ADR-0044): the resolved plan of a run, its artifacts and the diagnostics a plan reads.
+
+#![deny(clippy::disallowed_methods)]
+
+#[macro_use]
+extern crate rivet_core;
+
+pub(crate) use rivet_core::{config_bail, rivet_bail};
+
+pub mod facade;
+
+mod plan;
+
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::sql;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_num;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_delivery::destination;
+pub(crate) use rivet_delivery::manifest;
+pub(crate) use rivet_source::source;
+pub(crate) use rivet_state::state;
