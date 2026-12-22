@@ -4,6 +4,7 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::load::LoadMode;
 
 macro_rules! define_matrix {
     ($($variant:ident => { slug: $slug:literal, header: $header:literal };)+) => {
@@ -59,6 +60,10 @@ define_matrix! {
         slug: "cli-surface",
         header: "# CLI surface matrix: a contract every command with the flag honours, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `Leaf::ALL` of src/cli/roles.rs, the leaves of the clap tree. The rows that say `Every command` sweep the leaves whose clap arguments hold the flag,\n# so a new command, or a new flag on one, is graded with no edit here. The other rows each name one narrower test.\n\n"
     };
+    LoadMode => {
+        slug: "load-mode",
+        header: "# Load-mode matrix: how `rivet load` and `rivet compact` write to the warehouse, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `LoadMode::ALL` (crates/rivet-load/src/load_settings.rs). Most load modes have their own write contract, so every row runs once: it opens with the modes its subject serves\n# (`Every mode` for a shared seam), names one test and claims only what it asserts. A new load mode, engine or warehouse does not force a row.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
@@ -76,6 +81,7 @@ pub enum Axis {
     Destination,
     Source,
     Command,
+    LoadMode,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -84,6 +90,7 @@ pub enum Column {
     Destination(DestinationType),
     Source(SourceType),
     Command(Leaf),
+    LoadMode(LoadMode),
 }
 
 impl Column {
@@ -93,6 +100,7 @@ impl Column {
             Column::Destination(d) => d.label(),
             Column::Source(s) => s.label(),
             Column::Command(l) => l.path(),
+            Column::LoadMode(m) => m.ledger_str(),
         }
     }
 
@@ -102,6 +110,7 @@ impl Column {
             Column::Destination(_) => "Destination",
             Column::Source(_) => "Source",
             Column::Command(_) => "Command",
+            Column::LoadMode(_) => "LoadMode",
         }
     }
 
@@ -111,6 +120,7 @@ impl Column {
             Column::Destination(d) => ("DestinationType", format!("{d:?}")),
             Column::Source(s) => ("SourceType", format!("{s:?}")),
             Column::Command(l) => ("Leaf", format!("{l:?}")),
+            Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
         }
     }
 }
@@ -120,7 +130,7 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source | Axis::Command => "columns",
+            Axis::Destination | Axis::Source | Axis::Command | Axis::LoadMode => "columns",
         }
     }
 
@@ -139,6 +149,11 @@ impl Axis {
                 .map(Column::Source)
                 .collect(),
             Axis::Command => Leaf::ALL.iter().copied().map(Column::Command).collect(),
+            Axis::LoadMode => LoadMode::ALL
+                .iter()
+                .copied()
+                .map(Column::LoadMode)
+                .collect(),
         }
     }
 }
@@ -148,6 +163,7 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
+        Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
         Matrix::FailLoud
         | Matrix::PoolSplit
         | Matrix::Chunking
@@ -327,7 +343,9 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination | Axis::Command => self.needs.is_empty(),
+            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode => {
+                self.needs.is_empty()
+            }
         }
     }
 
@@ -339,7 +357,7 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) | Column::Command(_) => false,
+                Column::Destination(_) | Column::Command(_) | Column::LoadMode(_) => false,
             })
             .collect()
     }
@@ -5325,6 +5343,726 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/pipeline/apply_cmd.rs",
             test: "redacted_url_gate_requires_a_recovery_path",
+        }),
+    };
+    LoadLoadModeOfEveryExportMode => {
+        matrix: LoadMode,
+        id: "load_mode_of_every_export_mode",
+        what: "Every mode: which load mode an export gets, for every `ExportMode` with and without `keyset_incremental`: `cdc` loads as cdc, `incremental` as incremental, `chunked` as incremental only with `keyset_incremental`, everything else as full.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load_settings.rs",
+            test: "load_mode_of_every_mode_with_and_without_keyset_incremental",
+        }),
+    };
+    LoadFullLoadsTheNewestSnapshotOnly => {
+        matrix: LoadMode,
+        id: "full_loads_the_newest_snapshot_only",
+        what: "full: of several staged runs `latest_full` selects the one that finished last, never all of them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_picks_the_newest_snapshot_not_all",
+        }),
+    };
+    LoadFullSelectionReadsNoLedger => {
+        matrix: LoadMode,
+        id: "full_selection_reads_no_ledger",
+        what: "full: `latest_full` selects the newest of two runs from the runs alone; it is given no record of what is already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_re_materializes_even_when_the_latest_is_already_loaded",
+        }),
+    };
+    LoadFullSelectsNothingFromAnEmptyStaging => {
+        matrix: LoadMode,
+        id: "full_selects_nothing_from_an_empty_staging",
+        what: "full: `latest_full` of no staged runs selects nothing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating",
+        }),
+    };
+    LoadContinuedKeyRunPlansAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_plans_as_append",
+        what: "incremental: a MongoDB `mode: full` export with `source.mongo.resume` plans an append ordered by `_id`; without `resume` it plans a full load with no cursor.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_mongo_resume_export_plans_an_append_ordered_by_its_id",
+        }),
+    };
+    LoadContinuedKeyRunLoadsAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_loads_as_append",
+        what: "incremental: MongoDB `source.mongo.resume` into ClickHouse: the second run's 500 new documents join the first 2000, and the table holds the collection's ids.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mongo_resume_export_into_clickhouse_accumulates_every_run",
+        }),
+    };
+    LoadAppendSelectsOnlyTheNewRunsParts => {
+        matrix: LoadMode,
+        id: "append_selects_only_the_new_runs_parts",
+        what: "Every mode: `select_load_keys` picks the part of the new run named by its manifest and not the file of the run already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_picks_only_the_new_runs_parts",
+        }),
+    };
+    LoadIncrementalViewRanksByCursor => {
+        matrix: LoadMode,
+        id: "incremental_view_ranks_by_cursor",
+        what: "incremental: on BigQuery and Snowflake the current-state view ranks each key's rows by the cursor, NULL cursors last, has `__is_deleted` always FALSE and no delete logic, and drops the meta columns.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
+        }),
+    };
+    LoadIncrementalViewQuotesIdentifiers => {
+        matrix: LoadMode,
+        id: "incremental_view_quotes_identifiers",
+        what: "incremental: the current-state view quotes its names the BigQuery way, and holds no backtick on Snowflake.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_quotes_identifiers_per_dialect",
+        }),
+    };
+    LoadCdcViewRanksByPositionThenSeq => {
+        matrix: LoadMode,
+        id: "cdc_view_ranks_by_position_then_seq",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, the current-state view ranks each key by `__pos`, then `__seq`, keeps the first, and flags a delete instead of dropping it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "every_warehouse_and_engine_orders_by_seq_last_and_drops_meta_columns",
+        }),
+    };
+    LoadCdcViewKeepsSnapshotRowsLive => {
+        matrix: LoadMode,
+        id: "cdc_view_keeps_snapshot_rows_live",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, a snapshot row (NULL `__op` and `__pos`) reads as live and ranks below every change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "snapshot_backfill_rows_are_live_and_rank_oldest_on_every_dialect",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__bigquery",
+        what: "cdc: the BigQuery view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__bigquery",
+        what: "cdc: `rivet compact` on BigQuery over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__snowflake",
+        what: "cdc: the Snowflake view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__snowflake",
+        what: "cdc: `rivet compact` on Snowflake over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedBigquery => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__bigquery",
+        what: "cdc: a MongoDB re-snapshot loaded into BigQuery over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_bigquery",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__snowflake",
+        what: "cdc: a MongoDB re-snapshot loaded into Snowflake over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_snowflake",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMysql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mysql",
+        what: "cdc: a MySQL stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncatePostgres => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__postgres",
+        what: "cdc: a PostgreSQL stream into ClickHouse is baselined again after its slot is dropped, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMssql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mssql",
+        what: "cdc: a SQL Server stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadDeleteIsATombstoneInTheView => {
+        matrix: LoadMode,
+        id: "delete_is_a_tombstone_in_the_view",
+        what: "cdc: a MongoDB delete is a row with `__is_deleted` true in the BigQuery and Snowflake views, and the updated document stays live.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_mongo_cdc_delete_flag",
+        }),
+    };
+    LoadLedgerRecordsTheRunsALoadConsumed => {
+        matrix: LoadMode,
+        id: "ledger_records_the_runs_a_load_consumed",
+        what: "incremental and cdc: a successful load records its extraction runs as loaded for its target table and for no other table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "store_load_records_run_and_marks_source_runs",
+        }),
+    };
+    LoadFailedLoadStaysRetryable => {
+        matrix: LoadMode,
+        id: "failed_load_stays_retryable",
+        what: "incremental and cdc: a failed load is recorded with the runs it tried and marks none of them loaded; a later success marks them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "failed_load_leaves_its_source_runs_retryable",
+        }),
+    };
+    LoadInitialSnapshotBackfillMysql => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mysql",
+        what: "cdc: `initial: snapshot` of a MySQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view, and the Snowflake base after `rivet compact`, hold as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mysql",
+        }),
+    };
+    LoadInitialSnapshotBackfillPostgres => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__postgres",
+        what: "cdc: `initial: snapshot` of a PostgreSQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_pg",
+        }),
+    };
+    LoadInitialSnapshotBackfillMongo => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mongo",
+        what: "cdc: `initial: snapshot` of a MongoDB table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mongo",
+        }),
+    };
+    LoadCompletedSnapshotIsNotTakenAgain => {
+        matrix: LoadMode,
+        id: "completed_snapshot_is_not_taken_again",
+        what: "cdc: when every table's snapshot is recorded as done, the snapshot plan is empty and keeps the evidence a resume needs.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/cdc_job.rs",
+            test: "snapshot_plan_all_done_snapshots_nothing_but_keeps_resume_evidence",
+        }),
+    };
+    LoadMultiplexTablesOnePlanPerTable => {
+        matrix: LoadMode,
+        id: "multiplex_tables_one_plan_per_table",
+        what: "cdc: a `tables:` export builds one load plan per table, each with its own warehouse table and its own staged prefix.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "build_plans_fans_a_multiplex_tables_export_out_to_one_plan_per_table",
+        }),
+    };
+    LoadFullOverwritesItsOwnTableOnly => {
+        matrix: LoadMode,
+        id: "full_overwrites_its_own_table_only",
+        what: "full: a load creates an absent table and overwrites one a rivet load wrote; a table with another clustering, one with no record of a rivet load, and a view are refused with nothing written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_overwrites_its_own_table_and_refuses_the_rest",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogIncremental => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__incremental",
+        what: "incremental: the first append over a table a full load wrote adopts it as `<table>__changes`, then appends and creates the view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_becomes_the_changelog_before_the_first_append",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogCdc => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__cdc",
+        what: "cdc: the first append over a table a full load wrote adopts it before it appends.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_is_adopted_on_the_cdc_path_too",
+        }),
+    };
+    LoadCleanupSourceEndToEndFull => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__full",
+        what: "full: a MySQL table loaded into BigQuery and Snowflake with `cleanup_source: true` equals the source in rows, distinct ids, NULL counts and types, and the staged files are gone; the values are compared on BigQuery.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_smoke_batch_mysql",
+        }),
+    };
+    LoadCleanupSourceEndToEndIncremental => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__incremental",
+        what: "incremental: two MySQL runs into BigQuery with `cleanup_source: true`: the view holds every row once at its newest cursor with no tombstone, and the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_incremental_dedup_mysql",
+        }),
+    };
+    LoadLoadIsTypedFromItsOwnRun => {
+        matrix: LoadMode,
+        id: "load_is_typed_from_its_own_run",
+        what: "full: on a state database shared by two configs whose exports have one name, the load of the MySQL export has the columns of its own run, not those of the PostgreSQL export that wrote the name last.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec_pin.rs",
+            test: "a_load_is_typed_from_its_own_run_not_from_the_last_writer_of_its_name",
+        }),
+    };
+    LoadEachRunKeepsItsOwnSpec => {
+        matrix: LoadMode,
+        id: "each_run_keeps_its_own_spec",
+        what: "Every mode: the state keeps the columns and key of each run, while the row by export name follows the last writer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "each_run_keeps_its_own_spec_while_the_by_name_row_follows_the_last_writer",
+        }),
+    };
+    LoadRunSpecBorrowsOnlyTheInitKey => {
+        matrix: LoadMode,
+        id: "run_spec_borrows_only_the_init_key",
+        what: "Every mode: a run that recorded no key takes the key `init` recorded, and never a key another run wrote.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "the_run_spec_borrows_an_init_recorded_key_but_never_another_runs",
+        }),
+    };
+    LoadPerTableLoadOverride => {
+        matrix: LoadMode,
+        id: "per_table_load_override",
+        what: "cdc: a `tables:` export takes a `load: tables:` block per table over the export's and the top-level one: partition, key and clustering.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_multiplex_export_takes_per_table_load_overrides",
+        }),
+    };
+    LoadOneLoadPerTableAtATime => {
+        matrix: LoadMode,
+        id: "one_load_per_table_at_a_time",
+        what: "Every mode: the load lease of a warehouse table (SQLite state) is refused to a second holder until the first drops it; another table's lease is free.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_lease.rs",
+            test: "a_second_load_of_the_same_table_waits_for_the_first_to_release",
+        }),
+    };
+    LoadByNamePlanDefersItsKeyFit => {
+        matrix: LoadMode,
+        id: "by_name_plan_defers_its_key_fit",
+        what: "incremental: a plan built from the spec by export name may name a key that spec lacks, and `check_spec_fit` then refuses it; a column named like a rivet meta column is refused in a cdc load and allowed in a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_by_name_plan_defers_its_key_fit_to_the_pin_and_still_owes_it",
+        }),
+    };
+    LoadInitRunLoadCompactPostgres => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__postgres",
+        what: "incremental: the config `rivet init --mode incremental` writes for a PostgreSQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_postgres",
+        }),
+    };
+    LoadInitRunLoadCompactMysql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mysql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a MySQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mysql",
+        }),
+    };
+    LoadInitRunLoadCompactMssql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mssql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a SQL Server table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mssql",
+        }),
+    };
+    LoadBaseAndBufferCycleMysql => {
+        matrix: LoadMode,
+        id: "base_and_buffer_cycle__mysql",
+        what: "cdc: under `backfill: auto` into BigQuery the baseline is a physical table with the flag as data, changes wait in `<table>__changes`, and compact merges them, keeps a delete as a flag, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags",
+        }),
+    };
+    LoadWholeTablePassByModeAndLayout => {
+        matrix: LoadMode,
+        id: "whole_table_pass_by_mode_and_layout",
+        what: "Every mode: which run is a whole-table pass: a full load, and a full leg of a cdc stream under the base-and-buffer layout; a cdc leg, a full leg under the view layout and an incremental run are not.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_whole_table_pass_is_a_full_load_or_a_base_and_buffer_baseline_leg",
+        }),
+    };
+    LoadEmptyFullRunReachesTheWarehouse => {
+        matrix: LoadMode,
+        id: "empty_full_run_reaches_the_warehouse",
+        what: "full: a run with no rows still reaches the warehouse write, with no files.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "an_empty_full_run_reaches_the_warehouse_write",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesMysql => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__mysql",
+        what: "cdc: a MySQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_mysql",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesPostgres => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__postgres",
+        what: "cdc: a PostgreSQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_postgres",
+        }),
+    };
+    LoadTableEmptyAtBaselineCompactsAsANoOp => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_compacts_as_a_no_op",
+        what: "cdc: the load of an empty MySQL baseline says it created the base empty, compact then exits 0 with nothing to merge, and a second load does not write the base again.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "a_table_empty_at_baseline_gets_an_empty_base_and_compact_says_the_no_op",
+        }),
+    };
+    LoadMissingBaseOfAnEmptyBaselineIsBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_of_an_empty_baseline_is_built",
+        what: "cdc: a state of rivet 0.31 or older, with the empty baseline recorded as loaded and no base, is healed by the next load, once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_base_an_empty_baseline_never_built_is_built_by_the_next_load",
+        }),
+    };
+    LoadMissingBaseThatMayHaveHeldRowsIsNotBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_that_may_have_held_rows_is_not_built",
+        what: "cdc: a missing base is not built empty when a compaction merged rows, two baselines ran, the baseline had rows, no baseline is recorded, or the layout is a view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_missing_base_that_may_have_held_rows_is_never_built_empty",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLivePostgres => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__postgres",
+        what: "cdc: a PostgreSQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_postgres",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMysql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mysql",
+        what: "cdc: a MySQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mysql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMssql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mssql",
+        what: "cdc: a SQL Server baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mssql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMongo => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mongo",
+        what: "cdc: a MongoDB baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mongo",
+        }),
+    };
+    LoadCompactMergeSqlFlagsAndPrunesBigquery => {
+        matrix: LoadMode,
+        id: "compact_merge_sql_flags_and_prunes__bigquery",
+        what: "cdc: the BigQuery MERGE of `rivet compact` flags a tombstone and never deletes, un-flags a row written again, inserts no unknown deleted key, and bounds the buffer and the base by the same constants.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/cdc_tests.rs",
+            test: "compact_merge_flags_deletes_and_prunes_both_sides_by_constants",
+        }),
+    };
+    LoadCompactCycleSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__postgres",
+        what: "cdc: a PostgreSQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_postgres",
+        }),
+    };
+    LoadCompactCycleSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mysql",
+        what: "cdc: a MySQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mysql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMssql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mssql",
+        what: "cdc: a SQL Server stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mssql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMongo => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mongo",
+        what: "cdc: a MongoDB stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mongo",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__postgres",
+        what: "incremental: a PostgreSQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_postgres",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__mysql",
+        what: "incremental: a MySQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_mysql",
+        }),
+    };
+    LoadWholeTablePassOverABufferedBaseIsRefused => {
+        matrix: LoadMode,
+        id: "whole_table_pass_over_a_buffered_base_is_refused",
+        what: "incremental and cdc: `refuse_stale_buffer` stops a whole-table pass while `<table>__changes` holds rows, or cannot be read, and names both recoveries; an empty or absent buffer and the view layout pass.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_whole_table_pass_over_a_buffered_base_is_refused_until_the_buffer_is_dealt_with",
+        }),
+    };
+    LoadRunAfterThePinnedOneIsRefused => {
+        matrix: LoadMode,
+        id: "run_after_the_pinned_one_is_refused",
+        what: "Every mode: a run that finished after the run the plan was typed from is refused for this cycle, and the refusal names both.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_run_that_finished_after_the_pinned_one_is_refused_this_cycle",
+        }),
+    };
+    LoadAppendSkipsTheRunsAlreadyLoaded => {
+        matrix: LoadMode,
+        id: "append_skips_the_runs_already_loaded",
+        what: "incremental and cdc: `select_runs` leaves out a run the ledger holds as loaded, and with no ledger entries selects every run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_append_modes_filter_loaded_and_load_all_when_stateless",
+        }),
+    };
+    LoadFullReloadsALoadedRun => {
+        matrix: LoadMode,
+        id: "full_reloads_a_loaded_run",
+        what: "full: `select_runs` selects the newest run even when the ledger holds it as loaded, and only that run when the ledger is empty.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_picks_the_latest_even_when_loaded_and_even_when_stateless",
+        }),
+    };
+    LoadFailedLedgerReadStopsAnAppend => {
+        matrix: LoadMode,
+        id: "failed_ledger_read_stops_an_append",
+        what: "Every mode: a failed read of the ledger is fatal to an incremental and a cdc load and not to a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "a_failed_ledger_read_stops_an_append_but_not_an_overwrite",
+        }),
+    };
+    LoadPartsFallBackToTheListing => {
+        matrix: LoadMode,
+        id: "parts_fall_back_to_the_listing",
+        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part",
+        }),
+    };
+    LoadTableBesideAChangelogIsRefused => {
+        matrix: LoadMode,
+        id: "table_beside_a_changelog_is_refused",
+        what: "incremental: a `<table>` beside an existing `<table>__changes` is refused, and nothing is renamed or appended.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_table_beside_an_existing_changelog_is_refused_untouched",
+        }),
+    };
+    LoadStagingNameIsReservedInEveryMode => {
+        matrix: LoadMode,
+        id: "staging_name_is_reserved_in_every_mode",
+        what: "Every mode of `LoadMode::ALL`: an export into `<table>__staging` beside an export into `<table>` is refused, in either order.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode",
+        }),
+    };
+    LoadTablesOutsideCdcIsRefused => {
+        matrix: LoadMode,
+        id: "tables_outside_cdc_is_refused",
+        what: "full: `tables:` on a `mode: full` export is refused when the config is read.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/tests/validation.rs",
+            test: "tables_outside_cdc_mode_is_rejected",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableBigquery => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__bigquery",
+        what: "full: a PostgreSQL table loaded into BigQuery, emptied at the source, exported and loaded again: the BigQuery table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_warehouse_table",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableClickhouse => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__clickhouse",
+        what: "full: a PostgreSQL table loaded into ClickHouse, truncated at the source, exported and loaded again: the ClickHouse table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_clickhouse_table",
         }),
     };
     CliSurfaceLastZeroEveryCommand => {

@@ -42,6 +42,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const CI: &str = ".github/workflows/mutants.yml";
 const CLASSIFY: &str = ".github/scripts/mutants_classify.py";
+const REACH: &str = ".github/scripts/mutants_reach.py";
 
 fn root() -> &'static str {
     env!("CARGO_MANIFEST_DIR")
@@ -112,6 +113,17 @@ fn job_shell(job: &str, floor: usize) -> String {
          wrong, and every needle below would miss against an empty haystack.",
     );
     shell
+}
+
+/// The text of the partition script, which both `mutants-plan` and `mutants-reach` must run.
+fn reach_script() -> String {
+    for (job, floor) in [("mutants-plan", 40), ("mutants-reach", 1)] {
+        assert!(
+            job_shell(job, floor).contains(&format!("python3 {REACH}")),
+            "{CI}: job `{job}` does not run {REACH}, so its diff is never partitioned"
+        );
+    }
+    super::nonvacuity::subject_text(REACH)
 }
 
 /// The classifier's own unit checks — executed, so they have a call site here
@@ -263,78 +275,23 @@ fn only_a_function_measured_at_zero_leaves_the_graded_class() {
 /// the job's `run:` shell with comments stripped, so the long comment blocks
 /// above each command — which name these very invocations — cannot satisfy it.
 ///
-/// RED-proven four times, each with the rest of this file staying green:
-/// replacing the MEASURED partition branch with `true` (the workflow still
-/// calls the classifier and still grades one undifferentiated pile — caught on
-/// `--extents fn-extents.tsv`); turning the post-exclusion `verify` into
-/// `if false`; restoring the audit's `[ -s p2-audit/mutants.out/caught.txt ]`
-/// test in place of the scoped `audit p2.txt`; and deleting the `--self-test`
-/// step from `gate-scripts`.
+/// The partition itself is graded by the script's own self-test, which CI's `gate-scripts` job runs. The audit needle is RED-proven by restoring
+/// the `[ -s p2-audit/mutants.out/caught.txt ]` test in place of the scoped `audit p2.txt`.
 #[test]
 fn the_mutation_gate_actually_invokes_the_prioritiser() {
-    let mutate = format!(
-        "{}\n{}",
-        job_shell("mutants-plan", 40),
-        job_shell("mutants-in-diff", 40)
+    reach_script();
+    let mutate = job_shell("mutants-in-diff", 40);
+    super::nonvacuity::require_needle(
+        &mutate,
+        "mutants.yml's `mutants-in-diff` shell",
+        "audit p2.txt",
+        1,
+        "The mutation gate must invoke `audit p2.txt`, the P2-audit's oracle scoped to the class it audits: reading the \
+         audit run's caught.txt directly counts kills on mutants cargo-mutants could not exclude from that run as proof \
+         the classification lied.",
     );
-    for (needle, why) in [
-        (
-            "mutants_classify.py reach",
-            "the offline-reach measurement — without it nothing is measured and the gate \
-             cannot tell an assertion gap from a live-only body",
-        ),
-        (
-            "partition diff-list.txt",
-            "the classification of THIS diff's mutants",
-        ),
-        (
-            // The MEASURED branch specifically. `partition` is invoked twice —
-            // once with the coverage extents and once without — and only the
-            // first one prioritises anything; losing it leaves a workflow that
-            // still calls the classifier and still grades one undifferentiated
-            // pile, which is the defect wearing the fix's clothes.
-            "--extents fn-extents.tsv",
-            "the classification's only MEASURED input; without it the partition \
-             is the no-coverage fallback and nothing is ever prioritised",
-        ),
-        (
-            "--src src",
-            "the rule that a file a test reads as TEXT (`include_str!`) stays graded; without \
-             it a stub those tests kill unexecuted reads as `oracle-lied` (PR #314, run.rs)",
-        ),
-        (
-            "verify p1.txt p1-check.txt",
-            "the check that the generated exclusions removed exactly the report-only class; \
-             without it an over-broad pattern silently un-grades blocking mutants",
-        ),
-        (
-            // The audit's oracle must be SCOPED to p2.txt. Reading
-            // `caught.txt` directly (`[ -s ... ]`, as this step did until
-            // 2026-08-22) grades kills on mutants that were never in the
-            // report-only class: cargo-mutants 27.1.0 cannot exclude a
-            // `Genre::StructField` mutant at all, so any the diff contains
-            // leak into the audit corpus whatever the P1 exclusions say. PR
-            // #265 failed `oracle-lied` on four such leaks with 0 of its 68
-            // graded mutants missed.
-            "audit p2.txt",
-            "the P2-audit's oracle, scoped to the class it audits; reading the audit run's \
-             caught.txt directly counts kills on mutants cargo-mutants could not exclude \
-             from that run as proof the classification lied",
-        ),
-    ] {
-        super::nonvacuity::require_needle(
-            &mutate,
-            "mutants.yml's `mutants-in-diff` shell",
-            needle,
-            1,
-            &format!(
-                "The mutation gate must invoke `{needle}` — it is {why}. If the command moved, \
-                 re-point this guard at it; a prioritiser nobody calls leaves the workflow \
-                 grading the old undifferentiated pile while this file reports green."
-            ),
-        );
-    }
-    super::nonvacuity::require_gate_self_test(".github/scripts/mutants_classify.py");
+    super::nonvacuity::require_gate_self_test(CLASSIFY);
+    super::nonvacuity::require_gate_self_test(REACH);
 }
 
 /// The graded set and the exclusions a shard applies are decided once, in the plan.
@@ -387,7 +344,8 @@ fn every_state_the_prioritiser_can_publish_is_handled_by_the_workflow() {
 
     // Both jobs: the run job SETS these, the verdict job READS them.
     let shell = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
+        reach_script(),
         job_shell("mutants-plan", 40),
         job_shell("mutants-in-diff", 40),
         job_shell("mutants-verdict", 20)
