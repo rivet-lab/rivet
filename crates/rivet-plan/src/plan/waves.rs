@@ -4,7 +4,7 @@ use crate::plan::CostClass;
 
 /// One export, as the packer sees it.
 #[derive(Debug, Clone)]
-pub(crate) struct PackItem {
+pub struct PackItem {
     pub name: String,
     /// The operator's tier (the export's existing `wave:`), or the cost model's recommendation when the operator set none.
     pub tier: u32,
@@ -17,7 +17,7 @@ pub(crate) struct PackItem {
 
 /// A packed wave: sequential number and its members (names).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PackedWave {
+pub struct PackedWave {
     pub number: u32,
     pub members: Vec<String>,
 }
@@ -32,7 +32,7 @@ fn k_for(class: CostClass) -> usize {
 }
 
 /// Pack items into waves: within each tier, duration-DESC, consecutive groups of K (K from the group's FIRST.
-pub(crate) fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
+pub fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
     let mut tiers: std::collections::BTreeMap<u32, Vec<&PackItem>> =
         std::collections::BTreeMap::new();
     for it in items {

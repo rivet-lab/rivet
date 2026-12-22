@@ -76,7 +76,7 @@ If you want to track a concept from this glossary back to the implementation:
 - Journal — `crates/rivet-config/src/journal.rs` (top-level) + `crates/rivet-state/src/state/journal_store.rs`
 - Progression — `crates/rivet-state/src/state/progression.rs` ([ADR-0008](adr/0008-export-progression.md))
 - Validate / reconcile (CLI) — `src/pipeline/{validate, reconcile_cmd}.rs`
-- Plan / apply — `src/pipeline/{plan_cmd, apply_cmd}.rs` + `src/plan/`
+- Plan / apply — `src/pipeline/{plan_cmd, apply_cmd}.rs` + `crates/rivet-plan/src/plan/`
 
 ## Where to go next
 
