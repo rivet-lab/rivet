@@ -46,6 +46,7 @@ pub fn connect(
 
 #[cfg(not(feature = "oracle"))]
 mod without_oracle {
+    use crate::source::preflight::{ExportProbe, ProbedSource};
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -184,6 +185,22 @@ mod without_oracle {
             _incarnation: Option<&str>,
             _parallel: usize,
         ) -> Result<Vec<Box<dyn KeyRange>>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn open_export_probe<'a>(
+            &self,
+            _source: ProbedSource<'a>,
+        ) -> Result<Box<dyn ExportProbe + 'a>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<()> {
             Err(oracle_feature_missing())
         }
     }

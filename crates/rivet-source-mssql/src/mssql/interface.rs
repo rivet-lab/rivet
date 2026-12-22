@@ -13,6 +13,7 @@ use crate::source::cdc::{
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The SQL Server engine, as the shared source code asks it.
 pub struct MssqlEngine;
@@ -183,5 +184,18 @@ impl EngineInterface for MssqlEngine {
         _parallel: usize,
     ) -> Result<Vec<Box<dyn KeyRange>>> {
         Err(no_key_ranges(SourceType::Mssql))
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        super::preflight::open(source)
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<()> {
+        Ok(())
     }
 }

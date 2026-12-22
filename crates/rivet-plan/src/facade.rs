@@ -23,13 +23,10 @@ pub mod plan {
     pub use rivet_load::facade::{load_settings, rollover};
     pub mod analysis {
         pub use crate::plan::analysis::{
-            ChunkSparsityInfo, ProbeFacts, assemble_diagnostic, auto_pk_probe_target,
-            build_suggestion, check_connection_limit, check_dense_surrogate_cost,
-            check_parallel_memory_risk, check_sparse_range, chunk_sparsity_from_counts,
-            collect_warnings, compute_verdict, derive_strategy, index_probe_target,
-            overlay_measured_rows, preflight_base_table, preflight_range_col_resolved,
-            recommend_parallelism, recommend_profile, resolve_preflight_base_query,
-            whole_table_relation,
+            ChunkSparsityInfo, build_suggestion, check_connection_limit,
+            check_dense_surrogate_cost, check_parallel_memory_risk, check_sparse_range,
+            chunk_sparsity_from_counts, compute_verdict, derive_strategy, overlay_measured_rows,
+            recommend_parallelism, recommend_profile,
         };
     }
     pub mod build {
@@ -60,6 +57,9 @@ pub mod plan {
             HIVE_NULL_PARTITION, NULL_BUCKET_LABEL, build_chunk_query_sql, build_null_count_query,
             generate_ranges, is_child_label,
         };
+    }
+    pub mod preflight {
+        pub use crate::plan::preflight::{diagnose_exports, get_export_diagnostic};
     }
     pub mod recommend {
         pub use crate::plan::recommend::recommend_export;

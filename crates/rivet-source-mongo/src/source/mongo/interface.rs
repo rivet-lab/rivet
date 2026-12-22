@@ -13,6 +13,7 @@ use crate::source::cdc::{
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The MongoDB engine, as the shared source code asks it.
 pub struct MongoEngine;
@@ -201,6 +202,19 @@ impl EngineInterface for MongoEngine {
                 })
             })
             .collect())
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        Ok(super::preflight::open(source))
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<()> {
+        Ok(())
     }
 }
 
