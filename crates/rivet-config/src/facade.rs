@@ -17,7 +17,9 @@ pub mod config {
         resolve_vars, source_state_key, unset_vars,
     };
     pub mod capability {
-        pub use crate::config::capability::{Capability, EngineCapabilities};
+        pub use crate::config::capability::{
+            Capability, EngineCapabilities, ProgressIdentity, TableNames, table_names,
+        };
     }
     pub mod capability_cells {
         pub use crate::config::capability_cells::{

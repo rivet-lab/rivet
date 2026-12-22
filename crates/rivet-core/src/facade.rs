@@ -166,7 +166,8 @@ pub mod sql {
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, quote_for_source,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
+            orders_uuid_as_text, quote_for_source, sampler_estimate_sql, spelled_dialect,
         };
     }
 }

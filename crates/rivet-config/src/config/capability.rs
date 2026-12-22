@@ -51,6 +51,24 @@ pub struct Refusal {
     pub why: String,
 }
 
+/// How an engine reads a configured table name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableNames {
+    /// The text up to the first dot is the schema, the rest the table.
+    Qualified,
+    /// The whole text is the name; a dot is part of it.
+    Literal,
+}
+
+/// What ties stored progress to the table it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressIdentity {
+    /// The table's name.
+    Name,
+    /// The incarnation the server lists for the name: a table dropped and made again is another one.
+    Incarnation,
+}
+
 /// What an engine answers for one capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -120,6 +138,16 @@ impl Capability {
     }
 }
 
+/// How `engine` reads a configured table name.
+pub fn table_names(engine: SourceType) -> TableNames {
+    match engine {
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+            TableNames::Qualified
+        }
+        SourceType::Mongo => TableNames::Literal,
+    }
+}
+
 /// The answers an engine gives to each capability.
 pub trait EngineCapabilities {
     /// This engine's answer for `capability`.
@@ -136,6 +164,12 @@ pub trait EngineCapabilities {
 
     /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
     fn range_split(self) -> Answer;
+
+    /// Why a delivered export cannot be recounted at the source, or `None` when it can.
+    fn recount_gap(self) -> Option<&'static str>;
+
+    /// What ties an export's stored progress to the table it was read from.
+    fn progress_identity(self) -> ProgressIdentity;
 
     /// Whether a CDC stream from this engine can load into a warehouse.
     fn cdc_load(self) -> Answer;
@@ -214,6 +248,24 @@ impl EngineCapabilities for SourceType {
                 codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                 "this engine has no inline SQL range literal to split an export on",
             )),
+        }
+    }
+
+    fn recount_gap(self) -> Option<&'static str> {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                None
+            }
+            SourceType::Mongo => Some("a MongoDB source has no SQL to count with"),
+        }
+    }
+
+    fn progress_identity(self) -> ProgressIdentity {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                ProgressIdentity::Name
+            }
+            SourceType::Mongo => ProgressIdentity::Incarnation,
         }
     }
 
@@ -404,6 +456,31 @@ mod tests {
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
+    }
+
+    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with.
+    #[test]
+    fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {
+        use ProgressIdentity::{Incarnation, Name};
+        use TableNames::{Literal, Qualified};
+        assert_eq!(
+            SourceType::ALL.map(table_names),
+            [Qualified, Qualified, Qualified, Qualified, Literal]
+        );
+        assert_eq!(
+            SourceType::ALL.map(SourceType::progress_identity),
+            [Name, Name, Name, Name, Incarnation]
+        );
+        assert_eq!(
+            SourceType::ALL.map(SourceType::recount_gap),
+            [
+                None,
+                None,
+                None,
+                None,
+                Some("a MongoDB source has no SQL to count with")
+            ]
+        );
     }
 
     /// The registry lists every mode and every standalone capability once.

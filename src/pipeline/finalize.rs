@@ -1,5 +1,6 @@
 //! **Layer: Coordinator** (post-run finalization steps)
 
+use crate::config::capability::{TableNames, table_names};
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
@@ -221,6 +222,25 @@ fn record_value_checks(
     builder.set_nulled_cells(&summary.nulled_cells);
 }
 
+/// The schema and table the manifest names as the source, read from the plan's table or else from the export's name.
+fn source_identity(plan: &ResolvedRunPlan, export_name: &str) -> (Option<String>, Option<String>) {
+    let split = |name: &str| match name.split_once('.') {
+        Some((s, t)) if !s.is_empty() && !t.is_empty() => Some((s.to_string(), t.to_string())),
+        Some(_) | None => None,
+    };
+    match (
+        table_names(plan.source.source_type),
+        plan.source_table.as_deref(),
+    ) {
+        (TableNames::Literal, table) => (None, table.map(str::to_string)),
+        (TableNames::Qualified, Some(table)) => match split(table) {
+            Some((schema, name)) => (Some(schema), Some(name)),
+            None => (None, Some(table.to_string())),
+        },
+        (TableNames::Qualified, None) => split(export_name).unzip(),
+    }
+}
+
 fn write_run_manifest(
     plan: &ResolvedRunPlan,
     export_family: &str,
@@ -288,23 +308,7 @@ fn write_run_manifest(
 
     let source_engine = plan.source.source_type.label();
 
-    let mongo = plan.source.source_type == crate::config::SourceType::Mongo;
-    let (source_schema, source_table) = match plan.source_table.as_deref() {
-        Some(t) if mongo => (None, Some(t.to_string())),
-        Some(t) => match t.split_once('.') {
-            Some((s, tbl)) if !s.is_empty() && !tbl.is_empty() => {
-                (Some(s.to_string()), Some(tbl.to_string()))
-            }
-            _ => (None, Some(t.to_string())),
-        },
-        None if mongo => (None, None),
-        None => match summary.export_name.split_once('.') {
-            Some((s, t)) if !s.is_empty() && !t.is_empty() => {
-                (Some(s.to_string()), Some(t.to_string()))
-            }
-            _ => (None, None),
-        },
-    };
+    let (source_schema, source_table) = source_identity(plan, &summary.export_name);
 
     let started_at = summary
         .journal
