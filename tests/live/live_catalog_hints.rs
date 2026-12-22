@@ -16,6 +16,9 @@ use std::path::Path;
 
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
+use crate::live_mysql_chunked::{
+    a_memory_budget_shrinks_the_chunk, chunking_resolves_the_primary_key,
+};
 use arrow::array::AsArray;
 use arrow::array::types::Decimal128Type;
 use arrow::datatypes::DataType;
@@ -143,41 +146,8 @@ fn table_shortcut_runs_end_to_end_with_catalog_hints() {
 #[ignore = "live: requires docker compose stand"]
 fn chunked_auto_resolves_chunk_column_from_pk() {
     let _pg = needs::<Postgres>();
-
-    // seed_pg_numeric_table creates `(id BIGINT PRIMARY KEY, name TEXT, …)`.
-    // Our auto-resolver should detect `id` as the integer PK.
-    let tbl = seed_pg_numeric_table(2_000);
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::pg_batch(&format!("public.{}", tbl.name()))
-        .mode("chunked")
-        .export_line("chunk_size: 500")
-        .export_line("compression: snappy")
-        .export_named("chunked_auto_pk")
-        .dest_path(out_dir.clone());
-
-    let out = rig.run_args(&[]);
-    assert!(
-        out.status.success(),
-        "chunked + table: with no explicit chunk_column must auto-resolve from PK:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-
-    // 2,000 rows / chunk_size 500 ⇒ exactly 4 parquet files — proves chunking
-    // ran with the PK as the chunk column (otherwise we'd get 0 or 1 files).
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
-        .expect("read out_dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
-    assert_eq!(
-        pq.len(),
-        4,
-        "expected 4 chunk files for 2k rows / 500 chunk_size, got {}",
-        pq.len()
-    );
+    let (table, _drop) = SqlEngine::Pg.numeric_table(2_000);
+    chunking_resolves_the_primary_key(SqlEngine::Pg, &format!("public.{table}"), &[]);
 }
 
 // ── small-table escape downgrades chunked → snapshot ─────────────────────
@@ -225,43 +195,14 @@ fn chunked_small_table_downgrades_to_snapshot() {
 fn chunked_memory_budget_derives_chunk_size() {
     let _pg = needs::<Postgres>();
 
-    // Wide-row fixture: ~600 char payload ⇒ pg_class will report a row size
-    // well above the 600-byte minimum so chunk_size lands well below 100k.
     let tbl = seed_pg_wide_table(20_000, 600);
-    let mut c = pg_connect();
-    c.batch_execute(&format!("ANALYZE {}", tbl.name()))
-        .expect("analyze");
-
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::pg_batch(&format!("public.{}", tbl.name()))
-        .mode("chunked")
-        .export_line("chunk_size_memory_mb: 4")
-        .export_line("compression: snappy")
-        .export_named("budgeted")
-        .dest_path(out_dir.clone());
-
-    let out = rig.run_args(&[]);
-    assert!(
-        out.status.success(),
-        "mem-budgeted chunked run must succeed:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-
-    // 4 MB ÷ ~600 B/row ⇒ ~7k rows/chunk, clamped to 10_000. For 20k rows
-    // we expect exactly 2 chunks. The lower bound (≥2) is the key invariant —
-    // the budget DID shrink the chunk below the default 100k.
-    let pq: Vec<_> = std::fs::read_dir(&out_dir)
-        .expect("read out_dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("parquet"))
-        .collect();
-    assert!(
-        pq.len() >= 2,
-        "memory budget should have produced ≥2 chunk files (default chunk_size would have given 1); got {}",
-        pq.len(),
+    SqlEngine::Pg.refresh_row_estimate(tbl.name());
+    a_memory_budget_shrinks_the_chunk(
+        SqlEngine::Pg,
+        &format!("public.{}", tbl.name()),
+        "budgeted",
+        "chunk_size_memory_mb: 4",
+        &[],
     );
 }
 
