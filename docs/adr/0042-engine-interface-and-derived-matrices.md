@@ -109,6 +109,8 @@ One module holds the dialect facts shared by SQL engines: identifier quoting, th
 
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
 
+Amendment 2026-12-22 (temporal literals): how an engine spells a date or a timestamp literal so it parses whatever the session's date settings are (SQL Server `YYYYMMDD` and ISO `T`, Oracle `DATE` / `TIMESTAMP`) is one match of the dialect module, `temporal_form` behind `date_format()`, `date_literal()` and `timestamp_literal()`. The tables in `crates/rivet-plan/src/plan/partition.rs` (`date_literal`, `date_literal_format`) and `crates/rivet-plan/src/plan/contract.rs` (`time_window_query`) are gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`.
+
 ### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
 `AdaptiveBatchController` (`src/source/batch_controller.rs`) stays the one place of the batch-size state machine. The first read call is `PROBE_BATCH_SIZE` (500) rows, and the per-engine floors stay as they are: Oracle `.max(1)`, MySQL and MSSQL `.max(PROBE_BATCH_SIZE)`, Postgres `.max(100)`. The owner decided this on 2026-12-08, and step 5 does not change it.

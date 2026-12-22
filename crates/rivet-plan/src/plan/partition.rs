@@ -3,7 +3,7 @@
 use chrono::{Datelike, Months, NaiveDate};
 
 use crate::config::PartitionGranularity;
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, date_literal};
 use crate::sql::strip_select_star_from;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
@@ -105,23 +105,6 @@ pub(crate) fn apply_bucket(
     }
 }
 
-/// A date bound as a SQL literal this engine parses regardless of session settings.
-pub(crate) fn date_literal(engine: SqlEngine, date: NaiveDate) -> String {
-    let text = date.format(date_literal_format(engine));
-    match engine {
-        SqlEngine::Oracle => format!("DATE '{text}'"),
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => format!("'{text}'"),
-    }
-}
-
-/// The date-literal spelling that this engine parses unambiguously regardless of session `DATEFORMAT` / `LANGUAGE` settings.
-pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
-    match engine {
-        SqlEngine::Mssql => "%Y%m%d",
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => "%Y-%m-%d",
-    }
-}
-
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
 pub fn build_chunk_query_sql(
     base_query: &str,
@@ -132,7 +115,7 @@ pub fn build_chunk_query_sql(
     engine: crate::sql::dialect::SqlEngine,
 ) -> String {
     let quoted_col = crate::sql::quote_ident(engine, order_column);
-    let date_fmt = crate::plan::partition::date_literal_format(engine);
+    let date_fmt = crate::sql::dialect::date_format(engine);
     let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive();
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
@@ -610,8 +593,9 @@ mod tests {
 
 #[cfg(test)]
 mod date_literal_dialect_tests {
-    use super::{PartitionRange, build_range_query, date_literal, date_literal_format};
+    use super::{PartitionRange, build_range_query, date_literal};
     use crate::sql::dialect::SqlEngine;
+    use crate::sql::dialect::date_format as date_literal_format;
     use chrono::NaiveDate;
 
     fn day(s: &str) -> NaiveDate {
