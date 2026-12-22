@@ -6,6 +6,7 @@ use arrow::array::{Array, Int64Array};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use arrow::record_batch::RecordBatch;
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 use rivet::source::{BatchSink, ExportRequest, Source};
@@ -406,9 +407,9 @@ fn a_source_answers_every_method_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_source_answers_every_method_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("conf");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
