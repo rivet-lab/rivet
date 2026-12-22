@@ -113,7 +113,6 @@ impl EngineInterface for OracleEngine {
         Ok(())
     }
 
-
     fn cdc_baseline_reads(
         &self,
         _url: &str,

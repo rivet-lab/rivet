@@ -124,7 +124,7 @@ impl EngineInterface for MongoEngine {
     ) -> Result<()> {
         let checkpoint = checkpoint.map(|raw| resolve_checkpoint(raw, config_dir));
         super::id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
-
+    }
 
     fn cdc_baseline_reads(
         &self,

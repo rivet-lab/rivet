@@ -132,7 +132,6 @@ impl EngineInterface for MssqlEngine {
         Ok(())
     }
 
-
     fn cdc_baseline_reads(
         &self,
         url: &str,

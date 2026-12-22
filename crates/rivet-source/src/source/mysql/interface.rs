@@ -121,7 +121,6 @@ impl EngineInterface for MysqlEngine {
         Ok(())
     }
 
-
     fn cdc_baseline_reads(
         &self,
         url: &str,

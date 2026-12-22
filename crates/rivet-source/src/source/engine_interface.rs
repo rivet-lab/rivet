@@ -164,7 +164,7 @@ pub trait KeyRange: Send {
 }
 
 /// The refusal of an engine that splits no key ranges for a parallel read.
-pub(crate) fn no_key_ranges(engine: SourceType) -> anyhow::Error {
+pub fn no_key_ranges(engine: SourceType) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::CONFIG_MODE_SETTING_INVALID,
         format!(

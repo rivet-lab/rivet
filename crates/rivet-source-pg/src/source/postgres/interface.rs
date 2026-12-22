@@ -128,7 +128,7 @@ impl EngineInterface for PostgresEngine {
         _collection: &str,
     ) -> Result<()> {
         Ok(())
-
+    }
 
     fn cdc_baseline_reads(
         &self,
