@@ -487,7 +487,7 @@ macro_rules! sql_runner {
         const $row: Runner = Runner {
             service: LiveService::$engine,
             name: $name,
-            kind: leftover::column_runner(SourceType::$engine),
+            kind: BatchRunner::Single,
             mode: ExportMode::Incremental,
             id_column: "id",
             value_expr: "v",
@@ -512,7 +512,7 @@ sql_runner!(ORACLE, Oracle, "oracle");
 const MONGO: Runner = Runner {
     service: LiveService::Mongo,
     name: "mongo",
-    kind: leftover::column_runner(SourceType::Mongo),
+    kind: BatchRunner::KeysetSequential,
     mode: ExportMode::Full,
     id_column: "_id",
     value_expr: "json_extract_string(document, '$.v')",
