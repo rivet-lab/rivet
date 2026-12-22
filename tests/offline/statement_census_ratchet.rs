@@ -59,7 +59,7 @@ const CREATE_TABLE_PIN: usize = 1035; // ratchet-pin: statement-create-table (re
 const INSERT_PIN: usize = 1500; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
-const DROP_PIN: usize = 822; // ratchet-pin: statement-drop (review 2027-02-01)
+const DROP_PIN: usize = 820; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
