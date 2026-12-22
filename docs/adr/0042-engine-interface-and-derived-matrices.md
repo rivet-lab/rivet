@@ -280,7 +280,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
 | cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
-| cli-flag | S | `--mode` rows from `ExportMode::ALL`; strategy cases from the scenario attribute | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
+| cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
 | cli-surface | S | scenario attribute (2 properties) | `Leaf::ALL` (`src/cli/roles.rs:97`) filtered by `Role` (`roles.rs:7`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
 | cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |

@@ -125,11 +125,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 10 -> 0 (2026-10-08): the Oracle arm of the chunking stand (Eng::Or) and the Oracle keyset incremental cells.
     ("docs/chunking-matrix.yaml", 0),
     // Export-STRATEGY flag × engine, verified on GOLDEN fixtures + a distilled
-    // GARBAGE profile (anonymized shape of a 200+-table field DB). Two layers:
-    // the offline scaffold_strategy oracle (all shapes) + the live chunking_stand
-    // (representative subset). Engine-specific garbage failure modes (unsigned
-    // cursor = MySQL, regclass-throw = PG, STRING_AGG cap = MSSQL) are one test
-    // + justified n/a. 0 gaps — every cell is a test or a justified n/a.
+    // Generated from the scenario registry: an offline replay of the distilled GARBAGE catalog and the live chunking_stand cells; an engine without a cell is refused by its row's `needs:`, or the row runs once.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 8 (2026-09-26): Oracle wide-table introspection + time_window proven live.
     // Lowered 8 -> 0 (2026-10-08): the Oracle stand cells, the distilled-catalog init cell and the CURRENT_SCHEMA cell.
