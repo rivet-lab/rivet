@@ -9,6 +9,7 @@
 //! File-level assertions (naming, manifest) are intentionally left to
 //! per-backend tests — the parity check is the minimum bar.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 fn parquet_rows(path: &std::path::Path) -> usize {
@@ -41,9 +42,9 @@ fn export(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn local_destination_produces_one_parquet_with_all_rows() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(25);
     let out_dir = tempfile::tempdir().unwrap();
 

@@ -3,6 +3,7 @@
 //! `rivet check --type-report --strict` gives. The oracle for delivered rows is DuckDB.
 #![cfg(feature = "oracle")]
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Parquet files anywhere under `dir`.
@@ -253,7 +254,7 @@ fn check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_d
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]
 fn a_postgres_json_interval_oid_enum_array_is_delivered_as_a_list_of_its_elements() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("tp_arr_wire");
     let ty = format!("{table}_st");
     let mut c = pg_connect();
@@ -288,9 +289,9 @@ fn a_postgres_json_interval_oid_enum_array_is_delivered_as_a_list_of_its_element
 
 /// A two-dimensional jsonb[] keeps its refusal naming the multi-dimensional cause, the column and the text remedy.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_postgres_two_dimensional_jsonb_array_keeps_the_multi_dimensional_refusal() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("tp_arr_2d");
     let mut c = pg_connect();
     c.batch_execute(&format!(

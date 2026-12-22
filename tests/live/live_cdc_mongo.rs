@@ -1,5 +1,6 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -341,9 +342,9 @@ fn mongo_cdc_mixed_transaction_ending_on_uncaptured_table() {
 
 /// A standalone server (no change streams).
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_initial_snapshot_on_a_standalone_is_refused_before_any_write() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("cdc_standalone");
     let m = MongoTest::connect(27017, &db);
     let _g = MongoDbGuard {

@@ -1,6 +1,7 @@
 //! `skip_empty: true` on EVERY runner: a run that delivers nothing is recorded
 //! as `skipped` (with a reason), never as `success`.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -143,9 +144,9 @@ fn skip_empty_skips_on_the_parallel_checkpoint_runner() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn skip_empty_skips_on_the_mongo_parallel_runner() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mskip");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("bench", 1);

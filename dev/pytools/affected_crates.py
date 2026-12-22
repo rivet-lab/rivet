@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import os
 import re
@@ -20,6 +21,15 @@ ROOT = Path(__file__).resolve().parents[2]
 FORMATS = ("names", "nextest", "mutants", "hashfiles")
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 MANIFEST_ENV = ("CARGO_MANIFEST_DIR", "CARGO_WORKSPACE_DIR")
+MANIFEST_PATH = re.compile(
+    r'(?:std::path::)?(?:Path::new|PathBuf::from)\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,?\s*\)(?P<joins>(?:\s*\.join\(\s*(?:"[^"\\\n]*"|[A-Z][A-Z0-9_]*)\s*,?\s*\))*)'
+    r'|concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"(?P<concat>[^"\\\n]*)"\s*,?\s*\)'
+    r'|format!\(\s*"\{\}(?P<format>/[^"\\\n]*)"\s*,\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)'
+)
+CLIMB = r"\s*\.(?:parent|ancestors)\("
+BOUND = re.compile(r"\blet (?:mut )?(\w+)(?:\s*:[^=;]*)?\s*=\s*$")
+JOINED = re.compile(r'\.join\(\s*(?:"([^"\\\n]*)"|([A-Z][A-Z0-9_]*))')
+CONST_STR = re.compile(r'\bconst ([A-Z][A-Z0-9_]*): &(?:\'static )?str = "([^"\\\n]*)";')
 WHOLE_TREE = re.compile(r'"ls-files"|\.rglob\(|os\.walk\(|\.glob\(')
 LOCAL_DIRS = ("src", "tests", "benches")
 ALL_DELETED = "ALL (deleted: its readers are unknown)"
@@ -139,8 +149,33 @@ def python_reads(files: Iterable[str], root: Path) -> set[str]:
     return out
 
 
+def manifest_reads(text: str, manifest: Path, root: Path) -> tuple[set[str], str]:
+    """`(the repo paths `text` builds from the manifest dir, `text` without those expressions)`: each path is the literal prefix of the expression, a dir that stands for all it holds, and `.` when it reaches the root or a mention of the manifest dir has another shape."""
+    consts = dict(CONST_STR.findall(text))
+    out: set[str] = set()
+
+    def note(m: re.Match) -> str:
+        """Record the prefix one expression names and drop the expression."""
+        parts = [m["concat"] or placeholder_free(m["format"] or "")]
+        for lit, name in JOINED.findall(m["joins"] or ""):
+            if name and name not in consts:
+                break
+            parts.append(consts[name] if name else lit)
+        bound = BOUND.search(text, 0, m.start())
+        if re.compile(CLIMB).match(text, m.end()) or (bound and re.search(rf"\b{bound[1]}{CLIMB}", text[m.end():].split("fn ")[0])):
+            out.add(".")
+        q = Path(os.path.normpath("/".join([str(manifest), *parts])))
+        out.add(q.relative_to(root).as_posix() if q.is_relative_to(root) else ".")
+        return ""
+
+    rest = MANIFEST_PATH.sub(note, text)
+    if any(e in rest for e in MANIFEST_ENV):
+        out.add(".")
+    return out, rest
+
+
 def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
-    """The repo paths the member's Rust sources open: path arguments and path-shaped literals resolved from the manifest dir and from the dirs a `..` literal in the file reaches, `include_*!` paths from the file, dotted Python modules, what the Python files read, and `.` for a file that builds a path from the manifest dir or lists the whole tree."""
+    """The repo paths the member's Rust sources open: path arguments and path-shaped literals resolved from the manifest dir and from the dirs a `..` literal in the file reaches, `include_*!` paths from the file, the paths built from the manifest dir, dotted Python modules, what the Python files read, and `.` for a file that lists the whole tree."""
     manifest = Path(package["manifest_path"]).parent
     out: set[str] = set()
     for own in owned:
@@ -149,9 +184,10 @@ def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
         for f in files:
             if f.suffix != ".rs" or not f.is_file():
                 continue
-            text = f.read_text(errors="replace")
+            built, text = manifest_reads(f.read_text(errors="replace"), manifest, root)
+            out |= built
             every, called = literals(text)
-            if any(e in text for e in MANIFEST_ENV) or WHOLE_TREE.search(text):
+            if WHOLE_TREE.search(text):
                 out.add(".")
             bases = [manifest, *(Path(os.path.normpath(manifest / x)) for x in every if x.strip("/") and SHIFT.fullmatch(x))]
             for lit in every:
@@ -189,6 +225,12 @@ def workspace(metadata: dict) -> Workspace:
 def load_graph(at: Path = ROOT) -> Workspace:
     """The workspace model of the workspace at `at`."""
     return workspace(json.loads(shell(["cargo", "metadata", "--no-deps", "--format-version", "1"], at)))
+
+
+@functools.cache
+def repo_graph() -> Workspace:
+    """The workspace model of this repo, read once per process."""
+    return load_graph()
 
 
 def owner(path: str, regions: dict[str, set[str]]) -> str | None:
@@ -265,7 +307,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--format", choices=FORMATS, default="names")
     ap.add_argument("--explain", action="store_true", help="print each changed file's package on stderr")
     args = ap.parse_args(argv)
-    ws = load_graph()
+    ws = repo_graph()
     if args.format == "hashfiles":
         print("\n".join(hash_globs(ws.regions, ROOT)))
         return 0
@@ -328,9 +370,8 @@ VERIFIER_ALL = (
     "Cargo.toml",
     ".github/workflows/ci.yml",
     "crates/rivet-core/src/scalar.rs",
-    "src/main.rs",
 )
-CORE_SITE = "crates/rivet-core/src/test_stub.rs"
+CORE_SITE = "tests/offline/cross_crate_source_scans.rs"
 TREE_SITE = "tests/offline/no_rust_seeder_guard.rs"
 PIPE_SITE = "src/pipeline/{}.rs"
 EVERY = ()
@@ -358,16 +399,20 @@ CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (
 
 def grade_verifier(g: Grader) -> None:
     """On this workspace every file the #1543 verifier named that a build or a test reads selects every package."""
-    ws = load_graph()
+    ws = repo_graph()
     every = sorted(ws[0])
     for f in VERIFIER_ALL:
         g.expect(f"workspace: {f} selects every package", sorted(select([f], *ws)[0]), every)
-    g.expect("workspace: a file rivet-core builds paths to selects every package", sorted(select(["tests/live_suite.rs"], *ws)[0]), every)
+    whole = {p for p, rs in ws.reads.items() if "." in rs}
+    g.expect("workspace: only rivet-cli, whose tests grade the whole tree, reads every file", whole, {"rivet-cli"})
+    for leaf in sorted(p for p in every if not any(p in ds for q, ds in ws.deps.items() if q not in ("rivet-cli", "rivet-scenarios"))):
+        zone = next(iter(sorted(ws.zones[leaf])))
+        g.expect(f"workspace: a change in {leaf}, which only the bin depends on, selects it, the bin and the scenarios", sorted(select([f"{zone}/new.rs"], *ws)[0]), sorted({leaf, "rivet-cli", "rivet-scenarios"}))
 
 
 def grade_corpus(g: Grader) -> None:
     """On this workspace each file of the verifier's 56 cases selects the owner of every site that reads it, a new, edited or deleted file alike; the sites are read from the repo."""
-    ws = load_graph()
+    ws = repo_graph()
     every = sorted(ws.regions)
     for sites, files, gone in CORPUS:
         for site in sites:
@@ -425,7 +470,7 @@ def grade_hashfiles(g: Grader) -> None:
         fixture_workspace(tmp, {"a": [], "b": ["a"]})
         ws = load_graph(tmp)
         g.expect("hashfiles: one pattern per member dir", hash_globs(ws.regions, tmp), ["crates/a/**/*.rs", "crates/b/**/*.rs"])
-    ws = load_graph()
+    ws = repo_graph()
     globs = hash_globs(ws.regions, ROOT)
     g.expect("hashfiles: rivet-core's sources are hashed", "crates/rivet-core/**/*.rs" in globs, True)
     g.expect("hashfiles: rivet-cli's src and tests are hashed", {"src/**/*.rs", "tests/**/*.rs"} <= set(globs), True)
@@ -450,11 +495,11 @@ def grade_cargo(g: Grader) -> None:
         (tmp / "crates/b/src/lib.rs").write_text('fn f() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name()) }\n')
         ws = load_graph(tmp)
         g.expect("cargo: an include_str! path is read by its crate", ws.reads["throwaway"], {"docs/x.md"})
-        g.expect("cargo: a manifest-dir path with no named file reads everything", ws.reads["b"], {"."})
-        g.expect("cargo: a change in a reads-everything crate's neighbour selects it", sorted(select(["crates/throwaway/src/lib.rs"], *ws)[0]), ["b", "throwaway"])
+        g.expect("cargo: a manifest-dir path with no named file reads its package", ws.reads["b"], {"crates/b"})
+        g.expect("cargo: a neighbour's change does not select a crate that reads only itself", sorted(select(["crates/throwaway/src/lib.rs"], *ws)[0]), ["throwaway"])
         (tmp / "crates/throwaway/src/lib.rs").write_text('const X: &str = include_str!("../../../docs/x.md");\nconst Y: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/a/src/lib.rs");\n')
         ws = load_graph(tmp)
-        g.expect("cargo: a built path beside a named path still reads everything", ws.reads["throwaway"], {".", "crates/a/src/lib.rs", "docs/x.md"})
+        g.expect("cargo: a built path beside a named path reads both files", ws.reads["throwaway"], {"crates/a/src/lib.rs", "docs/x.md"})
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         fixture_workspace(tmp, {"a": []})
@@ -518,15 +563,53 @@ def grade_failsafe(g: Grader) -> None:
         g.expect("failsafe: a sibling's source selects the crate that walks crates/ and the whole-tree reader", pick("crates/b/src/lib.rs"), ["b", "c", "d"])
         g.expect("failsafe: a deleted source file selects every package", pick("crates/b/src/lib.rs", gone=["crates/b/src/lib.rs"]), every)
         g.expect("failsafe: an empty diff runs the workspace", render(select([], *ws)[0], set(ws.regions), "nextest"), "--workspace")
-    ws = load_graph()
+    ws = repo_graph()
     for f in ("Cargo.lock", "changelog.d/x.md", "uv.lock", "pyproject.toml", ".python-version", "proptest-regressions/pipeline/run.txt", "tests/scenarios/Cargo.toml"):
         g.expect(f"failsafe: {f} selects every package", sorted(select([f], *ws)[0]), sorted(ws.regions))
+
+
+MANIFEST = 'env!("CARGO_MANIFEST_DIR")'
+MANIFEST_SHAPES: tuple[tuple[str, str, set[str]], ...] = (
+    ("a joined file", f'Path::new({MANIFEST}).join("../../docs/x.md")', {"docs/x.md"}),
+    ("joins on several lines", f'std::path::Path::new({MANIFEST})\n    .join("../..")\n    .join("tests/x.json"),', {"tests/x.json"}),
+    ("a const joined", f'const X: &str = "dev/x.py";\nPath::new({MANIFEST}).join("../..").join(X)', {"dev/x.py"}),
+    ("a dir with a computed name under it", f'Path::new({MANIFEST}).join("../../tests/f").join(name)', {"tests/f"}),
+    ("the root with a computed name under it", f'Path::new({MANIFEST}).join("../..").join(name)', {"."}),
+    ("the root kept in a variable", f'let root = Path::new({MANIFEST}).join("../..");', {"."}),
+    ("a const of another file joined to the root", f'Path::new({MANIFEST}).join("../..").join(ELSEWHERE)', {"."}),
+    ("the manifest dir in a variable", f"let here = PathBuf::from({MANIFEST});", {"crates/a"}),
+    ("the manifest dir in a variable that climbs later", f'let here = Path::new({MANIFEST});\nlet all = here.join("..");', {"crates/a", "crates", "."}),
+    ("the manifest dir in a variable that climbs to a dir later", f'let here = Path::new({MANIFEST});\nlet all = here.join("../../src");', {"crates/a", "src"}),
+    ("a concat", f'include_str!(concat!({MANIFEST}, "/../../dev/y.yaml"))', {"dev/y.yaml"}),
+    ("a format with a computed segment", f'format!("{{}}/src/s/{{label}}/mod.rs", {MANIFEST})', {"crates/a/src/s"}),
+    ("a path above the root", f'Path::new({MANIFEST}).join("../../..")', {"."}),
+    ("a concat of split segments", f'concat!({MANIFEST}, "/../../sr", "c/x.rs")', {"."}),
+    ("the parent of the manifest dir", f"Path::new({MANIFEST}).parent()", {"crates/a", "."}),
+    ("the ancestors of a variable", f"let here = Path::new({MANIFEST});\nhere.ancestors()", {"crates/a", "."}),
+    ("the parent of another path", f"let here = Path::new({MANIFEST});\nother.parent()", {"crates/a"}),
+    ("a runtime read of the variable", 'std::env::var("CARGO_MANIFEST_DIR")', {"."}),
+    ("an unknown shape", f"root_of({MANIFEST})", {"."}),
+    ("the workspace dir", 'env!("CARGO_WORKSPACE_DIR")', {"."}),
+)
+
+
+def grade_manifest_reads(g: Grader) -> None:
+    """Each shape of a path built from the manifest dir reads the longest literal prefix it names, and any other shape reads everything."""
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        fixture_workspace(tmp, {"a": []})
+        package = json.loads(shell(["cargo", "metadata", "--no-deps", "--format-version", "1"], tmp))["packages"][0]
+        for d in ("docs", "src", "tests/f", "dev"):
+            (tmp / d).mkdir(parents=True)
+        for name, text, want in MANIFEST_SHAPES:
+            (tmp / "crates/a/src/lib.rs").write_text(text + "\n")
+            g.expect(f"manifest: {name}", reads_of(package, {"crates/a"}, tmp), want)
 
 
 def self_test() -> int:
     """Grade the selection, the output forms, the `cargo metadata` reader, the merge-base diff and the #1543 verifier files."""
     g = Grader()
-    for grade in (grade_selection, grade_failsafe, grade_corpus, grade_render, grade_hashfiles, grade_cargo, grade_git, grade_verifier):
+    for grade in (grade_selection, grade_failsafe, grade_corpus, grade_render, grade_hashfiles, grade_cargo, grade_manifest_reads, grade_git, grade_verifier):
         grade(g)
     for line in g.failed:
         print(f"FAIL {line}", file=sys.stderr)

@@ -59,7 +59,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 194),
+    ("src/cli/dispatch.rs::dispatch#1", 193),
     (
         "crates/rivet-core/src/error/retry.rs::classify_error#1",
         187,
@@ -112,9 +112,9 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
         222,
     ),
-    ("src/plan/build.rs::build_plan_on#1", 173),
+    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 168),
     (
-        "src/plan/build.rs::chunked_strategy_from_introspection#1",
+        "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).

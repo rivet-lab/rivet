@@ -4,6 +4,7 @@ use std::path::Path;
 
 use mongodb::bson::{Document, doc};
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
@@ -355,9 +356,9 @@ fn a_batch_read_is_refused_when_the_view_is_not_a_single_project_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_read_is_refused_without_credentials_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("cgu");
     let m = MongoTest::connect(27017, &db);
     let _guard = MongoDbGuard {

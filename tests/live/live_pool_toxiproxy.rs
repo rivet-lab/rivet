@@ -16,6 +16,7 @@
 //!    heavy primary + safe secondaries mix; the pick rule itself is RED-proven
 //!    at the unit level (`pool_next_eligible_serializes_heavies_and_backfills_safe`).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// ~50 MB of decoded rows for the heavy export, ~1-2 MB per small one, through
@@ -453,9 +454,9 @@ fn pool_split_prefix_is_manifest_coherent() {
 /// unit has 2 chunks at chunk_size 75k, so a unit errors on its 2nd chunk). Run 2
 /// resumes with no fault and must complete the whole table exactly once.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const N: i64 = 300_000;
     let table = unique_name("pr_resume");
     let mut c = pg_connect();

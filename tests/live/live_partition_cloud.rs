@@ -15,6 +15,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -135,7 +136,7 @@ impl Drop for GcsPrefixCleanup {
 #[test]
 #[ignore = "live: requires docker compose postgres + the warehouse env (BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET) and a Google credential"]
 fn partition_to_gcs_live_with_reconcile() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some((_project, bucket)) = warehouse_or_skip("part_gcs_live") else {
         return;
     };

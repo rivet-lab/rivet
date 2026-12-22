@@ -1,13 +1,15 @@
 //! PostgreSQL → CSV serialization contract (live).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{MATRIX_COLUMN_OVERRIDES_YAML, PgCleanup, setup_pg_matrix_table};
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_type_matrix_csv_decimal_and_row_count() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("type_rt_pg_csv");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -23,7 +25,7 @@ fn postgres_type_matrix_csv_decimal_and_row_count() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT id, amount, fee, price, label FROM {table_name} ORDER BY id"
@@ -57,9 +59,10 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_type_matrix_csv_unicode_and_newlines_escaped() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_name = unique_name("type_rt_pg_csv_esc");
     let enum_type = setup_pg_matrix_table(&table_name);
@@ -75,7 +78,7 @@ fn postgres_type_matrix_csv_unicode_and_newlines_escaped() {
         r#"
 source:
   type: postgres
-  url: "{POSTGRES_URL}"
+  url: "{pg_url}"
 exports:
   - name: {export_name}
     query: "SELECT id, note_nullable, large_text FROM {table_name} WHERE id IN (1, 4) ORDER BY id"

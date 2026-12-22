@@ -40,6 +40,7 @@
 //! gate lands, so it is the regression fence that stops the V3/V4 fix from
 //! breaking the loopback (docker) workflow.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Minimal Postgres export rig with NO `tls:` block, pointed at `url`.
@@ -153,14 +154,15 @@ fn sec_remote_plaintext_pg_is_loud() {
 #[test]
 #[ignore = "live: pg (docker loopback, plaintext)"]
 fn sec_loopback_plaintext_pg_is_allowed() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    // POSTGRES_URL is the 127.0.0.1 loopback docker DB with no TLS — the dev
+    // pg_url.as_str() is the 127.0.0.1 loopback docker DB with no TLS — the dev
     // case the secure policy explicitly permits.
-    let rig = pg_no_tls_rig(POSTGRES_URL, &out);
+    let rig = pg_no_tls_rig(pg_url.as_str(), &out);
 
     let result = rig
         .run_after_env(
@@ -210,14 +212,15 @@ fn pg_tls_rig(url: &str, out_dir: &std::path::Path, mode: &str) -> Rig {
 #[test]
 #[ignore = "live: requires the local ssl-off Postgres stand"]
 fn sec_enforced_tls_is_not_overridden_by_url_sslmode_disable() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
     // Loopback host + an EXPLICIT sslmode=disable in the URL, plus an enforced
     // tls block. The host is loopback so the require_tls_or_loopback gate does
     // NOT fire — the ONLY thing that can refuse plaintext here is the driver
     // actually honoring the enforced mode, which is what this pins.
-    let url = format!("{POSTGRES_URL}?sslmode=disable");
+    let url = format!("{pg_url}?sslmode=disable");
     let rig = pg_tls_rig(&url, &out, "verify-full");
 
     let r = rig.run_args(&[]);

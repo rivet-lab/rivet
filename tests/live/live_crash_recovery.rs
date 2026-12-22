@@ -19,6 +19,7 @@
 //! count, single manifest entry per unique file name, cursor at expected
 //! value).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Distinct `id` values and physical row count across every Parquet part at the
@@ -89,9 +90,9 @@ fn write_cfg(
 // (The child runs the in-process write path, already covered per-boundary above;
 // this adds the parent-aggregation + recovery dimension for `parallel_export_processes`.)
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_processes_recovers_from_child_crash_at_each_boundary() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     for crash_at in [
         "after_file_write",
         "after_manifest_update",

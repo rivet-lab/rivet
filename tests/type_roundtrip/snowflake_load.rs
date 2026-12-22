@@ -29,6 +29,7 @@
 //!   SNOWFLAKE_TEST_DATABASE     — optional, overrides the connection default
 //!   SNOWFLAKE_TEST_SCHEMA       — optional, overrides the connection default
 
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
@@ -171,7 +172,7 @@ fn infer_type<'a>(rows: &'a serde_json::Value, col: &str) -> &'a str {
 #[test]
 #[ignore = "live: requires SNOWFLAKE_TEST_CONNECTION env + snow CLI"]
 fn snowflake_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = sf_config() else {
         skip_live("SNOWFLAKE_TEST_CONNECTION not set");
         return;
@@ -292,7 +293,8 @@ fn snowflake_validates_postgres_type_matrix_parquet() {
 #[ignore = "live: requires SNOWFLAKE_TEST_CONNECTION env + snow CLI + docker mysql"]
 fn snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override() {
     use mysql::prelude::Queryable;
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
+    let mysql_url = mysql.url();
     let Some(cfg) = sf_config() else {
         skip_live("SNOWFLAKE_TEST_CONNECTION not set");
         return;
@@ -318,7 +320,7 @@ fn snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override() {
     let out_dir = tempfile::tempdir().unwrap();
     let d = tempfile::tempdir().unwrap();
     let yaml = format!(
-        r#"source: {{ type: mysql, url: "{MYSQL_URL}" }}
+        r#"source: {{ type: mysql, url: "{mysql_url}" }}
 exports:
   - name: {tbl}
     query: "SELECT id, c_bigint_u FROM {tbl}"

@@ -7,6 +7,7 @@
 //! | L1b | (same) | `init … --include 'orders'` yields exactly the `orders` export. |
 //!
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── L0: SQL Server single-table init → runnable scaffold (passes check) ───────
@@ -70,11 +71,12 @@ fn init_mssql_single_table_emits_valid_config_that_passes_check() {
 // ─── L1b: --include 'orders' yields ONLY the orders export ────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_include_glob_keeps_only_matching_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--include", "orders"]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--include", "orders"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --include 'orders' must exit 0; stderr:\n{}",
@@ -104,11 +106,12 @@ fn init_pg_include_glob_keeps_only_matching_table() {
 // ─── L1a: --exclude 'bench_*' omits every bench object ────────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_pg_exclude_glob_drops_bench_tables() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--exclude", "bench_*"]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--exclude", "bench_*"]);
     assert!(
         cfg.init.status.success(),
         "rivet init --exclude 'bench_*' must exit 0; stderr:\n{}",

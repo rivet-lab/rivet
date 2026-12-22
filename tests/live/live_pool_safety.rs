@@ -41,6 +41,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
+use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
@@ -122,7 +123,7 @@ fn pg_show_statement_timeout(client: &mut PgClient) -> String {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_statement_timeout_not_leaked_after_successful_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _alone = pgbouncer_alone();
 
     let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
@@ -157,7 +158,7 @@ fn pg_statement_timeout_not_leaked_after_successful_export() {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_connection_usable_and_clean_after_failed_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _alone = pgbouncer_alone();
 
     let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
@@ -206,13 +207,14 @@ fn pg_connection_usable_and_clean_after_failed_export() {
 /// guard had not rolled back, Postgres would reject the next statement with
 /// `current transaction is aborted` or block on an open BEGIN.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_panic_in_sink_releases_cursor_and_aborts_txn() {
     use std::panic::AssertUnwindSafe;
 
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
 
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = source.export(
@@ -276,9 +278,9 @@ fn mysql_session_max_execution_time(pool: &mysql::Pool) -> u64 {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_session_vars_clean_after_successful_export() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let pool = single_conn_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -317,9 +319,9 @@ fn mysql_session_vars_clean_after_successful_export() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_session_vars_clean_after_failed_export() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let pool = single_conn_pool();
     let mut source = MysqlSource::from_pool(pool.clone());
@@ -413,9 +415,9 @@ fn mysql_direct_connection_classified_as_direct() {
     // the false-positive guard for the new CONNECTION_ID() check —
     // single-conn pools to a direct backend always reuse the same physical
     // backend, so `cid1 == cid2` and the classifier returns `Direct`.
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
-    let source = MysqlSource::connect(MYSQL_URL).expect("connect directly to MySQL");
+    let source = MysqlSource::connect(&mysql.url()).expect("connect directly to MySQL");
     assert_eq!(
         source.proxy_kind(),
         MysqlProxyKind::Direct,

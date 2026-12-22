@@ -28,6 +28,7 @@
 //! cargo test --test gremlin -- --include-ignored
 //! ```
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -52,9 +53,9 @@ fn read_cursor(cfg_path: &std::path::Path, export: &str) -> Option<String> {
 /// empty exports; the gate was silently bypassed and the export exited with `Ok`.
 /// After the fix the call is before the early return.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_row_count_min_fires_on_empty_source_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(0); // table created, zero rows inserted
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_empty");
@@ -96,9 +97,9 @@ fn gremlin_row_count_min_fires_on_empty_source_table() {
 /// cursor; second run (with `row_count_min: 1`) issues the incremental query and
 /// gets an empty result set.  The gate must fire on that second run.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_row_count_min_fires_on_exhausted_incremental_cursor() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10); // 10 rows, all in the past
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_incr");
@@ -141,9 +142,9 @@ fn gremlin_row_count_min_fires_on_exhausted_incremental_cursor() {
 /// rows were seen).  The export must still succeed — it is a data-volume signal,
 /// not a uniqueness violation.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(100); // 100 distinct IDs
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_ucap");
@@ -186,9 +187,9 @@ fn gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds() {
 /// `row_count_min` gate sees the true row count — not the count of the last
 /// (potentially tiny) split.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_auto_shrink_total_rows_correct_under_quality_gate() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // 2000 rows × 600-char payload ≈ 1.2 MB Arrow batch — exceeds max_batch_memory_mb: 1.
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
@@ -237,9 +238,9 @@ fn gremlin_auto_shrink_total_rows_correct_under_quality_gate() {
 /// succeed — i.e. the gate is not frozen or skipped because an earlier run
 /// crashed mid-flight.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_crash_before_quality_check_recovery_re_evaluates_gate() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_qcrash");
@@ -304,9 +305,9 @@ fn gremlin_crash_before_quality_check_recovery_re_evaluates_gate() {
 /// query to return at most 100 rows for a daily summary; it returned 50_000
 /// because my predicate is wrong" regressions.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_row_count_max_fires_on_over_limit_source() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(50); // 50 rows
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_rmax");
@@ -345,9 +346,9 @@ fn gremlin_row_count_max_fires_on_over_limit_source() {
 /// that returns 9 must fail. Cheap regression test for the `<` vs `<=` class
 /// of off-by-one bug in the quality comparator.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_row_count_min_boundary_is_inclusive() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let out_exact = tempfile::tempdir().unwrap();
     let out_short = tempfile::tempdir().unwrap();
@@ -396,9 +397,9 @@ fn gremlin_row_count_min_boundary_is_inclusive() {
 /// `NULL != NULL`. Pins the behaviour for any future refactor of the
 /// uniqueness check that might collapse NULLs into one bucket.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_unique_columns_nullable_column_does_not_false_positive() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("gr_unull");
@@ -433,9 +434,9 @@ fn gremlin_unique_columns_nullable_column_does_not_false_positive() {
 /// across chunks (6 rows total), not evaluate per-chunk (which would fire on
 /// the first empty chunk). Regression against a hypothetical per-chunk gate.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_chunked_empty_middle_chunk_does_not_false_fire_row_count_min() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(0); // empty, we'll insert sparse rows manually
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -468,9 +469,9 @@ fn gremlin_chunked_empty_middle_chunk_does_not_false_fire_row_count_min() {
 /// sparse ids leave most `chunk_size: 10` windows empty, and none of them
 /// may land an empty Parquet in the prefix.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_chunked_empty_chunks_write_no_parts() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(0);
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -520,9 +521,9 @@ fn parallel_chunked_empty_chunks_write_no_parts() {
 /// "first export failed, abort the rest" regressions that erase work on
 /// independent exports.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_multi_export_one_quality_fail_does_not_abort_others() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let out_fail = tempfile::tempdir().unwrap();
     let fail_name = unique_name("gr_me_fail");

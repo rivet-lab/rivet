@@ -7,14 +7,16 @@
 //! | IE3 | `--schema public` | `init_schema_flag_filters_to_schema` |
 //! | IE4 | `--discover` | `init_discover_flag_emits_json_artifact` |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── IE1: --source-env reads the DB URL from an environment variable ───────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_source_env_reads_url_from_env_var() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
 
@@ -26,7 +28,7 @@ fn init_source_env_reads_url_from_env_var() {
             "--table",
             table.name(),
         ])
-        .env("RIVET_TEST_DB_URL", POSTGRES_URL)
+        .env("RIVET_TEST_DB_URL", pg_url.as_str())
         .output()
         .expect("spawn rivet init --source-env");
 
@@ -51,13 +53,14 @@ fn init_source_env_reads_url_from_env_var() {
 // ─── IE2: --source-file reads the DB URL from a file ──────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_source_file_reads_url_from_file() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
     let url_file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(url_file.path(), POSTGRES_URL).expect("write url file");
+    std::fs::write(url_file.path(), pg_url.as_str()).expect("write url file");
 
     let result = std::process::Command::new(RIVET_BIN)
         .args([
@@ -90,13 +93,14 @@ fn init_source_file_reads_url_from_file() {
 // ─── IE3: --schema filters schema-wide discovery to the named schema ──────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_schema_flag_filters_to_schema() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
 
-    let cfg = InitConfig::generate(POSTGRES_URL, &["--schema", "public"]);
+    let cfg = InitConfig::generate(pg_url.as_str(), &["--schema", "public"]);
     assert!(
         cfg.init.status.success(),
         "init --schema public must exit 0; stderr:\n{}",
@@ -123,14 +127,15 @@ fn init_schema_flag_filters_to_schema() {
 // ─── IE4: --discover emits a machine-readable JSON discovery artifact ──────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_discover_flag_emits_json_artifact() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(5);
 
     let result = std::process::Command::new(RIVET_BIN)
-        .args(["init", "--source", POSTGRES_URL, "--discover"])
+        .args(["init", "--source", pg_url.as_str(), "--discover"])
         .output()
         .expect("spawn rivet init --discover");
 
@@ -189,7 +194,7 @@ fn init_discover_flag_emits_json_artifact() {
 #[test]
 #[ignore = "live: requires docker compose (any)"]
 fn init_source_env_unset_exits_nonzero() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let result = std::process::Command::new(RIVET_BIN)
         .args(["init", "--source-env", "RIVET_DEFINITELY_NOT_SET_XYZ"])
@@ -222,13 +227,14 @@ fn init_source_env_unset_exits_nonzero() {
 /// and a dropped `conflicts_with` lets S3 and GCS both be named, where which one
 /// wins is invisible.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_cloud_destination_flags_scaffold_and_exclude_each_other() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let _table = seed_pg_numeric_table(5);
 
     let init = |extra: &[&str]| -> std::process::Output {
-        let mut args = vec!["init", "--source", POSTGRES_URL];
+        let mut args = vec!["init", "--source", pg_url.as_str()];
         args.extend_from_slice(extra);
         std::process::Command::new(RIVET_BIN)
             .args(&args)
@@ -304,13 +310,14 @@ fn init_cloud_destination_flags_scaffold_and_exclude_each_other() {
 /// scaffolds a target that cannot resolve, discovered only when a load is attempted
 /// against durable artifacts.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_bigquery_flags_scaffold_the_load_block_and_require_each_other() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let _table = seed_pg_numeric_table(5);
 
     let init = |extra: &[&str]| -> std::process::Output {
-        let mut args = vec!["init", "--source", POSTGRES_URL];
+        let mut args = vec!["init", "--source", pg_url.as_str()];
         args.extend_from_slice(extra);
         std::process::Command::new(RIVET_BIN)
             .args(&args)
@@ -392,12 +399,13 @@ fn init_bigquery_flags_scaffold_the_load_block_and_require_each_other() {
 /// ClickHouse `load:` block carrying every value it was given; each half without the
 /// other, the user without a URL, a missing bucket and a second warehouse are refused.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn init_clickhouse_flags_scaffold_the_load_block_and_require_each_other() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let _table = seed_pg_numeric_table(5);
     let init = |extra: &[&str]| -> std::process::Output {
-        let mut args = vec!["init", "--source", POSTGRES_URL];
+        let mut args = vec!["init", "--source", pg_url.as_str()];
         args.extend_from_slice(extra);
         std::process::Command::new(RIVET_BIN)
             .args(&args)
@@ -499,7 +507,8 @@ fn init_clickhouse_flags_scaffold_the_load_block_and_require_each_other() {
 #[test]
 #[ignore = "live: requires docker compose postgres + azurite"]
 fn an_azure_scaffold_runs_as_written_into_azurite() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = seed_pg_numeric_table(7);
     let container = unique_name("init-az").replace('_', "-");
     ensure_azure_container(&container);
@@ -508,7 +517,7 @@ fn an_azure_scaffold_runs_as_written_into_azurite() {
     let init = run_rivet(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         table.name(),
         "--azure-container",
@@ -535,7 +544,7 @@ fn an_azure_scaffold_runs_as_written_into_azurite() {
         &["run", "-c", "rivet.yaml"],
         &[
             ("AZURE_STORAGE_KEY", AZURITE_KEY),
-            ("DATABASE_URL", POSTGRES_URL),
+            ("DATABASE_URL", pg_url.as_str()),
         ],
     );
     assert!(

@@ -5,12 +5,13 @@
 //!   1. a heartbeat line appears (spawned N; waiting…) — silence = idle-by-design.
 //!   2. ONE representative error excerpt appears before the batch's full dump.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parallel_apply_common_mode_failure_shows_heartbeat_and_one_representative() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // Every export points at a NONEXISTENT table → every child fails at startup
     // with the same error class, before any success. 4 exports (>= threshold 3).
     let mut rig = Rig::pg_batch("missing_0").query("SELECT id FROM rivet_nonexistent_0");
