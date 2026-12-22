@@ -18,7 +18,7 @@ pub mod config {
     };
     pub mod capability {
         pub use crate::config::capability::{
-            Capability, EngineCapabilities, KeysetFanOut, RunnerCapabilities,
+            Answer, Capability, EngineCapabilities, KeysetFanOut, RunnerCapabilities,
         };
     }
     pub mod capability_cells {

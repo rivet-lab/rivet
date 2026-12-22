@@ -7,6 +7,7 @@ use anyhow::Result;
 
 use super::value::{RivetValue, mysql_cell_fix};
 use super::{ChangeEvent, ChangeOp, SourceType};
+use crate::config::capability::{Answer, EngineCapabilities as _};
 use crate::config::load::{Granularity, PartitionForm};
 use crate::types::TypeMapping;
 
@@ -141,19 +142,7 @@ pub fn split_move(
     if ev.op != ChangeOp::Update {
         return Ok(None);
     }
-    let moved = (seeded!(
-        "pk-move-without-delete-mysql",
-        engine != SourceType::Mysql,
-        true
-    ) && seeded!(
-        "pk-move-without-delete-oracle",
-        engine != SourceType::Oracle,
-        true
-    ) && seeded!(
-        "pk-move-without-delete-postgres",
-        engine != SourceType::Postgres,
-        true
-    ) && key_moves(ev, key))
+    let moved = seeded!("pk-move-without-delete", false, key_moves(ev, key))
         || match guard {
             Some(g) => partition_moves(ev, g, columns, engine)?,
             None => false,
@@ -294,7 +283,7 @@ impl MovedIn {
     }
 }
 
-/// Whether an UPDATE moves its row to another partition of `guard`; refused on MySQL without the previous value.
+/// Whether an UPDATE moves its row to another partition of `guard`; refused without the previous value where the engine says so.
 fn partition_moves(
     ev: &ChangeEvent,
     guard: &PartitionGuard,
@@ -308,17 +297,20 @@ fn partition_moves(
         .and_then(|(n, v)| cell(n, v, col).cloned());
     let pair = old.zip(new);
     let Some((before, after)) = pair else {
-        if engine == SourceType::Mysql {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                "mysql cdc: `{table}` is loaded as base + buffer partitioned by `{col}`, and an \
-                 UPDATE arrived without the row's previous `{col}`, so rivet cannot tell which \
-                 partition holds the old row. The server needs `binlog_row_image = FULL` \
-                 (`SET PERSIST binlog_row_image = FULL;`). No part was written and the checkpoint \
-                 did not move."
-            );
-        }
-        return Ok(false);
+        return match engine.partition_move_without_old_value() {
+            Answer::Supported => Ok(false),
+            Answer::Refused(r) => Err(crate::error::coded(
+                r.code,
+                format!(
+                    "{engine} cdc: `{table}` is loaded as base + buffer partitioned by `{col}`, \
+                     and an UPDATE arrived without the row's previous `{col}`, so rivet cannot \
+                     tell which partition holds the old row. {why} No part was written and the \
+                     checkpoint did not move.",
+                    engine = engine.label(),
+                    why = r.why,
+                ),
+            )),
+        };
     };
     let native = columns
         .iter()
@@ -527,7 +519,14 @@ mod tests {
             crate::error::error_code(&e),
             Some("RIVET_SOURCE_CDC_PREREQUISITE")
         );
-        assert!(e.to_string().contains("binlog_row_image = FULL"), "{e}");
+        assert_eq!(
+            e.to_string(),
+            "mysql cdc: `t` is loaded as base + buffer partitioned by \
+             `created_at`, and an UPDATE arrived without the row's previous `created_at`, so rivet \
+             cannot tell which partition holds the old row. The server needs `binlog_row_image = \
+             FULL` (`SET PERSIST binlog_row_image = FULL;`). No part was written and the checkpoint \
+             did not move."
+        );
         assert!(
             split_move(
                 &update(None, "1704067200"),
