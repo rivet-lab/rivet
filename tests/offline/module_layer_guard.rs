@@ -71,6 +71,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
     ("mssql", "the SQL Server source engine crate"),
+    ("mysql", "the MySQL source engine crate"),
     (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",

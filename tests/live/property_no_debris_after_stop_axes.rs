@@ -295,7 +295,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("src/pipeline/keyset.rs", Family::Keyset),
         ("src/pipeline/cdc/", Family::Cdc),
         (
-            "crates/rivet-source/src/source/mysql/cdc.rs",
+            "crates/rivet-source-mysql/src/mysql/cdc.rs",
             Family::MysqlCdc,
         ),
         ("crates/rivet-load/src/", Family::Load),
