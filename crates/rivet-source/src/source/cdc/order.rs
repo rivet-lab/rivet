@@ -193,7 +193,7 @@ pub const SQL_SERVER: Row = Row {
 pub const ROWS: [&Row; 5] = [&MYSQL, &ORACLE, &MONGO, &POSTGRES, &SQL_SERVER];
 
 /// The numeric suffix of a binlog file name (`mysql-bin.000042` is 42).
-pub(crate) fn binlog_ordinal(name: &str) -> Option<u64> {
+pub fn binlog_ordinal(name: &str) -> Option<u64> {
     name.rsplit_once('.')?.1.parse().ok()
 }
 

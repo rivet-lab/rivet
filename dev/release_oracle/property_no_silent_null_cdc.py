@@ -72,7 +72,7 @@ def ddl_kinds() -> list[str]:
 
 def row_images(text: str | None = None) -> list[str]:
     """The `binlog_row_image` values the MySQL CDC doc block names."""
-    text = text if text is not None else (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text()
+    text = text if text is not None else (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text()
     block = text.split("`binlog_row_image` decides", 1)[-1].split("rivet's change stream", 1)[0]
     out = list(dict.fromkeys(re.findall(r"`([A-Z]{4,})`", block)))
     if "FULL" not in out or len(out) < 2:
@@ -878,7 +878,7 @@ def self_test() -> None:
     assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
     assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
-    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
     assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
