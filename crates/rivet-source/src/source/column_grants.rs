@@ -203,6 +203,20 @@ pub fn code_a_revoked_column(
     )
 }
 
+/// The readable columns of each named table, as the source's own `readable_columns` answers them.
+pub fn readable_through_source(
+    src: &mut dyn crate::source::Source,
+    tables: &[String],
+) -> Result<HashMap<String, ReadableColumns>> {
+    let mut by_table = HashMap::new();
+    for t in tables {
+        if let Some(r) = src.catalog().readable_columns(t)? {
+            by_table.insert(t.clone(), r);
+        }
+    }
+    Ok(by_table)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

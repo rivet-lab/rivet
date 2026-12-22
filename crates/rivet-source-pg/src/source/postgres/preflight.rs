@@ -1,36 +1,41 @@
-use super::ExportDiagnostic;
-use super::analysis::*;
-use super::cursor_expr::incremental_key_expr;
-use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, TlsConfig};
+//! PostgreSQL preflight probe for `rivet check` / `rivet plan`.
+
+use crate::config::{ExportConfig, ExportMode};
 use crate::connect::postgres::read_pinned;
 use crate::error::Result;
+use crate::source::preflight::{
+    ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
+    incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
+    resolve_preflight_base_query,
+};
 
-/// Connect once and build one [`ExportDiagnostic`] per export.
-pub(super) fn check_postgres(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    exports: &[&ExportConfig],
+/// PostgreSQL's preflight probe: one connection and the server's connection cap, read once.
+struct PgProbe {
+    client: postgres::Client,
+    db_max_connections: Option<u32>,
     grants: bool,
-) -> Result<Vec<ExportDiagnostic>> {
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
-    let db_max_connections = fetch_max_connections_pg(&mut client);
-
-    super::collect_diagnostics(exports, |export| {
-        diagnose_pg(&mut client, export, db_max_connections, grants)
-    })
 }
 
-/// Diagnose a single export without printing — used by `rivet plan`.
-pub(super) fn diagnose_export_pg(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    export: &ExportConfig,
-    grants: bool,
-) -> Result<super::ExportDiagnostic> {
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
+/// Connect and read the server's connection cap.
+pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
+    let mut client = crate::source::postgres::connect_client(source.url, source.tls)?;
     let db_max_connections = fetch_max_connections_pg(&mut client);
-    diagnose_pg(&mut client, export, db_max_connections, grants)
+    Ok(Box::new(PgProbe {
+        client,
+        db_max_connections,
+        grants: source.grants,
+    }))
+}
+
+impl ExportProbe for PgProbe {
+    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+        facts_pg(
+            &mut self.client,
+            export,
+            self.db_max_connections,
+            self.grants,
+        )
+    }
 }
 
 /// The `columns_from: grants` projection of a `table:`, which the run reads instead of `SELECT *`.
@@ -47,22 +52,26 @@ fn grants_projection(
 }
 
 fn fetch_max_connections_pg(client: &mut postgres::Client) -> Option<u32> {
-    let rows = match client.query("SELECT current_setting('max_connections')::int", &[]) {
+    let rows = match client.query(
+        "SELECT current_setting('max_connections')::pg_catalog.int4",
+        &[],
+    ) {
         Ok(r) => r,
         Err(e) => {
-            log::debug!("preflight: max_connections probe failed: {e}");
+            log::debug!(
+                target: "rivet::preflight::postgres","preflight: max_connections probe failed: {e}");
             return None;
         }
     };
     rows.first()?.get::<_, i32>(0).try_into().ok()
 }
 
-fn diagnose_pg(
+fn facts_pg(
     client: &mut postgres::Client,
     export: &ExportConfig,
     db_max_connections: Option<u32>,
     grants: bool,
-) -> Result<ExportDiagnostic> {
+) -> Result<ProbeFacts> {
     let base_query = match grants_projection(client, export, grants)? {
         Some(select) => select,
         None => resolve_preflight_base_query(export),
@@ -92,9 +101,11 @@ fn diagnose_pg(
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
         if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Postgres) {
             let range_query = match crate::sql::strip_select_star_from(base_query) {
-                Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
+                Some(tbl) => format!(
+                    "SELECT min({expr})::pg_catalog.text, max({expr})::pg_catalog.text FROM {tbl}"
+                ),
                 None => format!(
-                    "SELECT min({expr})::text, max({expr})::text FROM ({base_query}) AS _rivet"
+                    "SELECT min({expr})::pg_catalog.text, max({expr})::pg_catalog.text FROM ({base_query}) AS _rivet"
                 ),
             };
             match read_pinned(client, |c| c.query(&range_query, &[])) {
@@ -106,9 +117,10 @@ fn diagnose_pg(
                 Ok(_) => (None, None),
                 Err(e) => {
                     log::debug!(
-                        "preflight: incremental key range probe failed for export '{}': {e}",
-                        export.name
-                    );
+                    target: "rivet::preflight::postgres",
+                            "preflight: incremental key range probe failed for export '{}': {e}",
+                            export.name
+                        );
                     (None, None)
                 }
             }
@@ -126,20 +138,18 @@ fn diagnose_pg(
     let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
         .and_then(|(table, col)| column_has_btree_pg(client, table, col));
 
-    Ok(assemble_diagnostic(
-        export,
-        ProbeFacts {
-            auto_pk,
-            row_estimate,
-            avg_row_bytes,
-            range_min,
-            range_max,
-            scan_type,
-            plan_uses_index,
-            catalog_index,
-            db_max_connections,
-        },
-    ))
+    Ok(ProbeFacts {
+        reading: Reading::ByMode,
+        auto_pk,
+        row_estimate,
+        avg_row_bytes,
+        range_min,
+        range_max,
+        scan_type,
+        plan_uses_index,
+        catalog_index,
+        db_max_connections,
+    })
 }
 
 /// Returns `(row_estimate, avg_row_bytes)` parsed from one EXPLAIN.
@@ -156,7 +166,8 @@ fn estimate_rows_pg(
             if let Some(fail) = schema_fail_pg(e, export) {
                 return Err(fail);
             }
-            log::debug!("preflight: EXPLAIN for row-estimate failed: {text}");
+            log::debug!(
+                target: "rivet::preflight::postgres","preflight: EXPLAIN for row-estimate failed: {text}");
             return Ok((None, None));
         }
     };
@@ -190,7 +201,7 @@ fn schema_fail_pg(e: postgres::Error, export: &ExportConfig) -> Option<anyhow::E
     })
 }
 
-pub(crate) fn parse_pg_row_estimate(plan: &str) -> Option<i64> {
+fn parse_pg_row_estimate(plan: &str) -> Option<i64> {
     for line in plan.lines() {
         if let Some(idx) = line.find("rows=") {
             let after = &line[idx + 5..];
@@ -204,7 +215,7 @@ pub(crate) fn parse_pg_row_estimate(plan: &str) -> Option<i64> {
 }
 
 /// Parse the estimated row `width=` (bytes) from an EXPLAIN plan.
-pub(crate) fn parse_pg_row_width(plan: &str) -> Option<i64> {
+fn parse_pg_row_width(plan: &str) -> Option<i64> {
     for line in plan.lines() {
         if let Some(idx) = line.find("width=") {
             let after = &line[idx + 6..];
@@ -224,9 +235,13 @@ fn get_cursor_range_pg(
 ) -> (Option<String>, Option<String>) {
     let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, cursor_col);
     let range_query = match crate::sql::strip_select_star_from(base_query) {
-        Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
+        Some(tbl) => {
+            format!("SELECT min({expr})::pg_catalog.text, max({expr})::pg_catalog.text FROM {tbl}")
+        }
         None => {
-            format!("SELECT min({expr})::text, max({expr})::text FROM ({base_query}) AS _rivet")
+            format!(
+                "SELECT min({expr})::pg_catalog.text, max({expr})::pg_catalog.text FROM ({base_query}) AS _rivet"
+            )
         }
     };
     match read_pinned(client, |c| c.query(&range_query, &[])) {
@@ -237,14 +252,15 @@ fn get_cursor_range_pg(
         }
         Ok(_) => (None, None),
         Err(e) => {
-            log::debug!("preflight: cursor range probe on '{cursor_col}' failed: {e}");
+            log::debug!(
+                target: "rivet::preflight::postgres","preflight: cursor range probe on '{cursor_col}' failed: {e}");
             (None, None)
         }
     }
 }
 
 /// True when `column` is the leading key of a `btree` index on `table`.
-pub(crate) fn column_has_btree_pg(
+fn column_has_btree_pg(
     client: &mut postgres::Client,
     qualified_table: &str,
     column: &str,
@@ -261,35 +277,33 @@ pub(crate) fn column_has_btree_pg(
                JOIN pg_am am ON am.oid = ic.relam \
                JOIN pg_attribute a ON a.attrelid = i.indrelid \
                                   AND a.attnum  = i.indkey[0] \
-               WHERE n.nspname = $1::text \
-                 AND c.relname = $2::text \
-                 AND a.attname = $3::text \
+               WHERE n.nspname = $1::pg_catalog.text \
+                 AND c.relname = $2::pg_catalog.text \
+                 AND a.attname = $3::pg_catalog.text \
                  AND am.amname = 'btree' \
                  AND i.indisvalid AND i.indisready \
                LIMIT 1";
     match client.query(sql, &[&schema, &table, &column]) {
         Ok(rows) => Some(!rows.is_empty()),
         Err(e) => {
-            log::debug!("preflight: btree index probe failed for {schema}.{table}.{column}: {e}");
+            log::debug!(
+                target: "rivet::preflight::postgres","preflight: btree index probe failed for {schema}.{table}.{column}: {e}");
             None
         }
     }
 }
 
 /// The single-integer primary key `build_plan` auto-resolves an unset chunked `chunk_column` to.
-pub(crate) fn single_int_pk_pg(
-    client: &mut postgres::Client,
-    qualified_table: &str,
-) -> Option<String> {
+fn single_int_pk_pg(client: &mut postgres::Client, qualified_table: &str) -> Option<String> {
     let (schema, table) = match qualified_table.split_once('.') {
         Some((s, t)) => (s, t),
         None => ("public", qualified_table),
     };
-    let sql = "SELECT a.attname::text, t.typname::text \
+    let sql = "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
                FROM pg_index i \
                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
                JOIN pg_type t ON t.oid = a.atttypid \
-               WHERE i.indrelid = (($1::text || '.' || $2::text)::regclass) \
+               WHERE i.indrelid = (($1::pg_catalog.text || '.' || $2::pg_catalog.text)::pg_catalog.regclass) \
                  AND i.indisprimary";
     let rows = client.query(sql, &[&schema, &table]).ok()?;
     if rows.len() != 1 {
@@ -313,13 +327,14 @@ fn analyze_plan_pg(client: &mut postgres::Client, query: &str) -> (Option<String
             (Some(scan_type), uses_index)
         }
         Err(e) => {
-            log::debug!("preflight: EXPLAIN for plan analysis failed: {e}");
+            log::debug!(
+                target: "rivet::preflight::postgres","preflight: EXPLAIN for plan analysis failed: {e}");
             (None, false)
         }
     }
 }
 
-pub(crate) fn extract_scan_type(plan: &str) -> String {
+fn extract_scan_type(plan: &str) -> String {
     for line in plan.lines() {
         let trimmed = line.trim().trim_start_matches("-> ");
         if trimmed.contains("Scan") || trimmed.contains("scan") {
@@ -721,7 +736,7 @@ mod tests {
             saw,
             [
                 BEGIN_PINNED,
-                "SELECT min(\"id\")::text, max(\"id\")::text FROM orders",
+                "SELECT min(\"id\")::pg_catalog.text, max(\"id\")::pg_catalog.text FROM orders",
                 "COMMIT"
             ]
         );
@@ -743,5 +758,32 @@ mod tests {
         let (got, _) = plan(Answer::Rows(1, vec![vec![Some(SEQ_PLAN)]]));
         assert_eq!(got, (Some(SEQ_PLAN.to_string()), false));
         assert_eq!(plan(Answer::Error("57014")).0, (None, false));
+    }
+
+    #[test]
+    fn parse_pg_row_estimate_from_sort_plan() {
+        let plan = "Sort  (cost=12345.67..12456.78 rows=1000455 width=50)\n  ->  Seq Scan on orders  (cost=0.00..8765.43 rows=1000455 width=50)";
+        assert_eq!(parse_pg_row_estimate(plan), Some(1_000_455));
+    }
+
+    #[test]
+    fn parse_pg_row_estimate_from_index_scan() {
+        let plan =
+            "Index Scan using idx_updated on orders  (cost=0.42..81676.36 rows=500000 width=50)";
+        assert_eq!(parse_pg_row_estimate(plan), Some(500_000));
+    }
+
+    #[test]
+    fn extract_scan_type_detects_seq_scan() {
+        let plan = "Sort  (cost=...)\n  ->  Seq Scan on users  (cost=...)";
+        let st = extract_scan_type(plan);
+        assert!(st.contains("Seq Scan"), "expected Seq Scan, got: {st}");
+    }
+
+    #[test]
+    fn extract_scan_type_detects_index_scan() {
+        let plan = "Index Scan using users_pkey on users  (cost=0.42..123.45 rows=100 width=50)";
+        let st = extract_scan_type(plan);
+        assert!(st.contains("Index Scan"), "expected Index Scan, got: {st}");
     }
 }

@@ -90,7 +90,7 @@ pub mod source {
         pub use crate::source::column_grants::{
             KeyCatalog, NamesMatch, changes_only_hidden, code_a_revoked_column,
             first_grants_change, is_partial, kept_positions, project_row, projection_sql,
-            require_readable_keys,
+            readable_through_source, require_readable_keys,
         };
     }
     pub mod cursor_plan {
@@ -100,7 +100,8 @@ pub mod source {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
-            CdcAnchor, ColumnGrants, EngineInterface, Engines,
+            CdcAnchor, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
+            RecordedKeyTypes, no_key_ranges,
         };
     }
     pub mod interval_iso {
@@ -120,7 +121,8 @@ pub mod source {
     }
     pub mod mysql_wire {
         pub use crate::source::mysql_wire::{
-            flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal,
+            flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal, zero_date_counts,
+            zero_date_warning,
         };
     }
     pub mod partition_bucket {
@@ -130,6 +132,14 @@ pub mod source {
         pub use crate::source::pg_numeric_wire::{
             PgNumericWire, numeric_wire_plain_at_display_scale, numeric_wire_special_text,
             wire_to_big_decimal,
+        };
+    }
+    pub mod preflight {
+        pub use crate::source::preflight::{
+            ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading,
+            auto_pk_probe_target, auto_resolved_chunk_pk, incremental_key_expr, index_probe_target,
+            preflight_base_table, preflight_range_col_resolved, resolve_preflight_base_query,
+            whole_table_relation,
         };
     }
     pub mod query {

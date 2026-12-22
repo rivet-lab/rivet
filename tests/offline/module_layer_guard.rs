@@ -36,6 +36,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("scalar", "source scalar text parsed into typed bounds"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
+    (
+        "runner",
+        "the crash points of the unit order and the batch runners",
+    ),
     ("url_text", "pure readers of the text of a connection URL"),
     (
         "unreachable",
@@ -110,6 +114,10 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("notify", "run notifications"),
     ("pipeline", "the coordinator that runs an export end to end"),
+    (
+        "pipeline_tests",
+        "the pipeline graded over the real engines",
+    ),
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),

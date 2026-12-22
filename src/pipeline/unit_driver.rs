@@ -10,228 +10,52 @@ use super::fan_in::{self, FanIn};
 use super::frame::RunnerFrame;
 use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
-use crate::config::capability::{Capability, KeysetFanOut};
-use crate::config::{ExportMode, SourceType};
+use crate::config::capability::KeysetFanOut;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
 use crate::types::CursorState;
+use rivet_core::facade::runner::{BatchRunner, UnitPhase};
 
-/// The one table of crash points of the unit order, handed to `$callback` with `$carry` as `[$carry] <rows>`; the enum, its `ALL`, its hooks and the crash cells all unfold from it.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! for_each_unit_phase {
-    ($callback:ident $(, $carry:tt)*) => {
-        $callback! {
-            [$($carry)*]
-            /// The source stream is drained and the writer is not finished.
-            SourceRead => after_source_read, parks: true;
-            /// A part is durable at the destination and not yet in the manifest.
-            FileWrite => after_file_write, parks: false;
-            /// The part is in the manifest and the cursor is not advanced.
-            ManifestUpdate => after_manifest_update, parks: false;
-            /// The cursor is advanced and the run's last metric is not written.
-            CursorCommit => after_cursor_commit, parks: false;
-        }
-    };
-}
-
-macro_rules! define_unit_phase {
-    ([] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
-        /// A crash point of the unit order: variant `X` is the hook `after_<x>` of `RIVET_TEST_PANIC_AT`.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum UnitPhase {
-            $($(#[doc = $doc])* $variant),+
-        }
-
-        impl UnitPhase {
-            /// Every phase, in table order; the crash cells unfold this list.
-            pub const ALL: &'static [UnitPhase] = &[$(UnitPhase::$variant),+];
-
-            /// The `RIVET_TEST_PANIC_AT` hook of this phase.
-            pub const fn hook(self) -> &'static str {
-                match self {
-                    $(UnitPhase::$variant => stringify!($hook)),+
-                }
-            }
-
-            /// Whether a run can be parked here by `RIVET_TEST_BLOCK_AT`.
-            pub const fn blocks(self) -> bool {
-                match self {
-                    $(UnitPhase::$variant => $parks),+
-                }
+/// The runner the dispatch takes for `plan`.
+pub(super) fn runner_of(plan: &ResolvedRunPlan) -> BatchRunner {
+    match &plan.strategy {
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => BatchRunner::Single,
+        ExtractionStrategy::Chunked(_) => {
+            match (
+                plan.strategy.requires_parallel_execution(),
+                plan.strategy.is_resumable(),
+            ) {
+                (false, false) => BatchRunner::ChunkedSequential,
+                (true, false) => BatchRunner::ChunkedParallel,
+                (false, true) => BatchRunner::ChunkedSequentialCheckpoint,
+                (true, true) => BatchRunner::ChunkedParallelCheckpoint,
             }
         }
-    };
-}
-
-for_each_unit_phase!(define_unit_phase);
-
-macro_rules! define_batch_runner {
-    ($($(#[doc = $doc:literal])* $variant:ident => $label:literal;)+) => {
-        /// A batch runner of the product: the arm the dispatch takes for a plan, and the axis the crash cells and the ledgers read.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum BatchRunner {
-            $($(#[doc = $doc])* $variant),+
-        }
-
-        impl BatchRunner {
-            /// Every runner the dispatch can take, in table order.
-            pub const ALL: &'static [BatchRunner] = &[$(BatchRunner::$variant),+];
-
-            /// The name a cell module, a ledger key and a ledger column carry for this runner.
-            pub const fn label(self) -> &'static str {
-                match self {
-                    $(BatchRunner::$variant => $label),+
-                }
-            }
-        }
-
-/// Every engine x runner cell whose runner needs a capability, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
-pub fn runner_cells() -> Vec<(String, crate::config::capability_cells::CapabilityCell)> {
-    SourceType::ALL
-        .into_iter()
-        .flat_map(|engine| {
-            BatchRunner::ALL.iter().filter_map(move |runner| {
-                runner.needs().map(|capability| {
-                    (
-                        format!("{}_{}", engine.label(), runner.label()),
-                        crate::config::capability_cells::cell(engine, capability),
-                    )
-                })
-            })
-        })
-        .collect()
-}
-    };
-}
-
-define_batch_runner! {
-    /// One unit for the whole run: a full, incremental or time-window export.
-    Single => "single";
-    /// Key-range chunks, one after another.
-    ChunkedSequential => "chunked_sequential";
-    /// Key-range chunks across `parallel` workers.
-    ChunkedParallel => "chunked_parallel";
-    /// Key-range chunks one after another, with a checkpoint a rerun resumes from.
-    ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint";
-    /// Key-range chunks across `parallel` workers, with a checkpoint a rerun resumes from.
-    ChunkedParallelCheckpoint => "chunked_parallel_checkpoint";
-    /// Keyset (seek) pages, one after another.
-    KeysetSequential => "keyset_sequential";
-    /// Keyset pages across `parallel` key-range workers on a SQL engine.
-    KeysetParallel => "keyset_parallel";
-    /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
-    MongoParallel => "mongo_parallel";
-}
-
-impl BatchRunner {
-    /// The runner the dispatch takes for `plan`.
-    pub fn of(plan: &ResolvedRunPlan) -> BatchRunner {
-        match &plan.strategy {
-            ExtractionStrategy::Snapshot
-            | ExtractionStrategy::Incremental(_)
-            | ExtractionStrategy::TimeWindow { .. } => BatchRunner::Single,
-            ExtractionStrategy::Chunked(_) => {
-                match (
-                    plan.strategy.requires_parallel_execution(),
-                    plan.strategy.is_resumable(),
-                ) {
-                    (false, false) => BatchRunner::ChunkedSequential,
-                    (true, false) => BatchRunner::ChunkedParallel,
-                    (false, true) => BatchRunner::ChunkedSequentialCheckpoint,
-                    (true, true) => BatchRunner::ChunkedParallelCheckpoint,
-                }
-            }
-            ExtractionStrategy::Keyset(kp) => {
-                match (kp.fans_out(), plan.source.source_type.keyset_fan_out()) {
-                    (true, KeysetFanOut::IdRanges) => BatchRunner::MongoParallel,
-                    (true, KeysetFanOut::KeyRanges) => BatchRunner::KeysetParallel,
-                    (false, KeysetFanOut::KeyRanges | KeysetFanOut::IdRanges) => {
-                        BatchRunner::KeysetSequential
-                    }
+        ExtractionStrategy::Keyset(kp) => {
+            match (kp.fans_out(), plan.source.source_type.keyset_fan_out()) {
+                (true, KeysetFanOut::IdRanges) => BatchRunner::MongoParallel,
+                (true, KeysetFanOut::KeyRanges) => BatchRunner::KeysetParallel,
+                (false, KeysetFanOut::KeyRanges | KeysetFanOut::IdRanges) => {
+                    BatchRunner::KeysetSequential
                 }
             }
         }
     }
-
-    /// Whether the crash-point cells of `resilience_batch_crash` grade this runner; the others are graded by their own recovery cells.
-    pub const fn has_crash_cells(self) -> bool {
-        match self {
-            BatchRunner::Single
-            | BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::KeysetSequential => true,
-            BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => false,
-        }
-    }
-
-    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
-    pub(crate) fn needs(self) -> Option<Capability> {
-        match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => {
-                Some(Capability::Mode(ExportMode::Full))
-            }
-            BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
-            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
-        }
-    }
-
-    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
-    pub fn runs_on(self, source: SourceType) -> bool {
-        match self {
-            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
-            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
-            BatchRunner::Single
-            | BatchRunner::KeysetSequential
-            | BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => self
-                .needs()
-                .is_some_and(|capability| source.refusal(capability).is_none()),
-        }
-    }
-
-    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
-    pub const fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
-        match phase {
-            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
-            UnitPhase::CursorCommit => self.commits_cursor(mode),
-        }
-    }
-
-    /// Whether a successful run of this runner in `mode` leaves a high-water the job commits as its cursor.
-    const fn commits_cursor(self, mode: ExportMode) -> bool {
-        match self {
-            BatchRunner::Single => match mode {
-                ExportMode::Incremental => true,
-                ExportMode::Full
-                | ExportMode::Chunked
-                | ExportMode::TimeWindow
-                | ExportMode::Cdc => false,
-            },
-            BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
-            BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::MongoParallel => false,
-        }
-    }
 }
 
-impl UnitPhase {
+/// Reaching a crash point of the unit order.
+pub(super) trait ReachPhase {
     /// Reach this phase: every test hook armed for it fires here, and nowhere else.
-    pub(super) fn reach(self) {
+    fn reach(self);
+}
+
+impl ReachPhase for UnitPhase {
+    fn reach(self) {
         #[cfg(test)]
         reached::note(self);
         crate::test_hook::maybe_panic_at(self.hook());
@@ -954,6 +778,8 @@ pub(super) mod reached {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::capability::RunnerCapabilities as _;
+    use crate::config::{ExportMode, SourceType};
     use crate::plan::test_support::test_plan;
     use std::collections::BTreeSet;
 
@@ -996,27 +822,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_phase_is_listed_once_and_its_hook_is_after_its_snake_case_name() {
-        let names: Vec<String> = UnitPhase::ALL.iter().map(|p| format!("{p:?}")).collect();
-        let distinct: BTreeSet<&String> = names.iter().collect();
-        assert_eq!(
-            distinct.len(),
-            names.len(),
-            "no phase is listed twice: {names:?}"
-        );
-        for (phase, name) in UnitPhase::ALL.iter().zip(&names) {
-            let mut snake = String::new();
-            for (i, ch) in name.chars().enumerate() {
-                if ch.is_ascii_uppercase() && i > 0 {
-                    snake.push('_');
-                }
-                snake.push(ch.to_ascii_lowercase());
-            }
-            assert_eq!(phase.hook(), format!("after_{snake}"), "{name}");
-        }
-    }
-
     /// A row count within `i64` converts as it is; one past it is refused by the run-invariant code.
     #[test]
     fn a_row_count_past_what_the_state_store_counts_is_refused() {
@@ -1032,42 +837,6 @@ mod tests {
                 6,
             );
         }
-    }
-
-    #[test]
-    fn a_runner_runs_on_the_engines_that_have_its_loop() {
-        for kind in [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-        ] {
-            for &runner in BatchRunner::ALL {
-                assert_eq!(
-                    runner.runs_on(kind),
-                    runner != BatchRunner::MongoParallel,
-                    "{kind:?} {runner:?}"
-                );
-            }
-        }
-        for &runner in BatchRunner::ALL {
-            let on_mongo = matches!(
-                runner,
-                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
-            );
-            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
-        }
-    }
-
-    #[test]
-    fn every_runner_is_listed_once_under_its_own_label() {
-        let labels: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
-        assert_eq!(labels.len(), BatchRunner::ALL.len(), "{labels:?}");
-        assert_eq!(
-            BatchRunner::ALL.first().map(|r| r.label()),
-            Some("single"),
-            "the single runner leads the list"
-        );
     }
 
     fn chunked(parallel: usize, checkpoint: bool) -> ExtractionStrategy {
@@ -1129,7 +898,7 @@ mod tests {
         ];
         for (strategy, engine, want) in cases {
             assert_eq!(
-                BatchRunner::of(&plan_of(strategy, engine)),
+                runner_of(&plan_of(strategy, engine)),
                 want,
                 "{engine:?} {want:?}"
             );
@@ -1150,7 +919,7 @@ mod tests {
                 }
             }
             for strategy in strategies {
-                reached.insert(BatchRunner::of(&plan_of(strategy, engine)).label());
+                reached.insert(runner_of(&plan_of(strategy, engine)).label());
             }
         }
         let listed: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
@@ -1200,7 +969,7 @@ mod tests {
 
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
-        let engines = crate::engines::ENGINES;
+        let engines = crate::pipeline::TEST_ENGINES;
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -1238,7 +1007,7 @@ mod tests {
         let mut untraced = Vec::new();
         for &runner in BatchRunner::ALL {
             for (mut plan, mode) in runs_of(runner) {
-                assert_eq!(BatchRunner::of(&plan), runner, "{mode:?}");
+                assert_eq!(runner_of(&plan), runner, "{mode:?}");
                 let answered: Vec<UnitPhase> = UnitPhase::ALL
                     .iter()
                     .copied()
@@ -1262,24 +1031,6 @@ mod tests {
                 "{runner:?} has crash cells and its dispatch did not run offline"
             );
         }
-    }
-
-    #[test]
-    fn only_the_runners_the_crash_cells_drive_have_crash_cells() {
-        let with: Vec<&str> = BatchRunner::ALL
-            .iter()
-            .filter(|r| r.has_crash_cells())
-            .map(|r| r.label())
-            .collect();
-        assert_eq!(
-            with,
-            [
-                "single",
-                "chunked_sequential",
-                "chunked_parallel",
-                "keyset_sequential"
-            ]
-        );
     }
 
     /// A source whose page is three rows over three distinct days of `d`.

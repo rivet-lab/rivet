@@ -5,6 +5,8 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::plan::diagnostic::HealthVerdict;
+use crate::plan::preflight::get_export_diagnostic;
 use crate::plan::{
     ComputedPlanData, ExportRecommendation, ExtractionStrategy, PlanArtifact, PlanDiagnostics,
     PlanPrioritizationSnapshot, PrioritizationInputs,
@@ -13,7 +15,6 @@ use crate::plan::{
     recommend::recommend_export,
     validate::{DiagnosticLevel, validate_plan},
 };
-use crate::preflight;
 use crate::state::StateStore;
 
 use super::chunked::{chunk_plan_fingerprint, detect_and_generate_chunks};
@@ -336,9 +337,8 @@ fn build_plan_artifact(
     }
 
     let planned = crate::plan::build::export_as_planned(export, &plan.strategy);
-    let (computed, plan_diagnostics, hints) = match preflight::get_export_diagnostic(
-        config, &planned,
-    ) {
+    let (computed, plan_diagnostics, hints) = match get_export_diagnostic(engines, config, &planned)
+    {
         Ok(mut diag) => {
             crate::plan::analysis::overlay_measured_rows(
                 &mut diag,
@@ -349,7 +349,7 @@ fn build_plan_artifact(
             let mut warnings: Vec<String> =
                 diag.warnings.iter().map(|w| w.message.clone()).collect();
             warnings.extend(validate_warnings);
-            if warnings.is_empty() && !matches!(diag.verdict, preflight::HealthVerdict::Efficient) {
+            if warnings.is_empty() && !matches!(diag.verdict, HealthVerdict::Efficient) {
                 if let Some(s) = diag.suggestion.clone() {
                     warnings.push(s);
                 } else {
@@ -1010,7 +1010,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let build = |i: usize, sealing: bool| {
             super::build_plan_artifact(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &cfg,
                 &cfg.exports[i],
                 "rivet.yaml",
@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = super::run_plan_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
@@ -1896,7 +1896,13 @@ mod tests {
             .expect("the fixture config loads")
         };
         let refuse = |cfg: &crate::config::Config| {
-            super::refuse_what_run_refuses(crate::engines::ENGINES, cfg, Path::new("."), None, None)
+            super::refuse_what_run_refuses(
+                crate::pipeline::TEST_ENGINES,
+                cfg,
+                Path::new("."),
+                None,
+                None,
+            )
         };
         assert!(refuse(&config("{ type: local, path: ./out }")).is_ok());
         let err = refuse(&config("{ type: stdout }\n    max_file_size: 1MB"))

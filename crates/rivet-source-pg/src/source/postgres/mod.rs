@@ -4,6 +4,7 @@ mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod interface;
+mod preflight;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;

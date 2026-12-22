@@ -11,6 +11,7 @@ pub(crate) mod keyset_key;
 pub(crate) mod mysql_wire;
 pub(crate) mod partition_bucket;
 pub(crate) mod pg_numeric_wire;
+pub(crate) mod preflight;
 pub(crate) mod query;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod statement_truth;
