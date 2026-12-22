@@ -85,9 +85,7 @@ mod logger_tests {
             .build()
     }
 
-    /// The renderer's channel gets the line (formatted + redacted) while one is
-    /// installed and stderr stays silent; with none, stderr gets it. A record
-    /// under the filter reaches neither.
+    /// A log line goes to the renderer's channel while one is installed and to stderr otherwise; a filtered record reaches neither.
     #[test]
     fn a_log_line_goes_to_the_renderer_when_one_owns_the_screen_else_to_stderr() {
         let _serial = crate::pipeline::parent_ui::retry_counter_test_lock()

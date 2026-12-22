@@ -1,9 +1,6 @@
 //! Plain SQL identifiers: the names a loader can splice into warehouse SQL unquoted.
 
-/// A plain SQL identifier the load layer can safely interpolate into DDL/COPY
-/// without quoting: `[A-Za-z_][A-Za-z0-9_]*`. Round-5: column names are
-/// SOURCE-derived and spliced raw into executed warehouse SQL (build_schema,
-/// build_copy_select, …), so a name outside this set is an injection vector.
+/// A plain SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`) the load layer can interpolate into DDL/COPY without quoting.
 pub fn is_safe_load_ident(s: &str) -> bool {
     !s.is_empty()
         && s.chars()

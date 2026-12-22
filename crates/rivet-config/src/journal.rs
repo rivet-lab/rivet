@@ -1,36 +1,9 @@
-//! **Layer: Observability**
-//!
-//! `RunJournal` is the canonical in-memory record of everything that happened
-//! during a pipeline run.  It accumulates typed, timestamped events and can
-//! answer the four observability questions from the Epic 10 DoD:
-//!
-//! | Question               | Method               |
-//! |------------------------|----------------------|
-//! | What was planned?      | `plan_snapshot()`    |
-//! | What happened?         | `files()`, `retries()`, `chunk_events()` |
-//! | What degraded?         | `quality_issues()`, `schema_changes()`, `warnings()` |
-//! | What was the outcome?  | `final_outcome()`    |
-//!
-//! `RunJournal` is currently embedded in `RunSummary` so that all pipeline
-//! modules — which already hold `&mut RunSummary` — can record events without
-//! signature changes.  A future epic will invert the relationship so that
-//! `RunSummary` is derived from `RunJournal`.
-
-//!
-//! This module is the canonical home for journal types. It deliberately has no
-//! dependencies on `plan`, `state`, or `pipeline` so that storage (state) and
-//! orchestration (pipeline) can both depend on it without creating a cycle.
-//! The `From<&ResolvedRunPlan>` conversion lives in `pipeline/summary.rs`
-//! beside the call site that needs it.
+//! **Layer: Observability** — the typed, timestamped record of a pipeline run; it depends on neither `plan`, `state` nor `pipeline`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-// ─── Plan snapshot ───────────────────────────────────────────────────────────
-
-/// Owned, serialisable snapshot of the resolved execution plan, captured at
-/// the moment a run starts.  Answers "what was planned?" without requiring the
-/// original `ResolvedRunPlan` to remain in scope.
+/// Owned, serialisable snapshot of the resolved execution plan, captured at the moment a run starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanSnapshot {
     pub export_name: String,
@@ -44,51 +17,25 @@ pub struct PlanSnapshot {
     pub validate: bool,
     pub reconcile: bool,
     pub resume: bool,
-    /// Column that paged the export — the keyset `chunk_by_key` or the range
-    /// `chunk_column`; `None` for full/incremental. Persisted so a post-mortem
-    /// from the state DB alone knows WHICH column drove the read (the chunk
-    /// tables keep only chunk *values*, never the column name). `#[serde(default)]`
-    /// so a journal written before this field still deserializes as `None`.
+    /// Column that paged the export (keyset `chunk_by_key` or range `chunk_column`); `None` for full/incremental.
     #[serde(default)]
     pub chunk_key: Option<String>,
-    /// Whether crash-resume via a checkpoint was enabled for this run (keyset or
-    /// chunked `chunk_checkpoint`). Persisted so a post-mortem knows whether a
-    /// crashed run could have resumed instead of restarting. `#[serde(default)]`
-    /// so a pre-existing journal deserializes as `false`.
+    /// Whether crash-resume via a checkpoint was enabled for this run.
     #[serde(default)]
     pub resumable: bool,
-    /// The row-hash contract this run wrote, when `meta_columns.row_hash` was
-    /// configured. Persisted so a post-mortem from the state DB alone can answer
-    /// "which columns does this table's `_rivet_row_hash` actually cover" — the
-    /// question an auditor must settle before trusting the column, and one the
-    /// warehouse itself cannot answer: the column's existence says nothing about
-    /// its coverage. `#[serde(default)]` so an older journal still deserializes.
+    /// The row-hash contract this run wrote, when `meta_columns.row_hash` was configured.
     #[serde(default)]
     pub row_hash: Option<crate::enrich::RowHashContract>,
 }
 
-// ─── Events ──────────────────────────────────────────────────────────────────
-
 /// A single typed event emitted during a pipeline run.
-///
-/// Variants are grouped by DoD question:
-/// - *Planned* — `PlanResolved`, `PlanWarning`
-/// - *Happened* — `FileWritten`, `ChunkStarted`, `ChunkCompleted`, `ChunkFailed`, `RetryAttempted`
-/// - *Degraded* — `QualityIssue`, `SchemaChanged`, `Warning`
-/// - *Succeeded* — `ValidationResult`, `ReconciliationResult`
-/// - *Outcome* — `RunCompleted`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RunEvent {
-    // ── Planned ──────────────────────────────────────────────
     /// Emitted once at the start of a run with a snapshot of the resolved plan.
-    /// Boxed: `PlanSnapshot` is by far the largest variant here (a dozen owned
-    /// Strings and the content-hash contract), and an unboxed one makes every
-    /// `RunEvent` in the journal pay its size.
     PlanResolved(Box<PlanSnapshot>),
     /// A plan validation diagnostic at `Warning` or `Degraded` level.
     PlanWarning { rule: String, message: String },
 
-    // ── Happened ─────────────────────────────────────────────
     /// One output file was successfully written to the destination.
     FileWritten {
         file_name: String,
@@ -121,7 +68,6 @@ pub enum RunEvent {
         backoff_ms: u64,
     },
 
-    // ── Degraded ─────────────────────────────────────────────
     /// One quality rule fired (severity: `"FAIL"` or `"WARN"`).
     QualityIssue { severity: String, message: String },
     /// The output schema differs from the previously stored snapshot.
@@ -135,16 +81,13 @@ pub enum RunEvent {
     },
     /// A non-fatal warning that does not fit another variant.
     Warning { context: String, message: String },
-    /// The OPT-2 concurrency governor changed the active parallelism in
-    /// response to source pressure. `from`/`to` are permit counts; `reason`
-    /// describes the trigger (e.g. `"pressure rising: backed off"`).
+    /// The concurrency governor changed the active parallelism; `from`/`to` are permit counts, `reason` is the trigger.
     ParallelismAdjusted {
         from: usize,
         to: usize,
         reason: String,
     },
 
-    // ── Succeeded ────────────────────────────────────────────
     /// Output file row-count validation completed.
     ValidationResult { passed: bool },
     /// Source COUNT(*) reconciliation completed.
@@ -154,7 +97,6 @@ pub enum RunEvent {
         matched: bool,
     },
 
-    // ── Outcome ──────────────────────────────────────────────
     /// Terminal event — the run has reached its final state.
     RunCompleted {
         status: String,
@@ -163,8 +105,6 @@ pub enum RunEvent {
     },
 }
 
-// ─── Journal entry ───────────────────────────────────────────────────────────
-
 /// A timestamped wrapper around a `RunEvent`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalEntry {
@@ -172,12 +112,7 @@ pub struct JournalEntry {
     pub event: RunEvent,
 }
 
-// ─── RunJournal ──────────────────────────────────────────────────────────────
-
 /// Canonical in-memory record of a pipeline run.
-///
-/// Accumulated during execution via `record()`.  Query methods let callers
-/// answer the four DoD questions without iterating `entries` directly.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunJournal {
     pub run_id: String,
@@ -203,8 +138,6 @@ impl RunJournal {
         });
     }
 
-    // ── What was planned? ─────────────────────────────────────
-
     /// Returns the plan snapshot recorded at the start of the run.
     pub fn plan_snapshot(&self) -> Option<&PlanSnapshot> {
         self.entries.iter().find_map(|e| {
@@ -215,8 +148,6 @@ impl RunJournal {
             }
         })
     }
-
-    // ── What happened? ────────────────────────────────────────
 
     /// All `FileWritten` entries, in the order files were committed.
     pub fn files(&self) -> Vec<&JournalEntry> {
@@ -249,17 +180,7 @@ impl RunJournal {
             .collect()
     }
 
-    /// The longest single-chunk wall time in milliseconds, if derivable.
-    ///
-    /// Pairs each `ChunkStarted` with its `ChunkCompleted` by `chunk_index`
-    /// (robust to the interleaving the parallel runners produce) and returns the
-    /// largest gap. This is the #5 source-harm lever — how long one chunk query,
-    /// and the snapshot / locks it holds, stayed open — made measurable.
-    ///
-    /// `None` when no pair is found: a non-chunked run, or a parallel runner that
-    /// records `ChunkCompleted` in a single post-scope batch (so no real
-    /// per-chunk start time exists). The sequential and checkpoint paths
-    /// timestamp each event as it happens, so they yield true per-chunk timings.
+    /// The longest single-chunk wall time in milliseconds; `None` when no `ChunkStarted` pairs with a `ChunkCompleted`.
     pub fn longest_chunk_ms(&self) -> Option<i64> {
         let mut started: std::collections::HashMap<i64, DateTime<Utc>> =
             std::collections::HashMap::new();
@@ -283,8 +204,6 @@ impl RunJournal {
         }
         max_ms
     }
-
-    // ── What degraded? ────────────────────────────────────────
 
     /// All `QualityIssue` entries (both FAIL and WARN severity).
     pub fn quality_issues(&self) -> Vec<&JournalEntry> {
@@ -315,8 +234,6 @@ impl RunJournal {
             .collect()
     }
 
-    // ── What was the final outcome? ───────────────────────────
-
     /// The last `RunCompleted` entry, or `None` if the run has not yet finished.
     pub fn final_outcome(&self) -> Option<&JournalEntry> {
         self.entries
@@ -328,11 +245,7 @@ impl RunJournal {
 
 #[cfg(any(test, feature = "testkit"))]
 impl RunJournal {
-    /// Test-only: append a paired `ChunkStarted` + `ChunkCompleted` for
-    /// `chunk_index` whose wall-clock span is exactly `dur_ms`, stamped with
-    /// explicit timestamps (`record()` stamps `Utc::now`, which a test can't
-    /// control). Lets a caller make `longest_chunk_ms()` deterministic without
-    /// reaching into the private-by-convention `entries` Vec.
+    /// Test-only: append a `ChunkStarted` + `ChunkCompleted` pair for `chunk_index` whose wall-clock span is exactly `dur_ms`.
     pub fn push_test_chunk_span(&mut self, chunk_index: i64, dur_ms: i64) {
         let base = Utc::now();
         self.entries.push(JournalEntry {
@@ -381,8 +294,6 @@ mod tests {
         }
     }
 
-    // ── construction ────────────────────────────────────────────────────────
-
     #[test]
     fn new_journal_is_empty() {
         let j = journal();
@@ -390,8 +301,6 @@ mod tests {
         assert_eq!(j.export_name, "orders");
         assert!(j.entries.is_empty());
     }
-
-    // ── record ───────────────────────────────────────────────────────────────
 
     #[test]
     fn record_appends_entry() {
@@ -417,8 +326,6 @@ mod tests {
         assert_eq!(j.entries.len(), 2);
     }
 
-    // ── plan_snapshot ────────────────────────────────────────────────────────
-
     #[test]
     fn plan_snapshot_none_when_empty() {
         assert!(journal().plan_snapshot().is_none());
@@ -432,8 +339,6 @@ mod tests {
         assert_eq!(s.export_name, "orders");
         assert_eq!(s.batch_size, 1000);
     }
-
-    // ── files ────────────────────────────────────────────────────────────────
 
     #[test]
     fn files_empty_when_no_file_written() {
@@ -467,8 +372,6 @@ mod tests {
         assert_eq!(j.files().len(), 2);
     }
 
-    // ── retries ──────────────────────────────────────────────────────────────
-
     #[test]
     fn retries_empty_when_none_recorded() {
         assert!(journal().retries().is_empty());
@@ -489,8 +392,6 @@ mod tests {
         });
         assert_eq!(j.retries().len(), 2);
     }
-
-    // ── chunk_events ─────────────────────────────────────────────────────────
 
     #[test]
     fn chunk_events_collects_all_three_variant_types() {
@@ -517,14 +418,9 @@ mod tests {
         assert_eq!(j.chunk_events().len(), 3);
     }
 
-    // ── longest_chunk_ms ──────────────────────────────────────────────────────
-
     #[test]
     fn longest_chunk_ms_pairs_started_and_completed_by_index() {
         use chrono::Duration;
-        // Construct entries with explicit timestamps (record() stamps Utc::now,
-        // which we can't control). chunk 0 = 200ms, chunk 1 = 800ms; starts and
-        // completes interleave the way the parallel runner would order them.
         let base = Utc::now();
         let mut j = journal();
         let push = |j: &mut RunJournal, off_ms: i64, event: RunEvent| {
@@ -545,15 +441,13 @@ mod tests {
         };
         push(&mut j, 0, started(0));
         push(&mut j, 50, started(1));
-        push(&mut j, 200, done(0)); // chunk 0: 200ms
-        push(&mut j, 850, done(1)); // chunk 1: 850 - 50 = 800ms (the max)
+        push(&mut j, 200, done(0));
+        push(&mut j, 850, done(1));
         assert_eq!(j.longest_chunk_ms(), Some(800));
     }
 
     #[test]
     fn longest_chunk_ms_none_without_paired_start() {
-        // The parallel post-scope batch shape: ChunkCompleted with no matching
-        // ChunkStarted → no real per-chunk timing → None (honest, not a bogus 0).
         let mut j = journal();
         j.record(RunEvent::ChunkCompleted {
             chunk_index: 0,
@@ -566,8 +460,6 @@ mod tests {
             "empty journal → None"
         );
     }
-
-    // ── quality_issues ───────────────────────────────────────────────────────
 
     #[test]
     fn quality_issues_filters_correctly() {
@@ -583,8 +475,6 @@ mod tests {
         assert_eq!(j.quality_issues().len(), 1);
     }
 
-    // ── schema_changes ───────────────────────────────────────────────────────
-
     #[test]
     fn schema_changes_filters_correctly() {
         let mut j = journal();
@@ -595,8 +485,6 @@ mod tests {
         });
         assert_eq!(j.schema_changes().len(), 1);
     }
-
-    // ── warnings ─────────────────────────────────────────────────────────────
 
     #[test]
     fn warnings_includes_both_warning_and_plan_warning() {
@@ -615,8 +503,6 @@ mod tests {
         });
         assert_eq!(j.warnings().len(), 2);
     }
-
-    // ── final_outcome ─────────────────────────────────────────────────────────
 
     #[test]
     fn final_outcome_none_when_not_completed() {

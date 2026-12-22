@@ -1,5 +1,4 @@
-//! The export's quality gate: the declared rules, the streaming tracker the sink
-//! feeds every batch, and the operator-facing failure contract.
+//! The export's quality gate: the declared rules, the streaming tracker the sink feeds every batch, and the operator-facing failure contract.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,8 +23,7 @@ pub enum Severity {
     Fail,
 }
 
-/// The operator-facing quality-gate failure contract: the "N check(s) failed" body, one
-/// bullet per failing check, and the remediation hint.
+/// The operator-facing quality-gate failure contract: the "N check(s) failed" body, one bullet per failing check, and the remediation hint.
 pub fn failure_message(export_name: &str, failing: &[&str]) -> String {
     format!(
         "export '{}': {} quality check(s) failed:\n  - {}\n  \
@@ -36,18 +34,7 @@ pub fn failure_message(export_name: &str, failing: &[&str]) -> String {
     )
 }
 
-/// Pre-flight gate (#33, column-applicability): every column named by a quality
-/// rule must be produced by the export, or the gate is a silent no-op — the
-/// uniqueness loop `index_of(col)` skips a missing column (0 duplicates, "pass")
-/// and the null-ratio loop's `unwrap_or(0)` treats a missing column as 0 nulls
-/// ("pass"). Per the process rules ("never a silent no-op"), a quality rule that can
-/// never evaluate is a configuration error, not a pass.
-///
-/// `available` is the set of column names the export actually produces (the
-/// output schema). Returns a loud error naming the offending column and the
-/// available columns. Call this once the schema is known — before the gate runs
-/// — so the run fails fast instead of reporting `quality: pass` over a rule that
-/// never fired.
+/// Refuse a quality rule that names a column the export does not produce, before the gate runs.
 pub(crate) fn validate_quality_columns(config: &QualityConfig, available: &[String]) -> Result<()> {
     let mut missing: Vec<&str> = Vec::new();
     for col in &config.unique_columns {
@@ -100,20 +87,12 @@ pub(crate) fn check_row_count(actual: usize, config: &QualityConfig) -> Vec<Qual
 }
 
 /// The export's declared quality rules and what has been measured against them.
-///
-/// Seven of `ExportSink`'s fields were this one concern, and nothing in the write path
-/// reads them: the tracker needs the batch, the resolved dest schema, and the run's row
-/// count, and it answers with issues. Every sink of a run feeds one; the runner hands it
-/// on as an observation (`pipeline::commit::Observations`), the ledger merges them, and
-/// the finalize seam grades the merged tracker once for every runner.
 #[derive(Debug, Clone, Default)]
 pub struct QualityTracker {
     pub columns: Option<QualityConfig>,
     pub null_counts: HashMap<String, usize>,
     pub unique_sets: HashMap<String, HashSet<u64>>,
-    /// Per-column count of non-NULL values seen by uniqueness tracking. NULLs are never
-    /// duplicates (SQL UNIQUE semantics) and are skipped from hashing, so duplicates must
-    /// be computed against this count, not the run's `total_rows`.
+    /// Per-column count of non-NULL values seen by uniqueness tracking, the base duplicates are computed against.
     pub unique_non_null_counts: HashMap<String, usize>,
     /// Columns whose unique-entry tracking stopped because `unique_max_entries` was reached.
     pub unique_capped: HashSet<String>,
@@ -130,19 +109,12 @@ impl QualityTracker {
         }
     }
 
-    /// Bind the declared rules to the resolved dest schema, caching each rule's column
-    /// index.
-    ///
-    /// Fails loud (#33, "never a silent no-op"): a rule naming a column the export does not
-    /// produce would otherwise be dropped by the filters below and report `quality: pass`
-    /// over a gate that never ran. Validated the moment the schema resolves, before any
-    /// batch.
+    /// Bind the declared rules to the resolved dest schema, caching each rule's column index; a rule on a missing column is refused.
     pub fn resolve_columns(&mut self, dest_schema: &Schema) -> Result<()> {
         let Some(qc) = &self.columns else {
             return Ok(());
         };
         crate::config::quantity::Knob::ratios("the quality gate", &qc.null_ratio_max)?;
-        // A zero-row result arrives as `Schema::empty()`: no columns to bind, no cells to measure.
         if seeded!(
             "empty-page-fails-quality",
             false,
@@ -192,8 +164,6 @@ impl QualityTracker {
             let non_null_count = self.unique_non_null_counts.entry(name.clone()).or_default();
             let set = self.unique_sets.entry(name.clone()).or_default();
             for row in 0..col.len() {
-                // NULLs are never duplicates (SQL UNIQUE semantics): skip before the
-                // cap check so trailing NULLs can't trip the cap.
                 if col.is_null(row) {
                     continue;
                 }
@@ -212,8 +182,7 @@ impl QualityTracker {
         Ok(())
     }
 
-    /// Fold another sink's measurements in: null counts add, distinct sets union up to
-    /// `unique_max_entries` (counting only the values folded in), caps union.
+    /// Fold another sink's measurements in: null counts add, distinct sets union up to `unique_max_entries` (counting only the values folded in), caps union.
     pub fn merge(&mut self, other: QualityTracker) {
         let QualityTracker {
             columns,
@@ -260,8 +229,7 @@ impl QualityTracker {
         }
     }
 
-    /// The verdict against `qc`, given the run's row count — the one number the rules
-    /// need that the tracker does not own.
+    /// The verdict against `qc`, given the run's row count.
     pub fn issues_for(&self, qc: &QualityConfig, total_rows: usize) -> Vec<QualityIssue> {
         let mut issues = Vec::new();
         issues.extend(check_row_count(total_rows, qc));
@@ -322,8 +290,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
 
-    /// The failure contract names the export, bullets every failing check, and carries
-    /// the remediation hint.
+    /// The failure contract names the export, bullets every failing check, and carries the remediation hint.
     #[test]
     fn failure_message_lists_checks_and_hint() {
         let m = failure_message("orders", &["row count 42 < min 100"]);
@@ -491,8 +458,7 @@ mod tests {
         );
     }
 
-    /// Pins the refusal policy: an unparseable zone is the one type Arrow's formatter
-    /// refuses that a batch can carry, since `chrono-tz` renders every zone rivet emits.
+    /// A value Arrow's formatter cannot render (an unparseable zone) refuses the uniqueness rule instead of skipping it.
     #[test]
     fn unique_on_a_column_that_cannot_be_rendered_refuses_instead_of_passing() {
         use arrow::array::{ArrayRef, TimestampMicrosecondArray};
@@ -518,8 +484,7 @@ mod tests {
         );
     }
 
-    /// Two sinks that each saw one copy of a value hold no duplicate alone; merged they
-    /// hold one, their null counts add into one ratio, and a cap on either side caps the whole.
+    /// Merging two sinks finds the duplicate split across them, adds their null counts and keeps a cap set on either side.
     #[test]
     fn merge_finds_a_duplicate_split_across_two_sinks_and_adds_nulls() {
         let b1 = make_batch(&[Some(1), Some(2)], &[Some("a"), None]);
@@ -568,9 +533,7 @@ mod tests {
         assert!(merged.unique_capped.contains("id"));
     }
 
-    /// An empty page / chunk / range arrives as `Schema::empty()`; it measures nothing and
-    /// must not be read as "the rule's column is missing" (it killed every keyset run
-    /// whose range ended on an empty page). A real schema without the column still refuses.
+    /// An empty page, chunk or range arrives as `Schema::empty()` and binds nothing; a real schema without the column still refuses.
     #[test]
     fn a_zero_row_empty_schema_binds_nothing_and_is_not_a_ghost_column() {
         let mut t = unique_tracker("id", &make_batch(&[], &[]).schema());
@@ -583,9 +546,7 @@ mod tests {
         );
     }
 
-    /// The merged distinct set stays inside `unique_max_entries`, and a value left out at
-    /// the cap is not counted, so the capped column warns instead of reporting a phantom
-    /// duplicate; one sink's own duplicates survive the merge.
+    /// The merged distinct set stays inside `unique_max_entries`, and a value left out at the cap is not reported as a duplicate.
     #[test]
     fn merge_stops_at_the_unique_cap_without_inventing_duplicates() {
         let qc = QualityConfig {
@@ -602,7 +563,7 @@ mod tests {
             t.unique_non_null_counts.insert("id".into(), non_null);
             t
         };
-        let mut merged = sink(&[1, 2, 3], 4); // one duplicate inside this sink
+        let mut merged = sink(&[1, 2, 3], 4);
         merged.merge(sink(&[4, 5], 2));
         assert_eq!(
             merged.unique_sets["id"].len(),
@@ -616,8 +577,6 @@ mod tests {
             vec!["column 'id': at least 1 duplicate values out of 9 rows"]
         );
     }
-
-    // ─── #33 regression: a quality rule on a ghost column must be LOUD ────────
 
     #[test]
     fn validate_quality_columns_ok_when_all_present() {

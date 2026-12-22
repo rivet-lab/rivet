@@ -10,36 +10,10 @@ use crate::error::Result;
 pub const COL_EXPORTED_AT: &str = "_rivet_exported_at";
 pub const COL_ROW_HASH: &str = "_rivet_row_hash";
 
-/// The soft-delete flag column the view exposes: `true` when the latest change
-/// for a PK was a delete. In rivet's reserved `__` namespace so a plain
-/// `is_deleted` source column cannot collide with it — see
-/// [`crate::load::cdc::is_reserved_column`], which is what makes "reserved" true rather than
-/// merely intended.
+/// The soft-delete flag column the view exposes: `true` when the latest change for a PK was a delete.
 pub const DELETE_FLAG_COLUMN: &str = "__is_deleted";
 
-/// The identity of the row hash's rendering, recorded next to the data.
-///
-/// Any change to how the canonical bytes are built — the field framing, the NULL
-/// marker, Arrow's display formatting, the digest, the truncation to `i64` —
-/// produces different values for the same rows. A reader that recomputes the
-/// hash must be able to tell "this column was written by a rendering I know"
-/// from "…by one I do not", and refuse rather than compare different bytes.
-/// Bump this whenever the rendering changes, and never reuse an old one.
-///
-/// `v1` was not injective, in two independent ways, both RED-proven:
-///
-/// * Fields were joined by a bare `\x1f` with no length, so a value could forge
-///   a boundary — `("a\x1f", "b")` and `("a", "\x1fb")` built the same bytes —
-///   and a bare `\x00` NULL marker let a value forge absence.
-/// * Container cells were hashed by Arrow's DISPLAY text, which is lossy: it
-///   joins list elements with `", "` and renders a NULL element as the empty
-///   string, so `["a, b"]` and `["a","b"]` were one value, as were `[NULL]`,
-///   `[""]` and `[]`.
-///
-/// `v2` length-prefixes every field AND builds a container's form from its
-/// children (element count, then each element framed the same way) instead of
-/// from its rendered text, so no value can imitate a boundary, absence, or a
-/// different shape at any depth.
+/// The identity of the row hash's rendering, recorded next to the data; any change to the canonical bytes takes a new id, and an old one is never reused.
 pub const ROW_HASH_RENDER_ID: &str = "xxh3-128-i64-arrow-display-us-v2";
 
 /// What a run's [`COL_ROW_HASH`] column actually covers, travelling with the
@@ -68,8 +42,7 @@ pub struct RowHashContract {
 }
 
 impl RowHashContract {
-    /// The contract for a run's `meta_columns.row_hash`, or `None` when no hash
-    /// column is written.
+    /// The contract for a run's `meta_columns.row_hash`, or `None` when no hash column is written.
     pub fn of(spec: &RowHash) -> Option<Self> {
         spec.enabled().then(|| Self {
             column: COL_ROW_HASH.to_string(),
@@ -79,14 +52,7 @@ impl RowHashContract {
     }
 }
 
-/// Extend an Arrow schema with the columns rivet adds.
-///
-/// [`enrich_batch`] builds its arrays in this same order — the two must not be
-/// able to disagree, which is why both live here rather than being appended by
-/// each caller.
-///
-/// Fallible because `row_hash` may name a column this export does not project;
-/// that refusal belongs at schema time, before a single row is read.
+/// Extend an Arrow schema with the columns rivet adds, in [`enrich_batch`]'s order; refuses a `row_hash` column the export does not project.
 pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef> {
     if !meta.exported_at
         && !meta.row_hash.enabled()
@@ -95,8 +61,6 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
     {
         return Ok(schema.clone());
     }
-    // Resolved for its refusal, not its result: a name outside the projection
-    // must fail the run here rather than on the first batch.
     row_hash_columns(schema, &meta.row_hash)?;
     let mut fields: Vec<Arc<Field>> = schema.fields().iter().cloned().collect();
     if meta.exported_at {
@@ -107,14 +71,10 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
         )));
     }
     if meta.cdc_snapshot_pos.is_some() {
-        // The snapshot leg's anchor stamp (round-10): constant per run, typed
-        // exactly as the drain's columns so union_by_name lines them up.
         fields.push(Arc::new(Field::new("__pos", DataType::Utf8, false)));
         fields.push(Arc::new(Field::new("__seq", DataType::Int64, false)));
     }
     if meta.deleted_flag {
-        // The base table's delete flag, written as data: constant `false` on a
-        // baseline row. Same reserved name the changelog view projects.
         fields.push(Arc::new(Field::new(
             DELETE_FLAG_COLUMN,
             DataType::Boolean,
@@ -125,7 +85,6 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
         fields.push(Arc::new(Field::new(COL_ROW_HASH, DataType::Int64, false)));
     }
     for added in &fields[schema.fields().len()..] {
-        // Warehouse readers match names case-insensitively, so a case variant collides too.
         if let Some(src) = schema
             .fields()
             .iter()
@@ -144,8 +103,7 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
     Ok(Arc::new(Schema::new(fields)))
 }
 
-/// Add rivet's columns to a RecordBatch, in [`enrich_schema`]'s order.
-/// `exported_at_us` is a single microsecond-precision UTC timestamp shared by all rows.
+/// Add rivet's columns to a RecordBatch, in [`enrich_schema`]'s order; `exported_at_us` is one UTC microsecond timestamp for all rows.
 pub fn enrich_batch(
     batch: &RecordBatch,
     meta: &MetaColumns,
@@ -170,7 +128,6 @@ pub fn enrich_batch(
     }
 
     if let Some(pos) = meta.cdc_snapshot_pos.as_deref() {
-        // Order mirrors enrich_schema: __pos, __seq BEFORE row_hash.
         columns.push(Arc::new(arrow::array::StringArray::from(vec![
             Some(pos);
             n
@@ -183,10 +140,6 @@ pub fn enrich_batch(
     }
 
     if meta.row_hash.enabled() {
-        // Resolved per batch rather than threaded from `enrich_schema`: the
-        // lookup is one name scan per covered column, and keeping the two
-        // functions independent means neither can quietly drift from the
-        // other's idea of coverage.
         let names = row_hash_columns(&batch.schema(), &meta.row_hash)?;
         columns.push(row_hash_array(batch, &names)?);
     }
@@ -194,13 +147,7 @@ pub fn enrich_batch(
     Ok(RecordBatch::try_new(enriched_schema.clone(), columns)?)
 }
 
-/// The columns `_rivet_row_hash` covers, resolved against a real schema.
-///
-/// `row_hash: true` resolves to every column in projection order — what the
-/// column has always meant. A declared list resolves to itself, and a name
-/// that is not in the projection FAILS here rather than being skipped: a
-/// skipped column would produce hashes that agree while attesting content
-/// that was never hashed, which is the quietest way this feature could lie.
+/// The columns `_rivet_row_hash` covers, in projection order for `row_hash: true`; a declared name outside the projection is refused.
 pub(crate) fn row_hash_columns(schema: &SchemaRef, spec: &RowHash) -> Result<Vec<String>> {
     let available: Vec<String> = schema
         .fields()
@@ -210,14 +157,7 @@ pub(crate) fn row_hash_columns(schema: &SchemaRef, spec: &RowHash) -> Result<Vec
     row_hash_columns_of(&available, spec)
 }
 
-/// [`row_hash_columns`] over a bare name list — for the CDC seam, where the
-/// DATA columns are known before any Arrow schema exists, and where "all
-/// columns" must mean all *data* columns.
-///
-/// That distinction is the whole reason this overload exists. The CDC sink's
-/// schema also carries `__op`/`__pos`/`__seq`, which the snapshot leg does not
-/// have; folding them in would give the two legs different hashes for the same
-/// row, and they write the same `__changes` log.
+/// [`row_hash_columns`] over a bare name list, for the CDC seam, where "all columns" means the data columns without `__op`/`__pos`/`__seq`.
 pub fn row_hash_columns_of(available: &[String], spec: &RowHash) -> Result<Vec<String>> {
     let Some(declared) = spec.declared() else {
         return Ok(available.to_vec());
@@ -235,9 +175,7 @@ pub fn row_hash_columns_of(available: &[String], spec: &RowHash) -> Result<Vec<S
     Ok(declared.to_vec())
 }
 
-/// The `_rivet_row_hash` column for a batch, over an already-resolved column
-/// set. Both sinks compute it here so neither can drift from the other's
-/// rendering — the value's only guarantee is that one function produces it.
+/// The `_rivet_row_hash` column for a batch, over an already-resolved column set; both sinks compute it here.
 pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> {
     let idx: Vec<usize> = cols
         .iter()
@@ -254,25 +192,11 @@ pub fn row_hash_array(batch: &RecordBatch, cols: &[String]) -> Result<ArrayRef> 
     hash_column(batch, batch.num_rows(), &idx).map(|a| Arc::new(a) as ArrayRef)
 }
 
-/// Absent value at any depth. Distinct from a PRESENT value of length zero,
-/// which is [`TAG_PRESENT`] with a zero length — that difference is the whole
-/// reason the tag is separate from the content.
+/// Absent value at any depth, distinct from a present value of length zero ([`TAG_PRESENT`] with a zero length).
 const TAG_NULL: u8 = 0x00;
 const TAG_PRESENT: u8 = 0x01;
 
-/// Whether a type is a CONTAINER, whose canonical form must be built from its
-/// children rather than from its own display text.
-///
-/// Arrow's display for a container is lossy: it joins list elements with `", "`
-/// and renders a NULL element as the EMPTY string, so `["a, b"]` and
-/// `["a","b"]` both render `[a, b]`, and `[NULL]`, `[""]` and `[]` all render
-/// `[]`. Hashing that text would attest that different arrays are the same
-/// array. Reachable, not theoretical: a PostgreSQL `text[]` becomes
-/// `DataType::List` (`types/mapping.rs`, `RivetType::List`).
-///
-/// Listed explicitly rather than with a `_` fallthrough so a new Arrow container
-/// type is a COMPILE error to classify, not a silent "scalar, safe to render" —
-/// the failure mode here is a hash that quietly attests equality.
+/// Whether a type is a container, whose canonical form is built from its children because Arrow's display text is lossy for it.
 fn is_container(dt: &DataType) -> bool {
     matches!(
         dt,
@@ -288,12 +212,7 @@ fn is_container(dt: &DataType) -> bool {
     )
 }
 
-/// Append one LEAF cell: presence tag, then the rendered length, then the bytes.
-///
-/// The length is what makes the encoding injective — a bare separator lets a
-/// value imitate a field boundary (`("a\x1f","b")` vs `("a","\x1fb")` built the
-/// same bytes under render id v1), and a bare NULL marker lets a value imitate
-/// absence (NULL vs a lone `\x00`). Both were RED-proven collisions.
+/// Append one leaf cell: presence tag, then the rendered length, then the bytes, so no value can imitate a field boundary or absence.
 fn write_leaf(
     buf: &mut Vec<u8>,
     array: &dyn arrow::array::Array,
@@ -306,11 +225,8 @@ fn write_leaf(
         return;
     }
     buf.push(TAG_PRESENT);
-    // Placeholder, back-filled once written: the formatter renders straight into
-    // `buf`, so the length is not known before the write.
     let len_at = buf.len();
     buf.extend_from_slice(&0u32.to_le_bytes());
-    // Infallible: `buf` is a `Vec`, whose `io::Write` never errors.
     let _ = write!(buf, "{}", fmt.value(row));
     #[expect(clippy::as_conversions)]
     let len = (buf.len() - len_at - 4) as u32;
@@ -396,10 +312,7 @@ impl<'a> CanonColumn<'a> {
     }
 }
 
-/// Append the canonical form of one cell, recursing into containers.
-///
-/// `who` is carried only for the error message, so a refusal names the column
-/// the operator wrote rather than an anonymous child field.
+/// Append the canonical form of one cell, recursing into containers; `who` names the column in a refusal.
 fn write_canon(
     buf: &mut Vec<u8>,
     array: &dyn arrow::array::Array,
@@ -415,9 +328,6 @@ fn write_canon(
         return Ok(());
     }
     if array.is_null(row) {
-        // A NULL container is absence, distinct from an EMPTY one (which is
-        // PRESENT with element count 0) — the `[NULL]`/`[""]`/`[]` collision
-        // family is exactly this distinction being lost.
         buf.push(TAG_NULL);
         return Ok(());
     }
@@ -437,26 +347,17 @@ fn write_canon(
             write_elements(buf, a.value(row).as_ref(), who, options)
         }
         DataType::Map(_, _) => {
-            // One entry is a {key, value} struct; the entry COUNT is length-
-            // prefixed like a list's, so `{}` and `{k: NULL}` cannot collide.
             let a = downcast::<MapArray>(array, who)?;
             let entries = a.value(row);
             write_elements(buf, &entries, who, options)
         }
         DataType::Struct(_) => {
-            // No count needed — the arity is fixed by the schema — but every
-            // field is written, so a NULL field is still one tag rather than
-            // nothing at all.
             let a = downcast::<StructArray>(array, who)?;
             for child in a.columns() {
                 write_canon(buf, child.as_ref(), row, who, options)?;
             }
             Ok(())
         }
-        // Union / RunEndEncoded / the list VIEWS: rivet's type mapping produces
-        // none of them (`RivetType` has no variant that resolves to one), so
-        // rather than guess a canonical form for a shape we cannot generate and
-        // cannot test against real data, refuse — loudly, naming the escape.
         other => crate::rivet_bail!(
             crate::error::codes::CONFIG_CANON_TYPE_UNSUPPORTED,
             "{}: column '{}' has type {other}, for which rivet has no canonical form, so \
@@ -468,13 +369,7 @@ fn write_canon(
     }
 }
 
-/// Append a length-prefixed sequence of cells — one list cell's elements, or one
-/// map cell's entries. `elements` is the row's SLICE of the child array, so its
-/// length is this cell's element count.
-///
-/// The count is written even when zero: it is what separates `[]` (count 0) from
-/// `[NULL]` (count 1 + [`TAG_NULL`]) from `[""]` (count 1 + [`TAG_PRESENT`] +
-/// length 0) — three values Arrow's own display renders identically.
+/// Append a length-prefixed sequence of cells (one list cell's elements or one map cell's entries); the count is written even when zero.
 fn write_elements(
     buf: &mut Vec<u8>,
     elements: &dyn arrow::array::Array,
@@ -489,8 +384,6 @@ fn write_elements(
         }
         return Ok(());
     }
-    // One formatter for the whole slice rather than one per element — the
-    // hoisting the top level does, at every depth.
     let fmt = leaf_formatter(elements, who, options)?;
     for i in 0..elements.len() {
         write_leaf(buf, elements, &fmt, i);
@@ -533,20 +426,7 @@ fn downcast<'a, T: 'static>(array: &'a dyn arrow::array::Array, who: Who<'_>) ->
     })
 }
 
-/// Compute deterministic 64-bit hashes over `cols` for all rows in a batch.
-/// Hoists one ArrayFormatter per covered scalar column (avoiding per-cell String
-/// allocations) and reuses a single scratch buffer across all rows.
-///
-/// The rendering is xxh3 over Arrow's display formatting, framed injectively
-/// (see [`write_leaf`] and [`write_elements`]). Deliberately NOT reproducible in
-/// SQL, because the only other place this value is computed is rivet itself,
-/// re-reading the sampled rows through the same path (repair-design.md §5h):
-/// agreement is a property of running one piece of code twice.
-///
-/// Fallible for the same reason the column resolution is: a column rivet cannot
-/// canonicalize must FAIL the run, never be silently omitted from the hash.
-/// Omitting it would leave the manifest's `RowHashContract` claiming a coverage
-/// the value does not have — the quietest way this feature could lie.
+/// Compute deterministic 64-bit xxh3 hashes over `cols` for all rows in a batch; a column that cannot be rendered fails the run.
 fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Array> {
     use xxhash_rust::xxh3::xxh3_128;
 
@@ -579,10 +459,7 @@ mod tests {
     use super::*;
     use arrow::array::StringArray;
 
-    /// A base-and-buffer baseline leg carries its delete flag as DATA: a
-    /// `__is_deleted` column of constant `false`, so the base table's flag is
-    /// populated by the load itself (BigQuery fills an absent column with NULL,
-    /// not its DEFAULT — measured 2026-09-17).
+    /// A source column named like any meta column, `__is_deleted` included, is refused before the first batch.
     #[test]
     fn a_source_column_named_like_any_meta_column_is_refused_before_writing() {
         let all_on = MetaColumns {
@@ -647,25 +524,7 @@ mod tests {
     }
     use arrow::datatypes::Field;
 
-    /// A timestamp whose timezone is a NAME must hash, not refuse.
-    ///
-    /// Arrow's `ArrayFormatter` rejects `Timestamp(_, Some("UTC"))` unless the
-    /// `chrono-tz` feature is on — "only offset based timezones supported
-    /// without chrono-tz feature". rivet maps EVERY timestamp to
-    /// `Some("UTC")` (`types/mapping.rs`), so `meta_columns.row_hash` bailed on
-    /// every temporal column with
-    ///
-    ///   row_hash: column 'action_date' has type Timestamp(µs, "UTC") which
-    ///   Arrow cannot render
-    ///
-    /// Measured on a real MySQL config, 2026-08-05: 63 of 65 finished exports
-    /// failed on exactly this, and the run recorded them as `failed` with zero
-    /// rows. Nothing in the suite caught it because a NAIVE timestamp and an
-    /// OFFSET timezone (`+03:00`) both render fine — only the NAMED form, which
-    /// is the only form rivet produces, does not.
-    ///
-    /// This test is the reason the feature cannot be dropped again: without
-    /// `chrono-tz` it fails at the `unwrap`, naming the column.
+    /// A timestamp whose timezone is a name (`UTC`, the only form rivet produces) hashes instead of being refused.
     #[test]
     fn row_hash_covers_a_named_timezone_timestamp() {
         use arrow::array::TimestampMicrosecondArray;
@@ -690,8 +549,6 @@ mod tests {
                  `chrono-tz` feature has been dropped from the arrow dependency",
         );
         let h = hashes.as_any().downcast_ref::<Int64Array>().unwrap();
-        // Two rows differing ONLY in the timestamp must not collide: proves the
-        // value reached the hash rather than being rendered as a constant.
         assert_ne!(
             h.value(0),
             h.value(1),
@@ -719,10 +576,7 @@ mod tests {
         (schema, batch)
     }
 
-    /// `enrich_schema` and `enrich_batch` are separate functions walking the
-    /// same list, so a divergence in order would surface as an Arrow "column
-    /// count/type mismatch" at write time — on a live run. Pin the order here
-    /// instead.
+    /// `enrich_schema` and `enrich_batch` add the meta columns in one pinned order.
     #[test]
     fn meta_column_order_is_pinned() {
         let (schema, batch) = sample_batch();
@@ -741,14 +595,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["id", "name", COL_EXPORTED_AT, COL_ROW_HASH]
         );
-        // try_new is what enforces the agreement — this unwrap IS the assertion.
         enrich_batch(&batch, &meta, &enriched, 0).unwrap();
     }
 
-    /// The hash covers SOURCE columns only. If it were computed after
-    /// enrichment, `_rivet_exported_at` would enter it under `row_hash: true`
-    /// and the value would change every run, so no audit could ever match it —
-    /// and the two legs, which stamp different instants, could never agree.
+    /// The hash covers source columns only, never the meta columns written beside them.
     #[test]
     fn the_row_hash_ignores_the_meta_columns_it_ships_beside() {
         let (_, batch) = sample_batch();
@@ -773,11 +623,7 @@ mod tests {
         assert_eq!(without, with);
     }
 
-    /// The contract is what a reader consults to decide whether a persisted
-    /// hash is comparable to what it is about to compute. It records the SPEC:
-    /// `true` means "every column this part projects", and the part carries its
-    /// own schema — resolving it here would duplicate a fact the data already
-    /// holds and go stale when the projection changes.
+    /// The contract records the declared spec (`true` stays "every column") and the render id.
     #[test]
     fn the_contract_records_the_spec_and_a_render_id() {
         assert_eq!(RowHashContract::of(&RowHash::All(false)), None);
@@ -817,10 +663,7 @@ mod tests {
         }
     }
 
-    /// Round-10 STRUCT: the snapshot stamp appends a CONSTANT `__pos` (the
-    /// anchor string) + `__seq = -1` to every row — the columns whose absence
-    /// made a re-baseline lose the warehouse dedup to every pre-gap change.
-    /// RED against dropping either column or the -1.
+    /// The snapshot stamp appends a constant `__pos` (the anchor string) and `__seq = -1` to every row.
     #[test]
     fn cdc_snapshot_stamp_appends_constant_pos_and_seq() {
         let (schema, batch) = sample_batch();
@@ -859,8 +702,7 @@ mod tests {
         }
     }
 
-    /// `row_hash: true` keeps meaning every column, in projection order —
-    /// existing configs must not silently change what they attest.
+    /// `row_hash: true` covers every column, in projection order.
     #[test]
     fn row_hash_true_still_covers_every_column() {
         let (schema, batch) = sample_batch();
@@ -878,10 +720,7 @@ mod tests {
         );
     }
 
-    /// The point of a declared set: a column outside it does not move the
-    /// hash. This is the behaviour an operator is buying when they exclude a
-    /// load timestamp — and equally the reason the covered set has to be
-    /// recorded rather than inferred.
+    /// A column outside the declared set does not move the hash.
     #[test]
     fn a_declared_set_narrows_what_the_hash_attests() {
         let schema = Arc::new(Schema::new(vec![
@@ -912,8 +751,7 @@ mod tests {
         );
     }
 
-    /// Column ORDER is part of what is hashed, so a reorder must change the
-    /// value rather than quietly comparing equal.
+    /// Column order is part of what is hashed, so a reorder changes the value.
     #[test]
     fn declared_order_changes_the_hash() {
         let (_, batch) = sample_batch();
@@ -929,8 +767,7 @@ mod tests {
         );
     }
 
-    /// A name that is not projected FAILS. Skipping it would produce hashes
-    /// that agree while attesting content that was never hashed.
+    /// A declared column that is not projected is refused, with the available list.
     #[test]
     fn an_unprojected_column_is_refused_with_the_available_list() {
         let (schema, _) = sample_batch();
@@ -956,15 +793,7 @@ mod tests {
         RowHash::All(true).validate("e").unwrap();
     }
 
-    /// THE invariant §5h rests on: the CDC drain and the snapshot leg must
-    /// produce the same hash for the same row.
-    ///
-    /// They do not see the same batch. The drain's carries `__op`/`__pos`/
-    /// `__seq` in front of the data; the snapshot's does not. So the hash must
-    /// be computed over the resolved DATA columns and be blind to whatever else
-    /// the batch happens to hold — otherwise every backfilled row and every
-    /// streamed row would disagree in the one log they share, and the column
-    /// would be useless for exactly the comparison it exists to serve.
+    /// The CDC drain and the snapshot leg produce the same hash for the same row, whatever meta columns the batch holds.
     #[test]
     fn cdc_meta_columns_do_not_enter_the_row_hash() {
         let data_only = Arc::new(Schema::new(vec![
@@ -980,7 +809,6 @@ mod tests {
         )
         .unwrap();
 
-        // What the CDC sink builds: meta columns first, then the same data.
         let with_meta = Arc::new(Schema::new(vec![
             Field::new("__op", DataType::Utf8, false),
             Field::new("__pos", DataType::Utf8, false),
@@ -1007,9 +835,6 @@ mod tests {
         };
         assert_eq!(read(&snapshot), read(&drain));
 
-        // And "all columns" on the CDC leg resolves to the DATA columns, not to
-        // the sink's own — which is what makes the equality above reachable
-        // from a plain `row_hash: true`.
         assert_eq!(
             row_hash_columns_of(&data, &RowHash::All(true)).unwrap(),
             data
@@ -1078,7 +903,6 @@ mod tests {
             .downcast_ref::<Int64Array>()
             .unwrap();
 
-        // Different rows produce different hashes
         assert_ne!(hash_col.value(0), hash_col.value(1));
         assert_ne!(hash_col.value(1), hash_col.value(2));
     }
@@ -1156,11 +980,7 @@ mod tests {
         );
     }
 
-    /// Hash a batch of two string columns. TWO columns on purpose: a
-    /// single-column fixture cannot express a field BOUNDARY, and the boundary
-    /// is exactly what the framing has to get right — the same
-    /// fixture-past-the-activation-threshold rule a one-element fold falls foul
-    /// of.
+    /// Hash a batch of two string columns, the smallest fixture that has a field boundary.
     fn two_column_hashes(a: Vec<Option<&str>>, b: Vec<Option<&str>>) -> Vec<i64> {
         let schema = Arc::new(Schema::new(vec![
             Field::new("a", DataType::Utf8, true),
@@ -1190,15 +1010,7 @@ mod tests {
             cases: 256, ..Default::default()
         })]
 
-        /// INJECTIVITY over a hostile alphabet: rows differ ⇒ hashes differ,
-        /// rows equal ⇒ hashes equal. The alphabet is deliberately tiny and
-        /// stacked with the historical forgery material — the v1 separator
-        /// `\x1f`, the v1 null-marker `\x00`, the container-render chars
-        /// (`,`, `[`, `]`, `"`) and empty strings — so 256 cases hit boundary
-        /// shifts and absence-imitation constantly, where a uniform generator
-        /// would almost never compose them. An xxh3 collision on distinct
-        /// canonical bytes is astronomically unlikely, so a failure here means
-        /// the FRAMING collapsed two different rows (the render-id v1 family).
+        /// Rows differ if and only if their hashes differ, over an alphabet of separators, null markers and container characters.
         #[test]
         fn row_hash_is_injective_over_hostile_two_column_rows(
             a0 in proptest::option::of("[a\x1f\x00,b\"\\[\\]]{0,3}"),
@@ -1224,13 +1036,7 @@ mod tests {
         }
     }
 
-    /// A value must not be able to forge a field boundary.
-    ///
-    /// RED against the `\x1f`-separator framing (render id v1), which built
-    /// IDENTICAL bytes for these two rows and returned one hash for both:
-    /// `("a\x1f","b")` → `a 1F 1F b 1F`, and `("a","\x1fb")` → `a 1F 1F b 1F`.
-    /// Control characters are legal in every engine's text type, so this is
-    /// reachable data rather than a synthetic edge.
+    /// A value holding the old `\x1f` separator cannot forge a field boundary.
     #[test]
     fn a_value_containing_the_old_separator_cannot_forge_a_field_boundary() {
         let h = two_column_hashes(
@@ -1243,9 +1049,7 @@ mod tests {
         );
     }
 
-    /// A NULL must not collide with a value whose rendering IS the null marker.
-    /// RED against v1, where a NULL wrote a bare `\x00` and a one-NUL-byte
-    /// string rendered to the same `\x00`.
+    /// A NULL does not collide with a value whose rendering is the old `\x00` null marker.
     #[test]
     fn hash_distinguishes_null_from_a_value_rendering_as_the_null_marker() {
         let h = two_column_hashes(vec![None, Some("\u{0}")], vec![Some("x"), Some("x")]);
@@ -1255,9 +1059,7 @@ mod tests {
         );
     }
 
-    /// Where the boundary FALLS must matter when the concatenated content is
-    /// identical — ("ab","c") vs ("a","bc"). Pins the half of injectivity that
-    /// a separator alone gives and a length prefix must not lose.
+    /// Where the field boundary falls matters when the concatenated content is identical: ("ab","c") vs ("a","bc").
     #[test]
     fn hash_distinguishes_where_the_field_boundary_falls() {
         let h = two_column_hashes(vec![Some("ab"), Some("a")], vec![Some("c"), Some("bc")]);
@@ -1267,38 +1069,22 @@ mod tests {
         );
     }
 
-    /// An array column must hash INJECTIVELY, not by Arrow's display text.
-    ///
-    /// Every pair below renders identically under Arrow's own list display — it
-    /// joins elements with ", " and renders a NULL element as the empty string —
-    /// so hashing that text attested that different arrays were the same array.
-    /// A PostgreSQL `text[]` reaches this path (`RivetType::List` →
-    /// `DataType::List`, types/mapping.rs), so a row whose array changed kept its
-    /// old hash and change detection skipped it.
-    ///
-    /// RED-proven before the recursive canonicalization: `[NULL]`, `[""]` and
-    /// `[]` all hashed 3646912262511830962, and `["a, b"]`/`["a","b"]` both
-    /// 579306972153428012. Framing the FIELD cannot fix an ambiguity inside the
-    /// field's own text; the elements themselves have to be framed.
-    ///
-    /// Six cells on purpose — the collisions are between SIBLING shapes, so a
-    /// fixture with one array per case is below the threshold that can catch
-    /// them.
+    /// An array column hashes by its elements, not by Arrow's display text, which renders `[NULL]`, `[""]` and `[]` alike.
     #[test]
     fn an_array_column_hashes_injectively_not_by_its_display_text() {
         use arrow::array::{ListBuilder, StringBuilder};
         let mut b = ListBuilder::new(StringBuilder::new());
-        b.values().append_null(); // 0: [NULL]
+        b.values().append_null();
         b.append(true);
-        b.values().append_value(""); // 1: [""]
+        b.values().append_value("");
         b.append(true);
-        b.append(true); // 2: []
-        b.values().append_value("a, b"); // 3: ["a, b"] — one element with the join
         b.append(true);
-        b.values().append_value("a"); // 4: ["a","b"] — two elements
+        b.values().append_value("a, b");
+        b.append(true);
+        b.values().append_value("a");
         b.values().append_value("b");
         b.append(true);
-        b.append(false); // 5: NULL cell (absent, not empty)
+        b.append(false);
         let arr = crate::test_arrow::array_ref(b.finish());
 
         let schema = Arc::new(Schema::new(vec![Field::new(
@@ -1328,9 +1114,7 @@ mod tests {
         );
     }
 
-    /// A struct column is framed per field, so moving content between fields
-    /// changes the hash. `{a:\"x\", b:\"\"}` vs `{a:\"x\", b:NULL}` also differ —
-    /// a NULL field is a tag, not nothing.
+    /// A struct column is framed per field: moving content between fields, or a NULL for an empty string, changes the hash.
     #[test]
     fn a_struct_column_distinguishes_its_fields_and_their_nulls() {
         use arrow::array::StructArray;
@@ -1340,7 +1124,6 @@ mod tests {
                 crate::test_arrow::array_ref(StringArray::from(v)),
             )
         };
-        // rows: 0 = {a:"x", b:""}, 1 = {a:"x", b:NULL}, 2 = {a:"", b:"x"}
         let arr = crate::test_arrow::array_ref(StructArray::from(vec![
             f("a", vec![Some("x"), Some("x"), Some("")]),
             f("b", vec![Some(""), None, Some("x")]),
@@ -1372,14 +1155,7 @@ mod tests {
         );
     }
 
-    /// An INDEPENDENT oracle for the rendering: `expected` is a literal, not a
-    /// second call to the code under test, so any change to the framing, the
-    /// digest or the `i64` truncation fails HERE — beside the assertion that the
-    /// render id must move with it. Recomputing `expected` via `row_hash_array`
-    /// would pass for any rendering whatsoever, which is the self-oracle trap.
-    ///
-    /// If this fails, the rendering changed: bump [`ROW_HASH_RENDER_ID`] and
-    /// re-pin the literals in the SAME commit. Never re-pin one alone.
+    /// The rendering equals literals pinned beside [`ROW_HASH_RENDER_ID`]; a change re-pins the literals and bumps the id in one commit.
     #[test]
     fn the_rendering_is_pinned_to_literals_and_to_its_render_id() {
         let h = two_column_hashes(vec![Some("a"), None], vec![Some("b"), Some("")]);

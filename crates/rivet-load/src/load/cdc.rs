@@ -1,30 +1,4 @@
-//! CDC current-state dedup view.
-//!
-//! rivet CDC appends a change log to `<table>__changes` (free `LOAD DATA` /
-//! billed `COPY`); a **view** collapses it to current state. The collapse is one
-//! `ROW_NUMBER` window that keeps the latest change per PK:
-//!
-//! ```sql
-//! ROW_NUMBER() OVER (PARTITION BY <pk> ORDER BY <total change order> DESC) = 1
-//! ```
-//!
-//! A deleted row is kept as a **tombstone**, not dropped: the winning change's
-//! `__op` becomes a boolean `__is_deleted` column, so the row survives with its
-//! last-known values and an auditable delete flag — a delete is never a silent
-//! disappearance. Live current state is `WHERE NOT __is_deleted`.
-//!
-//! The **total change order** is `(__pos, __seq)`:
-//! - `__pos` is the commit position — it orders changes *across* transactions,
-//!   but every change in one transaction shares it (verified live on all three
-//!   engines: 8000 updates of one PK in one transaction → a single `__pos`).
-//! - `__seq` (OSS `TxnSeq`) is the intra-transaction ordinal — it breaks that
-//!   tie. Without it the dedup picked an arbitrary row (live: `counter = 1` for
-//!   a row whose committed value was `8000`).
-//!
-//! `__pos` is a JSON string whose shape is per source engine, so its parse (the
-//! part before `__seq`) is engine-specific — see [`SourceEngine`]. The parse
-//! functions are also *warehouse*-specific ([`Warehouse`](crate::load::target::Warehouse)): BigQuery reads JSON
-//! with `JSON_VALUE`, Snowflake with `PARSE_JSON(...):path`.
+//! CDC current-state view: the latest change per key by `(__pos, __seq)`, a deleted row kept with `__is_deleted`.
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::target::Warehouse;

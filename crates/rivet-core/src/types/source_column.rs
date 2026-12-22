@@ -1,66 +1,28 @@
 //! Native database column metadata captured before mapping to a [`RivetType`].
-//!
-//! See `rivet_roadmap.md` §Epic 14 (type safety). §6 — Internal Type System.
-//! point of this struct is to keep *enough* native-DB metadata to make a
-//! lossless mapping decision later — in particular `precision` / `scale` for
-//! `numeric(p,s)` / `decimal(p,s)` — instead of going straight to
-//! `arrow::DataType` and silently degrading to `Utf8`.
-//!
-//! The struct is intentionally driver-agnostic: PostgreSQL fills it in from
-//! `pg_attribute` / `information_schema`, MySQL from `information_schema`,
-//! and the planner can also synthesize a row from a YAML override (roadmap §8).
 
 use serde::Serialize;
 
-/// Metadata captured from the source database for a single column,
-/// before it is mapped to a [`RivetType`].
-///
-/// Names follow the roadmap struct (§6 SourceColumn) one-for-one so the
-/// document and the code stay in lockstep. Optional fields are populated
-/// only when the source driver actually provides them — Rivet must never
-/// invent a precision/scale to "fill in" a missing one (that is exactly
-/// the silent-degradation pattern the roadmap forbids).
+/// Metadata of one source column; an optional field is set only when the driver provides it, never invented.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceColumn {
     /// Column name as reported by the source database.
     pub name: String,
-    /// Native database type identifier — vendor-specific string used for
-    /// reports and policy decisions (e.g. `"numeric"`, `"timestamptz"`,
-    /// `"jsonb"`). Always present.
+    /// Native database type identifier, vendor-specific (`"numeric"`, `"timestamptz"`, `"jsonb"`).
     pub native_type: String,
-    /// True when the source schema declares the column nullable.
-    ///
-    /// **Current limitation (see ADR-0016):** every driver passes `true`
-    /// here unconditionally — Rivet does not query
-    /// `information_schema.columns.is_nullable` (MySQL) /
-    /// `pg_attribute.attnotnull` (PostgreSQL), so source `NOT NULL`
-    /// constraints are *not* propagated to the output Parquet schema.
-    /// Downstream catalog tools therefore see every column as nullable
-    /// regardless of source declaration. Conservative for write paths
-    /// (any value passes), lossy for read paths (cannot distinguish
-    /// "schema-mandated NOT NULL" from "allows NULL but happened to have
-    /// no NULLs in this run"). Tracked for v0.8 Phase A type-report
-    /// extension (per ADR-0014).
+    /// True when the column may hold NULL; every driver passes `true` today (ADR-0016), so source `NOT NULL` is not propagated.
     pub nullable: bool,
-    /// Decimal precision — number of total significant digits. Only present
-    /// for fixed-precision numeric types where the source actually declared
-    /// a precision (e.g. `numeric(18,2)` → `Some(18)`; `numeric` → `None`).
+    /// Decimal precision (total significant digits), only when the source declared one.
     pub precision: Option<u8>,
-    /// Decimal scale — number of digits to the right of the decimal point.
-    /// Signed because PostgreSQL allows negative scale for `numeric` (e.g.
-    /// `numeric(5,-2)` rounds to hundreds).
+    /// Decimal scale (digits right of the point); PostgreSQL allows a negative one.
     pub scale: Option<i8>,
-    /// Length for variable-length character/binary types when the source
-    /// declares one (e.g. `varchar(255)` → `Some(255)`).
+    /// Length of a variable-length character/binary type when the source declares one.
     pub length: Option<u64>,
-    /// Fractional-second precision for temporal types when declared
-    /// (e.g. `timestamp(6)` → `Some(6)`).
+    /// Fractional-second precision of a temporal type when declared.
     pub(crate) datetime_precision: Option<u8>,
 }
 
 impl SourceColumn {
-    /// Convenience constructor for the most common case: a column whose
-    /// native type doesn't carry length / precision metadata.
+    /// A column whose native type carries no length or precision metadata.
     pub fn simple(name: impl Into<String>, native_type: impl Into<String>, nullable: bool) -> Self {
         Self {
             name: name.into(),

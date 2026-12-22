@@ -1,27 +1,9 @@
-//! Parser for column type override strings (roadmap §8).
-//!
-//! Users write short type strings in `rivet.yaml`:
-//! ```yaml
-//! exports:
-//!   - name: payments
-//!     columns:
-//!       amount: decimal(18,2)
-//!       created_at: timestamp_tz
-//!       payload: json
-//! ```
-//! [`parse_type_str`] converts each string to the canonical [`RivetType`],
-//! failing at config-load time (before any export runs) if the string is
-//! invalid.
+//! Parser for column type override strings (`decimal(18,2)`, `timestamp_tz`, `json`) of the `columns:` map.
 
 use super::{RivetType, TimeUnit};
 use crate::error::Result;
 
-/// Parse a user-supplied column type string into a [`RivetType`].
-///
-/// Case-insensitive. Whitespace around delimiters is trimmed.
-/// Returns an error with an actionable message if the string is not
-/// a recognised type — the error is surfaced before the export starts
-/// so the user can fix their `rivet.yaml`.
+/// Parse a user-supplied column type string into a [`RivetType`], case-insensitively.
 pub fn parse_type_str(s: &str) -> Result<RivetType> {
     let normalised = s.trim().to_ascii_lowercase();
     let normalised = normalised.as_str();
@@ -151,9 +133,6 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
 }
 
 /// Parse the raw `columns:` map from `ExportConfig` into typed [`ColumnOverrides`].
-///
-/// Fails early (at plan-build time) with an actionable error so the user
-/// fixes their `rivet.yaml` before the export runs.
 pub fn parse_column_overrides(
     raw: &std::collections::HashMap<String, String>,
     export_name: &str,
@@ -304,7 +283,6 @@ mod tests {
 
     #[test]
     fn decimal_without_params_is_rejected() {
-        // bare "decimal" without (p,s) must fail — unbounded numeric is not safe
         assert!(parse_type_str("decimal").is_err());
         assert!(parse_type_str("numeric").is_err());
     }
@@ -336,8 +314,6 @@ mod tests {
 
     #[test]
     fn timestamp_nanosecond_opt_in_variants() {
-        // The ns opt-in for sub-microsecond sources (e.g. SQL Server
-        // datetime2(7)); default `timestamp` stays microsecond.
         assert_eq!(
             parse_type_str("timestamp_ns").unwrap(),
             RivetType::Timestamp {

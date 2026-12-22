@@ -1,40 +1,15 @@
-//! Type fidelity classification.
-//!
-//! See `rivet_roadmap.md` §Epic 14. Type Fidelity Levels: Every
-//! source-column → Arrow mapping is tagged with one of these levels so the
-//! type policy and the type-report CLI can reason about what the user is
-//! actually getting on disk.
-//!
-//! - [`TypeFidelity::Exact`]      — value and type semantics fully preserved
-//!   (e.g. `numeric(18,2)` → `Decimal128(18,2)` → Parquet `DECIMAL(18,2)`).
-//! - [`TypeFidelity::Compatible`] — value preserved, the on-disk physical
-//!   type differs but a logical-type marker keeps the original semantics
-//!   recoverable (e.g. `uuid` → `Utf8 + metadata logical=uuid`).
-//! - [`TypeFidelity::LogicalString`] — value preserved as text, native
-//!   semantics are *not* guaranteed (e.g. `jsonb` → `Utf8 + metadata
-//!   logical=json`).
-//! - [`TypeFidelity::Lossy`]      — precision or semantics may be lost
-//!   (e.g. `decimal(18,2)` → `Float64`). Forbidden in strict mode.
-//! - [`TypeFidelity::Unsupported`] — Rivet refuses to export the column
-//!   without an explicit policy override.
+//! Type fidelity classification: how much of a source column's value and semantics survives on disk.
 
 use serde::{Deserialize, Serialize};
 
-/// Fidelity tag attached to every [`crate::types::TypeMapping`].
-///
-/// The variants are deliberately ordered from "best" to "worst" so that
-/// downstream code (CLI report, strict-mode gate) can compare them with
-/// `PartialOrd` semantics:
-/// `Exact > Compatible > LogicalString > Lossy > Unsupported`.
-// `Lossy` and `is_unsafe_for_strict_mode` are used by TypePolicy (Chunk 4).
+/// Fidelity tag attached to every [`crate::types::TypeMapping`], ordered from best to worst.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeFidelity {
     /// Value and type semantics fully preserved on disk.
     Exact,
-    /// Value preserved; physical type differs, logical-type metadata
-    /// recovers the original semantics.
+    /// Value preserved; physical type differs, logical-type metadata recovers the original semantics.
     Compatible,
     /// Value preserved as text; native type semantics are not guaranteed.
     LogicalString,
@@ -45,9 +20,7 @@ pub enum TypeFidelity {
 }
 
 impl TypeFidelity {
-    /// Stable lowercase string label for persistence, JSON output, and
-    /// human-readable reports. Prefer this over `format!("{:?}")` —
-    /// `Debug` output is not a stable contract.
+    /// Stable lowercase label for persistence, JSON output and reports.
     pub fn label(self) -> &'static str {
         match self {
             TypeFidelity::Exact => "exact",
@@ -58,9 +31,7 @@ impl TypeFidelity {
         }
     }
 
-    /// True when the fidelity level is one that strict mode must reject
-    /// without an explicit policy override (roadmap §7 "Strict mode
-    /// behavior"). Used by TypePolicy (Chunk 4).
+    /// True when strict mode must reject the fidelity level without an explicit policy override.
     #[allow(dead_code)]
     pub(crate) fn is_unsafe_for_strict_mode(self) -> bool {
         matches!(self, TypeFidelity::Lossy | TypeFidelity::Unsupported)

@@ -1,27 +1,15 @@
-//! Error classification for retry logic.  `classify_error` maps raw error strings
-//! to retry categories (transient vs permanent, reconnect-needed, extra delay).
-//! No plan data is read here — this is pure error-signal processing.
+//! Classification of an error for retry: transient or permanent, reconnect needed, extra delay.
 
-/// Outcome of `classify_error`.
-///
-/// Replaces the prior `(bool, bool, u64)` tuple. Callers used positional
-/// destructuring (`let (transient, _, _) = ...`) which made it easy to
-/// confuse the two booleans. With an enum the type system forces a `match`
-/// or one of the named accessors.
+/// How an error may be retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryClass {
     /// Fatal error: retrying will not help (auth failure, bad SQL, etc.).
-    /// The retry loop should propagate immediately.
     Permanent,
     /// Worth another attempt. Carries advice for the caller.
     Transient {
-        /// If true, the existing source connection is suspect (e.g. network
-        /// reset, "gone away") and the caller must open a fresh one before
-        /// retrying. If false, the same connection is fine to reuse.
+        /// If true, the existing source connection is suspect and the caller must open a fresh one before retrying.
         needs_reconnect: bool,
-        /// Extra delay (ms) on top of the standard exponential backoff —
-        /// used for capacity / rate-limit errors that benefit from a longer
-        /// settling period than a transient network blip.
+        /// Extra delay (ms) on top of the exponential backoff, for capacity and rate-limit errors.
         extra_delay_ms: u64,
     },
 }
@@ -49,8 +37,6 @@ impl RetryClass {
     }
 }
 
-// Shorthand internal constructors — the older code passed naked tuples and
-// these keep the matchers below short without losing type safety.
 pub const PERMANENT: RetryClass = RetryClass::Permanent;
 pub const TRANSIENT_RECONNECT: RetryClass = RetryClass::Transient {
     needs_reconnect: true,
@@ -67,26 +53,7 @@ fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
     }
 }
 
-/// Classifies transient errors into retry categories.
-///
-/// Order: a typed [`crate::error::StatementDurationTimeout`] marker
-/// (rivet-raised, robust to wording), then structured Postgres SQLSTATE /
-/// MySQL error codes, then a string fallback for errors that carry no
-/// structured signal (IO, cloud credentials, driver-native timeout prose).
-/// Should another attempt be made after a failure?
-///
-/// Budget left AND an error that can recover — the one rule every runner needs,
-/// so it lives here rather than being re-typed per runner. It was written out
-/// five times across three runners (`single`, chunked sequential, chunked
-/// parallel, twice each for the connect and the export leg), each copy free to
-/// drift and none of them tested. That is the shape this repo keeps paying for:
-/// a rule each runner re-applies drifts one runner at a time.
-///
-/// `<`, not `<=`: `attempt` is zero-based, so `attempt == max_retries` is the
-/// LAST permitted attempt and retrying from it runs `max_retries + 1` times.
-/// `&&`, not `||`: a permanent failure (auth, TLS) would otherwise be retried
-/// into the same wall while the operator waits out the full backoff for an
-/// answer the first attempt already had.
+/// One failed attempt and its budget; `attempt` is zero-based, so `attempt == max_retries` is the last permitted one.
 pub struct Attempt<'a> {
     /// Zero-based index of the attempt that just failed.
     pub attempt: u32,
@@ -96,16 +63,12 @@ pub struct Attempt<'a> {
     pub error: &'a anyhow::Error,
 }
 
+/// Should another attempt be made: budget left and an error that can recover.
 pub fn should_retry(a: Attempt<'_>) -> bool {
-    // Named rather than three positional arguments: `attempt` and `max_retries`
-    // are both `u32`, so a swapped call site compiles, runs, and silently changes
-    // the budget — the kind of edit no test distinguishes from the correct one.
     a.attempt < a.max_retries && classify_error(a.error).is_transient()
 }
 
-/// The retry class an `io::ErrorKind` proves: a dropped or refused connection is transient, a
-/// file the operator must fix is permanent; any other kind (`Other`, a driver's wrapped error)
-/// leaves the decision to the text.
+/// The retry class an `io::ErrorKind` proves; `None` leaves the decision to the text.
 fn classify_io_kind(kind: std::io::ErrorKind) -> Option<RetryClass> {
     use std::io::ErrorKind::*;
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -170,13 +133,13 @@ pub(crate) fn is_server_reply(err: &anyhow::Error) -> bool {
             .is_some_and(|my| matches!(my, mysql::Error::MySqlError(_)))
 }
 
+/// The retry class of an error: its typed verdict or server code first, its text only when it carries neither.
 pub fn classify_error(err: &anyhow::Error) -> RetryClass {
     if seeded!("stop-class", false, true)
         && let Some(kept) = crate::error::kept_verdict(err)
     {
         return kept;
     }
-    // A typed stop (drift, integrity, a non-environment code) is permanent, whatever its text says.
     if crate::error::stop_class(err).is_some() {
         return PERMANENT;
     }
@@ -184,12 +147,10 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return class;
     }
 
-    // --- Postgres: check SQLSTATE via the `postgres::Error` downcasted type ---
     if let Some(pg) = err.downcast_ref::<postgres::Error>() {
         if let Some(db) = pg.as_db_error() {
             return classify_pg_sqlstate(db.code());
         }
-        // Connection-level (non-DB) postgres errors → reconnect
         if pg.is_closed() {
             return TRANSIENT_RECONNECT;
         }
@@ -198,7 +159,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         }
     }
 
-    // --- MySQL: check numeric error code ---
     if let Some(result) = err
         .downcast_ref::<mysql::Error>()
         .and_then(classify_mysql_error)
@@ -206,7 +166,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return result;
     }
 
-    // --- SQL Server: the server's own number, before any word of its text ---
     if let Some(class) = err
         .chain()
         .find_map(|e| e.downcast_ref::<tiberius::error::Error>())
@@ -215,7 +174,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return class;
     }
 
-    // --- MongoDB: network / server-selection / retryable-read command codes ---
     if let Some(result) = err
         .downcast_ref::<mongodb::error::Error>()
         .and_then(classify_mongo_error)
@@ -223,18 +181,12 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return result;
     }
 
-    // --- Object store: opendal's own verdict, before any text scan ---
-    // The store's answer is final by TYPE: a 404 whose response headers happen to
-    // carry `keep-alive: timeout=5` (Azurite) must not read as a timeout.
     if let Some(class) = err.chain().find_map(opendal_error).map(classify_opendal)
         && seeded!("missing-container-retried-as-timeout", false, true)
     {
         return class;
     }
 
-    // --- A filesystem or socket error: its kind decides, before a path in the text can ---
-    // The text names paths and tables an operator chose; a temp dir named `.tmprDnsA7` read
-    // as a `dns` failure and turned a missing directory into a retry (exit 2 for 1).
     if let Some(class) = err
         .chain()
         .find_map(|e| e.downcast_ref::<std::io::Error>())
@@ -243,14 +195,12 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return class;
     }
 
-    // --- Fallback: string-based classification ---
     let msg = format!("{:#}", err).to_lowercase();
 
     if is_oracle_lost_session(&msg) {
         return TRANSIENT_RECONNECT;
     }
 
-    // Auth / credential errors are never transient — fix config, not retry
     if msg.contains("loading credential")
         || msg.contains("loadcredential")
         || msg.contains("metadata.google.internal")
@@ -262,27 +212,14 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return PERMANENT;
     }
 
-    // OpenDAL self-classified transient errors: when the underlying service
-    // (GCS, S3, ...) returns a retryable failure OpenDAL renders the error
-    // with the `(temporary)` qualifier — e.g.:
-    //   "Unexpected (temporary) at write, context: { … } => send http request,
-    //    source: error sending request: client error (SendRequest):
-    //    dispatch task is gone: runtime dropped the dispatch task"
-    // These are exactly what the chunk retry loop is designed to ride out;
-    // before this branch was added, hyper/h2 task drops on long uploads
-    // surfaced as permanent errors and aborted the chunk after a single try.
     if msg.contains("(temporary)")
         || msg.contains("dispatch task is gone")
         || msg.contains("runtime dropped the dispatch task")
         || (msg.contains("client error (sendrequest)") && msg.contains("send http request"))
     {
-        // Treat as a brief network blip — no reconnect of a SQL session is
-        // needed (this is the destination side) and a small extra delay
-        // gives the http client time to reset its connection pool.
         return transient(false, 500);
     }
 
-    // Network errors -- need reconnect
     if msg.contains("connection reset")
         || msg.contains("broken pipe")
         || msg.contains("connection refused")
@@ -298,7 +235,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return TRANSIENT_RECONNECT;
     }
 
-    // MySQL specific -- need reconnect
     if msg.contains("gone away")
         || msg.contains("lost connection")
         || msg.contains("the server closed the connection")
@@ -307,15 +243,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return TRANSIENT_RECONNECT;
     }
 
-    // Statement-DURATION timeout: the query exceeded its own time budget
-    // (PG `statement_timeout`, MySQL `max_execution_time`, MSSQL's client-side
-    // cap). This is *deterministic* on an unchunked scan — the identical query
-    // re-times-out, so a retry just burns another full budget for nothing.
-    // Measured: MSSQL full-mode over 2 M wide rows retried 3×300 s = 20 min to
-    // fail with 0 rows (REPORT_full_vs_parallel.md). Treat as permanent; the
-    // error message carries the actionable fix (split with `mode: chunked`, or
-    // raise the budget). Distinct from a *lock-wait* timeout (the lock releases)
-    // and a network i/o timeout (a blip) — both stay transient just below.
     if msg.contains("statement timeout after")      // rivet MSSQL message
         || msg.contains("due to statement timeout")  // PG statement_timeout
         || msg.contains("execution time exceeded")   // MySQL max_execution_time
@@ -324,8 +251,6 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return PERMANENT;
     }
 
-    // Lock-wait / network timeout errors -- genuinely transient (the condition
-    // clears: a held lock releases, a network blip passes). Retry on same conn.
     if msg.contains("timed out")
         || msg.contains("timeout")
         || msg.contains("canceling statement")
@@ -334,12 +259,7 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return TRANSIENT_SAME_CONN;
     }
 
-    // Capacity errors -- retry with longer delay
     if msg.contains("too many connections")
-        // 53300's OTHER renderings — the max_connections cap says "sorry, too
-        // many clients already" / "remaining connection slots are reserved";
-        // "too many connections" is only the per-role/per-DB CONNECTION LIMIT
-        // arm. Same gap, same fix as the doctor's categorizer.
         || msg.contains("too many clients")
         || msg.contains("connection slots are reserved")
         || msg.contains("the database system is starting up")
@@ -349,12 +269,10 @@ pub fn classify_error(err: &anyhow::Error) -> RetryClass {
         return transient(true, 15_000);
     }
 
-    // Deadlock/serialization -- retry once, same connection
     if msg.contains("deadlock") || msg.contains("could not serialize access") {
         return transient(false, 1_000);
     }
 
-    // Not transient
     PERMANENT
 }
 
@@ -426,17 +344,15 @@ fn classify_opendal(e: &opendal::Error) -> RetryClass {
     }
 }
 
-/// Classify a Postgres SQLSTATE code.
-/// Reference: <https://www.postgresql.org/docs/current/errcodes-appendix.html>
+/// Classify a Postgres SQLSTATE code (<https://www.postgresql.org/docs/current/errcodes-appendix.html>).
 fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
     use postgres::error::SqlState;
 
-    // Class 08 — Connection Exception (08000, 08003, 08006, 08001, 08004, …) → reconnect
+    // Class 08: connection exception
     if code.code().starts_with("08") {
         return TRANSIENT_RECONNECT;
     }
 
-    // 57P01 admin_shutdown, 57P02 crash_shutdown, 57P03 cannot_connect_now
     if *code == SqlState::ADMIN_SHUTDOWN
         || *code == SqlState::CRASH_SHUTDOWN
         || *code == SqlState::CANNOT_CONNECT_NOW
@@ -444,12 +360,10 @@ fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
         return transient(true, 15_000);
     }
 
-    // 53300 too_many_connections
     if *code == SqlState::TOO_MANY_CONNECTIONS {
         return transient(true, 15_000);
     }
 
-    // 40001 serialization_failure, 40P01 deadlock_detected
     if *code == SqlState::T_R_SERIALIZATION_FAILURE {
         return transient(false, 1_000);
     }
@@ -457,51 +371,33 @@ fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
         return transient(false, 1_000);
     }
 
-    // 55P03 lock_not_available — a `lock_timeout` fired while waiting on a
-    // row/table lock (rivet sets `SET LOCAL lock_timeout` per tuning). Unlike a
-    // statement-*duration* timeout this is genuinely transient: the blocking
-    // transaction may have committed by the next attempt, so retry on the same
-    // connection. Classified here on the structured-error path because
-    // `classify_error` short-circuits to `classify_pg_sqlstate` for any
-    // `postgres::Error` with a db_error, making the string-path
-    // "lock wait timeout" branch unreachable for a real PG lock_timeout.
     if *code == SqlState::LOCK_NOT_AVAILABLE {
         return TRANSIENT_SAME_CONN;
     }
 
-    // 57014 query_canceled — in an export this means `statement_timeout` fired
-    // (rivet never user-cancels mid-export). The statement exceeded its
-    // duration budget; retrying the identical query re-fails identically, so
-    // propagate immediately rather than burn the budget again (3× by default).
-    // Distinct from the lock_timeout (55P03, just above) and deadlock (40P01,
-    // above) cases, which stay transient because the contention clears.
     if *code == SqlState::QUERY_CANCELED {
         return PERMANENT;
     }
 
-    // Class 53 — Insufficient Resources (disk full, out of memory)
+    // Class 53: insufficient resources
     if code.code().starts_with("53") {
         return transient(false, 5_000);
     }
 
-    // 28xxx — Invalid Authorization → permanent
+    // Class 28: invalid authorization
     if code.code().starts_with("28") {
         return PERMANENT;
     }
 
-    // 42xxx — Syntax Error or Access Rule Violation → permanent
+    // Class 42: syntax error or access rule violation
     if code.code().starts_with("42") {
         return PERMANENT;
     }
 
-    // All other SQLSTATE codes → not transient by default
     PERMANENT
 }
 
-/// A lost or killed Oracle session: the thin driver's dead-connection wording or an ORA code
-/// for a killed session, a dropped channel, or an unreachable listener.
-/// Oracle refused a session for capacity: a per-user or server session/process cap,
-/// or a listener with no free handler. Clears when other sessions end.
+/// Oracle refused a session for capacity: a per-user or server session/process cap, or a listener with no free handler.
 fn is_oracle_capacity(msg: &str) -> bool {
     const CODES: &[&str] = &[
         "ora-02391", // exceeded simultaneous SESSIONS_PER_USER limit
@@ -544,6 +440,7 @@ pub fn is_value_conversion(err: &anyhow::Error) -> bool {
     CODES.iter().any(|c| msg.contains(c))
 }
 
+/// A lost or killed Oracle session: the thin driver's dead-connection wording or an ORA code.
 fn is_oracle_lost_session(msg: &str) -> bool {
     const CODES: &[&str] = &[
         "ora-00028", // your session has been killed
@@ -558,8 +455,7 @@ fn is_oracle_lost_session(msg: &str) -> bool {
         || CODES.iter().any(|c| msg.contains(c))
 }
 
-/// Classify a MySQL error by numeric code.
-/// Reference: <https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>
+/// Classify a MySQL error by numeric code (<https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>).
 fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match err {
@@ -568,13 +464,9 @@ fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
             1213 => Some(transient(false, 1_000)),
             // ER_LOCK_WAIT_TIMEOUT
             1205 => Some(TRANSIENT_SAME_CONN),
-            // ER_QUERY_TIMEOUT (3024): `max_execution_time` / `MAX_EXECUTION_TIME`
-            // fired — a deterministic statement-DURATION timeout. The identical
-            // query re-times-out, so retrying just burns the budget again.
-            // Classified by code here so permanence does not depend on the
-            // English server message reaching the string path below.
+            // ER_QUERY_TIMEOUT
             3024 => Some(PERMANENT),
-            // ER_CON_COUNT_ERROR (too many connections) / ER_SERVER_SHUTDOWN
+            // ER_CON_COUNT_ERROR, ER_SERVER_SHUTDOWN
             1040 | 1053 => Some(transient(true, 15_000)),
             1045 | 1044 | 1049 | 1146 | 1064 => Some(PERMANENT),
             1051 | 1052 | 1054 | 1142 | 1143 if seeded!("stop-class-number", false, true) => {
@@ -588,26 +480,7 @@ fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
     }
 }
 
-/// Classify a MongoDB driver error — the typed primary path, mirroring the
-/// Postgres SQLSTATE / MySQL-code classifiers above (the string fallback is only
-/// a backup). The driver's own retryable-read handling (`retryReads`, on by
-/// default) retries a transient read exactly ONCE; this lets rivet's chunk retry
-/// loop ride out failures *past* that single attempt.
-///
-/// Coverage note: the `Io` / `DnsResolve` / `ServerSelection` branches OVERLAP
-/// the string fallback (a dropped socket renders "connection reset" / "unexpected
-/// eof", which the string path already catches — verified: the toxiproxy
-/// mid-scan test passes even with this arm stubbed out). The branch that is NOT
-/// redundant is the retryable-read COMMAND CODES: a replica-set failover mid-scan
-/// surfaces `ErrorKind::Command{code: 189/10107/11602/…}` ("not primary",
-/// "interrupted due to repl state change") whose wording the string path does
-/// NOT match — without this arm those abort the export as `PERMANENT`. Toxiproxy
-/// injects network faults, not server command errors, so that branch is covered
-/// by reasoning + the spec code list, not an isolating live test (and
-/// `ErrorKind` is `#[non_exhaustive]`, so it cannot be unit-constructed).
-///
-/// The read-retryable codes mirror the MongoDB spec; the driver's own list
-/// (`RETRYABLE_READ_CODES`) is `pub(crate)`, so it is duplicated here.
+/// Classify a MongoDB driver error by its kind and the retryable-read command codes of the MongoDB spec.
 fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
     use mongodb::error::ErrorKind;
     const RETRYABLE_READ_CODES: &[i32] = &[
@@ -627,31 +500,18 @@ fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
     ];
     #[expect(clippy::wildcard_enum_match_arm)]
     match &*err.kind {
-        // A dropped/reset socket or a DNS blip — the connection is gone.
         ErrorKind::Io(_) | ErrorKind::DnsResolve { .. } => Some(TRANSIENT_RECONNECT),
-        // No server selectable right now (primary election, all nodes down).
         ErrorKind::ServerSelection { .. } => Some(TRANSIENT_RECONNECT),
-        // Pool cleared after a network error — a fresh connection is needed.
         ErrorKind::ConnectionPoolCleared { .. } => Some(TRANSIENT_RECONNECT),
-        // A server command error is retryable only for the read-retryable codes
-        // (stepdown, shutdown-in-progress, not-primary, socket exception, …).
         ErrorKind::Command(ce) if RETRYABLE_READ_CODES.contains(&ce.code) => {
             Some(TRANSIENT_RECONNECT)
         }
-        // Auth never fixes itself — retrying just burns the budget.
         ErrorKind::Authentication { .. } => Some(PERMANENT),
-        // Everything else (malformed command, decode error, rivet-side shutdown)
-        // falls through to the string path / default.
         _ => None,
     }
 }
 
 /// Is this error worth another attempt at all?
-///
-/// The one question the CHUNK layer needs answered. It used to be test-only,
-/// which is why the chunk-level re-claim had no way to ask it and re-dispatched
-/// a deterministically failing chunk to its attempt cap — 300 minutes of
-/// production query time on a 300 s statement timeout, measured in the field.
 pub fn is_transient(err: &anyhow::Error) -> bool {
     classify_error(err).is_transient()
 }
@@ -752,11 +612,7 @@ mod tests {
         assert!(waited.elapsed() >= ms(1), "{:?}", waited.elapsed());
     }
 
-    /// Round-10 mutants: the `||` chain of transient needles was un-graded —
-    /// each arm gets its own input so `&&` mutants die per-arm.
-    /// An `io::Error` decides by its kind whatever its text says: a dropped connection with a
-    /// bland message retries, a missing file whose message names a network word does not, and a
-    /// kind that proves nothing leaves it to the text.
+    /// An `io::Error` decides by its kind whatever its text says; a kind that proves nothing leaves it to the text.
     #[test]
     fn an_io_error_kind_decides_before_its_text() {
         use std::io::{Error, ErrorKind};
@@ -894,8 +750,7 @@ mod tests {
         }
     }
 
-    /// The rule all three runners now share. Before it was one function it
-    /// was five hand-written copies, none of them tested.
+    /// A connect retry needs both budget left and a recoverable error.
     #[test]
     fn a_connect_retry_needs_both_budget_and_a_recoverable_error() {
         assert!(
@@ -990,18 +845,12 @@ mod tests {
         assert!(!c.needs_reconnect());
     }
 
-    /// A statement-DURATION timeout is deterministic on an unchunked scan:
-    /// retrying the identical query re-times-out, so it must NOT be transient
-    /// (measured: MSSQL full-mode retried 3×300 s = 20 min for 0 rows). The
-    /// fix is `mode: chunked` or a bigger budget, never another attempt.
+    /// A statement-duration timeout is permanent: the identical query times out again.
     #[test]
     fn test_statement_duration_timeout_is_permanent() {
         let cases = [
-            // rivet's MSSQL client-side cap message (the measured bug)
             "mssql: statement timeout after 300s (tuning.statement_timeout_s) — use mode: chunked",
-            // PG statement_timeout cancel text (if it reaches the string path)
             "canceling statement due to statement timeout",
-            // MySQL max_execution_time
             "Query execution was interrupted, maximum statement execution time exceeded",
         ];
         for msg in cases {
@@ -1010,8 +859,7 @@ mod tests {
         }
     }
 
-    /// A *lock-wait* timeout, by contrast, clears on its own — the lock is
-    /// released — so it stays transient. Guards the split from the branch above.
+    /// A lock-wait timeout clears on its own, so it stays transient.
     #[test]
     fn test_lock_wait_timeout_stays_transient() {
         let c = classify_error(&test_anyhow!("lock wait timeout exceeded; try restarting"));
@@ -1019,11 +867,7 @@ mod tests {
         assert!(!c.needs_reconnect());
     }
 
-    /// Real PG errors carry a SQLSTATE, so `classify_error` short-circuits to
-    /// `classify_pg_sqlstate` — the string-path lock-wait branch above is
-    /// unreachable for them. This exercises the *reachable* PG classification
-    /// directly: 55P03 lock_timeout is transient (contention clears), 57014
-    /// statement_timeout is permanent (deterministic), 40P01 deadlock transient.
+    /// 55P03 lock_timeout and 40P01 deadlock are transient, 57014 statement_timeout is permanent.
     #[test]
     fn pg_sqlstate_lock_timeout_transient_but_statement_timeout_permanent() {
         use postgres::error::SqlState;
@@ -1043,20 +887,11 @@ mod tests {
         );
     }
 
-    /// WIP-completion / roast finding: MySQL `max_execution_time` raises
-    /// ER_QUERY_TIMEOUT (3024) as a STRUCTURED error. Classifying it by numeric
-    /// code (not the English message) makes permanence robust to a reworded /
-    /// localized server string. Today 3024 is unhandled in classify_mysql_error
-    /// (returns None) and falls to the string path, where a message containing
-    /// "timed out" is wrongly classified TRANSIENT_SAME_CONN — exactly the
-    /// 3×budget-burn the duration-timeout rule exists to prevent.
+    /// MySQL ER_QUERY_TIMEOUT (3024) is permanent by its code, whatever its message says.
     #[test]
     fn test_mysql_query_timeout_code_3024_is_permanent() {
         let err = mysql::Error::MySqlError(mysql::error::MySqlError {
             state: "HY000".to_string(),
-            // A reworded message that contains a transient needle ("timed out")
-            // but NOT the English duration needles — proves we classify on the
-            // CODE, not the prose.
             message: "Query interrupted: timed out".to_string(),
             code: 3024,
         });
@@ -1067,11 +902,7 @@ mod tests {
         );
     }
 
-    /// The typed [`StatementDurationTimeout`] marker classifies PERMANENT via
-    /// downcast — BEFORE the string path runs. Proven robust here: even when the
-    /// error is wrapped in anyhow context (as it is on the way up the export
-    /// stack), the type survives and wins over any wording. Guards the MSSQL
-    /// fix against a future message reword silently flipping it to transient.
+    /// The typed [`StatementDurationTimeout`] marker is permanent through anyhow context, before any text scan.
     #[test]
     fn test_statement_duration_timeout_typed_marker_is_permanent() {
         use crate::error::StatementDurationTimeout;
@@ -1081,24 +912,18 @@ mod tests {
             PERMANENT,
             "typed duration-timeout marker must be permanent"
         );
-        // Survives context wrapping (anyhow downcast walks the chain).
         let wrapped = typed.context("export 'orders': chunk 4 failed");
         assert_eq!(
             classify_error(&wrapped),
             PERMANENT,
             "typed marker must survive anyhow context wrapping"
         );
-        // The user-facing Display still carries the actionable remediation.
         let msg = format!("{}", StatementDurationTimeout::mssql(300));
         assert!(
             msg.contains("mode: chunked") && msg.contains("statement_timeout_s"),
             "Display must keep the actionable hint: {msg}"
         );
 
-        // #field-3024: the MySQL variant is likewise a PERMANENT typed marker (a
-        // retry just re-times-out), and its Display carries the actionable fix —
-        // including the chunk_size_memory_mb hint for the WIDE `*_version` tables
-        // whose raw driver 3024 gave field operators no guidance.
         let my: anyhow::Error = StatementDurationTimeout::mysql(300).into();
         assert_eq!(
             classify_error(&my),
@@ -1128,9 +953,7 @@ mod tests {
         );
     }
 
-    /// Belt-and-suspenders: the string fallback still classifies a genuinely
-    /// driver-native duration-timeout message (one we do NOT raise ourselves)
-    /// as permanent, so engines without a typed marker stay covered.
+    /// A driver-native duration-timeout message without a typed marker is permanent by its text.
     #[test]
     fn test_native_duration_timeout_string_still_permanent() {
         for msg in [
@@ -1191,10 +1014,6 @@ mod tests {
 
     #[test]
     fn test_classify_opendal_temporary_errors_retryable() {
-        // The exact shape OpenDAL surfaces for transient cloud failures.  Without
-        // this branch each chunk in a parallel checkpoint run would treat a
-        // hyper dispatch-task drop as permanent and abort the whole worker
-        // after one try, even though the upload usually succeeds on retry.
         let raw = "Unexpected (temporary) at write, context: { url: https://storage.googleapis.com/bucket/k.parquet?partNumber=1&uploadId=abc, called: http_util::Client::send } => send http request, source: error sending request: client error (SendRequest): dispatch task is gone: runtime dropped the dispatch task";
         let c = classify_error(&test_anyhow!("{}", raw));
         assert!(c.is_transient(), "OpenDAL `(temporary)` must be retryable");
@@ -1300,7 +1119,6 @@ mod tests {
                 "{msg}"
             );
         }
-        // The SendRequest pair counts only together.
         for half in ["client error (SendRequest)", "send http request"] {
             assert_ne!(
                 classify_error(&test_anyhow!("{half}")),
@@ -1488,7 +1306,6 @@ mod tests {
                 assert_eq!(classify_error(&test_anyhow!("{needle}")), want, "{needle}");
             }
         }
-        // A duration needle wins over the lock-wait needle that follows it in the text.
         for needle in [
             "statement timeout after",
             "due to statement timeout",
@@ -1552,7 +1369,6 @@ mod tests {
         let raw = anyhow::Error::new(azurite_404()).context("upload");
         assert!(format!("{raw:#}").contains("timeout"), "{raw:#}");
         assert_eq!(classify_error(&raw), PERMANENT, "{raw:#}");
-        // The streamed writer hands the same answer back inside an `io::Error`.
         let streamed = anyhow::Error::new(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             azurite_404(),

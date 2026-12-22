@@ -1,10 +1,4 @@
-//! Tuning profiles and the resolved `SourceTuning` config.
-//!
-//! Three baked-in profiles (`Fast`, `Balanced`, `Safe`) ship per-field defaults;
-//! a YAML `TuningConfig` can override individual fields and the chosen profile.
-//! `from_config_with_default_profile` is the production entry point and is
-//! wired in [`crate::plan::build`] to honour `source.environment:` —
-//! `Local` → `Fast`, `Replica`/`Production` → `Balanced`.
+//! The three tuning profiles (`Fast`, `Balanced`, `Safe`) and the resolved `SourceTuning` config.
 
 use arrow::datatypes::SchemaRef;
 use schemars::JsonSchema;
@@ -26,20 +20,11 @@ pub struct SourceTuning {
     /// Hard cap on a single Arrow batch in MB. `None` = no cap.
     pub max_batch_memory_mb: Option<usize>,
     pub on_batch_memory_exceeded: BatchMemoryPolicy,
-    /// When true, Rivet samples DB pressure metrics every
-    /// [`super::ADAPTIVE_SAMPLE_INTERVAL`] batches and shrinks/restores the
-    /// fetch size in response. Default: false.
+    /// Sample DB pressure every [`super::ADAPTIVE_SAMPLE_INTERVAL`] batches and adapt the fetch size; default false.
     pub adaptive: bool,
-    /// Floor for the OPT-2 concurrency governor: the lowest worker/connection
-    /// count it will back parallelism down to under source pressure. `None`
-    /// ⇒ 1. The ceiling is the export's configured `parallel`. Only consulted
-    /// when `adaptive` is on and `parallel > 1`.
+    /// Lowest worker count the concurrency governor backs down to when `adaptive` is on; `None` means 1.
     pub min_parallel: Option<usize>,
-    /// Hard ceiling on a single cell/value in MB (OPT-1 memory hardening): a
-    /// variable-length value (text/JSON/blob) larger than this aborts the run
-    /// with `RIVET_SOURCE_VALUE_TOO_LARGE` instead of risking OOM, since the
-    /// average-based batch cap can't bound one giant cell. `Some(0)` / `None`
-    /// disable the guard. Default: 256 MiB.
+    /// Ceiling on a single value in MB: a larger one stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`; 0 or `None` disables it.
     pub max_value_mb: Option<usize>,
     configured_profile: TuningProfile,
 }
@@ -105,8 +90,7 @@ pub struct TuningConfig {
     pub max_value_mb: Option<usize>,
 }
 
-/// Layer `export` on top of `source`: each field uses export when set, otherwise source.
-/// `None` only when both inputs are `None`.
+/// Layer `export` on top of `source`, field by field; `None` only when both inputs are `None`.
 pub fn merge_tuning_config(
     source: Option<&TuningConfig>,
     export: Option<&TuningConfig>,
@@ -135,28 +119,20 @@ pub fn merge_tuning_config(
 }
 
 impl SourceTuning {
-    /// The per-value byte ceiling: `max_value_mb` converted to bytes, with
-    /// `Some(0)` / `None` meaning "disabled". Single source of truth shared by
-    /// the sink's post-materialization guard (`sink::check_value_ceiling`) and
-    /// the per-engine pre-allocation guard (`source::value_within_ceiling`), so
-    /// the two definitions of "0 disables" can never drift apart.
+    /// The per-value byte ceiling: `max_value_mb` in bytes, where `Some(0)` / `None` mean "disabled".
     pub fn max_value_bytes(&self) -> Option<usize> {
         self.max_value_mb
             .filter(|&mb| mb > 0)
             .map(|mb| mb * 1024 * 1024)
     }
 
-    /// Build tuning with the legacy `Balanced` fallback. Public for downstream
-    /// callers and tests; production resolution in [`crate::plan::build`] uses
-    /// [`Self::from_config_with_default_profile`] so that `source.environment:`
-    /// can pick the right default.
+    /// Build tuning with the legacy `Balanced` fallback.
     #[allow(dead_code)]
     pub fn from_config(config: Option<&TuningConfig>) -> Self {
         Self::from_config_with_default_profile(config, TuningProfile::Balanced)
     }
 
-    /// Like [`Self::from_config`] but lets the caller override the fallback
-    /// profile used when `config.profile` is unset.
+    /// Like [`Self::from_config`] but lets the caller override the fallback profile used when `config.profile` is unset.
     pub fn from_config_with_default_profile(
         config: Option<&TuningConfig>,
         fallback_profile: TuningProfile,
@@ -170,16 +146,6 @@ impl SourceTuning {
             if let Some(v) = cfg.batch_size {
                 tuning.batch_size = v;
             }
-            // Preserve the profile's memory-driven per-batch cap unless the user
-            // RESTATED it. A bare `tuning: {profile: fast}` — or any block that
-            // omits this field (e.g. `{throttle_ms: 100}`) — must NOT silently
-            // disable Balanced's Some(32) / Fast's Some(64), which is what caps
-            // PostgreSQL's Arrow FETCH memory (source/postgres/mod.rs); an
-            // unconditional assign treated the field's ABSENCE as "disable" and
-            // ~3x'd per-batch RSS on wide tables. Only an explicit `batch_size`
-            // (a row cap) drops it, since effective_batch_size prefers the memory
-            // cap when both are present. Mirrors the is_some()-guarded siblings
-            // (min_parallel, max_value_mb) below.
             if cfg.batch_size_memory_mb.is_some() {
                 tuning.batch_size_memory_mb = cfg.batch_size_memory_mb;
             } else if cfg.batch_size.is_some() {
@@ -224,8 +190,6 @@ impl SourceTuning {
     fn from_profile(profile: TuningProfile) -> Self {
         match profile {
             TuningProfile::Fast => Self {
-                // Memory-driven, 2× Balanced's target (see its note). Narrow tables
-                // still clamp to 150k; the larger target only sizes up wide ones.
                 batch_size: 50_000,
                 batch_size_memory_mb: Some(64),
                 throttle_ms: 0,
@@ -242,15 +206,6 @@ impl SourceTuning {
                 configured_profile: TuningProfile::Fast,
             },
             TuningProfile::Balanced => Self {
-                // Memory-driven batch by default: a 32 MB-per-flush target sizes the
-                // batch to the row width — large for narrow tables (where the 150k
-                // hard-max in `compute_batch_size_from_memory`, not this target, binds
-                // and bounds the raw-row accumulator's RSS), small for wide ones. 32
-                // not 64 MB: a 64 MB target grew medium-wide tables (~2.6 KB/row) to
-                // ~21k rows — ~6% slower for zero flush-count gain — while 32 MB lands
-                // them near the old static 10k; narrow tables are unaffected (clamp
-                // binds either way). The static `batch_size` below is the no-schema
-                // fallback + advisory base.
                 batch_size: 10_000,
                 batch_size_memory_mb: Some(32),
                 throttle_ms: 50,
@@ -271,12 +226,6 @@ impl SourceTuning {
                 batch_size_memory_mb: None,
                 throttle_ms: 500,
                 statement_timeout_s: 120,
-                // Safe is the Production-environment default and the profile for
-                // long unattended exports over flaky links (SSH tunnels, VPNs). A
-                // reconnect-class blip can last tens of seconds, so retry patiently:
-                // 10 attempts with the capped backoff (5s,10s,20s,40s,60s×6) rides
-                // out a ~7 min outage instead of giving up in ~2.5 min. The cap
-                // (MAX_RETRY_BACKOFF_MS) is what makes a budget this large practical.
                 max_retries: 10,
                 retry_backoff_ms: 5_000,
                 lock_timeout_s: 10,
@@ -299,8 +248,7 @@ impl SourceTuning {
         }
     }
 
-    /// If `batch_size_memory_mb` is set, compute and return an adjusted batch_size
-    /// from the schema; otherwise return the configured `batch_size`.
+    /// The `batch_size` for `schema` under `batch_size_memory_mb` when it is set, otherwise the configured `batch_size`.
     pub fn effective_batch_size(&self, schema: Option<&SchemaRef>) -> usize {
         if let (Some(mem_mb), Some(schema)) = (self.batch_size_memory_mb, schema) {
             let computed = compute_batch_size_from_memory(mem_mb, schema);
@@ -316,11 +264,7 @@ impl SourceTuning {
         }
     }
 
-    /// Return the actual Arrow memory footprint of a batch in bytes.
-    ///
-    /// Sums `get_array_memory_size()` across all columns — includes buffers for
-    /// validity bitmaps, offsets, and value data. Does not include Arrow struct
-    /// overhead (~few hundred bytes) which is negligible at batch scale.
+    /// The Arrow memory footprint of a batch in bytes: `get_array_memory_size()` summed over its columns.
     pub fn batch_memory_bytes(batch: &arrow::record_batch::RecordBatch) -> usize {
         batch
             .columns()
@@ -329,12 +273,7 @@ impl SourceTuning {
             .sum()
     }
 
-    /// Produce a `ResourceSummary` from the resolved tuning settings.
-    ///
-    /// The summary requires no database connection. It reports two batch-memory
-    /// bounds based on narrow-table (~200 B/row) and wide-table (~10 KB/row)
-    /// heuristics. A `wide_table_risk` flag is set when the upper bound exceeds
-    /// 128 MB per batch.
+    /// Produce a `ResourceSummary` from the resolved tuning settings, without a database connection.
     pub fn resource_summary(&self) -> ResourceSummary {
         const NARROW_BYTES: f64 = 200.0;
         const WIDE_BYTES: f64 = 10_240.0;
@@ -370,14 +309,7 @@ impl std::fmt::Display for SourceTuning {
     }
 }
 
-/// Resource estimate computed from tuning settings alone (no DB connection required).
-///
-/// `batch_narrow_mb` and `batch_wide_mb` bracket the expected per-batch memory:
-/// - narrow table: ~200 B/row (int-heavy, no text blobs)
-/// - wide table  : ~10 KB/row (many text/JSON/binary columns)
-///
-/// Use `wide_table_risk` to decide whether to recommend `adaptive_batch` or a
-/// lower `batch_size`.
+/// Batch memory bounds computed from tuning settings alone: narrow is ~200 B/row, wide is ~10 KB/row.
 #[derive(Debug, Clone)]
 pub struct ResourceSummary {
     #[allow(dead_code)]
@@ -391,18 +323,10 @@ pub struct ResourceSummary {
     pub wide_table_risk: bool,
 }
 
-/// Ceiling on a single retry's exponential backoff. Without a cap the wait
-/// doubles unboundedly, so a `max_retries` set high enough to ride out a
-/// minutes-long flaky-tunnel outage becomes impractical (one retry would sleep
-/// for hours) — and `2u64.pow(attempt - 1)` PANICS once `attempt - 1 >= 64`, so a
-/// large `max_retries` aborted the export outright. Capping each wait keeps a
-/// generous retry budget usable and the arithmetic overflow-free.
+/// Ceiling on a single retry's exponential backoff.
 pub(crate) const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
 
-/// Backoff (ms) for retry `attempt` (1-based): `base * 2^(attempt-1)`, clamped to
-/// [`MAX_RETRY_BACKOFF_MS`], then `extra` added. Saturating throughout so a large
-/// `attempt` can neither overflow nor panic. Shared by every per-attempt retry
-/// loop (single + parallel-checkpoint) so their backoff can't drift apart.
+/// Backoff (ms) for 1-based retry `attempt`: `base * 2^(attempt-1)` clamped to [`MAX_RETRY_BACKOFF_MS`], plus `extra_ms`, saturating.
 pub fn retry_backoff_ms(base_ms: u64, attempt: u32, extra_ms: u64) -> u64 {
     base_ms
         .saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1)))
@@ -580,16 +504,11 @@ mod tests {
         ]));
         let bs = t.effective_batch_size(Some(&schema));
         assert!((1_000..=150_000).contains(&bs), "got {bs}");
-        // 256MB / 266B ≈ 1_009_022, clamped to 150_000
         assert_eq!(bs, 150_000);
     }
 
     #[test]
     fn a_tuning_block_omitting_batch_size_memory_mb_keeps_the_profile_default() {
-        // RED before the is_some() guard: a `tuning:` block that sets any UNRELATED
-        // field (here throttle_ms) clobbered Balanced's Some(32) / Fast's Some(64)
-        // memory-driven per-batch cap to None — treating the field's ABSENCE as
-        // "disable" — which ~3x'd PostgreSQL per-batch Arrow RSS on wide tables.
         let only_throttle = TuningConfig {
             throttle_ms: Some(50),
             ..Default::default()
@@ -608,8 +527,6 @@ mod tests {
             Some(64),
             "naming the Fast profile must keep its Some(64) memory cap"
         );
-        // An explicit row cap (batch_size) DOES drop the memory cap — the two are
-        // mutually exclusive and effective_batch_size prefers the memory cap.
         let rowcap = TuningConfig {
             batch_size: Some(5_000),
             ..Default::default()
@@ -619,7 +536,6 @@ mod tests {
             None,
             "an explicit batch_size drops the memory cap so the row cap wins"
         );
-        // An explicit memory value is honored verbatim.
         let memcap = TuningConfig {
             batch_size_memory_mb: Some(16),
             ..Default::default()
@@ -636,20 +552,14 @@ mod tests {
         let r = t.resource_summary();
         assert_eq!(r.profile, "balanced");
         assert_eq!(r.batch_size, 10_000);
-        // Balanced drives batch sizing from a 32 MB-per-flush target by default
-        // (the static batch_size above is the no-schema fallback). 32 not 64 MB:
-        // 64 overshot medium-wide tables; 32 keeps the narrow win (clamp-bound)
-        // while landing wide tables near the old static size — see profile note.
         assert_eq!(r.batch_size_memory_mb, Some(32));
         assert_eq!(r.memory_threshold_mb, 4_096);
         assert_eq!(r.throttle_ms, 50);
-        // narrow: 10_000 × 200 B = ~1.9 MB
         assert!(
             r.batch_narrow_mb < 5.0,
             "narrow too high: {}",
             r.batch_narrow_mb
         );
-        // wide: 10_000 × 10 KB = ~95 MB — no risk (< 128 MB)
         assert!(
             !r.wide_table_risk,
             "balanced 10k should not trigger wide_table_risk"
@@ -664,7 +574,6 @@ mod tests {
         }));
         let r = t.resource_summary();
         assert_eq!(r.batch_size, 50_000);
-        // wide: 50_000 × 10 KB = ~476 MB → high risk
         assert!(r.wide_table_risk, "fast 50k should trigger wide_table_risk");
     }
 
@@ -700,18 +609,13 @@ mod retry_backoff_tests {
 
     #[test]
     fn retry_backoff_doubles_then_caps_and_never_overflows() {
-        // Exponential doubling below the cap.
         assert_eq!(retry_backoff_ms(5_000, 1, 0), 5_000);
         assert_eq!(retry_backoff_ms(5_000, 2, 0), 10_000);
         assert_eq!(retry_backoff_ms(5_000, 3, 0), 20_000);
         assert_eq!(retry_backoff_ms(5_000, 4, 0), 40_000);
-        // 5_000 * 2^4 = 80_000 → clamped to the 60s ceiling.
         assert_eq!(retry_backoff_ms(5_000, 5, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(5_000, 10, 0), MAX_RETRY_BACKOFF_MS);
-        // extra_delay is added AFTER the cap.
         assert_eq!(retry_backoff_ms(5_000, 10, 500), MAX_RETRY_BACKOFF_MS + 500);
-        // The load-bearing robustness property: a large attempt must NOT panic
-        // (the old `2u64.pow(attempt - 1)` aborted the export at attempt ≥ 65).
         assert_eq!(retry_backoff_ms(5_000, 100, 0), MAX_RETRY_BACKOFF_MS);
         assert_eq!(retry_backoff_ms(u64::MAX, u32::MAX, u64::MAX), u64::MAX);
     }

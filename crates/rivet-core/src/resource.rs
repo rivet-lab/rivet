@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Background thread polls RSS while an export runs so `peak_rss_mb` reflects in-process highs,
-/// not only values at start/end (which often miss parallel workers' allocations).
+/// Background thread that polls RSS while an export runs, so `peak_rss_mb` holds in-process highs.
 pub struct RssPeakSampler {
     peak: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -12,8 +11,7 @@ pub struct RssPeakSampler {
 }
 
 impl RssPeakSampler {
-    /// Spawns a sampler every `interval_ms` (default-quality tradeoff: 100ms).
-    /// `seed_mb` is folded into the peak (typically RSS immediately before work starts).
+    /// Spawns a sampler every `interval_ms`; `seed_mb` is folded into the peak.
     pub fn start(seed_mb: usize, interval_ms: u64) -> Self {
         let peak = Arc::new(AtomicUsize::new(seed_mb));
         let stop = Arc::new(AtomicBool::new(false));
@@ -70,9 +68,7 @@ pub fn get_rss_mb() -> usize {
 #[expect(unsafe_code, reason = "task_info has no safe spelling")]
 fn macos_rss_mb() -> usize {
     use std::mem;
-    // SAFETY: `task_info` is a stable macOS kernel API.  We zero-initialise the
-    // struct, pass the correct `count` (struct size / natural_t), and check the
-    // return code before reading the result.  No aliasing or lifetime issues.
+    // SAFETY: a stable macOS kernel API on a zeroed struct with its own `count`; the return code is checked before the read.
     unsafe {
         let mut info: libc::mach_task_basic_info_data_t = mem::zeroed();
         #[expect(clippy::as_conversions)]
@@ -116,24 +112,7 @@ pub fn check_memory(threshold_mb: usize) -> bool {
     true
 }
 
-/// Counting semaphore built on `Mutex + Condvar` so blocked acquirers park in
-/// the kernel rather than spinning on an atomic.
-///
-/// Replaces the prior pattern in `pipeline::chunked::exec`:
-/// ```ignore
-/// while atomic.load(Relaxed) >= max { thread::sleep(50ms); }
-/// atomic.fetch_add(1, Relaxed);
-/// ```
-/// which polled 20 times/sec per blocked worker. Under N parallel chunks and a
-/// long-running export this burned ~N × 20 wake-ups per second doing nothing.
-///
-/// With `Condvar::wait`, blocked threads consume zero CPU until a `release()`
-/// notifies. The mutex is uncontended whenever traffic is light, so the lock
-/// path adds no measurable overhead vs the atomic.
-///
-/// The permit ceiling is mutable at runtime via [`Semaphore::resize`] so the
-/// OPT-2 concurrency governor can back parallelism off (and recover it) under
-/// source pressure without tearing down the worker pool.
+/// Counting semaphore on `Mutex + Condvar`: blocked acquirers park, and the ceiling is resizable at runtime.
 pub struct Semaphore {
     state: std::sync::Mutex<SemState>,
     cond: std::sync::Condvar,
@@ -180,13 +159,7 @@ impl Semaphore {
         self.cond.notify_one();
     }
 
-    /// Change the permit ceiling at runtime.
-    ///
-    /// Raising it wakes every parked acquirer so the freshly available permits
-    /// are taken promptly. Lowering it takes effect lazily: in-flight permits
-    /// are honored to completion, and new `acquire()` calls block until `count`
-    /// falls below the new ceiling. The caller is responsible for keeping
-    /// `new_max >= 1` (a `0` ceiling parks all acquirers indefinitely).
+    /// Change the permit ceiling at runtime (`new_max >= 1`): raising wakes parked acquirers, lowering lets in-flight permits finish.
     pub fn resize(&self, new_max: usize) {
         let mut st = self
             .state
@@ -220,7 +193,6 @@ mod tests {
 
     #[test]
     fn check_memory_huge_threshold_passes() {
-        // No test process will reach 1 TB of RAM.
         assert!(check_memory(1_024 * 1_024));
     }
 
@@ -238,15 +210,12 @@ mod tests {
         assert!(peak >= high_seed);
     }
 
-    // ── Semaphore ───────────────────────────────────────────────────────────
-
     #[test]
     fn semaphore_admits_up_to_max_without_blocking() {
         let sem = Semaphore::new(3);
         sem.acquire();
         sem.acquire();
         sem.acquire();
-        // Three permits taken, no deadlock so far → invariant holds.
         sem.release();
         sem.release();
         sem.release();
@@ -283,14 +252,12 @@ mod tests {
 
         let woke = park_acquirer(&sem);
 
-        // Worker is parked in `acquire()` — give it a moment and confirm.
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(
             woke.try_recv().is_err(),
             "worker must be blocked while 2/2 permits are taken"
         );
 
-        // Releasing one permit must wake the worker.
         sem.release();
         admitted(&woke, "worker should have entered after release");
         sem.release();
@@ -310,7 +277,6 @@ mod tests {
     fn semaphore_resize_up_wakes_parked_acquirer() {
         use std::sync::Arc;
 
-        // 1/1 permits taken → a second acquirer parks.
         let sem = Arc::new(Semaphore::new(1));
         sem.acquire();
 
@@ -322,7 +288,6 @@ mod tests {
             "worker must be parked while 1/1 permits are taken"
         );
 
-        // Raising the ceiling (not a release) must wake the parked worker.
         sem.resize(2);
         admitted(&woke, "raising the ceiling should admit the parked worker");
         sem.release();
@@ -332,14 +297,11 @@ mod tests {
     fn semaphore_resize_down_blocks_new_acquire_until_count_drops() {
         use std::sync::Arc;
 
-        // 2/2 taken, then shrink ceiling to 1.
         let sem = Arc::new(Semaphore::new(2));
         sem.acquire();
         sem.acquire();
         sem.resize(1);
 
-        // Releasing one leaves count=1, which is still >= the new max=1, so a
-        // fresh acquirer must block.
         sem.release();
 
         let woke = park_acquirer(&sem);
@@ -350,9 +312,6 @@ mod tests {
             "count(1) >= new max(1): acquirer must block after shrink"
         );
 
-        // Dropping count to 0 frees a slot under the lowered ceiling. The woken
-        // worker then takes and returns that permit itself, so accounting stays
-        // balanced (3 acquires / 3 releases) — no trailing release here.
         sem.release();
         admitted(
             &woke,

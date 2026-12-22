@@ -1,22 +1,4 @@
-//! `RivetType` → `arrow::DataType` + Arrow metadata.
-//!
-//! See `rivet_roadmap.md` §Epic 14. §5 — Type Mapping Pipeline, §14 —
-//! ("Binary, UUID, JSON" — metadata example). This module is intentionally
-//! the *only* place where `RivetType` becomes an `arrow::DataType`. Source
-//! drivers must not poke at `arrow::DataType` directly any more — they
-//! produce a [`SourceColumn`], call into a vendor-specific
-//! `<vendor>_to_rivet()` (Chunks 2/3), then hand the resulting
-//! [`TypeMapping`] to [`build_arrow_field`] here.
-//!
-//! Why funnel everything through one function:
-//!
-//! - It guarantees the metadata key set ([`META_NATIVE_TYPE`],
-//!   [`META_LOGICAL_TYPE`], [`META_FIDELITY`]) is identical regardless of
-//!   the source database, so downstream consumers (e.g. BigQuery target
-//!   check) can rely on it.
-//! - It keeps Arrow as a *target language*, not a public API — Chunks 4–8
-//!   add policy and overrides without each one needing to know about
-//!   `Field::with_metadata`.
+//! `RivetType` to `arrow::DataType` and field metadata: the only place an Arrow type is built from a source type.
 
 use std::collections::HashMap;
 
@@ -28,51 +10,31 @@ use std::sync::Arc;
 use super::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
 
 /// Arrow field-metadata key carrying the native database type name.
-/// Read by the type-report CLI (Chunk 5) and by future BigQuery / Snowflake
-/// target checks so they can produce hints like
-/// "this column came from `numeric(18,2)`".
 pub(crate) const META_NATIVE_TYPE: &str = "rivet.native_type";
-/// Arrow field-metadata key carrying the Rivet logical type — used for
-/// types whose physical Arrow representation is `Utf8` but whose semantic
-/// type is recoverable (e.g. `json`, `uuid`).
+/// Arrow field-metadata key carrying the Rivet logical type of a column stored as `Utf8` (`json`, `uuid`).
 pub(crate) const META_LOGICAL_TYPE: &str = "rivet.logical_type";
 /// Arrow field-metadata key carrying the [`TypeFidelity`] label.
-/// CI / strict-mode tooling can sniff this to assert that no field in a
-/// produced Parquet schema is `lossy` or `unsupported`.
 pub(crate) const META_FIDELITY: &str = "rivet.fidelity";
 /// Arrow field-metadata key carrying the [`TextForm`] label of a `Text` delivery (ADR-0038 CP2).
 pub const META_TEXT_FORM: &str = "rivet.text_form";
 
-/// One row of the Type Mapping Pipeline (roadmap §6 `TypeMapping`).
-///
-/// Carries the full provenance from a source-DB column to its eventual
-/// Arrow representation. The struct is what the type-report CLI prints
-/// and what `TypePolicy` validates against.
+/// One row of the Type Mapping Pipeline: a source column's provenance up to its Arrow representation.
 #[derive(Debug, Clone, Serialize)]
 pub struct TypeMapping {
     /// Column name (matches `SourceColumn::name`).
     pub column_name: String,
-    /// Native source-DB type identifier (`numeric(18,2)`, `timestamptz`,
-    /// `jsonb`, …).
+    /// Native source-DB type identifier (`numeric(18,2)`, `timestamptz`, `jsonb`, …).
     pub source_native_type: String,
     /// The canonical Rivet type produced by the vendor mapper.
     pub rivet_type: RivetType,
-    /// Resolved Arrow type, or `None` for [`RivetType::Unsupported`] until
-    /// a policy turns it into something exportable.
-    ///
-    /// Kept as `arrow::DataType` (not a stringly-typed name) so the
-    /// pipeline can build an `arrow::Schema` directly from a
-    /// `Vec<TypeMapping>`.
+    /// Resolved Arrow type, or `None` for [`RivetType::Unsupported`] until a policy turns it into something exportable.
     #[serde(serialize_with = "serialize_arrow_type_opt")]
     pub arrow_type: Option<DataType>,
     /// Fidelity classification — see [`TypeFidelity`].
     pub fidelity: TypeFidelity,
-    /// True when the source schema declares the column nullable. Threaded
-    /// from `SourceColumn::nullable` so [`build_arrow_field`] doesn't need
-    /// the original column.
+    /// True when the source schema declares the column nullable.
     pub nullable: bool,
-    /// Diagnostic strings emitted by the mapper or the policy. Surfaced by
-    /// the type-report and the strict-mode failure message.
+    /// Diagnostic strings emitted by the mapper or the policy.
     pub warnings: Vec<String>,
     /// Native, or the canonical text form the column is delivered in (ADR-0038 CP2).
     #[serde(skip_serializing_if = "Delivery::is_native")]
@@ -83,12 +45,7 @@ pub struct TypeMapping {
 }
 
 impl TypeMapping {
-    /// Build a mapping from a [`SourceColumn`] and an already-resolved
-    /// [`RivetType`]. The Arrow type is computed by [`rivet_type_to_arrow`]
-    /// and the fidelity by [`derive_fidelity`].
-    ///
-    /// This is the canonical constructor used by every vendor mapper —
-    /// Chunks 2/3 will call this once per source column.
+    /// Build a mapping from a [`SourceColumn`] and an already-resolved [`RivetType`].
     pub fn from_source(source: &SourceColumn, rivet_type: RivetType) -> Self {
         let fidelity = derive_fidelity(&rivet_type);
         let arrow_type = rivet_type_to_arrow(&rivet_type);
@@ -147,15 +104,7 @@ fn serialize_arrow_type_opt<S: serde::Serializer>(
     }
 }
 
-/// Map [`RivetType`] → [`arrow::DataType`].
-///
-/// This is the *only* place where Arrow types are constructed from Rivet
-/// types. Source drivers must not duplicate this logic; they go through
-/// [`TypeMapping::from_source`] instead.
-///
-/// Returns `None` for [`RivetType::Unsupported`] — the policy layer
-/// (Chunk 4) is responsible for either failing the run or rewriting the
-/// `RivetType` into something supported (e.g. `Unsupported -> String`).
+/// Map [`RivetType`] to [`arrow::DataType`]; `None` for [`RivetType::Unsupported`].
 pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
     match t {
         RivetType::Bool => Some(DataType::Boolean),
@@ -172,30 +121,16 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
             arrow_unit(*unit),
             timezone.as_deref().map(Into::into),
         )),
-        // UUID: 16-byte canonical binary representation. Paired with the
-        // `arrow.uuid` extension type metadata in `build_arrow_field`, this
-        // lets parquet-rs emit native `LogicalType::Uuid` instead of
-        // `String`. Downstream Parquet readers (DuckDB / ClickHouse /
-        // pyarrow / BigQuery autodetect) recognise UUID natively without
-        // an extra cast.
         RivetType::Uuid => Some(DataType::FixedSizeBinary(16)),
 
-        // Logical-string types: physical Arrow is Utf8; the metadata
-        // attached by `build_arrow_field` records that the source meant
-        // something more specific (json/enum).
         RivetType::String | RivetType::Text | RivetType::Json | RivetType::Enum => {
             Some(DataType::Utf8)
         }
 
         RivetType::Binary => Some(DataType::Binary),
 
-        // Interval → Utf8 (ISO 8601 duration string, e.g. "P1Y2M3D").
-        // Arrow's Interval(MonthDayNano) cannot be written to Parquet, so we
-        // serialise to a lossless text representation in the source driver.
         RivetType::Interval => Some(DataType::Utf8),
 
-        // One-dimensional array: recursively resolve the inner element type.
-        // Returns None if the inner type itself is Unsupported.
         RivetType::List { inner } => rivet_type_to_arrow(inner).map(|inner_dt| {
             let mut item = Field::new("item", inner_dt, true);
             if matches!(**inner, RivetType::Uuid) {
@@ -210,15 +145,7 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
     }
 }
 
-/// Decimal128 vs Decimal256 selection per roadmap §12 ("Exact Decimal Support"):
-/// `Decimal128(p,s)` when `p <= 38`, `Decimal256(p,s)` otherwise.
-///
-/// Negative scale is allowed by PostgreSQL `numeric(p,-s)` and by ARROW, so it is
-/// forwarded through unchanged here. But the PARQUET decimal logical type requires
-/// `scale >= 0`, so a negative-scale column is NOT Parquet-writable — the parquet
-/// writer refuses it up front (see `ParquetFormat::create_writer`) with a clear
-/// error rather than letting `check` pass and `run` fail mid-export. (CSV renders
-/// it fine as text, so the reject is parquet-format-specific, not a type-level one.)
+/// `Decimal128(p,s)` when `p <= 38`, `Decimal256(p,s)` otherwise; a negative scale passes through (the Parquet writer refuses it).
 fn decimal_arrow_type(precision: u8, scale: i8) -> DataType {
     if precision <= 38 {
         DataType::Decimal128(precision, scale)
@@ -237,10 +164,6 @@ fn arrow_unit(u: TimeUnit) -> ArrowTimeUnit {
 }
 
 /// Compute the [`TypeFidelity`] for a freshly-resolved [`RivetType`].
-///
-/// The output of every vendor mapper goes through this so the fidelity
-/// label is computed in *exactly one place* and the type-report stays
-/// consistent across PostgreSQL / MySQL / future drivers.
 pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
     #[expect(clippy::wildcard_enum_match_arm)]
     match t {
@@ -259,34 +182,14 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
         | RivetType::Text
         | RivetType::Binary => TypeFidelity::Exact,
 
-        // UUID now exports as canonical `FixedSizeBinary(16)` + the
-        // `arrow.uuid` extension type (parquet-rs emits native
-        // `LogicalType::Uuid`). Both value and physical type match the
-        // canonical Parquet representation — `Exact`. Bumped from
-        // `Compatible` when we still wrote the hyphenated text.
         RivetType::Uuid => TypeFidelity::Exact,
 
-        // JSON is preserved byte-for-byte but its native semantics
-        // (object/array tree) are not — call it `logical_string`.
         RivetType::Json => TypeFidelity::LogicalString,
 
-        // Enum labels are text — value preserved, but native enum semantics
-        // (ordered labels, constraint) are not enforced in Arrow.
         RivetType::Enum => TypeFidelity::Compatible,
 
-        // Interval: Arrow IntervalMonthDayNano preserves all three components
-        // exactly; downstream tools may interpret it differently.
         RivetType::Interval => TypeFidelity::Compatible,
 
-        // List: Arrow List preserves element values (1-D only currently), but a
-        // list is never *better* than its element — and never worse than
-        // `Compatible` for a supported element. A list of an **Unsupported**
-        // element (e.g. PG `numeric[]`, whose element precision can't be
-        // resolved and has no override — array overrides aren't accepted) is
-        // itself Unsupported: the run can't build the field, so `--strict` and
-        // the type-report must say so too (otherwise `check` reports it safe
-        // while `run` fails — a check↔run inconsistency). A Lossy element drags
-        // the list to Lossy likewise.
         RivetType::List { inner } => match derive_fidelity(inner) {
             f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
             _ => TypeFidelity::Compatible,
@@ -296,13 +199,7 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
     }
 }
 
-/// Build an `arrow::Field` from a [`TypeMapping`], attaching the standard
-/// metadata keys ([`META_NATIVE_TYPE`], [`META_LOGICAL_TYPE`],
-/// [`META_FIDELITY`]).
-///
-/// Returns `None` if the mapping has no resolved Arrow type (i.e. the
-/// `RivetType` is `Unsupported` and no policy has rewritten it). Callers
-/// must surface this as a type-policy decision, not as a panic.
+/// Build an `arrow::Field` with the standard metadata keys from a [`TypeMapping`]; `None` when it has no resolved Arrow type.
 pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     let dt = mapping.arrow_type.clone()?;
     let mut metadata: HashMap<String, String> = HashMap::new();
@@ -316,17 +213,6 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     }
     let mut field = Field::new(&mapping.column_name, dt, mapping.nullable).with_metadata(metadata);
 
-    // Attach the Arrow canonical extension type so that parquet-rs emits the
-    // matching native Parquet `LogicalType` (Uuid / Json) instead of falling
-    // back to `String`. The Rivet-side metadata (`rivet.logical_type=...`)
-    // stays for Rivet-aware consumers; the extension type metadata is what
-    // downstream generic engines (DuckDB, ClickHouse, pyarrow, BigQuery
-    // autodetect) actually read.
-    //
-    // arrow-rs encodes the extension type as the `ARROW:extension:name`
-    // metadata key on the Field; `try_with_extension_type` does the right
-    // thing including any per-extension metadata (Json carries an empty
-    // metadata object today).
     #[expect(clippy::wildcard_enum_match_arm)]
     match mapping.rivet_type {
         RivetType::Json => {
@@ -346,11 +232,7 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     Some(field)
 }
 
-/// Return the `rivet.logical_type` value for types whose physical Arrow
-/// representation is a generic container (Utf8, Binary) but whose source
-/// semantic is more specific (`json`, `uuid`). `None` when the physical
-/// type already encodes the semantic (e.g. `Decimal128(18,2)` is already
-/// "decimal" in Arrow / Parquet).
+/// The `rivet.logical_type` value of a type stored in a generic container (`json`, `uuid`); `None` when the physical type says it.
 fn logical_type_label(t: &RivetType) -> Option<&'static str> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match t {
@@ -368,12 +250,6 @@ mod tests {
 
     #[test]
     fn list_fidelity_propagates_unsupported_element() {
-        // PG `numeric[]`: the element precision can't be resolved and array
-        // overrides aren't accepted → `List<Unsupported>`. A list is never
-        // better than its element, so the whole column is Unsupported —
-        // `--strict` and the type-report must agree with `run`, which fails to
-        // build the field. Regression: this was hardcoded `Compatible`, so
-        // `check --strict` passed while `run` failed (a check↔run gap).
         let bad = RivetType::List {
             inner: Box::new(RivetType::Unsupported {
                 native_type: "numeric".into(),
@@ -383,7 +259,6 @@ mod tests {
         assert_eq!(derive_fidelity(&bad), TypeFidelity::Unsupported);
         assert!(bad.is_unsupported());
 
-        // A list of a supported element stays `Compatible` (e.g. `int[]`).
         let good = RivetType::List {
             inner: Box::new(RivetType::Int32),
         };
@@ -448,9 +323,7 @@ mod tests {
         }
     }
 
-    /// Roadmap §12: precision >38 must escalate to Decimal256, not silently
-    /// truncate or fall back to Float64. This is the single most important
-    /// invariant of the whole Type Safety Foundation.
+    /// Precision above 38 escalates to Decimal256, never a truncation or Float64.
     #[test]
     fn decimal_above_38_escalates_to_decimal256() {
         for p in [39u8, 76] {
@@ -467,8 +340,7 @@ mod tests {
         }
     }
 
-    /// Roadmap §12: PostgreSQL `numeric(5,-2)` rounds to hundreds; the type
-    /// system must round-trip the negative scale.
+    /// PostgreSQL `numeric(5,-2)` keeps its negative scale.
     #[test]
     fn decimal_supports_negative_scale_for_postgres_numeric() {
         let dt = rivet_type_to_arrow(&RivetType::Decimal {
@@ -547,11 +419,6 @@ mod tests {
 
     #[test]
     fn uuid_is_exact_fixed_size_binary_with_logical_metadata() {
-        // UUID exports as canonical FixedSizeBinary(16) + the `arrow.uuid`
-        // extension; this combo lets parquet-rs emit native
-        // `LogicalType::Uuid` (downstream engines autoload as UUID type).
-        // Fidelity bumped from `compatible` to `exact` to reflect the
-        // canonical Parquet representation.
         let mapping = TypeMapping::from_source(&col("id", "uuid"), RivetType::Uuid);
         assert_eq!(mapping.fidelity, TypeFidelity::Exact);
         assert_eq!(mapping.arrow_type, Some(DataType::FixedSizeBinary(16)));
@@ -565,7 +432,6 @@ mod tests {
             field.metadata().get(META_FIDELITY).map(String::as_str),
             Some("exact")
         );
-        // The Arrow extension key drives the Parquet native logical type.
         assert_eq!(
             field
                 .metadata()
@@ -596,7 +462,6 @@ mod tests {
 
     #[test]
     fn binary_stays_binary_not_string() {
-        // Roadmap §14: binary columns must never be silently exported as Utf8.
         let mapping = TypeMapping::from_source(&col("payload", "bytea"), RivetType::Binary);
         let field = build_arrow_field(&mapping).expect("field");
         assert_eq!(field.data_type(), &DataType::Binary);

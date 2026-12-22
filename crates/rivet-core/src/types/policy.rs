@@ -1,9 +1,4 @@
-//! TypePolicy — strict / warn / allow decisions for unsafe type mappings.
-//!
-//! Roadmap §7 ("TypePolicy"). A `TypePolicy` is created from config or CLI
-//! flags (e.g. `--strict`) and applied to the `Vec<TypeMapping>` that the
-//! driver computes before the first row is read. Violations are collected
-//! rather than raised immediately so the caller can print all problems at once.
+//! TypePolicy: strict / warn / allow decisions for unsafe type mappings.
 
 use serde::Serialize;
 
@@ -21,10 +16,7 @@ pub enum PolicyAction {
     Allow,
 }
 
-/// Per-export type-safety policy (roadmap §7).
-///
-/// The default is `strict` — both lossy and unsupported mappings fail.
-/// `--no-strict` / future config can relax individual axes.
+/// Per-export type-safety policy; the default fails both lossy and unsupported mappings.
 #[derive(Debug, Clone)]
 pub struct TypePolicy {
     /// Action when a column mapping is [`TypeFidelity::Lossy`].
@@ -57,8 +49,7 @@ impl TypePolicy {
         }
     }
 
-    /// Permissive mode: warn only, never fail. Useful for `--type-report`
-    /// when the user just wants to see the table without aborting.
+    /// Permissive mode: warn only, never fail.
     pub fn warn_only() -> Self {
         Self {
             on_lossy_mapping: PolicyAction::Warn,
