@@ -33,7 +33,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_state::state::{FilePart, StateStore};
+use rivet_state::facade::state::{FilePart, StateStore};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -266,7 +266,7 @@ fn f4_retry_count_captured_in_metric() {
     let state = StateStore::open_in_memory().unwrap();
 
     state
-        .record_metric_full(&rivet_state::state::MetricRow {
+        .record_metric_full(&rivet_state::facade::state::MetricRow {
             export_name: "sales".to_string(),
             run_id: "run-f".to_string(),
             duration_ms: 8_500, // across 3 attempts

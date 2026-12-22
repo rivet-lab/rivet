@@ -14,7 +14,7 @@
 
 use std::io::Write;
 
-use rivet_state::state::{FilePart, StateStore};
+use rivet_state::facade::state::{FilePart, StateStore};
 
 // =============================================================================
 // Task 1.3 — Corrupted state handling

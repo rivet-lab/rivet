@@ -195,7 +195,7 @@ pub enum ExtractionStrategy {
 
 impl ResolvedRunPlan {
     /// The SQL dialect of the source this plan reads, refused for a source that speaks no SQL.
-    pub(crate) fn sql_engine(
+    pub fn sql_engine(
         &self,
     ) -> Result<crate::sql::dialect::SqlEngine, crate::sql::dialect::NotSql> {
         crate::sql::dialect::SqlEngine::try_from(self.source.source_type)
@@ -207,7 +207,7 @@ impl ResolvedRunPlan {
     }
 
     /// Whose stored progress this plan reads and writes: the one place the identity is computed.
-    pub(crate) fn resolve_destination(
+    pub fn resolve_destination(
         &mut self,
         ctx: &crate::destination::placeholder::PlaceholderContext,
     ) {

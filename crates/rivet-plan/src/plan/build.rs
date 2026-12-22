@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::config::capability::Capability;
-use crate::config::{Config, ExportConfig, ExportMode};
+use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
@@ -13,7 +13,9 @@ use crate::tuning::{SourceTuning, TuningProfile, merge_tuning_config};
 use super::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
+use super::cursor_admission::admit_incremental_cursor;
 
+use crate::source::engine_interface::EngineInterface;
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
 pub use crate::types::parse_column_overrides as parse_column_overrides_pub;
 use crate::types::parse_column_overrides;
@@ -54,7 +56,7 @@ pub(crate) fn partition_rollover_of(
 }
 
 /// The budget a CDC table's change parts must keep.
-pub(crate) fn cdc_partition_rollover(
+pub fn cdc_partition_rollover(
     config: &Config,
     export: &ExportConfig,
     table: &str,
@@ -85,17 +87,16 @@ fn rollover_of(
     }
 }
 
+/// The resolved plan of `export` for a plain run: no held probe, and no validate, reconcile or resume.
 pub fn build_plan(
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
-    validate: bool,
-    reconcile: bool,
-    resume: bool,
     params: Option<&HashMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     build_plan_on(
-        None, config, export, config_dir, validate, reconcile, resume, params,
+        None, engines, config, export, config_dir, false, false, false, params,
     )
 }
 
@@ -135,11 +136,11 @@ fn refuse_hidden_read_columns(
 }
 
 /// A connection to `source`, opened from its resolved URL.
-pub(crate) fn connect_source(
+pub fn connect_source(
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     source: &crate::config::SourceConfig,
 ) -> Result<Box<dyn crate::source::Source>> {
-    crate::engines::connect(
-        source.source_type,
+    engines(source.source_type).connect(
         source.resolve_url()?.expose(),
         source.tls.as_ref(),
         source.mongo.as_ref(),
@@ -147,8 +148,9 @@ pub(crate) fn connect_source(
 }
 
 /// `export` reading only the columns the account may `SELECT`, or `None` when there is nothing to project.
-pub(crate) fn project_table_read(
+pub fn project_table_read(
     probe: Option<&mut (dyn crate::source::Source + '_)>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     source: &crate::config::SourceConfig,
     export: &ExportConfig,
 ) -> Result<Option<ExportConfig>> {
@@ -163,7 +165,9 @@ pub(crate) fn project_table_read(
     };
     let readable = match probe {
         Some(src) => src.catalog().readable_columns(table)?,
-        None => connect_source(source)?.catalog().readable_columns(table)?,
+        None => connect_source(engines, source)?
+            .catalog()
+            .readable_columns(table)?,
     };
     if let Some(readable) = &readable {
         refuse_hidden_read_columns(table, export, &readable.columns)?;
@@ -176,8 +180,9 @@ pub(crate) fn project_table_read(
 
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_plan_on(
+pub fn build_plan_on(
     probe: Option<&mut dyn crate::source::Source>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     config_dir: &Path,
@@ -196,7 +201,7 @@ pub(crate) fn build_plan_on(
         );
     }
     let mut probe = probe;
-    let projected = project_table_read(probe.as_deref_mut(), &config.source, export)?;
+    let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
     let bounded = |q: String| bound_query(config, export, q);
@@ -259,13 +264,7 @@ pub(crate) fn build_plan_on(
                 }),
                 None => None,
             };
-            super::cursor_admission::admit_incremental_cursor(
-                probe,
-                config,
-                export,
-                &base_query,
-                &primary_column,
-            )?;
+            admit_incremental_cursor(probe, engines, config, export, &base_query, &primary_column)?;
             ExtractionStrategy::Incremental(IncrementalCursorPlan {
                 primary_column,
                 fallback_column,
@@ -274,7 +273,8 @@ pub(crate) fn build_plan_on(
             })
         }
         ExportMode::Chunked => {
-            let (strategy, stands_for) = resolve_chunked_strategy(probe, config, export, &tuning)?;
+            let (strategy, stands_for) =
+                resolve_chunked_strategy(probe, engines, config, export, &tuning)?;
             single_pass_of = stands_for;
             strategy
         }
@@ -360,10 +360,7 @@ pub(crate) fn build_plan_on(
 }
 
 /// `export` with the planner's resolutions written in, so a description of it describes what `run` executes.
-pub(crate) fn export_as_planned(
-    export: &ExportConfig,
-    strategy: &ExtractionStrategy,
-) -> ExportConfig {
+pub fn export_as_planned(export: &ExportConfig, strategy: &ExtractionStrategy) -> ExportConfig {
     let mut planned = export.clone();
     if export.mode != ExportMode::Chunked {
         return planned;
@@ -406,7 +403,7 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
     if config.source.source_type == crate::config::SourceType::Mongo
         && crate::config::parallel_fans_out(export.parallel)
     {
-        log::warn!(
+        log::warn!(target: "rivet::plan::build",
             "export '{}': parallel: {} has no effect on a Mongo full export without \
              `source.mongo.page_size` — parallelism fans out the `_id`-range reader, which pages \
              by `_id`. Set `source.mongo.page_size` to enable it, or remove `parallel`.",
@@ -437,7 +434,7 @@ fn bound_query(config: &Config, export: &ExportConfig, q: String) -> Result<Stri
 }
 
 /// Resolve the strategy for `mode: chunked`.
-pub(crate) fn chunked_without_table_error(export: &ExportConfig) -> Option<String> {
+pub fn chunked_without_table_error(export: &ExportConfig) -> Option<String> {
     if export.table.is_some() {
         return None;
     }
@@ -631,6 +628,7 @@ fn key_base_query(export: &ExportConfig, tbl: &str) -> String {
 
 fn resolve_chunked_strategy(
     probe: Option<&mut dyn crate::source::Source>,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
     tuning: &SourceTuning,
@@ -676,7 +674,7 @@ fn resolve_chunked_strategy(
     let can_probe_type = range_sliced && export.table.is_some();
     if export.chunk_column.is_some() && export.chunk_size_memory_mb.is_none() && !can_probe_type {
         if range_sliced && export.table.is_none() {
-            log::warn!(
+            log::warn!(target: "rivet::plan::build",
                 "export '{}': chunk_column '{}' is range-sliced by integer BETWEEN, but with \
                  `query:` (no `table:`) the planner cannot verify it is integer-family — a \
                  numeric/decimal/float key silently drops rows between windows. Use `table:` (so \
@@ -727,18 +725,20 @@ fn resolve_chunked_strategy(
     })?;
     let introspection_result = match probe {
         Some(src) => introspect_table(src, config.source.source_type, tbl, export),
-        None => crate::engines::connect(
-            config.source.source_type,
-            url.expose(),
-            config.source.tls.as_ref(),
-            config.source.mongo.as_ref(),
-        )
-        .and_then(|mut src| introspect_table(src.as_mut(), config.source.source_type, tbl, export)),
+        None => engines(config.source.source_type)
+            .connect(
+                url.expose(),
+                config.source.tls.as_ref(),
+                config.source.mongo.as_ref(),
+            )
+            .and_then(|mut src| {
+                introspect_table(src.as_mut(), config.source.source_type, tbl, export)
+            }),
     };
     let introspection = match introspection_result {
         Ok(i) => i,
         Err(e) if plans_on_the_column(export, &e) => {
-            log::warn!(
+            log::warn!(target: "rivet::plan::build",
                 "export '{}': chunked-mode introspection probe failed ({e}) — cannot verify \
                  chunk_column '{}' is integer-family. Proceeding on the explicit column; if it is \
                  numeric/decimal/float, range chunking silently drops rows between integer windows. \
@@ -879,11 +879,7 @@ fn implicit_key<'a>(
 }
 
 /// The refusal of a range-sliced `chunk_column` that is not integer-family.
-pub(crate) fn chunk_column_not_integer(
-    export: &str,
-    column: &str,
-    where_found: &str,
-) -> anyhow::Error {
+pub fn chunk_column_not_integer(export: &str, column: &str, where_found: &str) -> anyhow::Error {
     anyhow::Error::new(crate::error::CodedError::new(
         crate::error::codes::CONFIG_CHUNK_COLUMN_NOT_INTEGER,
         format!(
@@ -953,7 +949,7 @@ fn chunked_strategy_from_introspection(
 ) -> Result<(ExtractionStrategy, Option<PagedMode>)> {
     let chunk_size = if let Some(mb) = export.chunk_size_memory_mb {
         let row_bytes = introspection.avg_row_bytes.filter(|b| *b > 0).unwrap_or_else(|| {
-            log::warn!(
+            log::warn!(target: "rivet::plan::build", 
                 "export '{}': chunk_size_memory_mb set but {} has no pg_class stats yet (run ANALYZE?) — \
                  defaulting to 512 B/row for sizing",
                 export.name,
@@ -966,7 +962,7 @@ fn chunked_strategy_from_introspection(
         #[expect(clippy::as_conversions)]
         let clamped =
             computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;
-        log::info!(
+        log::info!(target: "rivet::plan::build",
             "export '{}': chunk_size_memory_mb={} MB ÷ {} B/row ≈ {} rows (clamped to {})",
             export.name,
             mb,
@@ -985,7 +981,7 @@ fn chunked_strategy_from_introspection(
         introspection.avg_row_bytes,
         export.chunk_size_memory_mb.is_some(),
     ) {
-        log::warn!("{w}");
+        log::warn!(target: "rivet::plan::build", "{w}");
     }
 
     if let Some(chunk_key) = export.chunk_by_key.as_ref() {
@@ -1024,7 +1020,7 @@ fn chunked_strategy_from_introspection(
                 keyset_key_remedy(source_type)
             );
         }
-        log::info!(
+        log::info!(target: "rivet::plan::build",
             "export '{}': keyset (seek) pagination on '{}' (chunk_size={})",
             export.name,
             chunk_key,
@@ -1058,7 +1054,7 @@ fn chunked_strategy_from_introspection(
     let key = validated_implicit_key(source_type, export, tbl, introspection)?;
 
     if fits_one_chunk {
-        log::info!(
+        log::info!(target: "rivet::plan::build",
             "export '{}': {} has ~{} rows ≤ chunk_size {}; downgrading chunked → snapshot",
             export.name,
             tbl,
@@ -1071,7 +1067,7 @@ fn chunked_strategy_from_introspection(
     let column = match key {
         ImplicitKey::Column(c) => c.to_string(),
         ImplicitKey::IntPk(col) => {
-            log::warn!(
+            log::warn!(target: "rivet::plan::build",
                 "export '{}': chunk_column not set — auto-resolved to '{}' \
                  from the single-integer primary key on {}. \
                  Set `chunk_column:` explicitly to pin the choice and silence this warning.",
@@ -1082,7 +1078,7 @@ fn chunked_strategy_from_introspection(
             col.to_string()
         }
         ImplicitKey::UniqueKey(key) => {
-            log::warn!(
+            log::warn!(target: "rivet::plan::build",
                 "export '{}': {} has no single-integer PK — auto-selected keyset \
                  (seek) pagination on unique key '{}'. Set `chunk_by_key:` explicitly \
                  to pin the choice and silence this warning.",
@@ -1127,7 +1123,7 @@ fn chunked_plan(
 }
 
 /// Substitute placeholders in `destination.path` and `destination.prefix`.
-pub(crate) fn expand_destination_templates(
+pub fn expand_destination_templates(
     dest: crate::config::DestinationConfig,
     export_name: &str,
 ) -> crate::config::DestinationConfig {
@@ -1142,6 +1138,7 @@ mod tests {
         CompressionType, DestinationConfig, DestinationType, IncrementalCursorMode, SourceConfig,
         SourceType, TimeColumnType,
     };
+    use crate::plan::test_support::engines;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     fn minimal_source_config() -> SourceConfig {
@@ -1205,16 +1202,7 @@ mod tests {
         let params = (!params.is_empty()).then_some(&params);
         let config = Config::load_with_params(path.to_str().unwrap(), params)
             .unwrap_or_else(|e| panic!("fixture must load: {e:#}"));
-        build_plan(
-            &config,
-            &config.exports[0],
-            dir,
-            false,
-            false,
-            false,
-            params,
-        )
-        .expect("plan")
+        build_plan(engines, &config, &config.exports[0], dir, params).expect("plan")
     }
 
     /// The destination part of the progress identity is the destination as written (a relative local path as `Config::load` anchors it).
@@ -1241,16 +1229,8 @@ mod tests {
             prefix: Some("runs/{date}/{export}/".into()),
             ..Default::default()
         };
-        let dated = build_plan(
-            &config,
-            &config.exports[0],
-            dir.path(),
-            false,
-            false,
-            false,
-            None,
-        )
-        .expect("plan");
+        let dated =
+            build_plan(engines, &config, &config.exports[0], dir.path(), None).expect("plan");
         let today = chrono::Utc::now().format("%Y-%m-%d");
         let resolved = format!("s3://b/runs/{today}/orders/");
         assert_eq!(dated.destination.uri(), resolved);
@@ -1285,7 +1265,7 @@ mod tests {
             let params = HashMap::from([("out".to_string(), out.to_string())]);
             let config = Config::load_with_params(path.to_str().unwrap(), Some(&params)).unwrap();
             let export = &config.exports[0];
-            let plan = build_plan(&config, export, dir.path(), false, false, false, None);
+            let plan = build_plan(engines, &config, export, dir.path(), None);
             plan.expect("plan").progress_key().landing.destination
         };
         assert_eq!(delivered_to("/a"), "file:///a/orders");
@@ -1399,16 +1379,7 @@ mod tests {
             lo: Some("10".into()),
             hi: None,
         });
-        let plan = build_plan(
-            &config,
-            &unit,
-            dir.path(),
-            false,
-            false,
-            false,
-            Some(&params),
-        )
-        .expect("plan");
+        let plan = build_plan(engines, &config, &unit, dir.path(), Some(&params)).expect("plan");
         let template = plan.query_template.as_deref().expect("a placeholder");
         assert!(template.contains("'${region}'"), "{template}");
         assert_eq!(
@@ -1519,7 +1490,7 @@ mod tests {
                 message: "Table 'rivet.t' doesn't exist".to_string(),
                 code: 1146,
             })),
-            false => test_anyhow!("the read failed"),
+            false => anyhow::Error::new(std::io::Error::other("the read failed")),
         }
     }
 
@@ -1534,7 +1505,7 @@ mod tests {
     /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
     #[test]
     fn only_a_range_sliced_chunk_column_plans_past_a_failed_probe() {
-        let failed = test_anyhow!("the probe failed");
+        let failed = anyhow::Error::new(std::io::Error::other("the probe failed"));
         let mut sliced = minimal_export();
         sliced.chunk_column = Some("id".into());
         assert!(plans_on_the_column(&sliced, &failed));
@@ -1547,6 +1518,30 @@ mod tests {
         budgeted.chunk_size_memory_mb = Some(64);
         assert!(!plans_on_the_column(&budgeted, &failed));
         assert!(!plans_on_the_column(&minimal_export(), &failed));
+    }
+
+    /// A `query:` export's `chunk_column` warns that its type is unchecked only when it is range-sliced, not when `chunk_by_days` windows it.
+    #[test]
+    fn only_a_range_sliced_query_chunk_column_warns_that_its_type_is_unchecked() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let tuning = SourceTuning::from_config_with_default_profile(None, TuningProfile::Balanced);
+        let warned = |name: &str, days: Option<u32>| {
+            let mut export = minimal_export();
+            export.name = name.into();
+            export.mode = ExportMode::Chunked;
+            export.table = None;
+            export.query = Some("SELECT * FROM t".into());
+            export.chunk_column = Some("id".into());
+            export.chunk_by_days = days;
+            let plan = resolve_chunked_strategy(None, engines, &minimal_config(), &export, &tuning);
+            assert!(plan.is_ok(), "{name}: {plan:?}");
+            captured_warnings_mentioning(&format!(
+                "export '{name}': chunk_column 'id' is range-sliced"
+            ))
+        };
+        assert_eq!(warned("unchecked_sliced", None).len(), 1);
+        assert!(warned("unchecked_by_days", Some(7)).is_empty());
     }
 
     /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.
@@ -1701,6 +1696,7 @@ mod tests {
         );
         build_plan_on(
             Some(&mut catalog),
+            engines,
             &cfg,
             &export,
             Path::new("."),
@@ -1934,7 +1930,7 @@ mod tests {
         )
         .unwrap_err();
         let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let docs = squash(include_str!("../../docs/modes/chunked.md"));
+        let docs = squash(include_str!("../../../../docs/modes/chunked.md"));
         assert!(docs.contains(&squash(&err.to_string())), "{err}");
         for remedy in [MSSQL_KEYSET_KEY_REMEDY, ORACLE_KEYSET_KEY_REMEDY] {
             let (from, to) = (
@@ -2121,6 +2117,7 @@ mod tests {
         let plan = |cfg: &Config| {
             build_plan_on(
                 Some(&mut catalog_probe()),
+                engines,
                 cfg,
                 &export,
                 Path::new("."),
@@ -2156,7 +2153,7 @@ mod tests {
         configure(&mut export);
         let mut cfg = minimal_config();
         cfg.source.url = Some("postgresql://u@127.0.0.1:1/db".into());
-        build_plan(&cfg, &export, Path::new("."), false, false, false, None)
+        build_plan(engines, &cfg, &export, Path::new("."), None)
     }
 
     #[test]
@@ -2185,16 +2182,7 @@ mod tests {
     #[test]
     fn snapshot_plan_from_full_mode() {
         let export = minimal_export();
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         assert!(matches!(plan.strategy, ExtractionStrategy::Snapshot));
         assert_eq!(plan.strategy.mode_label(), "full");
         assert_eq!(plan.export_name, "test_export");
@@ -2208,24 +2196,13 @@ mod tests {
     fn a_csv_plan_records_no_compression_because_the_csv_writer_applies_none() {
         let mut csv = minimal_export();
         csv.format = crate::config::FormatType::Csv;
-        let plan = build_plan(
-            &minimal_config(),
-            &csv,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &csv, Path::new("."), None).unwrap();
         assert_eq!(plan.compression.label(), "none");
         let parquet = build_plan(
+            engines,
             &minimal_config(),
             &minimal_export(),
             Path::new("."),
-            false,
-            false,
-            false,
             None,
         )
         .unwrap();
@@ -2244,16 +2221,7 @@ mod tests {
             lo: Some("1000".into()),
             hi: Some("2000".into()),
         });
-        let plan = build_plan(
-            &minimal_config(),
-            &mid,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &mid, Path::new("."), None).unwrap();
         assert!(
             plan.base_query.contains("SELECT * FROM t")
                 && plan.base_query.contains("> E'1000'")
@@ -2270,16 +2238,7 @@ mod tests {
             lo: None,
             hi: Some("1000".into()),
         });
-        let plan0 = build_plan(
-            &minimal_config(),
-            &first,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan0 = build_plan(engines, &minimal_config(), &first, Path::new("."), None).unwrap();
         assert!(
             plan0.base_query.contains("<= E'1000'") && !plan0.base_query.contains(" > "),
             "first window must have no floor: {}",
@@ -2292,16 +2251,7 @@ mod tests {
         let mut export = minimal_export();
         export.mode = ExportMode::Incremental;
         export.cursor_column = Some("updated_at".into());
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         match &plan.strategy {
             ExtractionStrategy::Incremental(p) => {
                 assert_eq!(p.primary_column, "updated_at");
@@ -2324,7 +2274,9 @@ mod tests {
         export.parallel = 4;
         export.chunk_checkpoint = true;
         export.chunk_max_attempts = Some(5);
-        let plan = build_plan(
+        let plan = build_plan_on(
+            None,
+            engines,
             &minimal_config(),
             &export,
             Path::new("."),
@@ -2356,16 +2308,7 @@ mod tests {
         let mut export = minimal_export();
         export.mode = ExportMode::Chunked;
         export.chunk_column = Some("id".into());
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.max_attempts, 4),
             ExtractionStrategy::Snapshot
@@ -2381,16 +2324,8 @@ mod tests {
         export.mode = ExportMode::Chunked;
         export.chunk_by_key = Some("uuid".into());
         export.chunk_column = Some("id".into());
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         let msg = format!("{:#}", err);
         assert!(msg.contains("mutually exclusive"), "got: {msg}");
     }
@@ -2402,16 +2337,8 @@ mod tests {
         export.chunk_by_key = Some("uuid".into());
         export.table = None;
         export.chunk_column = None;
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         let msg = format!("{:#}", err);
         assert!(
             msg.contains("table:") && msg.contains("chunk_by_key"),
@@ -2423,16 +2350,8 @@ mod tests {
     fn cdc_export_plan_gives_a_friendly_message_not_an_internal_invariant() {
         let mut export = minimal_export();
         export.mode = ExportMode::Cdc;
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         let msg = format!("{:#}", err);
         assert!(
             msg.contains("no batch plan") && msg.contains("rivet run"),
@@ -2450,16 +2369,8 @@ mod tests {
         export.mode = ExportMode::Chunked;
         export.chunk_column = None;
         export.table = None;
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("chunked mode requires 'chunk_column'")
@@ -2475,16 +2386,8 @@ mod tests {
         export.chunk_column = Some("explicit_pk".into());
         export.table = None;
         export.query = Some("SELECT explicit_pk, v FROM something".into());
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .expect("explicit chunk_column must short-circuit auto-resolve");
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None)
+            .expect("explicit chunk_column must short-circuit auto-resolve");
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.column, "explicit_pk"),
             ExtractionStrategy::Snapshot
@@ -2549,16 +2452,8 @@ mod tests {
         export.chunk_column = Some("id".into());
         export.chunk_size_memory_mb = Some(256);
         export.table = None;
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("chunk_size_memory_mb") && msg.contains("`table:` shortcut"),
@@ -2573,16 +2468,7 @@ mod tests {
         export.time_column = Some("created_at".into());
         export.time_column_type = TimeColumnType::Unix;
         export.days_window = Some(30);
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         match &plan.strategy {
             ExtractionStrategy::TimeWindow {
                 column,
@@ -2604,7 +2490,9 @@ mod tests {
     #[test]
     fn plan_carries_cli_flags() {
         let export = minimal_export();
-        let plan = build_plan(
+        let plan = build_plan_on(
+            None,
+            engines,
             &minimal_config(),
             &export,
             Path::new("."),
@@ -2622,16 +2510,7 @@ mod tests {
     #[test]
     fn plan_resolves_tuning_profile_label() {
         let export = minimal_export();
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         assert_eq!(plan.tuning_profile_label, "balanced (default)");
     }
 
@@ -2862,16 +2741,8 @@ mod tests {
             export.chunk_by_key = crate::config::ChunkKey::new(vec!["id".into(), "kind".into()]);
             export.parallel = parallel;
             export.keyset_incremental = incremental;
-            let err = build_plan(
-                &minimal_config(),
-                &export,
-                Path::new("."),
-                false,
-                false,
-                false,
-                None,
-            )
-            .unwrap_err();
+            let err =
+                build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
             assert!(format!("{err:#}").contains("mutually exclusive"), "{err:#}");
             crate::error::assert_coded(&err, "RIVET_CONFIG_VALUE_OUT_OF_RANGE", 1);
         }
@@ -2886,17 +2757,9 @@ mod tests {
             export.chunk_by_key = crate::config::ChunkKey::new(key);
             export.parallel = parallel;
             export.keyset_incremental = incremental;
-            let refused = build_plan(
-                &minimal_config(),
-                &export,
-                Path::new("."),
-                false,
-                false,
-                false,
-                None,
-            )
-            .err()
-            .map(|e| format!("{e:#}"));
+            let refused = build_plan(engines, &minimal_config(), &export, Path::new("."), None)
+                .err()
+                .map(|e| format!("{e:#}"));
             assert!(
                 !refused
                     .as_deref()
@@ -2989,12 +2852,10 @@ mod tests {
     #[test]
     fn a_single_pass_of_a_chunked_export_is_refused_as_a_chunked_run_without_its_checkpoint() {
         let full = build_plan(
+            engines,
             &minimal_config(),
             &minimal_export(),
             Path::new("."),
-            false,
-            false,
-            false,
             None,
         )
         .unwrap();
@@ -3285,16 +3146,8 @@ mod tests {
     fn chunk_count_zero_is_rejected() {
         let mut export = chunked_export();
         export.chunk_count = Some(0);
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         assert!(
             err.to_string().contains("chunk_count") && err.to_string().contains("1"),
             "expected 'chunk_count must be >= 1', got: {err}"
@@ -3306,16 +3159,8 @@ mod tests {
         let mut export = chunked_export();
         export.chunk_count = Some(10);
         export.chunk_by_days = Some(7);
-        let err = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap_err();
+        let err =
+            build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap_err();
         assert!(
             err.to_string().contains("mutually exclusive"),
             "expected 'mutually exclusive', got: {err}"
@@ -3326,16 +3171,7 @@ mod tests {
     fn chunk_count_valid_threads_through_to_plan() {
         let mut export = chunked_export();
         export.chunk_count = Some(5);
-        let plan = build_plan(
-            &minimal_config(),
-            &export,
-            Path::new("."),
-            false,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
+        let plan = build_plan(engines, &minimal_config(), &export, Path::new("."), None).unwrap();
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.chunk_count, Some(5)),
             ExtractionStrategy::Snapshot
@@ -3493,8 +3329,7 @@ mod tests {
         export.chunk_column = Some("id".into());
         export.chunk_size_memory_mb = Some(256);
         export.table = Some("orders".into());
-        let err =
-            build_plan(&config, &export, Path::new("."), false, false, false, None).unwrap_err();
+        let err = build_plan(engines, &config, &export, Path::new("."), None).unwrap_err();
         assert!(
             format!("{err}")
                 .contains("chunked mode needs the source URL for the introspection probe"),
@@ -3520,7 +3355,7 @@ mod tests {
                 select: "SELECT `id`, `name` FROM `orders`".into(),
             },
         );
-        let got = project_table_read(Some(&mut probe), &source, &export)
+        let got = project_table_read(Some(&mut probe), engines, &source, &export)
             .unwrap()
             .expect("a table export under grants is projected");
         assert_eq!(
@@ -3528,7 +3363,7 @@ mod tests {
             Some("SELECT `id`, `name` FROM `orders`")
         );
         export.cursor_column = Some("secret".into());
-        let err = project_table_read(Some(&mut probe), &source, &export).unwrap_err();
+        let err = project_table_read(Some(&mut probe), engines, &source, &export).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
     }
 
@@ -3539,7 +3374,8 @@ mod tests {
         let mut export = minimal_export();
         export.table = Some("orders".into());
         let mut probe = describing(crate::types::RivetType::Int64, None);
-        let got = project_table_read(Some(&mut probe), &minimal_source_config(), &export).unwrap();
+        let got = project_table_read(Some(&mut probe), engines, &minimal_source_config(), &export)
+            .unwrap();
         assert!(got.is_none());
     }
 }

@@ -65,7 +65,7 @@
 //! |-----|------|
 //! | `bash` | `completions_bash_outputs_nonempty_script` |
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Mysql, Postgres, needs};
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -1900,7 +1900,7 @@ fn parallel_processes_sigterm_reaps_children_no_orphans() {
 #[ignore = "live: requires docker compose mysql (unix only)"]
 #[cfg(unix)]
 fn parallel_processes_sigterm_reaps_children_no_orphans_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let (t1, t2) = (seed_mysql_numeric_table(5), seed_mysql_numeric_table(5));
     let out1 = tempfile::tempdir().unwrap();
     let rig = Rig::mysql_batch(t1.name())
@@ -1943,7 +1943,7 @@ fn parallel_processes_sigterm_reaps_children_no_orphans_oracle() {
 #[ignore = "live: requires docker compose up -d mongo (unix only)"]
 #[cfg(unix)]
 fn parallel_processes_sigterm_reaps_children_no_orphans_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("reap_mongo");
     let mongo = MongoTest::connect(27017, &db);
     mongo.seed_int_id("a", 5);

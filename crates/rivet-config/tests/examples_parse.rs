@@ -21,7 +21,7 @@ fn all_example_configs_parse_and_validate() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let yaml = std::fs::read_to_string(&path).expect("read example yaml");
         // `from_yaml` = serde parse + business-rule validation, both offline.
-        match rivet_config::config::Config::from_yaml(&yaml) {
+        match rivet_config::facade::config::Config::from_yaml(&yaml) {
             Ok(_) => checked.push(name),
             Err(e) => failures.push(format!("  {name}: {e:#}")),
         }
