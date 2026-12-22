@@ -21,6 +21,7 @@ use crate::common::*;
 
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 /// Column names of the first parquet part under `dir` — for schema-shape asserts.
 fn parquet_columns(dir: &std::path::Path) -> Vec<String> {
@@ -1336,146 +1337,6 @@ fn run_time_window(eng: Eng) {
     );
 }
 
-/// `chunk_by_key` pointed at a NON-unique column (`payload`, no unique index)
-/// must REFUSE — an unindexed ORDER BY key would filesort the whole table and a
-/// non-unique key drops/dupes rows at a page boundary.
-fn run_keyset_non_usable_bail(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 200);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_by_key: {}", eng.col("payload")));
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("not a usable keyset key"),
-        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
-    );
-}
-
-/// Seed a GAPPY-but-not-egregious key: two clusters (id 1..50 and 1001..1050)
-/// with a large empty gap between them, 100 rows total. Range chunking at
-/// chunk_size 100 → ~11 windows (span 1..1050), several of them EMPTY (in the
-/// gap) — below the sparse-guard floor so it runs, exercising the empty-window
-/// path. No row may be lost at an empty window boundary.
-fn seed_gappy(eng: Eng) -> (String, StandCleanup) {
-    let table = eng.table_name("stand_gappy");
-    let guard = StandCleanup(eng, table.clone());
-    // id = g for g<=50, else 950+g (so 51..100 → 1001..1050).
-    match eng {
-        Eng::Pg => {
-            let mut c = pg_connect();
-            c.batch_execute(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-                 INSERT INTO {table} (id, payload)
-                 SELECT CASE WHEN g <= 50 THEN g ELSE 950 + g END, g
-                 FROM generate_series(1, 100) g;
-                 ANALYZE {table};"
-            ))
-            .unwrap();
-        }
-        Eng::My => {
-            let mut c = mysql_connect();
-            c.query_drop(format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ))
-            .unwrap();
-            c.query_drop(format!(
-                "INSERT INTO {table} (id, payload) \
-                 WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 100) \
-                 SELECT IF(n <= 50, n, 950 + n), n FROM seq"
-            ))
-            .unwrap();
-        }
-        Eng::Ms => {
-            mssql_exec(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ));
-            mssql_exec(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT IIF(value <= 50, value, 950 + value), value \
-                 FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST(100 AS BIGINT))"
-            ));
-            mssql_exec(&format!("UPDATE STATISTICS {table}"));
-        }
-        Eng::Or => {
-            ora(&format!(
-                "CREATE TABLE {table} (id NUMBER(18) PRIMARY KEY, payload NUMBER(9) NOT NULL)"
-            ));
-            ora(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT CASE WHEN LEVEL <= 50 THEN LEVEL ELSE 950 + LEVEL END, LEVEL \
-                 FROM dual CONNECT BY LEVEL <= 100"
-            ));
-            ora_stats(&table);
-        }
-    }
-    (table, guard)
-}
-
-/// Range chunk over a gappy key: empty middle windows must not lose rows and must
-/// not false-fail. The run completes and all 100 rows reach the destination.
-fn run_range_gappy(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_gappy(eng);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size: 100");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        100,
-        "all 100 rows must survive the empty middle windows"
-    );
-}
-
-/// `chunk_size_memory_mb` derives the row-count chunk_size from a byte budget
-/// (needs the introspected avg_row_bytes). The run completes with all rows.
-fn run_chunk_size_memory_mb(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 4000);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size_memory_mb: 1");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "chunk_size_memory_mb run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        4000,
-        "the byte-budget-derived chunk plan must export every row"
-    );
-}
-
 /// The stand body: seed sparse, run a range plan (`chunk_column: id`,
 /// `chunk_size` small enough to blow the span into many windows), assert the
 /// engine's expected outcome. PG/MSSQL PROVE sparseness from a scan-free estimate
@@ -1736,18 +1597,6 @@ fn stand_chunk_by_days_mssql() {
     run_chunk_by_days(Eng::Ms);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_keyset_non_usable_bail_postgres() {
-    run_keyset_non_usable_bail(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_keyset_non_usable_bail_mysql() {
-    run_keyset_non_usable_bail(Eng::My);
-}
-
 /// FIELD BUG (0.21.2, prod affiliate DB): keyset over a `BIGINT UNSIGNED` key
 /// bailed "keyset could not read the 'id' value … unsupported type" on the first
 /// MULTI-PAGE table — extract_last_cursor_value (the cursor read-back) had no
@@ -1837,24 +1686,6 @@ fn stand_wide_table_introspection_mssql() {
         5,
         "all 5 rows must export once the plan builds"
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_range_gappy_mysql() {
-    run_range_gappy(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_range_gappy_mssql() {
-    run_range_gappy(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunk_size_memory_mb_postgres() {
-    run_chunk_size_memory_mb(Eng::Pg);
 }
 
 #[test]
@@ -3260,52 +3091,8 @@ mod oracle_cells {
 
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_keyset_non_usable_bail_oracle() {
-        run_keyset_non_usable_bail(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_keyset_decimal_key_bails_oracle() {
         run_keyset_decimal_key_bails(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_gappy_oracle() {
-        run_range_gappy(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_chunk_size_memory_mb_oracle() {
-        run_chunk_size_memory_mb(Eng::Or);
-    }
-
-    /// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key.
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_auto_single_int_pk_oracle() {
-        Eng::Or.require();
-        const ROWS: i64 = 2000;
-        let (table, _guard) = seed_dense(Eng::Or, ROWS);
-        let rig = Eng::Or
-            .rig(&table)
-            .mode("chunked")
-            .export_line("chunk_size: 500");
-        let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-        assert!(
-            out.status.success(),
-            "chunked over a table with no chunk_column must resolve the key from the PK; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let files = files_with_extension(&rig.out_dir(), "parquet");
-        assert_eq!(files.len(), 4, "2000 rows / 500 per chunk: {files:?}");
-        assert_eq!(
-            i64::try_from(count_parquet_rows(&rig.out_dir())).unwrap(),
-            ROWS,
-            "the four windows hold every row (the rig oracle grades them against the source)"
-        );
     }
 
     #[test]
@@ -3368,3 +3155,117 @@ mod oracle_cells {
         );
     }
 }
+
+/// `chunk_by_key` on a column with no unique index is refused as no usable keyset key.
+fn keyset_key_with_no_unique_index_bails(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let int = e.range_int();
+    let columns = format!("id {int} PRIMARY KEY, payload {int} NOT NULL");
+    let (table, _guard) = e.create("stand_nonunique", &columns);
+    e.insert_rows(&table, "id, payload", 1..=200, |i| format!("({i}, {i})"));
+    let rig = e.staged(e.rig(&table), "chunked", &["chunk_by_key: payload"]);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("not a usable keyset key"),
+        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
+    );
+}
+
+/// Range chunking over ids `1..=50` and `1001..=1050`: the empty middle windows lose no row and the run completes.
+fn range_over_a_gappy_key_loses_no_row(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("stand_gappy", &columns);
+    e.insert_rows(&table, "id, payload", 1..=100, |g| {
+        let id = if g <= 50 { g } else { 950 + g };
+        format!("({id}, {g})")
+    });
+    e.refresh_row_estimate(&table);
+    let lines = ["chunk_column: id", "chunk_size: 100"];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    assert!(
+        out.status.success(),
+        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(&rig.out_dir()),
+        100,
+        "all 100 rows must survive the empty middle windows"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&rig.out_dir()),
+        (1..=50).chain(1001..=1050).collect(),
+        "both clusters arrive, each id as the source holds it"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_over_a_gappy_key_loses_no_row(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    range_over_a_gappy_key_loses_no_row(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_key_with_no_unique_index_bails(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_key_with_no_unique_index_bails(SourceType::Oracle)
+}
+
+// @generated end

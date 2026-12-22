@@ -41,7 +41,7 @@ TEST_FN = re.compile(r"^#\[test\][^\n]*\n(?:#\[[^\n]*\n)*(?:pub )?fn ([a-z0-9_]+
 
 def name_token(alts: str) -> str:
     """A regex for any of `alts` as a whole `_`-separated word of a test's full name."""
-    return f"(?:^|_|::)(?:{alts})(?:_|$)"
+    return f"(?:^|_|::)(?:{alts})(?:_|::(?:sqlite|postgres)$|$)"
 
 
 def foreign_names(owners: set[str]) -> str | None:
@@ -100,6 +100,7 @@ def self_test() -> None:
     assert not keep("live_cdc::x_mssql") and not keep("live_cdc::pg_cdc_x") and not keep("live_x::y_mongo")
     assert keep("live_x::upgrade_continues"), "a word inside another word is not a token"
     assert keep("live_x::from_pg_to_mysql"), "a test naming the changed owner stays"
+    assert keep("live_x::y_mysql::postgres") and not keep("live_x::y_mssql::sqlite"), "the engine before a cell label is a token"
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "tests" / "live").mkdir(parents=True)
         (Path(d) / "tests" / "live" / "m.rs").write_text(

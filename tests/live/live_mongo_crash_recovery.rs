@@ -14,49 +14,6 @@ use crate::common::*;
 
 const PORT: u16 = 27017;
 
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn mongo_batch_two_rapid_runs_into_same_prefix_do_not_clobber() {
-    // Run-uniqueness for the Mongo batch path (mongo_parallel.rs millisecond part
-    // stamp). Two rapid full runs into one prefix — no sleep — must EACH
-    // materialise their files; the later must not silently overwrite the earlier
-    // (LocalDestination idempotent_overwrite). The batch-mode twin of the SQL
-    // full_mode_repeated_run tests and the CDC roast_second_run clobber test.
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
-    let db = unique_name("mongo_clobber");
-    MongoTest::connect(PORT, &db).seed_int_id("t", 100);
-    let rig = Rig::mongo_batch("t")
-        .source_url(&MongoTest::url(PORT, &db))
-        .mongo("page_size: 50")
-        .duckdb_oracle();
-
-    rig.run_ok();
-    rig.run_ok(); // rapid second run into the SAME prefix, no sleep
-
-    // Two full snapshots of 100 rows → 200 physical rows if neither run clobbered
-    // the other, and every source _id is still present.
-    // DuckDB, not the parquet crate rivet writes with. Both numbers stated:
-    // 200 rows over 100 distinct is CORRECT here — two full
-    // snapshots into one prefix — so neither "complete" nor "at least once" fits.
-    duckdb_assert_rows_and_distinct(
-        rig.oracle_dir(),
-        "_id",
-        200,
-        100,
-        "two rapid full runs must each materialise all 100 rows — no clobber",
-    );
-    // The parquet re-read above is a proxy; assert the dest manifest COPIES
-    // (`manifest-<run>.json`, what reconcile / a warehouse autoloader read) also
-    // span both runs. Summed row_count (not a file count) is robust to
-    // parts-per-run (page_size), and RED pre-fix (one clobbered manifest.json).
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        200,
-        "run-unique manifest copies must sum both rapid runs' rows; a clobbered manifest is silent to the parquet re-read"
-    );
-}
-
 /// Run-uniqueness for the PARALLEL Mongo runner (mongo_parallel.rs worker stamp:
 /// `%3f` + `w{worker}` + page). Two rapid `parallel: 4` runs into ONE prefix must
 /// each materialise their files — the later must not overwrite the earlier. The

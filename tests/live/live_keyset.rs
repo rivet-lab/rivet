@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use arrow::array::{Array, StringArray};
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 /// Drop the test table on exit even if an assertion fails.
 struct DropTable(String);
@@ -1180,111 +1181,6 @@ fn keyset_checkpoint_crash_in_manifest_window_must_not_duplicate_a_page() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn keyset_checkpoint_resume_second_run_captures_only_new_keys() {
-    let _mysql = needs::<Mysql>();
-
-    let table = unique_name("keyset_ckpt");
-    let _guard = DropTable(table.clone());
-
-    let mut conn = mysql_connect();
-    conn.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    conn.query_drop(format!(
-        "CREATE TABLE {table} (uid VARCHAR(40) NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ))
-    .unwrap();
-    conn.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-        .unwrap();
-    let seed = |conn: &mut mysql::PooledConn, lo: usize, hi: usize| {
-        conn.query_drop(format!(
-            "INSERT INTO {table} (uid, payload) \
-             WITH RECURSIVE seq AS (SELECT {lo} n UNION ALL SELECT n+1 FROM seq WHERE n < {hi}) \
-             SELECT CONCAT('id-', LPAD(n, 6, '0')), n FROM seq"
-        ))
-        .unwrap();
-    };
-    seed(&mut conn, 1, 1000);
-
-    // Explicit keyset key + checkpoint + keyset_incremental. Same cfg dir across
-    // runs so the `.rivet_state.db` (written next to the config) is shared → run
-    // 2/3 continue. `keyset_incremental: true` is the append-only opt-in: since
-    // the crash-recovery/incremental split, chunk_checkpoint ALONE would re-read
-    // the whole table on a clean re-run; this flag is what makes a clean re-run
-    // pull only new keys (the behaviour this test asserts).
-    let export = unique_name("keyset_ckpt_exp");
-    let rig = Rig::mysql_batch(&table)
-        .export_named(&export)
-        .mode("chunked")
-        .export_line("chunk_by_key: uid")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("chunk_size: 300");
-    let cfg = rig.config_path();
-
-    let run = |label: &str| {
-        let out = run_rivet_export(&cfg, &export);
-        assert!(
-            out.status.success(),
-            "{label} failed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // Distinct millisecond part stamp so a resumed run's parts never clobber
-        // the prior run's (run-uniqueness rule).
-        // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-        // back-to-back sub-second runs must not collide — sleeping here would
-        // mask exactly that regression (matrix audit: sleep-masked class).
-    };
-
-    // Run 1: exports all 1000, persists high-water key id-001000.
-    run("run 1");
-    let (count1, _) = read_uid_set(&rig.out_dir());
-    assert_eq!(count1, 1000, "run 1 must export all seeded rows");
-
-    // Run 2 on the UNCHANGED source: resume floor is id-001000 → ZERO new rows,
-    // no file written; the total across files stays 1000 (no re-read).
-    run("run 2 (unchanged)");
-    let (count2, _) = read_uid_set(&rig.out_dir());
-    assert_eq!(
-        count2, 1000,
-        "unchanged resume must add zero rows (got {count2}) — a re-read would double it"
-    );
-
-    // Insert 500 rows with HIGHER keys, then resume: only those 500 are read.
-    seed(&mut conn, 1001, 1500);
-    run("run 3 (after insert)");
-    let (count3, keys3) = read_uid_set(&rig.out_dir());
-    assert_eq!(
-        count3, 1500,
-        "resume must add ONLY the 500 new keys (got {count3}); 2500 would mean a full re-read"
-    );
-    let expected: BTreeSet<String> = (1..=1500).map(|n| format!("id-{n:06}")).collect();
-    assert_eq!(
-        keys3, expected,
-        "the union of all runs must equal the full source key set"
-    );
-    // `read_uid_set` is a parquet re-read; assert the dest manifest COPIES
-    // (`manifest-<run>.json`, reconcile's artifact) span every run — a resumed
-    // run clobbering a prior manifest is silent to the parquet re-read.
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        1500,
-        "run-unique manifest copies must sum run 1 (1000) + run 3 (500); a clobbered manifest is silent to the parquet re-read"
-    );
-
-    // The same completeness claim through an INDEPENDENT codec: `read_uid_set`
-    // above decodes with rivet's own arrow/parquet crate, so an encode fault
-    // cancels itself. DuckDB shares none of it, and reads the manifest-DECLARED
-    // parts so a crashed attempt's orphans cannot inflate the count.
-    let (dk_rows, dk_keys) = duckdb_uid_counts(&rig.out_dir());
-    assert_eq!(
-        dk_rows, dk_keys,
-        "every key exactly once, by DuckDB: {dk_rows} rows over {dk_keys} distinct \
-         keys — loss and duplication share a total when both happen"
-    );
-}
-
 /// SAFETY (crash-recovery ⇄ incremental split): keyset `chunk_checkpoint: true`
 /// WITHOUT `keyset_incremental` must FULLY re-read on a CLEAN re-run — never
 /// silently skip already-exported rows. Before the split, chunk_checkpoint
@@ -1771,190 +1667,6 @@ fn keyset_mysql_uuid_pk_roundtrips_full_keyset_across_pages() {
     assert_eq!(
         keys, expected,
         "the exported UUID set must equal the source UUID set"
-    );
-}
-
-/// PostgreSQL twin of `keyset_checkpoint_resume_second_run_captures_only_new_keys`.
-/// The resume logic in `pipeline::keyset` is engine-agnostic (persist the max key
-/// to `export_state`, read it back next run), but per the project's resume
-/// discipline "one engine passing proves nothing about another" — so pin it on PG
-/// too, via explicit `chunk_by_key` (PG does not auto-keyset). Same discriminator:
-/// the running row TOTAL is 800 → 800 → 1200, never 2000.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn keyset_checkpoint_resume_pg_second_run_captures_only_new_keys() {
-    let _pg = needs::<Postgres>();
-
-    let table = unique_name("pg_keyset_ckpt");
-    struct PgDropTable(String);
-    impl Drop for PgDropTable {
-        fn drop(&mut self) {
-            if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
-                let _ = c.execute(&format!("DROP TABLE IF EXISTS {}", self.0), &[]);
-            }
-        }
-    }
-    let _guard = PgDropTable(table.clone());
-
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE TABLE {table} (uid TEXT PRIMARY KEY, payload INT NOT NULL);
-         INSERT INTO {table} (uid, payload)
-         SELECT 'id-' || LPAD(g::text, 6, '0'), g FROM generate_series(1, 800) g;"
-    ))
-    .unwrap();
-
-    let export = unique_name("pg_keyset_ckpt_exp");
-    let rig = Rig::pg_batch(&format!("public.{table}"))
-        .export_named(&export)
-        .mode("chunked")
-        .export_line("chunk_by_key: uid")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("chunk_size: 300");
-    let cfg = rig.config_path();
-
-    let run = |label: &str| {
-        let out = run_rivet_export(&cfg, &export);
-        assert!(
-            out.status.success(),
-            "{label} failed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-        // back-to-back sub-second runs must not collide — sleeping here would
-        // mask exactly that regression (matrix audit: sleep-masked class).
-    };
-
-    run("run 1");
-    assert_eq!(read_uid_set(&rig.out_dir()).0, 800, "run 1 exports all 800");
-
-    run("run 2 (unchanged)");
-    assert_eq!(
-        read_uid_set(&rig.out_dir()).0,
-        800,
-        "unchanged resume adds zero rows — a re-read would double it"
-    );
-
-    c.batch_execute(&format!(
-        "INSERT INTO {table} (uid, payload) \
-         SELECT 'id-' || LPAD(g::text, 6, '0'), g FROM generate_series(801, 1200) g;"
-    ))
-    .unwrap();
-    run("run 3 (after insert)");
-    let (count3, keys3) = read_uid_set(&rig.out_dir());
-    assert_eq!(
-        count3, 1200,
-        "resume adds ONLY the 400 new keys (got {count3}); 2000 would mean a full re-read"
-    );
-    let expected: BTreeSet<String> = (1..=1200).map(|n| format!("id-{n:06}")).collect();
-    assert_eq!(
-        keys3, expected,
-        "union of all runs equals the full source key set"
-    );
-    // Dest manifest copies (reconcile's artifact), not just the parquet re-read.
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        1200,
-        "run-unique manifest copies must sum run 1 (800) + run 3 (400); a clobbered manifest is silent to the parquet re-read"
-    );
-}
-
-/// SQL Server twin of the keyset-resume two-run test. Per the "one engine passing
-/// proves nothing about another" resume discipline, pin `chunk_by_key` +
-/// `chunk_checkpoint` resume on MSSQL too. Same running-row-TOTAL discriminator
-/// (1000 → 1000 → 1500, never 2500). Keys are 6-digit zero-padded so lexical
-/// keyset order == numeric order.
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn keyset_checkpoint_resume_mssql_second_run_captures_only_new_keys() {
-    require_alive(LiveService::Mssql);
-
-    let table = unique_name("ms_keyset_ckpt");
-    struct MsDrop(String);
-    impl Drop for MsDrop {
-        fn drop(&mut self) {
-            mssql_drop_table(&self.0);
-        }
-    }
-    let _guard = MsDrop(format!("dbo.{table}"));
-
-    mssql_exec(&format!(
-        "CREATE TABLE dbo.{table} (uid VARCHAR(40) NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ));
-    let seed = |lo: i64, hi: i64| {
-        mssql_exec(&format!(
-            "INSERT INTO dbo.{table} (uid, payload) \
-             SELECT RIGHT('000000' + CAST(value AS VARCHAR(10)), 6), value \
-             FROM GENERATE_SERIES(CAST({lo} AS BIGINT), CAST({hi} AS BIGINT))"
-        ));
-    };
-    seed(1, 1000);
-
-    let export = unique_name("ms_keyset_ckpt_exp");
-    let rig = Rig::mssql_batch(&format!("dbo.{table}"))
-        .export_named(&export)
-        .mode("chunked")
-        .export_line("chunk_by_key: uid")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("chunk_size: 300");
-    let cfg = rig.config_path();
-
-    let run = |label: &str| {
-        let out = run_rivet_export(&cfg, &export);
-        assert!(
-            out.status.success(),
-            "{label} failed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-        // back-to-back sub-second runs must not collide — sleeping here would
-        // mask exactly that regression (matrix audit: sleep-masked class).
-    };
-
-    run("run 1");
-    assert_eq!(
-        read_uid_set(&rig.out_dir()).0,
-        1000,
-        "run 1 exports all 1000"
-    );
-
-    run("run 2 (unchanged)");
-    assert_eq!(
-        read_uid_set(&rig.out_dir()).0,
-        1000,
-        "unchanged resume adds zero rows — a re-read would double it"
-    );
-
-    seed(1001, 1500);
-    run("run 3 (after insert)");
-    let (count3, keys3) = read_uid_set(&rig.out_dir());
-    assert_eq!(
-        count3, 1500,
-        "resume adds ONLY the 500 new keys (got {count3}); 2500 would mean a full re-read"
-    );
-    let expected: BTreeSet<String> = (1..=1500).map(|n| format!("{n:06}")).collect();
-    assert_eq!(
-        keys3, expected,
-        "union of all runs equals the full source key set"
-    );
-    // Dest manifest copies (reconcile's artifact), not just the parquet re-read.
-    assert_eq!(
-        dir_manifest_copy_total_rows(&rig.out_dir()),
-        1500,
-        "run-unique manifest copies must sum run 1 (1000) + run 3 (500); a clobbered manifest is silent to the parquet re-read"
-    );
-
-    // The same completeness claim through an INDEPENDENT codec: `read_uid_set`
-    // above decodes with rivet's own arrow/parquet crate, so an encode fault
-    // cancels itself. DuckDB shares none of it, and reads the manifest-DECLARED
-    // parts so a crashed attempt's orphans cannot inflate the count.
-    let (dk_rows, dk_keys) = duckdb_uid_counts(&rig.out_dir());
-    assert_eq!(
-        dk_rows, dk_keys,
-        "every key exactly once, by DuckDB: {dk_rows} rows over {dk_keys} distinct \
-         keys — loss and duplication share a total when both happen"
     );
 }
 
@@ -2560,3 +2272,107 @@ fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
         "a composite PK must not auto-resolve a chunk_column, got: {err}"
     );
 }
+
+/// Three `keyset_incremental` runs over a text key and over an integer key: 1000 rows, nothing new, then only the 500 added keys, each key once.
+fn keyset_resume_reads_only_new_keys(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    require_alive(LiveService::DuckDb);
+    for (column, text) in [("VARCHAR(40)", true), (e.range_int(), false)] {
+        let key = |n: i64| {
+            if text {
+                format!("id-{n:06}")
+            } else {
+                n.to_string()
+            }
+        };
+        let columns = format!("id {column} NOT NULL PRIMARY KEY, payload INT NOT NULL");
+        let (table, _guard) = e.create("keyset_ckpt", &columns);
+        let seed = |ids| {
+            e.insert_rows(&table, "id, payload", ids, |n| {
+                let literal = if text {
+                    format!("'{}'", key(n))
+                } else {
+                    key(n)
+                };
+                format!("({literal}, {n})")
+            })
+        };
+        seed(1..=1000);
+        let lines = [
+            "chunk_by_key: id",
+            "chunk_checkpoint: true",
+            "keyset_incremental: true",
+            "chunk_size: 300",
+        ];
+        let rig = e.staged(e.rig(&table), "chunked", &lines);
+        let out = rig.out_dir();
+        let run = |what: &str, rows: i64| {
+            rig.run_ok();
+            let physical = i64::try_from(duckdb_total_parquet_rows(&out)).unwrap();
+            let distinct = duckdb_dir_scalar(&out, "count(DISTINCT id)", None);
+            assert_eq!((physical, distinct), (rows, rows), "{column} key, {what}");
+        };
+        run("run 1 exports every seeded row", 1000);
+        run(
+            "run 2 adds nothing: a re-read would double the unchanged source",
+            1000,
+        );
+        seed(1001..=1500);
+        run(
+            "run 3 adds only the 500 new keys: 2500 rows would be a full re-read",
+            1500,
+        );
+        assert_eq!(
+            duckdb_dir_parquet_distinct_strings(&out, "id"),
+            (1..=1500).map(key).collect::<BTreeSet<String>>(),
+            "the union of all runs must equal the full source key set"
+        );
+        assert_eq!(
+            dir_manifest_copy_total_rows(&out),
+            1500,
+            "run-unique manifest copies must sum run 1 (1000) + run 3 (500); a clobbered manifest is silent to the parquet re-read"
+        );
+        assert_eq!(
+            (
+                duckdb_declared_dir_scalar(&out, "count(*)"),
+                duckdb_declared_dir_scalar(&out, "count(DISTINCT id)")
+            ),
+            (1500, 1500),
+            "every key exactly once over the manifest-declared parts"
+        );
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_resume_two_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_resume_reads_only_new_keys(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_resume_two_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_resume_reads_only_new_keys(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_resume_two_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_resume_reads_only_new_keys(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_resume_two_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_resume_reads_only_new_keys(SourceType::Oracle)
+}
+
+// @generated end

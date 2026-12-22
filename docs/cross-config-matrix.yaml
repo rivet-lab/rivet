@@ -15,8 +15,8 @@ scenarios:
   - id: dest_local
     what: "destination: local — one/many parquet parts with all rows"
     postgres: { test: local_destination_produces_one_parquet_with_all_rows }
-    mysql:    { test: mysql_full_mode_repeated_run_accumulates_manifest_entries }
-    mssql:    { test: mssql_full_mode_repeated_run_accumulates_manifest_entries }
+    mysql:    { test: snapshot_full_mysql }
+    mssql:    { test: snapshot_full_mssql }
     mongo:    { test: mongo_batch_keyset_no_loss_or_dup }
     oracle:   { test: every_seeded_oracle_table_exports_every_row }
 
@@ -84,7 +84,7 @@ scenarios:
     mysql:    { test: mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
     mssql:    { test: mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
     mongo:    { test: mongo_batch_parallel_integer_id_no_loss_or_dup }
-    oracle:   { test: parallel_keyset_reads_every_row_once }
+    oracle:   { test: keyset_parallel_fanout_oracle }
 
   - id: environment_tuning_profile
     what: "source.environment → tuning profile default (local → fast)"
