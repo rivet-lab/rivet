@@ -148,7 +148,7 @@ pub fn column_refusal(
 
 /// Samples the offline tests that sweep every Rivet type share.
 #[cfg(any(test, feature = "testkit"))]
-pub mod samples;
+pub(crate) mod samples;
 
 #[cfg(test)]
 mod tests {

@@ -35,7 +35,7 @@ pub use rivet_core::facade::error;
 /// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
 pub(crate) mod connect {
     #[cfg(test)]
-    pub(crate) use rivet_source::connect::*;
+    pub(crate) use rivet_source::facade::connect::*;
     pub(crate) use rivet_source_pg::facade::connect::*;
 }
 pub mod engines;
@@ -53,7 +53,7 @@ pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
-    pub use rivet_source::source::*;
+    pub use rivet_source::facade::source::*;
     pub use rivet_source_mongo::facade::source::mongo;
     pub use rivet_source_mssql::facade::mssql;
     pub use rivet_source_mysql::facade::mysql;

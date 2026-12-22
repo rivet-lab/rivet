@@ -2,17 +2,17 @@
 
 #![allow(dead_code)]
 
-pub mod checkpoint_identity;
-pub mod identity;
-pub mod order;
-pub mod partition_guard;
+pub(crate) mod checkpoint_identity;
+pub(crate) mod identity;
+pub(crate) mod order;
+pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
-pub mod sink {
-    pub use super::identity::table_matches;
+pub(crate) mod sink {
+    pub(crate) use super::identity::table_matches;
 }
-pub mod spill;
-pub mod tx_buffer;
-pub mod value;
+pub(crate) mod spill;
+pub(crate) mod tx_buffer;
+pub(crate) mod value;
 
 use crate::config::capability::EngineCapabilities as _;
 use std::path::{Path, PathBuf};

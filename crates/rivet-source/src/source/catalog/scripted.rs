@@ -333,7 +333,7 @@ impl Source for ScriptedSource {
         let nth = self.seen_timeouts.len();
         self.seen_timeouts.push(Some(seconds));
         if self.expire_at == Some(nth) {
-            return Err(crate::source::StatementDurationTimeout::mssql(seconds).into());
+            return Err(crate::error::StatementDurationTimeout::mssql(seconds).into());
         }
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)

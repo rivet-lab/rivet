@@ -1,15 +1,12 @@
 //! The dial every connection shares: the TLS gate, the connector and the PostgreSQL client.
 
-pub use crate::config::dial::{
-    TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
-    require_url_has_host,
-};
-pub use crate::error::UnreachableTarget;
-pub use crate::unreachable::is_tls_handshake_failure;
+pub(crate) use crate::config::dial::require_url_has_host;
+pub(crate) use crate::error::UnreachableTarget;
+pub(crate) use crate::unreachable::is_tls_handshake_failure;
 
 #[cfg(test)]
 mod connect_error_tests {
-    use super::describe_connect_error;
+    use crate::config::dial::describe_connect_error;
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
     use crate::unreachable::{Surface, describe_http_error, describe_unreachable, url_host_port};
 
@@ -438,11 +435,13 @@ mod connect_error_tests {
             "Kind: An error occurred during DNS resolution: no record found",
             "could not translate host name \"db.invalid\" to address",
         ] {
-            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
+            let connect =
+                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
         }
         for driver in ["connection refused (os error 111)", "connection timed out"] {
-            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
+            let connect =
+                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(
                 classify_error(&connect),
                 classify_error(&test_anyhow!("{driver}")),
@@ -462,7 +461,7 @@ mod connect_error_tests {
                 code: 1045,
             }))
         };
-        let connect = crate::connect::describe_connect_error(url, reply());
+        let connect = crate::config::dial::describe_connect_error(url, reply());
         assert!(
             connect
                 .downcast_ref::<crate::error::UnreachableTarget>()

@@ -1,20 +1,20 @@
-pub mod batch_controller;
-pub mod catalog;
-pub mod cdc;
-pub mod column_grants;
-pub mod cursor_plan;
-pub mod engine_interface;
-pub mod interval_iso;
-pub mod json_text;
-pub mod key_landing;
-pub mod keyset_key;
-pub mod mysql_wire;
-pub mod partition_bucket;
-pub mod pg_numeric_wire;
-pub mod query;
+pub(crate) mod batch_controller;
+pub(crate) mod catalog;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
+pub(crate) mod cursor_plan;
+pub(crate) mod engine_interface;
+pub(crate) mod interval_iso;
+pub(crate) mod json_text;
+pub(crate) mod key_landing;
+pub(crate) mod keyset_key;
+pub(crate) mod mysql_wire;
+pub(crate) mod partition_bucket;
+pub(crate) mod pg_numeric_wire;
+pub(crate) mod query;
 #[cfg(any(test, feature = "testkit"))]
-pub mod statement_truth;
-pub mod value_checksum;
+pub(crate) mod statement_truth;
+pub(crate) mod value_checksum;
 
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
@@ -25,11 +25,10 @@ use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, CursorState, TypeMapping};
 use cursor_plan::IncrementalCursorPlan;
 
-pub use crate::connect::{
-    TlsRequiredError, UnreachableTarget, describe_connect_error, is_tls_handshake_failure,
-    require_tls_or_loopback, require_url_has_host,
+pub(crate) use crate::connect::{
+    UnreachableTarget, is_tls_handshake_failure, require_url_has_host,
 };
-pub use crate::error::{StatementDurationTimeout, TlsHandshakeFailed};
+pub(crate) use crate::error::TlsHandshakeFailed;
 
 /// Summary of a source table relevant to chunked-mode planning.
 #[derive(Debug, Clone, Default)]
@@ -429,15 +428,13 @@ pub fn code_a_missing_relation(
     missing_relation_refusal(err, export, table, query)
 }
 
-pub use crate::connect::driver_runtime;
-
 /// A key column list, or `None` when the table has no key.
 pub fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
 /// A reader of the source `config` names, its URL resolved, connected through `engine`.
-pub fn create_source(
+pub(crate) fn create_source(
     engine: &dyn engine_interface::EngineInterface,
     config: &SourceConfig,
 ) -> Result<Box<dyn Source>> {
@@ -678,7 +675,7 @@ mod driver_runtime_tests {
     #[test]
     fn a_process_out_of_descriptors_is_an_environment_stop_not_an_internal_error() {
         let emfile = std::io::Error::from_raw_os_error(24);
-        let err = super::driver_runtime("mssql", Err(emfile)).unwrap_err();
+        let err = crate::config::dial::driver_runtime("mssql", Err(emfile)).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_RUNTIME_UNAVAILABLE")
@@ -789,7 +786,7 @@ pub fn warn_if_tls_disabled(config: &SourceConfig) {
     });
 }
 
-pub use crate::config::url::{host_is_loopback, url_tls};
+pub(crate) use crate::config::url::host_is_loopback;
 
 #[cfg(test)]
 mod tls_nudge_tests {
