@@ -1485,9 +1485,9 @@ const MAX_NAME_BYTES: usize = 200;
 
 /// True when `name` is filename-safe: rejects path-traversal (`..`), absolute or slash-bearing names (`/`, `\`), a leading `.` (hidden / current-dir), and embedded NULs.
 fn is_filename_safe_name(name: &str) -> bool {
-    !name.is_empty() // probe
+    !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
-        && !name.starts_with('.') // probe
+        && !name.starts_with('.')
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains("..")
