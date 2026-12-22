@@ -149,7 +149,7 @@ fn mongo_cdc_a_dropped_captured_collection_is_refused_not_skipped() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "fixture: the document is delivered before the drop"
     );
 
@@ -606,7 +606,7 @@ fn mongo_cdc_dropping_another_collection_does_not_stop_capture() {
     m.upsert_set("t", 1, "v", "a");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "a drop of a collection nobody captures must not stop this export's capture"
     );
 }
@@ -794,10 +794,10 @@ fn keyset_over_an_mssql_datetime_key_reads_every_row_for_a_day_first_login() {
     let got = out
         .status
         .success()
-        .then(|| duckdb_distinct_i64_set(rig.oracle_dir(), "id"));
+        .then(|| duckdb_distinct_i64_set(rig.duckdb_dir(), "id"));
     let rows = got
         .as_ref()
-        .map_or(0, |_| duckdb_parquet_rows(rig.oracle_dir()));
+        .map_or(0, |_| duckdb_parquet_rows(rig.duckdb_dir()));
     mssql_exec(&format!("DROP TABLE dbo.{table}"));
     drop_login(&login);
     assert_eq!(got, Some((0..24).collect()), "every row:\n{said}");
@@ -896,7 +896,7 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
             rig = rig.export_line(line);
         }
         let out = rig.run_with_envs_bounded(&[], std::time::Duration::from_secs(120));
-        let rows = duckdb_parquet_rows(rig.oracle_dir());
+        let rows = duckdb_parquet_rows(rig.duckdb_dir());
         mssql_exec(&format!("DROP TABLE dbo.{table}"));
         let out = out.expect("run finishes");
         assert!(out.status.success(), "{ty}: {}", said(&out));

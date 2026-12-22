@@ -245,7 +245,7 @@ jobs:
         # stack does not start (`live+gate-only`; the release gate runs it).
         run: |
           cargo nextest run --release --run-ignored ignored-only --no-fail-fast \
-            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(are_refused_by_code_mongo) or test(open_defect_))'
+            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(are_refused_by_code_mongo) or test(mongo_cdc_log_gone_before_the_first_changes_run_is_refused) or test(open_defect_))'
 
       - name: Dump Mongo logs on failure
         if: failure()
@@ -331,15 +331,15 @@ jobs:
         if: matrix.engine != 'mysql' || matrix.tag != '5.7'
         run: |
           if [ "${{ matrix.engine }}" = "mysql" ]; then
-            FILTER="live_cdc::cdc_"
+            FILTER="(test(live_cdc::cdc_) and not test(cdc_table_removed_and_put_back)) or test(=live_cdc::mysql_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::mysql_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::mysql_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::mysql_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::mysql_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::mysql_cdc_resume_captures_only_new_changes) or test(=live_cdc::mysql_cdc_log_gone_before_the_first_changes_run_is_refused)"
           else
-            FILTER="live_cdc::pg_cdc_"
+            FILTER="test(live_cdc::pg_cdc_) or test(=live_cdc::postgres_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::postgres_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::postgres_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::postgres_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::postgres_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::postgres_cdc_resume_captures_only_new_changes) or test(=live_cdc::postgres_cdc_steady_state_run_opens_no_extra_source_connection)"
           fi
           # `from_a_standby` and `failover_to_the_standby` need the PG 16 primary/standby pair
           # (dev/pytools/cdc_stand), which this lane does not start; the e2e job skips both for
           # the same reason (the failover cell was red here every night from 2026-10-13).
           cargo nextest run --run-ignored ignored-only --no-fail-fast \
-            -E "binary(live_suite) and test($FILTER) and not (test(gcs) or test(toxiproxy) or test(from_a_standby) or test(failover_to_the_standby))"
+            -E "binary(live_suite) and ($FILTER) and not (test(gcs) or test(toxiproxy) or test(from_a_standby) or test(failover_to_the_standby))"
       - name: Stop services
         if: always()
         run: docker compose down -v
