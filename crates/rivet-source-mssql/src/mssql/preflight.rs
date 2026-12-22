@@ -1,35 +1,33 @@
-//! SQL Server preflight diagnostics for `rivet check` / `rivet plan` (parity with [`super::postgres`] / [`super::mysql`]).
+//! SQL Server preflight probe for `rivet check` / `rivet plan`.
 
-use super::ExportDiagnostic;
-use super::analysis::*;
-use super::cursor_expr::incremental_key_expr;
-use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, TlsConfig};
+use super::MssqlSource;
+use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::mssql::MssqlSource;
+use crate::source::preflight::{
+    ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
+    incremental_key_expr, index_probe_target, preflight_range_col_resolved,
+    resolve_preflight_base_query, whole_table_relation,
+};
 
-/// Connect once and build one [`ExportDiagnostic`] per export.
-pub(super) fn check_mssql(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    exports: &[&ExportConfig],
+/// SQL Server's preflight probe over one connection.
+struct MssqlProbe {
+    conn: MssqlSource,
     grants: bool,
-) -> Result<Vec<ExportDiagnostic>> {
-    let mut conn = MssqlSource::connect_with_tls(url, tls)?;
-
-    super::collect_diagnostics(exports, |export| diagnose_mssql(&mut conn, export, grants))
 }
 
-/// Diagnose a single export without printing — used by `rivet plan`.
-pub(super) fn diagnose_export_mssql(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    export: &ExportConfig,
-    grants: bool,
-) -> Result<super::ExportDiagnostic> {
-    let mut conn = MssqlSource::connect_with_tls(url, tls)?;
-    diagnose_mssql(&mut conn, export, grants)
+/// Connect once for every export.
+pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
+    Ok(Box::new(MssqlProbe {
+        conn: MssqlSource::connect_with_tls(source.url, source.tls)?,
+        grants: source.grants,
+    }))
+}
+
+impl ExportProbe for MssqlProbe {
+    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+        facts_mssql(&mut self.conn, export, self.grants)
+    }
 }
 
 /// `@@MAX_CONNECTIONS` — SQL Server's configured `user connections` cap and the portable analogue of PG `max_connections` / MySQL `@@max_connections`.
@@ -53,11 +51,7 @@ fn grants_projection(
     Ok(conn.catalog().readable_columns(table)?.map(|r| r.select))
 }
 
-fn diagnose_mssql(
-    conn: &mut MssqlSource,
-    export: &ExportConfig,
-    grants: bool,
-) -> Result<ExportDiagnostic> {
+fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> Result<ProbeFacts> {
     let base_query = match grants_projection(conn, export, grants)? {
         Some(select) => select,
         None => resolve_preflight_base_query(export),
@@ -105,20 +99,18 @@ fn diagnose_mssql(
 
     let db_max_connections = fetch_max_connections_mssql(conn);
 
-    Ok(assemble_diagnostic(
-        export,
-        ProbeFacts {
-            auto_pk,
-            row_estimate,
-            avg_row_bytes,
-            range_min,
-            range_max,
-            scan_type: None,
-            plan_uses_index: false,
-            catalog_index,
-            db_max_connections,
-        },
-    ))
+    Ok(ProbeFacts {
+        reading: Reading::ByMode,
+        auto_pk,
+        row_estimate,
+        avg_row_bytes,
+        range_min,
+        range_max,
+        scan_type: None,
+        plan_uses_index: false,
+        catalog_index,
+        db_max_connections,
+    })
 }
 
 /// Row estimate from the `sys.partitions` catalog for `[schema.]table`.
@@ -167,7 +159,8 @@ fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<i
     match conn.query_scalar(&sql) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).map(|n| n.max(0)),
         Err(e) => {
-            log::debug!("preflight: row-estimate probe failed for {qualified_table}: {e}");
+            log::debug!(
+                target: "rivet::preflight::mssql","preflight: row-estimate probe failed for {qualified_table}: {e}");
             None
         }
     }
@@ -189,7 +182,8 @@ fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<
     match conn.query_scalar(&sql) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0),
         Err(e) => {
-            log::debug!("preflight: row-width probe failed for {qualified_table}: {e}");
+            log::debug!(
+                target: "rivet::preflight::mssql","preflight: row-width probe failed for {qualified_table}: {e}");
             None
         }
     }
@@ -219,7 +213,8 @@ fn range_min_max_mssql(
         }
         Ok(None) => (None, None),
         Err(e) => {
-            log::debug!("preflight: range probe on '{expr}' failed: {e}");
+            log::debug!(
+                target: "rivet::preflight::mssql","preflight: range probe on '{expr}' failed: {e}");
             (None, None)
         }
     }
@@ -228,7 +223,7 @@ fn range_min_max_mssql(
 /// `Some(true)` when `column` is the single leading key of *some* index on `[schema.]table`, `Some(false)` when the catalog probe ran cleanly and found none, `None` when the probe itself failed.
 fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: &str) -> Option<String> {
     let (schema, table) = split_qualified(qualified_table);
-    conn.query_scalar(&crate::source::mssql::single_int_pk_sql(schema, table))
+    conn.query_scalar(&super::single_int_pk_sql(schema, table))
         .ok()
         .flatten()
 }
@@ -254,7 +249,8 @@ fn column_has_index_mssql(
     match conn.query_scalar(&sql) {
         Ok(opt) => Some(opt.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) > 0),
         Err(e) => {
-            log::debug!("preflight: index probe failed for {qualified_table}.{column}: {e}");
+            log::debug!(
+                target: "rivet::preflight::mssql","preflight: index probe failed for {qualified_table}.{column}: {e}");
             None
         }
     }
@@ -315,13 +311,17 @@ mod tests {
         assert_eq!(no_table, None);
     }
 
-    /// A check against an unreachable server refuses with the connect error, never an empty report.
+    /// A probe of an unreachable server refuses with the connect error.
     #[test]
-    fn a_check_of_an_unreachable_server_is_refused_not_reported_clean() {
-        let export = export_of("table: dbo.t\n");
-        let Err(err) = check_mssql("sqlserver://u:p@127.0.0.1:1/app", None, &[&export], true)
-        else {
-            panic!("an unreachable server is not a clean check");
+    fn a_probe_of_an_unreachable_server_is_refused_with_its_connect_error() {
+        let source = ProbedSource {
+            url: "sqlserver://u:p@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: true,
+        };
+        let Err(err) = open(source) else {
+            panic!("an unreachable server opens no probe");
         };
         assert!(format!("{err:#}").contains("driver: mssql"), "{err:#}");
     }

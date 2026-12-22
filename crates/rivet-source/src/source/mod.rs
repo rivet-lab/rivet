@@ -12,6 +12,7 @@ pub mod mysql;
 pub(crate) mod mysql_wire;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
+pub mod preflight;
 pub mod query;
 #[cfg(test)]
 mod statement_truth;

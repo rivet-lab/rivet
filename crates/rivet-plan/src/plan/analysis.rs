@@ -2,6 +2,7 @@ use super::diagnostic::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
 pub(crate) use crate::plan::diagnostic::{Severity, Warning};
+use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
 /// B1: Human-readable strategy name derived from mode + config.
 pub fn derive_strategy(export: &ExportConfig) -> String {
@@ -62,135 +63,6 @@ pub(crate) fn derive_strategy_resolved(export: &ExportConfig, auto_pk: Option<&s
         }
         ExportMode::Cdc => "cdc".to_string(),
     }
-}
-
-/// The column the run actually SEEKS / RANGES / WINDOWS on.
-pub(crate) fn preflight_range_col(export: &ExportConfig) -> Option<&str> {
-    export
-        .chunk_column
-        .as_deref()
-        .or(export.chunk_key_lead())
-        .or(export.cursor_column.as_deref())
-        .or(export.time_column.as_deref())
-}
-
-/// [`preflight_range_col`] plus the planner's AUTO-RESOLUTION.
-pub fn preflight_range_col_resolved<'a>(
-    export: &'a ExportConfig,
-    auto_pk: Option<&'a str>,
-) -> Option<&'a str> {
-    preflight_range_col(export).or(auto_resolved_chunk_pk(export, auto_pk))
-}
-
-/// The single-int PK a chunked export auto-resolves to.
-fn auto_resolved_chunk_pk<'a>(
-    export: &'a ExportConfig,
-    auto_pk: Option<&'a str>,
-) -> Option<&'a str> {
-    if should_auto_resolve_chunk_pk(export) {
-        auto_pk
-    } else {
-        None
-    }
-}
-
-/// Does `build_plan` auto-resolve this export's chunk column to the single-integer PK?
-pub(crate) fn should_auto_resolve_chunk_pk(export: &ExportConfig) -> bool {
-    export.mode == ExportMode::Chunked
-        && export.chunk_column.is_none()
-        && export.chunk_by_key.is_none()
-}
-
-/// Does this strategy read on an indexed key the catalog probe should confirm?
-pub(crate) fn strategy_probes_index(export: &ExportConfig) -> bool {
-    matches!(
-        export.mode,
-        ExportMode::Chunked | ExportMode::Incremental | ExportMode::TimeWindow
-    ) || export.chunk_by_key.is_some()
-}
-
-/// The base relation the catalog probes key on, for the PG/MySQL diagnostics.
-pub fn preflight_base_table<'a>(
-    export: &'a ExportConfig,
-    base_query: &'a str,
-) -> Option<std::borrow::Cow<'a, str>> {
-    export
-        .table
-        .as_deref()
-        .map(std::borrow::Cow::Borrowed)
-        .or_else(|| crate::sql::table_from_simple_query(base_query))
-}
-
-/// Whether a single-table query returns every row of its table (no filter, grouping, set, join or row cap).
-pub(crate) fn reads_every_row(query: &str) -> bool {
-    let q = format!(
-        " {} ",
-        query
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    );
-    ![
-        " where ",
-        " group by ",
-        " having ",
-        " union ",
-        " intersect ",
-        " except ",
-        " minus ",
-        " join ",
-        " distinct ",
-        " top ",
-        " top(",
-        " offset ",
-        " fetch ",
-        " connect by ",
-        " sample",
-        " tablesample",
-        " partition (",
-        " partition(",
-        " subpartition",
-        " apply ",
-        " pivot ",
-        " pivot(",
-        " unpivot",
-        " as of ",
-        " for system_time",
-        "@",
-    ]
-    .iter()
-    .any(|kw| q.contains(kw))
-}
-
-/// `base_table` when the query reads all of it, so catalog stats and bare-table MIN/MAX describe the export.
-pub fn whole_table_relation<'a>(base_table: Option<&'a str>, base_query: &str) -> Option<&'a str> {
-    base_table.filter(|_| reads_every_row(base_query))
-}
-
-/// The table an engine runs its single-int-PK probe against.
-pub fn auto_pk_probe_target<'a>(
-    export: &ExportConfig,
-    base_table: Option<&'a str>,
-) -> Option<&'a str> {
-    if should_auto_resolve_chunk_pk(export) {
-        base_table
-    } else {
-        None
-    }
-}
-
-/// The `(table, column)` an engine runs its leading-key index probe against.
-pub fn index_probe_target<'a>(
-    export: &'a ExportConfig,
-    auto_pk: Option<&'a str>,
-    base_table: Option<&'a str>,
-) -> Option<(&'a str, &'a str)> {
-    if !strategy_probes_index(export) {
-        return None;
-    }
-    let col = preflight_range_col_resolved(export, auto_pk)?;
-    Some((base_table?, col))
 }
 
 /// #149: measured beats declared — and the report SAYS which it stands on.
@@ -321,24 +193,6 @@ pub(crate) fn diagnose_mode_str(export: &ExportConfig) -> String {
             export.days_window.unwrap_or(0)
         ),
         ExportMode::Cdc => "cdc (change data capture)".to_string(),
-    }
-}
-
-/// Resolve the base query the runner will issue, for the preflight probes.
-pub fn resolve_preflight_base_query(export: &ExportConfig) -> String {
-    match export.resolve_query(std::path::Path::new(""), None) {
-        Ok(q) => q,
-        Err(e) => {
-            log::debug!(
-                target: "rivet::preflight::analysis",
-                "preflight: base-query resolution failed for export '{}': {e}",
-                export.name
-            );
-            export
-                .query
-                .clone()
-                .unwrap_or_else(|| "SELECT 1".to_string())
-        }
     }
 }
 
@@ -632,7 +486,7 @@ pub(crate) fn check_missing_checkpoint(
     )
 }
 
-pub fn collect_warnings(
+fn collect_warnings(
     export: &ExportConfig,
     row_estimate: Option<i64>,
     avg_row_bytes: Option<i64>,
@@ -820,33 +674,13 @@ pub fn build_suggestion(
     }
 }
 
-/// What one engine's catalog/plan probes ANSWERED about an export.
-pub struct ProbeFacts {
-    /// The single-integer PK the planner would auto-resolve an unset chunked `chunk_column` to (`build_plan`).
-    pub auto_pk: Option<String>,
-    /// Scan-free row estimate (PG EXPLAIN `rows=`, MySQL EXPLAIN `rows`, MSSQL `sys.partitions`).
-    pub row_estimate: Option<i64>,
-    /// Average bytes per row, where the engine has a figure worth trusting.
-    pub avg_row_bytes: Option<i64>,
-    /// MIN/MAX of the incremental key expression or the range column, as text.
-    pub range_min: Option<String>,
-    pub range_max: Option<String>,
-    /// Human-readable access-path description from the query plan (`Seq Scan`, `range using PRIMARY`).
-    pub scan_type: Option<String>,
-    /// Did the plan for the BASE query use an index?
-    pub plan_uses_index: bool,
-    /// Is the read column the leading key of an index on the base table, per the CATALOG?
-    pub catalog_index: Option<bool>,
-    /// The server's configured connection cap, for the parallelism check.
-    pub db_max_connections: Option<u32>,
-}
-
 /// Turn one engine's [`ProbeFacts`] into the export's [`ExportDiagnostic`].
 pub fn assemble_diagnostic(
     export: &ExportConfig,
     facts: ProbeFacts,
 ) -> super::diagnostic::ExportDiagnostic {
     let ProbeFacts {
+        reading,
         auto_pk,
         row_estimate,
         avg_row_bytes,
@@ -863,8 +697,20 @@ pub fn assemble_diagnostic(
         Some(false) | None => plan_uses_index,
     };
 
-    let strategy = derive_strategy_resolved(export, auto_pk.as_deref());
-    let verdict = export_verdict(export, row_estimate, uses_index, avg_row_bytes);
+    let whole_collection = matches!(reading, Reading::WholeCollection { .. });
+    let strategy = match reading {
+        Reading::WholeCollection {
+            page_size: Some(page_size),
+        } => format!("keyset(_id, page_size={page_size})"),
+        Reading::WholeCollection { page_size: None } | Reading::ByMode => {
+            derive_strategy_resolved(export, auto_pk.as_deref())
+        }
+    };
+    let verdict = if whole_collection {
+        compute_verdict(row_estimate, uses_index, false, None, export.parallel)
+    } else {
+        export_verdict(export, row_estimate, uses_index, avg_row_bytes)
+    };
     let recommended_profile = recommend_profile(row_estimate, uses_index, export);
     let recommended_parallel = recommend_parallelism(export, row_estimate, uses_index);
     let warnings = collect_warnings(
@@ -875,14 +721,22 @@ pub fn assemble_diagnostic(
         range_max.as_deref(),
         db_max_connections,
     );
-    let suggestion = build_suggestion(&verdict, row_estimate, uses_index, export);
+    let (mode, cursor_column, suggestion) = if whole_collection {
+        ("full".to_string(), None, None)
+    } else {
+        (
+            diagnose_mode_str(export),
+            export.cursor_column.clone(),
+            build_suggestion(&verdict, row_estimate, uses_index, export),
+        )
+    };
 
     super::diagnostic::ExportDiagnostic {
         row_source: None,
         export_name: export.name.clone(),
         strategy,
-        mode: diagnose_mode_str(export),
-        cursor_column: export.cursor_column.clone(),
+        mode,
+        cursor_column,
         row_estimate,
         avg_row_bytes,
         cursor_min: range_min.clone(),
@@ -902,46 +756,6 @@ pub fn assemble_diagnostic(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_a_whole_table_read_may_borrow_the_tables_stats() {
-        use crate::sql::table_from_simple_query;
-        let whole = |q: &str| {
-            let t = table_from_simple_query(q).map(|c| c.into_owned());
-            whole_table_relation(t.as_deref(), q).map(str::to_string)
-        };
-        for q in [
-            "SELECT * FROM dbo.orders",
-            "SELECT id, amount FROM dbo.orders",
-            "SELECT [id], [amount]\nFROM [dbo].[orders]",
-            "SELECT \"ID\", \"NAME\"\nFROM \"RIVET\".\"ORDERS\"",
-        ] {
-            assert!(whole(q).is_some(), "reads every row: {q}");
-        }
-        for q in [
-            "SELECT id, amount FROM dbo.orders WHERE tenant_id = 7",
-            "SELECT TOP 100 * FROM dbo.orders",
-            "SELECT TOP(100) id FROM dbo.orders",
-            "SELECT DISTINCT id FROM dbo.orders",
-            "SELECT id FROM dbo.orders ORDER BY id OFFSET 10 ROWS",
-            "SELECT a FROM t FETCH FIRST 5 ROWS ONLY",
-            "SELECT id FROM dbo.orders TABLESAMPLE (10 PERCENT)",
-            "SELECT id, count(*) FROM dbo.orders GROUP BY id",
-            "SELECT * FROM sales PARTITION (p2024)",
-            "SELECT * FROM sales SUBPARTITION (sp1)",
-            "SELECT o.* FROM dbo.orders o CROSS APPLY dbo.f(o.id) x",
-            "SELECT o.* FROM dbo.orders o OUTER APPLY dbo.f(o.id) x",
-            "SELECT * FROM sales AS OF TIMESTAMP SYSTIMESTAMP",
-            "SELECT * FROM dbo.orders FOR SYSTEM_TIME ALL",
-            "SELECT * FROM sales@remote_db",
-        ] {
-            assert!(
-                table_from_simple_query(q).is_some(),
-                "probe relation still resolves: {q}"
-            );
-            assert_eq!(whole(q), None, "a subset must not borrow table stats: {q}");
-        }
-    }
-
     /// Round-10: the runtime sparse warning names `chunk_count.
     #[test]
     fn a_chunk_count_config_is_exempt_from_the_sparse_alarm() {
@@ -972,27 +786,15 @@ mod tests {
     }
 
     #[test]
-    fn resolved_range_col_and_strategy_model_the_auto_chunk_pk() {
+    fn the_strategy_names_the_auto_resolved_chunk_pk() {
         let e = cfg("mode: chunked\ntable: orders\n");
-        assert_eq!(preflight_range_col(&e), None);
         assert_eq!(
             derive_strategy(&e),
             format!("chunked(?, size={})", e.chunk_size)
         );
-        assert_eq!(preflight_range_col_resolved(&e, Some("id")), Some("id"));
         assert_eq!(
             derive_strategy_resolved(&e, Some("id")),
             format!("chunked(id, size={})", e.chunk_size)
-        );
-        let e2 = cfg("mode: chunked\ntable: orders\nchunk_column: created_at\n");
-        assert_eq!(
-            preflight_range_col_resolved(&e2, Some("id")),
-            Some("created_at")
-        );
-        let e3 = cfg("mode: incremental\ncursor_column: updated_at\n");
-        assert_eq!(
-            preflight_range_col_resolved(&e3, Some("id")),
-            Some("updated_at")
         );
     }
 
@@ -1356,53 +1158,9 @@ mod tests {
         assert_eq!(diag.row_source.as_deref(), Some("catalog estimate"));
     }
 
-    #[test]
-    fn preflight_range_col_resolves_every_read_strategy() {
-        assert_eq!(
-            preflight_range_col(&cfg("mode: chunked\nchunk_column: id\n")),
-            Some("id"),
-            "range chunk reads on chunk_column"
-        );
-        assert_eq!(
-            preflight_range_col(&cfg("mode: chunked\nchunk_by_key: uuid\n")),
-            Some("uuid"),
-            "keyset reads on chunk_by_key"
-        );
-        assert_eq!(
-            preflight_range_col(&cfg("mode: incremental\ncursor_column: updated_at\n")),
-            Some("updated_at"),
-            "incremental reads on cursor_column"
-        );
-        assert_eq!(
-            preflight_range_col(&cfg("mode: time_window\ntime_column: ts\ndays_window: 7\n")),
-            Some("ts"),
-            "time_window reads on time_column — the arm the roast found missing"
-        );
-    }
-
-    #[test]
-    fn strategy_probes_index_gates_every_read_strategy_but_full() {
-        assert!(
-            strategy_probes_index(&cfg("mode: time_window\ntime_column: ts\ndays_window: 7\n")),
-            "time_window issues WHERE ts >= window_start on a btree — must probe the index"
-        );
-        assert!(strategy_probes_index(&cfg(
-            "mode: chunked\nchunk_by_key: id\n"
-        )));
-        assert!(strategy_probes_index(&cfg(
-            "mode: chunked\nchunk_column: id\n"
-        )));
-        assert!(strategy_probes_index(&cfg(
-            "mode: incremental\ncursor_column: c\n"
-        )));
-        assert!(
-            !strategy_probes_index(&cfg("mode: full\n")),
-            "a plain full scan reads no indexed key — must NOT probe"
-        );
-    }
-
     fn facts() -> ProbeFacts {
         ProbeFacts {
+            reading: Reading::ByMode,
             auto_pk: None,
             row_estimate: Some(1_000),
             avg_row_bytes: None,
@@ -1415,59 +1173,34 @@ mod tests {
         }
     }
 
+    /// A whole-collection read is described as such: no mode, cursor or suggestion of the config, and a page size is a keyset over `_id`.
     #[test]
-    fn index_probe_target_names_the_column_every_read_strategy_reads_on() {
-        let t = Some("orders");
-        assert_eq!(
-            index_probe_target(&cfg("mode: chunked\nchunk_column: id\n"), None, t),
-            Some(("orders", "id"))
-        );
-        assert_eq!(
-            index_probe_target(&cfg("mode: chunked\nchunk_by_key: uuid\n"), None, t),
-            Some(("orders", "uuid")),
-            "keyset probes its seek key, not the absent chunk_column"
-        );
-        assert_eq!(
-            index_probe_target(
-                &cfg("mode: time_window\ntime_column: ts\ndays_window: 7\n"),
-                None,
-                t
-            ),
-            Some(("orders", "ts"))
-        );
-        assert_eq!(
-            index_probe_target(&cfg("mode: chunked\n"), Some("id"), t),
-            Some(("orders", "id")),
-            "an auto-resolved chunk PK is the column the run ranges on — probe THAT"
-        );
-        assert_eq!(
-            index_probe_target(&cfg("mode: full\n"), None, t),
-            None,
-            "a plain full scan reads no indexed key — no probe to run"
-        );
-        assert_eq!(
-            index_probe_target(&cfg("mode: chunked\nchunk_column: id\n"), None, None),
-            None,
-            "an unresolvable base relation must not be guessed at"
-        );
-    }
-
-    #[test]
-    fn auto_pk_probe_target_fires_only_where_the_planner_auto_resolves() {
-        assert_eq!(
-            auto_pk_probe_target(&cfg("mode: chunked\n"), Some("orders")),
-            Some("orders")
-        );
-        assert_eq!(
-            auto_pk_probe_target(&cfg("mode: chunked\nchunk_column: id\n"), Some("orders")),
-            None,
-            "an explicit chunk_column is what the planner ranges on — no PK probe"
-        );
-        assert_eq!(
-            auto_pk_probe_target(&cfg("mode: full\n"), Some("orders")),
-            None
-        );
-        assert_eq!(auto_pk_probe_target(&cfg("mode: chunked\n"), None), None);
+    fn a_whole_collection_read_is_a_full_pass_paged_by_id_only_with_a_page_size() {
+        let e = cfg("table: orders\nmode: incremental\ncursor_column: updated_at\n");
+        let read = |page_size: Option<usize>| {
+            assemble_diagnostic(
+                &e,
+                ProbeFacts {
+                    reading: Reading::WholeCollection { page_size },
+                    row_estimate: Some(100_000_000),
+                    plan_uses_index: page_size.is_some(),
+                    ..facts()
+                },
+            )
+        };
+        let paged = read(Some(500));
+        assert_eq!(paged.strategy, "keyset(_id, page_size=500)");
+        assert!(paged.uses_index);
+        let whole = read(None);
+        assert_eq!(whole.strategy, derive_strategy(&e));
+        assert!(!whole.uses_index);
+        for d in [&paged, &whole] {
+            assert_eq!(d.mode, "full");
+            assert_eq!(d.cursor_column, None);
+            assert_eq!(d.suggestion, None);
+        }
+        assert!(matches!(whole.verdict, HealthVerdict::Unsafe));
+        assert!(!matches!(paged.verdict, HealthVerdict::Unsafe));
     }
 
     #[test]
@@ -1554,30 +1287,6 @@ mod tests {
         }
     }
 
-    /// The skeleton is only de-triplicated while every engine ROUTES through it.
-    #[test]
-    fn every_sql_engine_diagnostic_routes_through_the_assembler() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/preflight");
-        for engine in ["postgres.rs", "mysql.rs", "mssql.rs"] {
-            let src = std::fs::read_to_string(dir.join(engine)).expect("read engine diagnostic");
-            let code = src
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(
-                code.contains("assemble_diagnostic("),
-                "{engine} must build its diagnostic through the shared assembler"
-            );
-            assert!(
-                !code.contains("ExportDiagnostic {"),
-                "{engine} constructs an ExportDiagnostic itself — the assembly \
-                 policy (index override, strategy label, warnings) is shared and \
-                 must not be re-stated per engine"
-            );
-        }
-    }
-
     #[test]
     fn derive_strategy_keyset_names_the_seek_key_not_a_question_mark() {
         let e = cfg("mode: chunked\nchunk_by_key: id\nchunk_size: 250000\n");
@@ -1610,18 +1319,6 @@ mod tests {
                 "mode: chunked\nchunk_column: id\nchunk_size: 100000\n"
             )),
             "chunked (column: id, size: 100000)"
-        );
-    }
-
-    #[test]
-    fn resolve_preflight_base_query_table_shortcut_and_inline() {
-        assert_eq!(
-            resolve_preflight_base_query(&cfg("mode: full\ntable: orders\n")),
-            "SELECT * FROM orders"
-        );
-        assert_eq!(
-            resolve_preflight_base_query(&cfg("mode: full\nquery: \"SELECT id FROM t WHERE x\"\n")),
-            "SELECT id FROM t WHERE x"
         );
     }
 

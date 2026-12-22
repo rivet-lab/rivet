@@ -10,6 +10,7 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -71,6 +72,17 @@ pub trait EngineInterface: Sync {
         checkpoint: Option<&str>,
         config_dir: &Path,
         collection: &str,
+    ) -> Result<()>;
+
+    /// This engine's preflight probe of `source`, for `rivet check` and `rivet plan`.
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>>;
+
+    /// Refuse, by the code `run` raises, a table of a change stream this engine's log cannot deliver; an engine that finds out at the open answers `Ok`.
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
     ) -> Result<()>;
 }
 
@@ -162,6 +174,22 @@ impl EngineInterface for ReadsNothing {
         _checkpoint: Option<&str>,
         _config_dir: &Path,
         _collection: &str,
+    ) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn open_export_probe<'a>(
+        &self,
+        _source: ProbedSource<'a>,
+    ) -> Result<Box<dyn ExportProbe + 'a>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
     ) -> Result<()> {
         Err(test_anyhow!("the test engine reads nothing"))
     }

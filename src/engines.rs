@@ -59,6 +59,7 @@ mod without_oracle {
     };
     use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
     use crate::source::oracle_feature_missing;
+    use crate::source::preflight::{ExportProbe, ProbedSource};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub(super) struct OracleFeatureMissing;
@@ -130,6 +131,22 @@ mod without_oracle {
             _collection: &str,
         ) -> Result<()> {
             Ok(())
+        }
+
+        fn open_export_probe<'a>(
+            &self,
+            _source: ProbedSource<'a>,
+        ) -> Result<Box<dyn ExportProbe + 'a>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
         }
     }
 }

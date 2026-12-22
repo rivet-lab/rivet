@@ -66,8 +66,9 @@ const HAND_CELL_CEILING: u64 = 293; // ratchet-pin: harness-hand-cells (review 2
 // 2110 -> 2109 (2026-12-18): ADR-0043 H14 step 2, the deleted seed_mongo fn of dev/pytools/legacy_stand.py.
 // 1888 -> 1349 (2026-12-18): the generated cells of docs/sabotage-matrix.yaml are `@generated` regions.
 // 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
+// 1334 -> 1324 (2026-12-22): the preflight probes live in the engine modules.
 // 1347 -> 1334 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const ENGINE_NAMED_FN_CEILING: u64 = 1334; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+const ENGINE_NAMED_FN_CEILING: u64 = 1324; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

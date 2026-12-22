@@ -1,15 +1,7 @@
 use crate::plan::analysis;
 pub(crate) mod cdc_health;
-pub(crate) mod cursor_expr;
 mod doctor;
 pub use rivet_load::facade::key_admission;
-mod mongo;
-mod mssql;
-mod mysql;
-#[cfg(feature = "oracle")]
-mod oracle;
-mod postgres;
-mod schema_error;
 pub mod type_report;
 pub use rivet_load::facade::type_report::load_type_reports;
 
@@ -23,11 +15,11 @@ use analysis::{
 };
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
-#[cfg(test)]
-use postgres::{extract_scan_type, parse_pg_row_estimate};
 
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::source::engine_interface::EngineInterface;
+use crate::source::preflight::{ExportProbe, ProbedSource};
 use crate::types::policy::TypePolicy;
 use crate::types::target::{ExportTarget, TargetStatus};
 
@@ -38,27 +30,152 @@ pub(crate) fn get_export_diagnostic(
 ) -> Result<ExportDiagnostic> {
     let url = config.source.resolve_url()?;
     let url = url.expose();
-    let tls = config.source.tls.as_ref();
     crate::source::warn_if_tls_disabled(&config.source);
-    match config.source.source_type {
-        SourceType::Postgres => {
-            postgres::diagnose_export_pg(url, tls, export, config.source.columns_from_grants())
+    let mut probe = crate::engines::of(config.source.source_type)
+        .open_export_probe(probed_source(config, url))?;
+    diagnose(probe.as_mut(), export)
+}
+
+/// The source `config` names as a preflight probe connects to it, at its resolved `url`.
+fn probed_source<'a>(config: &'a Config, url: &'a str) -> ProbedSource<'a> {
+    ProbedSource {
+        url,
+        tls: config.source.tls.as_ref(),
+        mongo: config.source.mongo.as_ref(),
+        grants: config.source.columns_from_grants(),
+    }
+}
+
+/// The diagnostic of one export: the engine's facts, judged by the shared verdict.
+fn diagnose(probe: &mut dyn ExportProbe, export: &ExportConfig) -> Result<ExportDiagnostic> {
+    Ok(analysis::assemble_diagnostic(export, probe.facts(export)?))
+}
+
+/// The tables the `mode: cdc` exports of `exports` capture, in order; a batch export names none.
+fn cdc_tables_of(exports: &[&ExportConfig]) -> Vec<String> {
+    exports
+        .iter()
+        .filter(|e| crate::plan::type_probe::is_stream(e))
+        .flat_map(|e| crate::config::cdc_captured_tables(e))
+        .collect()
+}
+
+/// One diagnostic per export unless one refuses; then `engine`'s refusal of a table their change streams cannot capture, so a refusal of the diagnosis comes first.
+fn diagnosed_then_vetted(
+    engine: &dyn EngineInterface,
+    source: ProbedSource<'_>,
+    exports: &[&ExportConfig],
+    mut probe: Box<dyn ExportProbe + '_>,
+) -> Result<Vec<ExportDiagnostic>> {
+    let diagnosed = exports
+        .iter()
+        .map(|e| diagnose(probe.as_mut(), e))
+        .collect::<Result<Vec<_>>>()?;
+    drop(probe);
+    engine.refuse_uncapturable_cdc_tables(source.url, source.tls, &cdc_tables_of(exports))?;
+    Ok(diagnosed)
+}
+
+#[cfg(test)]
+mod diagnosis_tests {
+    use super::*;
+    use crate::config::{ExportMode, SourceType};
+    use crate::source::engine_interface::ReadsNothing;
+    use crate::source::preflight::{ProbeFacts, Reading};
+
+    /// A probe that answers a million rows for each export, or refuses every one by code.
+    struct ScriptedProbe {
+        refuses: bool,
+    }
+
+    impl ExportProbe for ScriptedProbe {
+        fn facts(&mut self, _export: &ExportConfig) -> Result<ProbeFacts> {
+            if self.refuses {
+                crate::rivet_bail!(
+                    crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
+                    "nothing readable"
+                );
+            }
+            Ok(ProbeFacts {
+                reading: Reading::ByMode,
+                auto_pk: None,
+                row_estimate: Some(1_000_000),
+                avg_row_bytes: None,
+                range_min: None,
+                range_max: None,
+                scan_type: None,
+                plan_uses_index: false,
+                catalog_index: None,
+                db_max_connections: None,
+            })
         }
-        SourceType::Mysql => {
-            mysql::diagnose_export_mysql(url, tls, export, config.source.columns_from_grants())
+    }
+
+    const SOURCE: ProbedSource<'static> = ProbedSource {
+        url: "",
+        tls: None,
+        mongo: None,
+        grants: false,
+    };
+
+    fn batch() -> ExportConfig {
+        ExportConfig {
+            table: Some("orders".to_string()),
+            ..crate::config::sample_export("orders")
         }
-        SourceType::Mssql => {
-            mssql::diagnose_export_mssql(url, tls, export, config.source.columns_from_grants())
+    }
+
+    fn stream() -> ExportConfig {
+        ExportConfig {
+            mode: ExportMode::Cdc,
+            ..batch()
         }
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            oracle::diagnose_export_oracle(url, tls, export, config.source.columns_from_grants())
-        }
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::diagnose_export_mongo(url, tls, export, config.source.mongo.as_ref())
-        }
+    }
+
+    /// The tables the CDC vetting reads are those of the `mode: cdc` exports only, and a batch export names none.
+    #[test]
+    fn the_cdc_table_vetting_names_the_tables_of_the_stream_exports_only() {
+        let (batch, stream) = (batch(), stream());
+        assert!(cdc_tables_of(&[]).is_empty());
+        assert!(cdc_tables_of(&[&batch]).is_empty());
+        assert_eq!(cdc_tables_of(&[&batch, &stream]), ["orders"]);
+    }
+
+    /// `check` vets the exports it diagnosed once no diagnosis refused, and a refusal of the diagnosis comes first.
+    #[test]
+    fn check_vets_the_cdc_tables_after_the_diagnosis_and_not_before_it() {
+        let engine = ReadsNothing(SourceType::Oracle);
+        let stream = stream();
+        let run = |refuses| {
+            diagnosed_then_vetted(
+                &engine,
+                SOURCE,
+                &[&stream],
+                Box::new(ScriptedProbe { refuses }),
+            )
+            .err()
+            .expect("the diagnosis or the vetting refuses")
+        };
+        crate::error::assert_coded(&run(true), "RIVET_SOURCE_COLUMNS_UNREADABLE", 1);
+        assert!(format!("{:#}", run(false)).contains("the test engine reads nothing"));
+    }
+
+    /// Every export gets the diagnostic of its own facts, in order.
+    #[test]
+    fn each_export_is_diagnosed_from_the_facts_of_the_probe() {
+        let engine = crate::engines::of(SourceType::Postgres);
+        let (a, mut b) = (batch(), batch());
+        b.name = "second".to_string();
+        let probe = Box::new(ScriptedProbe { refuses: false });
+        let got = diagnosed_then_vetted(engine, SOURCE, &[&a, &b], probe).unwrap();
+        let named: Vec<_> = got
+            .iter()
+            .map(|d| (d.export_name.as_str(), d.row_estimate))
+            .collect();
+        assert_eq!(
+            named,
+            [("orders", Some(1_000_000)), ("second", Some(1_000_000))]
+        );
     }
 }
 
@@ -143,17 +260,6 @@ impl TargetFailTally {
             }
         }
     }
-}
-
-/// Build one [`ExportDiagnostic`] per export via `diagnose`, collecting them (or short-circuiting on the first error).
-pub(super) fn collect_diagnostics<F>(
-    exports: &[&ExportConfig],
-    mut diagnose: F,
-) -> Result<Vec<ExportDiagnostic>>
-where
-    F: FnMut(&ExportConfig) -> Result<ExportDiagnostic>,
-{
-    exports.iter().map(|&e| diagnose(e)).collect()
 }
 
 /// The exports in this config the PLANNER would refuse, each with its reason.
@@ -283,24 +389,13 @@ pub fn check(
     let url = config.source.resolve_url()?;
 
     let url = url.expose();
-    let tls = config.source.tls.as_ref();
     crate::source::warn_if_tls_disabled(&config.source);
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
-    let grants = config.source.columns_from_grants();
-    let diagnostics: Vec<ExportDiagnostic> = match config.source.source_type {
-        SourceType::Postgres => postgres::check_postgres(url, tls, &described, grants)?,
-        SourceType::Mysql => mysql::check_mysql(url, tls, &described, grants)?,
-        SourceType::Mssql => mssql::check_mssql(url, tls, &described, grants)?,
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => oracle::check_oracle(url, tls, &described, grants)?,
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref())?
-        }
-    };
-    let mut diagnostics = diagnostics;
+    let engine = crate::engines::of(config.source.source_type);
+    let source = probed_source(&config, url);
+    let probe = engine.open_export_probe(source)?;
+    let mut diagnostics = diagnosed_then_vetted(engine, source, &described, probe)?;
     if let Ok(state) = crate::state::StateStore::open(config_path) {
         for d in &mut diagnostics {
             if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
@@ -691,7 +786,9 @@ mod tests {
         );
     }
     use super::*;
-    use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
+    use crate::config::{
+        DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType, SourceType,
+    };
     use crate::error::{categorize_source_error, source_error_hint};
     use doctor::{categorize_dest_error, destination_error_hint};
     use serde_json::Value;
@@ -1124,33 +1221,6 @@ mod tests {
     fn verdict_huge_no_index_is_unsafe() {
         let v = compute_verdict(Some(100_000_000), false, false, None, 1);
         assert!(matches!(v, HealthVerdict::Unsafe), "got: {v}");
-    }
-
-    #[test]
-    fn parse_pg_row_estimate_from_sort_plan() {
-        let plan = "Sort  (cost=12345.67..12456.78 rows=1000455 width=50)\n  ->  Seq Scan on orders  (cost=0.00..8765.43 rows=1000455 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(1_000_455));
-    }
-
-    #[test]
-    fn parse_pg_row_estimate_from_index_scan() {
-        let plan =
-            "Index Scan using idx_updated on orders  (cost=0.42..81676.36 rows=500000 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(500_000));
-    }
-
-    #[test]
-    fn extract_scan_type_detects_seq_scan() {
-        let plan = "Sort  (cost=...)\n  ->  Seq Scan on users  (cost=...)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Seq Scan"), "expected Seq Scan, got: {st}");
-    }
-
-    #[test]
-    fn extract_scan_type_detects_index_scan() {
-        let plan = "Index Scan using users_pkey on users  (cost=0.42..123.45 rows=100 width=50)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Index Scan"), "expected Index Scan, got: {st}");
     }
 
     #[test]

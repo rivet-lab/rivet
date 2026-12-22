@@ -5,6 +5,7 @@ pub use arrow_convert::{zero_date_counts, zero_date_warning};
 pub mod cdc;
 pub mod column_grants;
 mod interface;
+mod preflight;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fake_server;

@@ -1,37 +1,36 @@
-use super::ExportDiagnostic;
-use super::analysis::*;
-use super::cursor_expr::incremental_key_expr;
-use super::schema_error::PreflightSchemaError;
-use crate::config::{ExportConfig, ExportMode, TlsConfig};
+//! MySQL preflight probe for `rivet check` / `rivet plan`.
+
+use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::source::preflight::{
+    ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
+    incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
+    resolve_preflight_base_query,
+};
 
-/// Connect once and build one [`ExportDiagnostic`] per export.
-pub(super) fn check_mysql(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    exports: &[&ExportConfig],
+/// MySQL's preflight probe: one connection and the server's connection cap, read once.
+struct MysqlProbe {
+    conn: mysql::PooledConn,
+    db_max_connections: Option<u32>,
     grants: bool,
-) -> Result<Vec<ExportDiagnostic>> {
-    let pool = crate::source::mysql::connect_pool(url, tls)?;
-    let mut conn = pool.get_conn()?;
-    let db_max_connections = fetch_max_connections_mysql(&mut conn);
-
-    super::collect_diagnostics(exports, |export| {
-        diagnose_mysql(&mut conn, export, db_max_connections, grants)
-    })
 }
 
-/// Diagnose a single export without printing — used by `rivet plan`.
-pub(super) fn diagnose_export_mysql(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    export: &ExportConfig,
-    grants: bool,
-) -> Result<super::ExportDiagnostic> {
-    let pool = crate::source::mysql::connect_pool(url, tls)?;
+/// Connect and read the server's connection cap.
+pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
+    let pool = crate::source::mysql::connect_pool(source.url, source.tls)?;
     let mut conn = pool.get_conn()?;
     let db_max_connections = fetch_max_connections_mysql(&mut conn);
-    diagnose_mysql(&mut conn, export, db_max_connections, grants)
+    Ok(Box::new(MysqlProbe {
+        conn,
+        db_max_connections,
+        grants: source.grants,
+    }))
+}
+
+impl ExportProbe for MysqlProbe {
+    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+        facts_mysql(&mut self.conn, export, self.db_max_connections, self.grants)
+    }
 }
 
 fn fetch_max_connections_mysql(conn: &mut mysql::PooledConn) -> Option<u32> {
@@ -77,12 +76,12 @@ fn grants_projection(
     Ok(readable.and_then(|mut r| r.remove(table)).map(|r| r.select))
 }
 
-fn diagnose_mysql(
+fn facts_mysql(
     conn: &mut mysql::PooledConn,
     export: &ExportConfig,
     db_max_connections: Option<u32>,
     grants: bool,
-) -> Result<ExportDiagnostic> {
+) -> Result<ProbeFacts> {
     use mysql::prelude::Queryable;
 
     let base_query = match grants_projection(conn, export, grants)? {
@@ -125,7 +124,14 @@ fn diagnose_mysql(
                 Some(mysql::Value::Bytes(ref b)) => {
                     std::str::from_utf8(b).ok().and_then(|s| s.parse().ok())
                 }
-                _ => None,
+                Some(
+                    mysql::Value::NULL
+                    | mysql::Value::Float(_)
+                    | mysql::Value::Double(_)
+                    | mysql::Value::Date(..)
+                    | mysql::Value::Time(..),
+                )
+                | None => None,
             }
         })
     };
@@ -183,20 +189,18 @@ fn diagnose_mysql(
     let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
         .and_then(|(table, col)| column_has_index_mysql(conn, table, col));
 
-    Ok(assemble_diagnostic(
-        export,
-        ProbeFacts {
-            auto_pk,
-            row_estimate,
-            avg_row_bytes: None,
-            range_min,
-            range_max,
-            scan_type,
-            plan_uses_index,
-            catalog_index,
-            db_max_connections,
-        },
-    ))
+    Ok(ProbeFacts {
+        reading: Reading::ByMode,
+        auto_pk,
+        row_estimate,
+        avg_row_bytes: None,
+        range_min,
+        range_max,
+        scan_type,
+        plan_uses_index,
+        catalog_index,
+        db_max_connections,
+    })
 }
 
 fn mysql_row_get_string(row: &mysql::Row, col: &str) -> Option<String> {
@@ -205,58 +209,73 @@ fn mysql_row_get_string(row: &mysql::Row, col: &str) -> Option<String> {
         Some(mysql::Value::Bytes(b)) => String::from_utf8(b).ok(),
         Some(mysql::Value::Int(v)) => Some(v.to_string()),
         Some(mysql::Value::UInt(v)) => Some(v.to_string()),
-        _ => None,
+        Some(
+            mysql::Value::NULL
+            | mysql::Value::Float(_)
+            | mysql::Value::Double(_)
+            | mysql::Value::Date(..)
+            | mysql::Value::Time(..),
+        )
+        | None => None,
     }
 }
 
-/// True when `column` is the leading key of *any* index on `table`.
-fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> Option<String> {
+/// The first column of the first row of `sql`; a failed catalog read is logged and answers nothing.
+fn first_name(
+    conn: &mut mysql::PooledConn,
+    sql: &str,
+    params: impl Into<mysql::Params>,
+) -> Option<String> {
     use mysql::prelude::Queryable;
+    match conn.exec_first::<Option<String>, _, _>(sql, params.into()) {
+        Ok(name) => name.flatten(),
+        Err(e) => {
+            log::debug!(target: "rivet::preflight::mysql", "preflight: catalog name probe failed: {e}");
+            None
+        }
+    }
+}
+
+/// The single-integer primary key `build_plan` auto-resolves an unset chunked `chunk_column` to.
+fn single_int_pk_mysql(conn: &mut mysql::PooledConn, qualified_table: &str) -> Option<String> {
     let (schema, table) = match qualified_table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
-        None => {
-            let db: Option<String> = conn.query_first("SELECT DATABASE()").ok().flatten();
-            (db.unwrap_or_default(), qualified_table.to_string())
-        }
+        None => (
+            first_name(conn, "SELECT DATABASE()", ()).unwrap_or_default(),
+            qualified_table.to_string(),
+        ),
     };
-    let pk_first: Option<(String,)> = conn
-        .exec_first(
-            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
-            (&schema, &table),
-        )
-        .ok()
-        .flatten();
-    let (col,) = pk_first?;
-    let composite: Option<(String,)> = conn
-        .exec_first(
-            "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
-             LIMIT 1",
-            (&schema, &table),
-        )
-        .ok()
-        .flatten();
+    let col = first_name(
+        conn,
+        "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 1",
+        (&schema, &table),
+    )?;
+    let composite = first_name(
+        conn,
+        "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' AND SEQ_IN_INDEX = 2 \
+         LIMIT 1",
+        (&schema, &table),
+    );
     if composite.is_some() {
         return None;
     }
-    let ty: Option<(String,)> = conn
-        .exec_first(
-            "SELECT DATA_TYPE FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
-            (&schema, &table, &col),
-        )
-        .ok()
-        .flatten();
-    let ty = ty.map(|(t,)| t.to_ascii_lowercase())?;
+    let ty = first_name(
+        conn,
+        "SELECT DATA_TYPE FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+        (&schema, &table, &col),
+    )?;
     matches!(
-        ty.as_str(),
+        ty.to_ascii_lowercase().as_str(),
         "tinyint" | "smallint" | "mediumint" | "int" | "bigint"
     )
     .then_some(col)
 }
 
-pub(crate) fn column_has_index_mysql(
+/// True when `column` is the leading key of *any* index on `table`.
+fn column_has_index_mysql(
     conn: &mut mysql::PooledConn,
     qualified_table: &str,
     column: &str,
@@ -285,7 +304,8 @@ pub(crate) fn column_has_index_mysql(
     match res {
         Ok(row) => Some(row.is_some()),
         Err(e) => {
-            log::debug!("preflight: btree index probe failed for {qualified_table}.{column}: {e}");
+            log::debug!(
+                target: "rivet::preflight::mysql","preflight: btree index probe failed for {qualified_table}.{column}: {e}");
             None
         }
     }

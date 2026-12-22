@@ -11,6 +11,7 @@ use crate::source::cdc::{
     ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The MySQL engine, as the shared source code asks it.
 pub struct MysqlEngine;
@@ -115,6 +116,19 @@ impl EngineInterface for MysqlEngine {
         _checkpoint: Option<&str>,
         _config_dir: &Path,
         _collection: &str,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        super::preflight::open(source)
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
     ) -> Result<()> {
         Ok(())
     }
