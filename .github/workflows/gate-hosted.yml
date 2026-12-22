@@ -68,9 +68,49 @@ jobs:
           matrix=$(python3 -m dev.release_oracle.live_modules plan "$LIVE_SLICES")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
+  build:
+    name: Build the graded binary once (${{ github.ref_name }})
+    needs: plan
+    if: ${{ needs.plan.outputs.seen != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: The tree is the commit asked for
+        env:
+          WANT: ${{ needs.plan.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$WANT"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv
+
+      - name: Build it from nothing in a clean tree
+        id: build
+        run: |
+          set -o pipefail
+          uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
+          grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graded-rivet
+          path: ${{ runner.temp }}/graded/rivet
+          if-no-files-found: error
+          retention-days: 1
+
   slice:
     name: slice ${{ matrix.slice }} (${{ github.ref_name }})
-    needs: plan
+    needs: [plan, build]
     if: ${{ needs.plan.outputs.seen != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
@@ -95,6 +135,11 @@ jobs:
         with:
           stack: lean
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: graded-rivet
+          path: ${{ runner.temp }}/graded
+
       - name: Sample the runner off the runner
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -110,9 +155,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "1"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          PREBUILT: ${{ runner.temp }}/graded/rivet
+          PREBUILT_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           set +e
-          make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES" 2>&1 | tee out/gate.log
+          make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256" 2>&1 | tee out/gate.log
           rc=${PIPESTATUS[0]}
           [ -s dev/release-oracle/timings.jsonl ] && tail -n 1 dev/release-oracle/timings.jsonl > out/record.json
           echo "$rc" > out/exit-code.txt
@@ -140,7 +187,7 @@ jobs:
 
   verdict:
     name: Hosted half verdict (${{ github.ref_name }})
-    needs: [plan, slice]
+    needs: [plan, build, slice]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.seen != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -159,9 +206,10 @@ jobs:
       - name: One table for the hosted half
         env:
           SHA: ${{ needs.plan.outputs.sha }}
+          BINARY_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           set -o pipefail
-          python3 .github/scripts/hosted_gate_verdict.py --artifacts slices --sha "$SHA" --slices "$LIVE_SLICES" --json hosted-verdict.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/hosted_gate_verdict.py --artifacts slices --sha "$SHA" --slices "$LIVE_SLICES" --binary-sha256 "$BINARY_SHA256" --json hosted-verdict.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

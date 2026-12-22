@@ -14,21 +14,55 @@ env:
   RIVET_TEST_STATE_URL: postgresql://rivet:rivet@127.0.0.1:5433/rivet_state_ci
 
 jobs:
+  build:
+    name: Build the graded binary once
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv
+
+      - name: Build it from nothing in a clean tree
+        id: build
+        run: |
+          set -o pipefail
+          uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
+          grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graded-rivet
+          path: ${{ runner.temp }}/graded/rivet
+          if-no-files-found: error
+          retention-days: 1
+
   part:
     name: ${{ matrix.part.name }}
+    needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         part:
-          - { name: no-silent-null, target: property-no-silent-null, release: true }
+          - { name: no-silent-null, target: property-no-silent-null, binary: adopt }
           - { name: no-secret-in-output, target: property-no-secret-in-output, stack: core }
           - { name: refusal-names-true-cause, target: property-refusal-names-true-cause-live }
           - { name: open-defects, target: open-defects }
-          - { name: oracle-scenarios, target: release-oracle-nightly, stack: lean }
-          - { name: prev-release-compat, target: release-oracle-compat }
-          - { name: seeded-recall, target: release-oracle-seeded-recall }
+          - { name: oracle-scenarios, target: release-oracle-nightly, stack: lean, binary: gate }
+          - { name: prev-release-compat, target: release-oracle-compat, binary: gate }
+          - { name: seeded-recall, target: release-oracle-seeded-recall, binary: gate }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,9 +72,18 @@ jobs:
         with:
           stack: ${{ matrix.part.stack || 'full' }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ matrix.part.binary }}
+        with:
+          name: graded-rivet
+          path: ${{ runner.temp }}/graded
+
       - name: Release binary
-        if: ${{ matrix.part.release }}
-        run: cargo build --release --bin rivet
+        if: ${{ matrix.part.binary == 'adopt' }}
+        env:
+          PREBUILT: ${{ runner.temp }}/graded/rivet
+          PREBUILT_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: uv run --frozen python -m dev.release_oracle.prebuilt adopt "$PREBUILT" "$PREBUILT_SHA256"
 
       - name: Grade the part
         env:
@@ -49,11 +92,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "2"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          GATE_ARGS: ${{ matrix.part.binary == 'gate' && format('--prebuilt {0}/graded/rivet --prebuilt-sha256 {1}', runner.temp, needs.build.outputs.sha256) || '' }}
         run: |
           mkdir -p out
           set +e
           (while sleep 180; do date -u +%T; free -m | sed -n 2p; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | sort -k2 -h | tail -4; done) &
-          make "$TARGET" 2>&1 | tee out/part.txt
+          make "$TARGET" ARGS="$GATE_ARGS" 2>&1 | tee out/part.txt
           rc=${PIPESTATUS[0]}
           { echo "### ${{ matrix.part.name }} (make $TARGET, exit $rc)"; echo '```'; grep -E "PASS|FAIL|SKIP|RED|GREEN|NOT_GRADED|NOT GRADED|verdict|passed|failed|RELEASE" out/part.txt | tail -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "$rc" > out/exit-code.txt
