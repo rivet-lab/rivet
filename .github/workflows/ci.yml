@@ -109,11 +109,11 @@ jobs:
         # so `-w` is the portable word-boundary. It still matches both real
         # forms — `rivet_pro` (Rust) and `rivet-pro` (Cargo/repo).
         run: |
-          if git grep -nwE 'rivet[_-]pro' -- src/ Cargo.toml; then
+          if git grep -nwE 'rivet[_-]pro' -- src/ crates/ Cargo.toml; then
             echo "::error::OSS tree references the private rivet-pro crate — the extension seam is one-way (ADR-0026). Remove it."
             exit 1
           fi
-          echo "ok: no rivet-pro references in src/ or Cargo.toml"
+          echo "ok: no rivet-pro references in src/, crates/ or Cargo.toml"
 
   fmt:
     name: Rustfmt
