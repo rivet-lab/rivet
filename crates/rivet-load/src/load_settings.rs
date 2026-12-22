@@ -1,5 +1,6 @@
 //! One export's effective load settings from the config alone: mode, layout, partition, delete flag.
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::{BaseSupport, LoadSection, PartitionSpec};
 
 /// Source primary keys `rivet run` recorded, by `(export, unit)`.
@@ -152,18 +153,13 @@ pub fn continued_key<'a>(
 ) -> Option<&'a str> {
     match export.mode {
         crate::config::ExportMode::Chunked => keyset_continued_key(export),
-        crate::config::ExportMode::Full
-            if config.source.source_type == crate::config::SourceType::Mongo
-                && config
-                    .source
-                    .mongo
-                    .as_ref()
-                    .is_some_and(|m| m.resume && m.page_size.is_some()) =>
-        {
-            Some("_id")
-        }
-        crate::config::ExportMode::Full
-        | crate::config::ExportMode::Incremental
+        crate::config::ExportMode::Full => config
+            .source
+            .source_type
+            .honoured_mongo_options(config.source.mongo.as_ref())
+            .filter(|m| m.resume && m.page_size.is_some())
+            .map(|_| "_id"),
+        crate::config::ExportMode::Incremental
         | crate::config::ExportMode::TimeWindow
         | crate::config::ExportMode::Cdc => None,
     }
@@ -185,6 +181,37 @@ mod tests {
         assert_eq!(LoadMode::Full.ledger_str(), "full");
         assert_eq!(LoadMode::Incremental.ledger_str(), "incremental");
         assert_eq!(LoadMode::Cdc.ledger_str(), "cdc");
+    }
+
+    /// Only an engine that honours `source.mongo:` continues a `full` export, and only when the block pages and resumes.
+    #[test]
+    fn a_full_export_continues_by_id_only_where_the_paged_resume_is_honoured() {
+        use crate::config::SourceType;
+        let continued = |engine: SourceType, block: &str| {
+            let yaml = format!(
+                "source:\n  type: {}\n  url_env: DB_URL\n{block}exports:\n  - name: t\n    \
+                 table: t\n    mode: full\n    format: parquet\n    \
+                 destination: {{ type: local, path: /tmp/t }}\n",
+                engine.key_name()
+            );
+            let cfg = serde_yaml_ng::from_str::<crate::config::Config>(&yaml).expect("a config");
+            continued_key(&cfg, &cfg.exports[0]).map(str::to_string)
+        };
+        for (block, want) in [
+            (
+                "  mongo: { page_size: 10, resume: true }\n",
+                vec![(SourceType::Mongo, "_id".to_string())],
+            ),
+            ("  mongo: { page_size: 10 }\n", vec![]),
+            ("  mongo: { resume: true }\n", vec![]),
+            ("", vec![]),
+        ] {
+            let got: Vec<_> = SourceType::ALL
+                .into_iter()
+                .filter_map(|e| Some((e, continued(e, block)?)))
+                .collect();
+            assert_eq!(got, want, "{block:?}");
+        }
     }
 
     /// Where the current state will live, resolved from the CONFIG alone.
