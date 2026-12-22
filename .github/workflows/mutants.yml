@@ -185,7 +185,7 @@ jobs:
         if: steps.list.outputs.over == 'true'
         env:
           MUTANTS_SCOPE: ${{ steps.affected.outputs.mutants }}
-        run: bash .github/scripts/mutants_reach.sh
+        run: python3 .github/scripts/mutants_reach.py
       - name: Plan the graded set
         id: plan
         if: steps.scope.outputs.code == 'true'
@@ -316,7 +316,7 @@ jobs:
         id: partition
         env:
           MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
-        run: bash .github/scripts/mutants_reach.sh
+        run: python3 .github/scripts/mutants_reach.py
       - name: Hand the partition to the grade
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
