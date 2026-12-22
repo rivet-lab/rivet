@@ -461,9 +461,11 @@ and — for the final stage — `bq` + ADC + a real GCS staging bucket
 
 `.github/workflows/nightly-recall.yml` (nightly, or `workflow_dispatch` with `sha` and an optional `seeds` list) resolves one full
 sha, builds the `seeded` test binaries once into a nextest archive (`make seeded-recall SEEDED_ARGS="--build-archive FILE"`), deals
-the hosted seeds into shards by estimated cost (`python -m dev.seeded.shards`; lib-only seeds get a shard with no docker stack) and
+the hosted seeds into shards by measured cost (`python -m dev.seeded.shards`; `dev/seeded/seed_minutes.json`, refreshed from finished
+runs with `python3 -m dev.seeded.seed_minutes refresh RUN_ID ...`; lib-only seeds get a shard with no docker stack) and
 grades each shard on the unpacked build (`--seeds ... --archive FILE`). `python -m dev.seeded.verdict` then reads every shard's
 record: each shard green, clean and on that sha, every expected seed in exactly one shard, NOT-GRADED-HERE rows under the matrix
 ceiling. It appends one line to `recall-runs.jsonl` (artifact `recall-verdict`). `release.py` accepts a tag when the devbox half's
 lines and that verdict line together cover every ledger seed with a green clean run of the sha: concatenate both files and pass
-`--recall-record FILE`.
+`--recall-record FILE`. On a branch start it once, on the final head after CI is green: a second start on the same branch cancels the
+first. Runs on main never cancel each other.

@@ -10,6 +10,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 
 from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
+from dev.seeded import seed_minutes
 from dev.seeded.patch_seeds import PATCH_SEEDS
 from dev.seeded.recall import LIB, MANIFEST, Row, parse_manifest, patch_form_problems, switch_problems
 
@@ -53,8 +54,9 @@ def stack_of(rows: Sequence[Row], seed: str, live_names: Collection[str]) -> str
 
 
 def cost(rows: Sequence[Row], seed: str) -> float:
-    """Estimated work minutes of one seed: its own control and switched run over its cells."""
-    return SEED_MIN + CELL_MIN * len(cells_of(rows, seed))
+    """Work minutes of one seed, its control and its switched run: measured (`seed_minutes.json`), else estimated from its cell count."""
+    measured = seed_minutes.work_minutes(seed_minutes.load(), {r.switch for r in rows if r.seed == seed and r.switch and not r.na})
+    return measured if measured is not None else SEED_MIN + CELL_MIN * len(cells_of(rows, seed))
 
 
 def deal(weights: Mapping[str, int], n: int) -> list[list[str]]:
@@ -143,6 +145,10 @@ def self_test() -> int:
     big = plan(many, set(), {f"t{j}" for j in range(30)})
     assert len(big) > 1 and not coverage_problems(big, expected(many, set())), "a heavy ledger is cut into several shards"
     assert plan(many, set(), {f"t{j}" for j in range(30)}) == big, "the deal is deterministic"
+    table = seed_minutes.load()
+    slow, quick = max(table.switches, key=table.switches.__getitem__), min(table.switches, key=table.switches.__getitem__)
+    timed = [Row("slow", "postgres", switch=slow, cells=("t0",)), Row("quick", "postgres", switch=quick, cells=tuple(f"t{j}" for j in range(30)))]
+    assert cost(timed, "slow") > cost(timed, "quick"), "a slow seed with few cells is priced below a quick one with many: the measured minutes are not read"
     real, devbox, live = load()
     placed = homes(real, devbox)
     hosted = [s for s, (h, _) in placed.items() if h == HOSTED]
