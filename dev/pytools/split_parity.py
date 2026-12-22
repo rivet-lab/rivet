@@ -285,6 +285,11 @@ def entry(path: Path, readers: Readers) -> dict:
     return {"bytes": len(data), "sha256": lettered(hashlib.sha256(data).hexdigest())}
 
 
+def window_start_ns() -> int:
+    """The earliest time a file written from now on can carry: Linux may stamp file times from its coarse clock, which lags the precise one by up to a tick."""
+    return time.clock_gettime_ns(5) if sys.platform == "linux" else time.time_ns()
+
+
 def snapshot(dirs: list[Path], readers: Readers, window: tuple[int, int] | None = None) -> dict:
     """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`; with a `window` of ns times, a file made after it (by the test, once rivet had exited) is left out and one last written outside it is recorded as present only (where the file system keeps no birth time, made means last written)."""
     files = {}
@@ -505,7 +510,7 @@ def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
     record = claim(side, test, args)
     cfg = config_of(args, cwd)
     config_text = cfg.read_text(errors="replace") if cfg and cfg.is_file() else None
-    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(), "started_ns": time.time_ns(),
+    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(), "started_ns": window_start_ns(),
            "roots": [str(d) for d in roots(args, cwd, config_text)]}
     record.write_text(json.dumps(rec))
     pipes, writers, files = {}, {}, {}
@@ -1370,7 +1375,7 @@ def self_test() -> int:
         (work / "before").write_text("before")
         (work / "touched").write_text("touched")
         time.sleep(0.02)
-        t0 = time.time_ns()
+        t0 = window_start_ns()
         (work / "during").write_text("during")
         t1 = time.time_ns()
         time.sleep(0.02)
