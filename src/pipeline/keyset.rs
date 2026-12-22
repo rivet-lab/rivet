@@ -2318,21 +2318,28 @@ mod tests {
         assert_eq!(percentile_offset(999, 2, 3), 666);
     }
 
-    /// A table of 1000 rows whose catalog estimate is `estimate`: counts and offset reads answered by row number, MIN and MAX of a text key `a`..`z`.
+    /// A PostgreSQL [`cataloged_on`].
     fn cataloged(estimate: &'static str) -> ScriptedSource {
+        cataloged_on(SqlEngine::Postgres, estimate)
+    }
+
+    /// An `st` table of 1000 rows whose catalog estimate is `estimate`: counts and offset reads answered by row number, MIN and MAX of a text key `a`..`z`.
+    fn cataloged_on(st: SqlEngine, estimate: &'static str) -> ScriptedSource {
         ScriptedSource::default().scalar_with(move |sql| {
-            if sql.contains("reltuples") {
+            let engines_own = crate::sql::row_estimate_sql(st, "public.t");
+            if sql.contains("information_schema") || engines_own.as_deref() == Some(sql) {
                 return Ok(Some(estimate.to_string()));
             }
             if sql.contains("COUNT(*)") {
                 return Ok(Some("1000".into()));
             }
-            if !sql.contains("OFFSET ") && sql.contains("LIMIT 1") {
+            if sql.ends_with(&first_rows(st, 1)) {
                 return Ok(Some(if sql.contains("DESC") { "z" } else { "a" }.into()));
             }
-            Ok(sql
-                .split_once("OFFSET ")
-                .map(|(_, off)| (off.trim().parse::<i64>().unwrap() + 1).to_string()))
+            Ok(sql.split_once(" OFFSET ").map(|(_, off)| {
+                let off = off.split(' ').next().unwrap();
+                (off.parse::<i64>().unwrap() + 1).to_string()
+            }))
         })
     }
 
@@ -2402,51 +2409,62 @@ mod tests {
         assert_eq!(got.len(), 3, "{got:?}");
     }
 
-    /// The percentile, the seek and the recut paths all read through the run's statement timeout, and a timeout of 0 leaves the boundaries as they were.
+    /// Every dialect's percentile, seek and recut paths read through the run's statement timeout, and a timeout of 0 leaves the boundaries as they were.
     #[test]
     fn every_sampler_read_runs_under_the_statement_timeout() {
         let mut plan = crate::plan::test_support::test_plan();
-        let mut table = plan.clone();
-        table.base_query = "SELECT * FROM public.t".into();
         let skewed = || keys((1..=9_000i64).chain((1..=1_000i64).map(|i| 9_000 + i * 191)));
-        for seconds in [0u64, 10] {
-            plan.tuning.statement_timeout_s = seconds;
-            table.tuning.statement_timeout_s = seconds;
-            for (name, estimate, int_parts) in [("percentile", "9999999", 64), ("seek", "0", 4)] {
-                let mut src = cataloged(estimate);
-                sample_key_boundaries(&mut src, &table, "k", 4, int_parts, None, None).unwrap();
+        for st in SqlEngine::ALL {
+            plan.source.source_type = st.source_type();
+            let mut table = plan.clone();
+            table.base_query = "SELECT * FROM public.t".into();
+            for seconds in [0u64, 10] {
+                plan.tuning.statement_timeout_s = seconds;
+                table.tuning.statement_timeout_s = seconds;
+                for (name, estimate, int_parts) in [("percentile", "9999999", 64), ("seek", "0", 4)]
+                {
+                    let mut src = cataloged_on(st, estimate);
+                    sample_key_boundaries(&mut src, &table, "k", 4, int_parts, None, None).unwrap();
+                    assert!(
+                        src.seen_timeouts.len() >= 3,
+                        "{st:?} {name}: {:?}",
+                        src.seen_timeouts
+                    );
+                    let quarter = row_at(st, 250);
+                    assert_eq!(
+                        src.seen_sql.iter().any(|q| q.contains(&quarter)),
+                        name == "percentile",
+                        "{st:?} takes the {name} path: {:?}",
+                        src.seen_sql
+                    );
+                    assert!(
+                        src.seen_timeouts.iter().all(|s| *s == Some(seconds)),
+                        "{st:?} {name} at {seconds}s: {:?}",
+                        src.seen_timeouts
+                    );
+                }
+                let mut src = Indexed::on(st, skewed(), true);
+                let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
+                assert_eq!(got.len(), 3, "{st:?}: {got:?}");
                 assert!(
-                    src.seen_timeouts.len() >= 3,
-                    "{name}: {:?}",
+                    src.seen_timeouts.len() > 9,
+                    "{st:?}: the recut probes and snaps: {:?}",
                     src.seen_timeouts
                 );
                 assert!(
                     src.seen_timeouts.iter().all(|s| *s == Some(seconds)),
-                    "{name} at {seconds}s: {:?}",
+                    "{st:?} recut at {seconds}s: {:?}",
                     src.seen_timeouts
                 );
             }
-            let mut src = Indexed::postgres(skewed(), true);
-            let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
-            assert_eq!(got.len(), 3, "{got:?}");
-            assert!(
-                src.seen_timeouts.len() > 9,
-                "the recut probes and snaps: {:?}",
-                src.seen_timeouts
-            );
-            assert!(
-                src.seen_timeouts.iter().all(|s| *s == Some(seconds)),
-                "recut at {seconds}s: {:?}",
-                src.seen_timeouts
-            );
+            plan.tuning.statement_timeout_s = 0;
+            let mut zero = Indexed::on(st, skewed(), true);
+            let want = sample_key_boundaries(&mut zero, &plan, "k", 4, 4, None, None).unwrap();
+            plan.tuning.statement_timeout_s = 10;
+            let mut ten = Indexed::on(st, skewed(), true);
+            let got = sample_key_boundaries(&mut ten, &plan, "k", 4, 4, None, None).unwrap();
+            assert_eq!(got, want, "{st:?}");
         }
-        plan.tuning.statement_timeout_s = 0;
-        let mut zero = Indexed::postgres(skewed(), true);
-        let want = sample_key_boundaries(&mut zero, &plan, "k", 4, 4, None, None).unwrap();
-        plan.tuning.statement_timeout_s = 10;
-        let mut ten = Indexed::postgres(skewed(), true);
-        let got = sample_key_boundaries(&mut ten, &plan, "k", 4, 4, None, None).unwrap();
-        assert_eq!(got, want);
     }
 
     /// A seek or a density probe that times out keeps the cuts found so far; the data stays complete, with fewer ranges.

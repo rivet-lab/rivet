@@ -1,7 +1,7 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
 use rivet::config::capability::{Capability, EngineCapabilities as _};
-use rivet::config::{DestinationType, SourceType};
+use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 
 macro_rules! define_matrix {
@@ -36,11 +36,15 @@ macro_rules! define_matrix {
 define_matrix! {
     FailLoud => {
         slug: "fail-loud",
-        header: "# Fail-loud matrix: one row per condition that must stop loudly, never silently, with the registered code it raises.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row is a condition and its test bodies; `code:` names the registered codes the condition raises. Every refusal, integrity and internal code of `codes::ALL`\n# has at least one row (tests/offline/scenario_matrix_guard.rs). Columns = `SourceType::ALL`; a row whose body takes a `SourceType` has a cell per column.\n\n"
+        header: "# Fail-loud matrix: one row per condition that must stop loudly, never silently, with the registered code it raises.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row is a condition and its test bodies; `code:` names the registered codes the condition raises. Every refusal, integrity and internal code of `codes::ALL`\n# has at least one row (tests/offline/scenario_matrix_guard.rs). Columns = `SourceType::ALL`; a row whose body takes a `SourceType` has a cell per column.\n# The sparse range plan and the unusable keyset key are graded by the guard_* rows of docs/chunking-matrix.yaml.\n\n"
     };
     PoolSplit => {
         slug: "pool-split",
         header: "# Pool-split coverage matrix: `apply --pool --split` cuts the giant export's key span into range sub-exports (#167); each unit runs through the chunked or keyset runner.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A live row `needs:` range_split and has a cell per engine the capability seam does not refuse, read back from the run-unique manifests;\n# a row that runs once grades the split seams offline and reads no live source. Incremental and CDC exports are never split.\n# Scope: the range rows grow the source between crash and resume, so a re-sample in place of the persisted partition fails them; the keyset rows do not isolate that\n# reconstruct mutant (the single keyset runner has only panic hooks, so no completed unit survives to misalign), which rests on the `reconstruct_*` rows.\n\n"
+    };
+    Chunking => {
+        slug: "chunking",
+        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
     };
     Destination => {
         slug: "destination",
@@ -120,7 +124,9 @@ impl Axis {
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud | Matrix::PoolSplit => ("SourceType", Axis::Source.columns()),
+        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking => {
+            ("SourceType", Axis::Source.columns())
+        }
     }
 }
 
@@ -131,18 +137,38 @@ pub struct External {
     pub test: &'static str,
 }
 
-/// One body per engine in a crate that cannot depend on this one: their source file and the stem each engine's test name starts with.
+/// One body per engine in a crate that cannot depend on this one: their source files and the stem each engine's test name starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalPerSource {
-    pub file: &'static str,
+    pub files: &'static [&'static str],
     pub stem: &'static str,
 }
 
 impl ExternalPerSource {
     /// The name of the test fn of `column`: the stem, then the column's label.
     fn test(self, column: Column) -> String {
-        format!("{}_{}", self.stem, column.label())
+        per_column(self.stem, column)
     }
+}
+
+/// One body in a crate that cannot depend on this one, taking the engine: its file, the fn the generated cells call and the stem their names start with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveBody {
+    pub file: &'static str,
+    pub body: &'static str,
+    pub stem: &'static str,
+}
+
+impl LiveBody {
+    /// The name of the generated test of `column`: the stem, then the column's label.
+    fn test(self, column: Column) -> String {
+        per_column(self.stem, column)
+    }
+}
+
+/// The test name of `column` under `stem`.
+fn per_column(stem: &str, column: Column) -> String {
+    format!("{stem}_{}", column.label())
 }
 
 /// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable.
@@ -153,6 +179,7 @@ pub enum Body {
     Source(fn(SourceType)),
     External(External),
     ExternalPerSource(ExternalPerSource),
+    LiveSource(LiveBody),
 }
 
 /// The outcome of running one cell of a row.
@@ -168,7 +195,7 @@ impl Body {
         match self {
             Body::Once(_) | Body::External(_) => Axis::Once,
             Body::Destination(_) => Axis::Destination,
-            Body::Source(_) | Body::ExternalPerSource(_) => Axis::Source,
+            Body::Source(_) | Body::ExternalPerSource(_) | Body::LiveSource(_) => Axis::Source,
         }
     }
 
@@ -192,7 +219,8 @@ impl Body {
                 | Body::Destination(_)
                 | Body::Source(_)
                 | Body::External(_)
-                | Body::ExternalPerSource(_),
+                | Body::ExternalPerSource(_)
+                | Body::LiveSource(_),
                 _,
             ) => Ran::NoSuchCell,
         }
@@ -304,17 +332,31 @@ impl Decl {
                     wrapped: false,
                 })
                 .collect(),
+            Body::LiveSource(live) => self
+                .supported()
+                .into_iter()
+                .map(|c| Cell {
+                    column: Some(c),
+                    test: live.test(c),
+                    wrapped: false,
+                })
+                .collect(),
         }
     }
 
-    /// Every test the row names outside this crate, as (file, test fn).
-    pub fn externals(&self) -> Vec<(&'static str, String)> {
+    /// Every test the row names outside this crate, as (the files one of which holds it, test fn).
+    pub fn externals(&self) -> Vec<(Vec<&'static str>, String)> {
         match self.body {
-            Body::External(e) => vec![(e.file, e.test.to_string())],
+            Body::External(e) => vec![(vec![e.file], e.test.to_string())],
             Body::ExternalPerSource(e) => self
                 .supported()
                 .into_iter()
-                .map(|c| (e.file, e.test(c)))
+                .map(|c| (e.files.to_vec(), e.test(c)))
+                .collect(),
+            Body::LiveSource(live) => self
+                .supported()
+                .into_iter()
+                .map(|c| (vec![live.file], live.test(c)))
                 .collect(),
             Body::Once(_) | Body::Destination(_) | Body::Source(_) => Vec::new(),
         }
@@ -324,9 +366,22 @@ impl Decl {
     pub fn refused_externals(&self) -> Vec<String> {
         match self.body {
             Body::ExternalPerSource(e) => self.refused().into_iter().map(|c| e.test(c)).collect(),
+            Body::LiveSource(live) => self.refused().into_iter().map(|c| live.test(c)).collect(),
             Body::External(_) | Body::Once(_) | Body::Destination(_) | Body::Source(_) => {
                 Vec::new()
             }
+        }
+    }
+
+    /// The live body the row's generated cells call; none for a row of any other shape.
+    pub const fn live(&self) -> Option<LiveBody> {
+        match self.body {
+            Body::LiveSource(live) => Some(live),
+            Body::External(_)
+            | Body::ExternalPerSource(_)
+            | Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_) => None,
         }
     }
 
@@ -773,86 +828,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/pipeline/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
-        }),
-    };
-    SparseRangePlanGuard => {
-        matrix: FailLoud,
-        id: "sparse_range_plan_guard",
-        what: "a sparse range-chunk key that would blow up into thousands of near-empty windows → bail (PG/MSSQL, scan-free estimate proves ≥4×) or loud warn (MySQL, no trustworthy estimate)",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_sparse_guard_postgres",
-        }),
-    };
-    SparseRangePlanGuardStandSparseGuardMysql => {
-        matrix: FailLoud,
-        id: "sparse_range_plan_guard__stand_sparse_guard_mysql",
-        what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_sparse_guard_mysql",
-        }),
-    };
-    SparseRangePlanGuardStandSparseGuardMssql => {
-        matrix: FailLoud,
-        id: "sparse_range_plan_guard__stand_sparse_guard_mssql",
-        what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_sparse_guard_mssql",
-        }),
-    };
-    SparseRangePlanGuardStandSparseGuardOracle => {
-        matrix: FailLoud,
-        id: "sparse_range_plan_guard__stand_sparse_guard_oracle",
-        what: "the condition of row `sparse_range_plan_guard`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_sparse_guard_oracle",
-        }),
-    };
-    UnusableKeysetKeyLoud => {
-        matrix: FailLoud,
-        id: "unusable_keyset_key_loud",
-        what: "keyset requested on a key that isn't single-column NOT NULL UNIQUE/PK (or a heterogeneous BSON _id on Mongo) → bail pointing at the fix; the full scan stays the working remediation",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_keyset_non_usable_bail_postgres",
-        }),
-    };
-    UnusableKeysetKeyLoudStandKeysetNonUsableBailMysql => {
-        matrix: FailLoud,
-        id: "unusable_keyset_key_loud__stand_keyset_non_usable_bail_mysql",
-        what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_keyset_non_usable_bail_mysql",
-        }),
-    };
-    UnusableKeysetKeyLoudMongoKeysetOnHeterogeneousIdErrorsLoudlyFullScanStillWorks => {
-        matrix: FailLoud,
-        id: "unusable_keyset_key_loud__mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
-        what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_mongo.rs",
-            test: "mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
-        }),
-    };
-    UnusableKeysetKeyLoudStandKeysetNonUsableBailOracle => {
-        matrix: FailLoud,
-        id: "unusable_keyset_key_loud__stand_keyset_non_usable_bail_oracle",
-        what: "the condition of row `unusable_keyset_key_loud`, graded by this body.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_keyset_non_usable_bail_oracle",
         }),
     };
     StrictModeUnsafeTypeGates => {
@@ -2795,7 +2770,7 @@ define_scenarios! {
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
-            file: "tests/live/chunking_stand.rs",
+            files: &["tests/live/chunking_stand.rs"],
             stem: "stand_pool_split_resume_grows",
         }),
     };
@@ -2806,7 +2781,7 @@ define_scenarios! {
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
-            file: "tests/live/chunking_stand.rs",
+            files: &["tests/live/chunking_stand.rs"],
             stem: "stand_pool_split_gappy_key",
         }),
     };
@@ -2817,7 +2792,7 @@ define_scenarios! {
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
-            file: "tests/live/chunking_stand.rs",
+            files: &["tests/live/chunking_stand.rs"],
             stem: "stand_pool_split_keyset_recovers_a_crash",
         }),
     };
@@ -3009,6 +2984,880 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/pipeline/split.rs",
             test: "the_range_split_is_declined_exactly_where_the_seam_refuses",
+        }),
+    };
+    ChunkingKeysetAutoNonIntPkMysqlVarcharPk => {
+        matrix: Chunking,
+        id: "keyset_auto_non_int_pk__mysql_varchar_pk",
+        what: "MySQL: `mode: chunked` with no `chunk_column` over a VARCHAR primary key pages by that key and delivers the source's key set exactly, over several pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset.rs",
+            test: "keyset_varchar_pk_roundtrips_full_keyset_across_pages",
+        }),
+    };
+    ChunkingKeysetAutoNonIntPkMongoId => {
+        matrix: Chunking,
+        id: "keyset_auto_non_int_pk__mongo_id",
+        what: "MongoDB: a `page_size` export pages by `_id` across several pages; every document arrives once, with the `document` column.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_keyset_no_loss_or_dup",
+        }),
+    };
+    ChunkingKeysetExplicitChunkByKeyPostgresUuid => {
+        matrix: Chunking,
+        id: "keyset_explicit_chunk_by_key__postgres_uuid",
+        what: "PostgreSQL: explicit `chunk_by_key:` on a UUID primary key delivers the source's uuid set exactly, over several pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset.rs",
+            test: "keyset_pg_uuid_pk_via_explicit_chunk_by_key_roundtrips_full_set",
+        }),
+    };
+    ChunkingKeysetExplicitChunkByKeyMssqlNonPkUniqueIndex => {
+        matrix: Chunking,
+        id: "keyset_explicit_chunk_by_key__mssql_non_pk_unique_index",
+        what: "SQL Server: explicit `chunk_by_key:` on a unique NOT NULL column that is not the primary key is accepted and writes 3 parts for 6 rows at page size 2.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mssql_chunked.rs",
+            test: "mssql_keyset_on_non_pk_unique_index",
+        }),
+    };
+    ChunkingKeysetExplicitChunkByKeyOracleBareNumberPk => {
+        matrix: Chunking,
+        id: "keyset_explicit_chunk_by_key__oracle_bare_number_pk",
+        what: "Oracle: explicit `chunk_by_key:` on a bare NUMBER primary key delivers every row once across pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "keyset_over_a_bare_number_pk_reads_every_row_once",
+        }),
+    };
+    ChunkingKeysetResumeTwoRun => {
+        matrix: Chunking,
+        id: "keyset_resume_two_run",
+        what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset.rs",
+            body: "keyset_resume_reads_only_new_keys",
+            stem: "keyset_resume_two_run",
+        }),
+    };
+    ChunkingKeysetResumeTwoRunMongo => {
+        matrix: Chunking,
+        id: "keyset_resume_two_run__mongo",
+        what: "MongoDB: `page_size` with `resume: true`: the run after an insert adds only the new `_id`s; the manifest copies sum to the collection.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_resume_reads_only_new_since_last_run",
+        }),
+    };
+    ChunkingKeysetCompositePrimaryKey => {
+        matrix: Chunking,
+        id: "keyset_composite_primary_key",
+        what: "`chunk_by_key: [a, b]` on a composite primary key pages the table by the key tuple, more than one page, every row once (DuckDB).",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_composite.rs"],
+            stem: "composite_key_pages_every_row_once",
+        }),
+    };
+    ChunkingKeysetCompositeResumeAfterCrash => {
+        matrix: Chunking,
+        id: "keyset_composite_resume_after_crash",
+        what: "`chunk_by_key: [a, b]` with `chunk_checkpoint`: a run killed after a page resumes to every row once.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_composite.rs"],
+            stem: "composite_key_resume_after_a_crash_is_exact",
+        }),
+    };
+    ChunkingKeysetCompositeParallel => {
+        matrix: Chunking,
+        id: "keyset_composite_parallel",
+        what: "`chunk_by_key: [a, b]` with `parallel:` runs more than one range worker and reads every row once.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_composite.rs"],
+            stem: "composite_key_parallel_reads_every_row_once",
+        }),
+    };
+    ChunkingKeysetCompositeParallelResumeAfterCrash => {
+        matrix: Chunking,
+        id: "keyset_composite_parallel_resume_after_crash",
+        what: "`chunk_by_key: [a, b]` with `parallel:` and `chunk_checkpoint`: a run killed after its first range commits resumes to every row once.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_composite.rs"],
+            stem: "composite_key_parallel_resume_after_a_crash_is_exact",
+        }),
+    };
+    ChunkingKeysetParallelFanout => {
+        matrix: Chunking,
+        id: "keyset_parallel_fanout",
+        what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "parallel_keyset_fans_out_and_reads_every_key",
+            stem: "keyset_parallel_fanout",
+        }),
+    };
+    ChunkingKeysetParallelSamplerBoundedEveryDialect => {
+        matrix: Chunking,
+        id: "keyset_parallel_sampler_bounded__every_dialect",
+        what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/keyset.rs",
+            test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
+        }),
+    };
+    ChunkingKeysetParallelSamplerBoundedPostgresTuplesRead => {
+        matrix: Chunking,
+        id: "keyset_parallel_sampler_bounded__postgres_tuples_read",
+        what: "PostgreSQL: a parallel composite-key export reads at most 1.2 tuples per row, so the sampler does not scan the table (#1059).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_parallel.rs",
+            test: "parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres",
+        }),
+    };
+    ChunkingKeysetParallelSamplerStatementTimeoutPostgresCount => {
+        matrix: Chunking,
+        id: "keyset_parallel_sampler_statement_timeout__postgres_count",
+        what: "PostgreSQL: the sampler's COUNT over a text key is cancelled at `tuning.statement_timeout_s` and fails the run by RIVET_SOURCE_STATEMENT_TIMEOUT naming the setting; 0 leaves it unbounded and every row arrives.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_parallel.rs",
+            test: "a_percentile_sampler_read_obeys_the_statement_timeout_postgres",
+        }),
+    };
+    ChunkingKeysetParallelSamplerStatementTimeoutMysqlScalarRead => {
+        matrix: Chunking,
+        id: "keyset_parallel_sampler_statement_timeout__mysql_scalar_read",
+        what: "MySQL: the source's bounded scalar read is cancelled at its budget by the coded statement-timeout error, the session serves the next read, and budget 0 lets the read finish.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_parallel.rs",
+            test: "a_bounded_scalar_read_is_cancelled_at_its_budget_mysql",
+        }),
+    };
+    ChunkingKeysetParallelSamplerStatementTimeoutOfflineEveryRead => {
+        matrix: Chunking,
+        id: "keyset_parallel_sampler_statement_timeout__offline_every_read",
+        what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/keyset.rs",
+            test: "every_sampler_read_runs_under_the_statement_timeout",
+        }),
+    };
+    ChunkingKeysetParallelIncremental => {
+        matrix: Chunking,
+        id: "keyset_parallel_incremental",
+        what: "`chunk_by_key` with `parallel:` and `keyset_incremental`: an unchanged re-run adds no row and the run after an insert adds only the new keys.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_parallel.rs", "tests/live/live_oracle.rs"],
+            stem: "parallel_keyset_incremental",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionPostgresBytea => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__postgres_bytea",
+        what: "A PostgreSQL bytea unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_postgres_bytea_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMysqlBinary16 => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mysql_binary16",
+        what: "A MySQL BINARY(16) primary key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mysql_binary16_primary_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMssqlVarbinary => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mssql_varbinary",
+        what: "A SQL Server varbinary unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_varbinary_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMysqlTime => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mysql_time",
+        what: "A MySQL TIME unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mysql_time_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMysqlTinyint1 => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mysql_tinyint1",
+        what: "A MySQL TINYINT(1) unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mysql_tinyint1_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMysqlEnum => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mysql_enum",
+        what: "A MySQL ENUM unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mysql_enum_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionPostgresTime => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__postgres_time",
+        what: "A PostgreSQL time unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_postgres_time_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeAdmissionMssqlTime => {
+        matrix: Chunking,
+        id: "keyset_key_type_admission__mssql_time",
+        what: "A SQL Server time unique key is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run over several pages, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_time_unique_key",
+        }),
+    };
+    ChunkingKeysetKeyTypeReadableTypes => {
+        matrix: Chunking,
+        id: "keyset_key_type_readable_types",
+        what: "Under `chunk_by_key`, every key type in the engine's list of types the cursor reads (integer, text, date and timestamp up to microseconds among them) delivers the seeded ids exactly once over several pages; the neighbour of the keyset_key_type_admission rows that must not change.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_key_type.rs"],
+            stem: "keyset_key_types_the_cursor_reads_deliver_the_seeded_ids",
+        }),
+    };
+    ChunkingKeysetKeyTypeReadableTypesMongoStringId => {
+        matrix: Chunking,
+        id: "keyset_key_type_readable_types__mongo_string_id",
+        what: "MongoDB: a string `_id` pages through the typed cursor and the whole collection is delivered once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_typed_cursor_pages_string_id",
+        }),
+    };
+    ChunkingKeysetKeyTypeParallelSampler => {
+        matrix: Chunking,
+        id: "keyset_key_type_parallel_sampler",
+        what: "The same `chunk_by_key` key types deliver the seeded ids exactly once under `parallel:`, so each split point is read as a value its own engine reads back; PostgreSQL's list has timestamptz(6), SQL Server's datetimeoffset(6).",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_keyset_key_type.rs"],
+            stem: "keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel",
+        }),
+    };
+    ChunkingKeysetKeyTypeOracleBareNumber => {
+        matrix: Chunking,
+        id: "keyset_key_type_oracle_bare_number",
+        what: "An Oracle NUMBER with no precision keys a sequential keyset seek: integers, fractions across zero, 35 digits and both exponent extremes deliver the seeded ids once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_bare_number_keyset_key_delivers_the_seeded_ids_once_oracle",
+        }),
+    };
+    ChunkingKeysetKeyTypeOracleBareNumberParallel => {
+        matrix: Chunking,
+        id: "keyset_key_type_oracle_bare_number__parallel",
+        what: "The same bare NUMBER keys deliver the seeded ids once under `parallel:`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_bare_number_keyset_key_delivers_the_seeded_ids_once_in_parallel_oracle",
+        }),
+    };
+    ChunkingKeysetKeyTypeOracleInexactNumber => {
+        matrix: Chunking,
+        id: "keyset_key_type_oracle_inexact_number",
+        what: "Oracle FLOAT, NUMBER(12,2), NUMBER(*,2), NUMBER(5,-2), NUMBER(38,-5), NUMBER(38,39), BINARY_DOUBLE and TIMESTAMP WITH LOCAL TIME ZONE keys are refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no file written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_binary_double_a_float_a_scaled_number_and_a_local_time_zone_keyset_key_stay_refused_oracle",
+        }),
+    };
+    ChunkingKeysetKeyOracleCatalogFactUnderOverride => {
+        matrix: Chunking,
+        id: "keyset_key_oracle_catalog_fact_under_override",
+        what: "An Oracle TIMESTAMP(9) key stays refused under the timestamp_ns override at check, plan and run, and check says no override lifts it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_timestamp_9_keyset_key_under_the_timestamp_ns_override_stays_refused_oracle",
+        }),
+    };
+    ChunkingKeysetKeyOracleCatalogFactUnderOverrideNumber => {
+        matrix: Chunking,
+        id: "keyset_key_oracle_catalog_fact_under_override_number",
+        what: "Oracle FLOAT, NUMBER(12,2), NUMBER(*,2) and NUMBER(5,-2) keys stay refused under an int64 and under a string override (the two scaled NUMBERs under int64 by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_scaled_number_a_float_and_a_negative_scale_keyset_key_stay_refused_under_a_columns_override_oracle",
+        }),
+    };
+    ChunkingKeysetKeyCompositeCatalogFactMssqlDatetime27 => {
+        matrix: Chunking,
+        id: "keyset_key_composite_catalog_fact__mssql_datetime2_7",
+        what: "A SQL Server composite key whose second column is a datetime2(7) declared `timestamp` is refused at check, plan and run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_datetime2_7_composite_keyset_key_is_refused_mssql",
+        }),
+    };
+    ChunkingKeysetKeyCompositeCatalogFactOracleTimestamp9 => {
+        matrix: Chunking,
+        id: "keyset_key_composite_catalog_fact__oracle_timestamp_9",
+        what: "An Oracle composite key whose second column is a TIMESTAMP(9), with or without the timestamp_ns override, is refused at check, plan and run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_timestamp_9_composite_keyset_key_is_refused_oracle",
+        }),
+    };
+    ChunkingKeysetKeyCompositeOracleInexactNumber => {
+        matrix: Chunking,
+        id: "keyset_key_composite_oracle_inexact_number",
+        what: "An Oracle composite key whose second column is a FLOAT, or a NUMBER(12,2) under a string override, delivers the seeded ids once; the NUMBER(12,2) under an int64 override is refused by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_float_and_a_scaled_number_composite_keyset_key_deliver_the_seeded_ids_once_oracle",
+        }),
+    };
+    ChunkingKeysetKeyTypeJsonb => {
+        matrix: Chunking,
+        id: "keyset_key_type_jsonb",
+        what: "A PostgreSQL jsonb keyset key, single and composite, delivers the seeded ids once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_jsonb_keyset_key_delivers_the_seeded_ids_once_postgres",
+        }),
+    };
+    ChunkingKeysetSubMicrosecondKeyMssqlDatetime27 => {
+        matrix: Chunking,
+        id: "keyset_sub_microsecond_key__mssql_datetime2_7",
+        what: "A SQL Server datetime2(7) key declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_datetime2_7_distinct_microseconds",
+        }),
+    };
+    ChunkingKeysetSubMicrosecondKeyMssqlInsideOneMicrosecond => {
+        matrix: Chunking,
+        id: "keyset_sub_microsecond_key__mssql_inside_one_microsecond",
+        what: "The same declared key with every row inside one microsecond is refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_datetime2_7_inside_one_microsecond",
+        }),
+    };
+    ChunkingKeysetSubMicrosecondKeyMssqlDatetimeoffset7 => {
+        matrix: Chunking,
+        id: "keyset_sub_microsecond_key__mssql_datetimeoffset_7",
+        what: "A SQL Server datetimeoffset(7) key declared `timestamp_tz` is refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_datetimeoffset_7_distinct_microseconds",
+        }),
+    };
+    ChunkingKeysetSubMicrosecondKeyMssqlTimestampNs => {
+        matrix: Chunking,
+        id: "keyset_sub_microsecond_key__mssql_timestamp_ns",
+        what: "A SQL Server datetime2(7) key under the timestamp_ns override delivers the seeded ids once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_datetime2_7_key_under_the_timestamp_ns_override_delivers_the_seeded_ids_once_mssql",
+        }),
+    };
+    ChunkingKeysetSubMicrosecondKeyOracleTimestamp9 => {
+        matrix: Chunking,
+        id: "keyset_sub_microsecond_key__oracle_timestamp_9",
+        what: "An Oracle TIMESTAMP(9) key is refused at check, plan and run, with no part written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_timestamp_9_keyset_key_stays_refused_oracle",
+        }),
+    };
+    ChunkingKeysetKeyTypeAliasPostgresDomain => {
+        matrix: Chunking,
+        id: "keyset_key_type_alias__postgres_domain",
+        what: "A keyset key declared through a PostgreSQL domain over bytea is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_postgres_domain_over_bytea",
+        }),
+    };
+    ChunkingKeysetKeyTypeAliasMssqlAlias => {
+        matrix: Chunking,
+        id: "keyset_key_type_alias__mssql_alias",
+        what: "A keyset key declared through a SQL Server alias type over datetime2(7), declared `timestamp`, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_mssql_alias_type_over_datetime2_7",
+        }),
+    };
+    ChunkingKeysetKeyTypeAliasReadablePostgresDomain => {
+        matrix: Chunking,
+        id: "keyset_key_type_alias_readable__postgres_domain",
+        what: "A PostgreSQL domain over text delivers the seeded ids once over several pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "a_domain_over_text_keyset_key_delivers_the_seeded_ids_once_postgres",
+        }),
+    };
+    ChunkingKeysetKeyTypeAliasReadableMssqlAlias => {
+        matrix: Chunking,
+        id: "keyset_key_type_alias_readable__mssql_alias",
+        what: "A SQL Server alias type over datetime2(6) delivers the seeded ids once over several pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "an_alias_type_over_datetime2_6_keyset_key_delivers_the_seeded_ids_once_mssql",
+        }),
+    };
+    ChunkingKeysetKeyInitScaffoldPostgres => {
+        matrix: Chunking,
+        id: "keyset_key_init_scaffold__postgres",
+        what: "PostgreSQL `rivet init --mode chunked` writes `chunk_by_key` for a text primary key and none, with the `NOTE: no chunk key` line, for a bytea one; both written configs run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "init_scaffolds_no_keyset_key_for_a_bytea_primary_key_postgres",
+        }),
+    };
+    ChunkingKeysetKeyInitScaffoldMysql => {
+        matrix: Chunking,
+        id: "keyset_key_init_scaffold__mysql",
+        what: "MySQL `rivet init --mode chunked` writes `chunk_by_key` for a VARCHAR(16) primary key and none for a BINARY(16) one; both written configs run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "init_scaffolds_no_keyset_key_for_a_binary16_primary_key_mysql",
+        }),
+    };
+    ChunkingKeysetKeyInitScaffoldMssql => {
+        matrix: Chunking,
+        id: "keyset_key_init_scaffold__mssql",
+        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(7) and none for a time one; both written configs run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql",
+        }),
+    };
+    ChunkingKeysetUnusableKeyOnAOneChunkTablePostgres => {
+        matrix: Chunking,
+        id: "keyset_unusable_key_on_a_one_chunk_table__postgres",
+        what: "Owner decision Q11 (2026-11-03): a PostgreSQL bytea key the cursor cannot advance is refused although the table fits one chunk.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_on_a_one_chunk_table_postgres_bytea_unique_key",
+        }),
+    };
+    ChunkingKeysetUnusableKeyOnAOneChunkTableMysql => {
+        matrix: Chunking,
+        id: "keyset_unusable_key_on_a_one_chunk_table__mysql",
+        what: "A MySQL BINARY(16) key is refused although the table fits one chunk.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_on_a_one_chunk_table_mysql_binary16_primary_key",
+        }),
+    };
+    ChunkingKeysetUnusableKeyOnAOneChunkTableMssql => {
+        matrix: Chunking,
+        id: "keyset_unusable_key_on_a_one_chunk_table__mssql",
+        what: "A SQL Server datetime2(7) key declared `timestamp` is refused although the table fits one chunk.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_keyset_key_type.rs",
+            test: "keyset_key_is_refused_on_a_one_chunk_table_mssql_datetime2_7_key",
+        }),
+    };
+    ChunkingKeysetInitGeneratesForPkOffline => {
+        matrix: Chunking,
+        id: "keyset_init_generates_for_pk__offline",
+        what: "Offline, for every engine the seam does not refuse chunked mode: `rivet init` scaffolds `chunk_by_key` with `chunk_checkpoint` for a single-integer-PK table, never `chunk_column`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/mod.rs",
+            test: "generate_config_chunked_single_pk_uses_keyset",
+        }),
+    };
+    ChunkingKeysetInitGeneratesForPkOracleNumber19 => {
+        matrix: Chunking,
+        id: "keyset_init_generates_for_pk__oracle_number_19",
+        what: "Oracle: `rivet init` on a NUMBER(19) key past i64::MAX scaffolds `chunk_by_key`, and the run delivers every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "an_init_generated_config_keysets_a_number_19_key_past_i64",
+        }),
+    };
+    ChunkingKeysetInitAndPlannerAgree => {
+        matrix: Chunking,
+        id: "keyset_init_and_planner_agree",
+        what: "Offline, for every engine of `SqlEngine::ALL` and every type: `rivet init` marks a column not usable as a keyset key exactly when the planner refuses it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/mod.rs",
+            test: "init_and_the_planner_refuse_the_same_keyset_keys",
+        }),
+    };
+    ChunkingRangeAutoSingleIntPkPostgresPlanApply => {
+        matrix: Chunking,
+        id: "range_auto_single_int_pk__postgres_plan_apply",
+        what: "PostgreSQL: `plan` precomputes 3 chunk ranges for `chunk_column: id` and `apply` writes every source id.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_plan_apply.rs",
+            test: "plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges",
+        }),
+    };
+    ChunkingRangeAutoSingleIntPk => {
+        matrix: Chunking,
+        id: "range_auto_single_int_pk",
+        what: "`mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key: 4 files for 2000 rows at 500 a chunk, every row once.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_catalog_hints.rs",
+            body: "chunked_resolves_the_chunk_column_from_the_primary_key",
+            stem: "range_auto_single_int_pk",
+        }),
+    };
+    ChunkingRangeAutoSingleIntPkMongoParallelId => {
+        matrix: Chunking,
+        id: "range_auto_single_int_pk__mongo_parallel_id",
+        what: "MongoDB: `parallel: 4` over an integer `_id` delivers the whole collection.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_parallel_integer_id_no_loss_or_dup",
+        }),
+    };
+    ChunkingRangeChunkSizeMemoryMb => {
+        matrix: Chunking,
+        id: "range_chunk_size_memory_mb",
+        what: "`chunk_size_memory_mb`, with `chunk_column` named and resolved from the key, derives a chunk size below the table: every row once, in at least two parts.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_catalog_hints.rs",
+            body: "memory_budget_derives_a_chunk_size_below_the_table",
+            stem: "range_chunk_size_memory_mb",
+        }),
+    };
+    ChunkingRangeSparseGappyKeyPostgresRowCountMin => {
+        matrix: Chunking,
+        id: "range_sparse_gappy_key__postgres_row_count_min",
+        what: "PostgreSQL: range windows with no rows do not fail a `row_count_min` the export's total meets.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/gremlin.rs",
+            test: "gremlin_chunked_empty_middle_chunk_does_not_false_fire_row_count_min",
+        }),
+    };
+    ChunkingRangeSparseGappyKey => {
+        matrix: Chunking,
+        id: "range_sparse_gappy_key",
+        what: "Range chunking over a key with a wide hole (ids 1..=50 and 1001..=1050): the empty middle windows lose no row and the run completes.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "range_over_a_gappy_key_loses_no_row",
+            stem: "range_sparse_gappy_key",
+        }),
+    };
+    ChunkingRangeCrashResumeCheckpoint => {
+        matrix: Chunking,
+        id: "range_crash_resume_checkpoint",
+        what: "`chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume`: the chunk runs again (at-least-once), the manifest declares the surplus and every id survives, on both state backends.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "range_checkpoint_resume_after_a_crash_before_commit",
+            stem: "range_crash_resume_checkpoint",
+        }),
+    };
+    ChunkingRangeCrashResumeCheckpointOracleEveryHook => {
+        matrix: Chunking,
+        id: "range_crash_resume_checkpoint__oracle_every_hook",
+        what: "Oracle: every range-chunked runner (plain and checkpointed, sequential and parallel) faulted at its hooks and recovered loses no row, and a transient chunk write is retried.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_chunked_range_runner_hook_loses_nothing_on_oracle",
+        }),
+    };
+    ChunkingChunkCountN => {
+        matrix: Chunking,
+        id: "chunk_count_n",
+        what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_chunk_count",
+        }),
+    };
+    ChunkingChunkByDays => {
+        matrix: Chunking,
+        id: "chunk_by_days",
+        what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB).",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_chunk_by_days",
+        }),
+    };
+    ChunkingChunkByDaysOracleRegionNamedTstz => {
+        matrix: Chunking,
+        id: "chunk_by_days__oracle_region_named_tstz",
+        what: "Oracle: `chunk_by_days` over a region-named TIMESTAMP WITH TIME ZONE delivers every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "chunk_by_days_over_a_region_named_tstz_reads_every_row",
+        }),
+    };
+    ChunkingChunkByDaysEmptyTable => {
+        matrix: Chunking,
+        id: "chunk_by_days_empty_table",
+        what: "`chunk_by_days` over an empty table exits 0 and leaves the same files, `_SUCCESS`, manifest rows and journal as the empty table range-chunked on its id.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_empty_table_under_chunk_by_days",
+        }),
+    };
+    ChunkingSnapshotFull => {
+        matrix: Chunking,
+        id: "snapshot_full",
+        what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "full_runs_accumulate_in_one_prefix",
+            stem: "snapshot_full",
+        }),
+    };
+    ChunkingSnapshotFullOracleEverySeededTable => {
+        matrix: Chunking,
+        id: "snapshot_full__oracle_every_seeded_table",
+        what: "Oracle: every seeded table exports with the Parquet row count equal to its COUNT(*); a repeated run is not graded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_seeded_oracle_table_exports_every_row",
+        }),
+    };
+    ChunkingIncrementalCursor => {
+        matrix: Chunking,
+        id: "incremental_cursor",
+        what: "`mode: incremental` on a timestamp cursor: an unchanged second run adds nothing and the run after an insert delivers exactly the new rows in one more file.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "incremental_third_run_delivers_only_the_new_rows",
+            stem: "incremental_cursor",
+        }),
+    };
+    ChunkingGuardSparseBailWarn => {
+        matrix: Chunking,
+        id: "guard_sparse_bail_warn",
+        what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_sparse_guard",
+        }),
+    };
+    ChunkingGuardNullKeyedRangeBail => {
+        matrix: Chunking,
+        id: "guard_null_keyed_range_bail",
+        what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_null_keyed_bail",
+        }),
+    };
+    ChunkingGuardKeysetNonUsableKeyBail => {
+        matrix: Chunking,
+        id: "guard_keyset_non_usable_key_bail",
+        what: "`chunk_by_key` on a NOT NULL column with no unique index is refused as no usable keyset key.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "keyset_key_with_no_unique_index_bails",
+            stem: "guard_keyset_non_usable_key_bail",
+        }),
+    };
+    ChunkingGuardKeysetNonUsableKeyBailMssqlNullableUnique => {
+        matrix: Chunking,
+        id: "guard_keyset_non_usable_key_bail__mssql_nullable_unique",
+        what: "SQL Server: `chunk_by_key` on a nullable UNIQUE column is refused, the refusal naming NOT NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mssql_chunked.rs",
+            test: "roast_mssql_chunk_by_key_on_a_nullable_unique_key_bails_loud",
+        }),
+    };
+    ChunkingGuardKeysetNonUsableKeyBailMongoHeterogeneousId => {
+        matrix: Chunking,
+        id: "guard_keyset_non_usable_key_bail__mongo_heterogeneous_id",
+        what: "MongoDB: paging over an `_id` of two BSON types is refused naming the cause, and the full scan of the same collection reads every `_id`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
+        }),
+    };
+    ChunkingKeysetUnsignedKeyCompleteness => {
+        matrix: Chunking,
+        id: "keyset_unsigned_key_completeness",
+        what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_keyset_unsigned_key_completeness_mysql",
+        }),
+    };
+    ChunkingKeysetUnsignedKeyCompletenessCursorExtraction => {
+        matrix: Chunking,
+        id: "keyset_unsigned_key_completeness__cursor_extraction",
+        what: "Offline: the cursor read-back takes a UInt64 value near u64::MAX from a batch.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/sink/cursor.rs",
+            test: "cursor_unsigned_integers_field_bug",
+        }),
+    };
+    ChunkingGuardSmallTableSnapshotEscape => {
+        matrix: Chunking,
+        id: "guard_small_table_snapshot_escape",
+        what: "PostgreSQL: `plan` keeps a small table chunked when `chunk_checkpoint: true` is explicit, instead of downgrading it to one snapshot pass.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/roast_small_table_escape.rs",
+            test: "roast_small_table_escape_respects_explicit_chunk_checkpoint",
+        }),
+    };
+    ChunkingGuardStaleLowEstimateKeepsChunked => {
+        matrix: Chunking,
+        id: "guard_stale_low_estimate_keeps_chunked",
+        what: "`mode: chunked` over a table larger than chunk_size whose catalog estimate is stale and small: `check` names range chunking and `run` writes one part per chunk.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
+        }),
+    };
+    ChunkingRangeQueryAliasesChunkColumn => {
+        matrix: Chunking,
+        id: "range_query_aliases_chunk_column",
+        what: "`query:` renames another column to the chunk column's name: the windows come from the query's own output and its rows are delivered.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_planner_zero_rows.rs"],
+            stem: "a_query_that_aliases_the_chunk_column_delivers_its_rows",
+        }),
+    };
+    ChunkingRangeQueryNonAsciiText => {
+        matrix: Chunking,
+        id: "range_query_non_ascii_text",
+        what: "A chunked `query:` holding non-ASCII text before its outer FROM delivers the rows and the literal of the same query spelled in ASCII.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_non_ascii_query.rs"],
+            stem: "a_chunked_query_holding_non_ascii_text_delivers_its_rows",
+        }),
+    };
+    ChunkingKeysetParallelIncrementalNarrowIntKey => {
+        matrix: Chunking,
+        id: "keyset_parallel_incremental_narrow_int_key",
+        what: "Parallel `keyset_incremental` on a narrow integer key (SMALLINT; NUMBER(5) on Oracle): run 1 delivers every row, run 2 only the keys added since, each once.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_planner_zero_rows.rs"],
+            stem: "parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows",
+        }),
+    };
+    ChunkingGuardProbeValueOfUnreadableType => {
+        matrix: Chunking,
+        id: "guard_probe_value_of_unreadable_type",
+        what: "PostgreSQL: a range probe whose non-NULL value the adapter cannot read is refused naming the type; over an empty table the same config is an empty success.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_planner_zero_rows.rs",
+            test: "a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres",
         }),
     };
 }

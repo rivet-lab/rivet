@@ -4,6 +4,7 @@
 #
 # A row is a condition and its test bodies; `code:` names the registered codes the condition raises. Every refusal, integrity and internal code of `codes::ALL`
 # has at least one row (tests/offline/scenario_matrix_guard.rs). Columns = `SourceType::ALL`; a row whose body takes a `SourceType` has a cell per column.
+# The sparse range plan and the unusable keyset key are graded by the guard_* rows of docs/chunking-matrix.yaml.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
@@ -204,46 +205,6 @@ scenarios:
     code: [RIVET_SOURCE_CONNECT_FAILED]
     varies: none
     cell: { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }
-
-  - id: sparse_range_plan_guard
-    what: "a sparse range-chunk key that would blow up into thousands of near-empty windows → bail (PG/MSSQL, scan-free estimate proves ≥4×) or loud warn (MySQL, no trustworthy estimate)"
-    varies: none
-    cell: { test: stand_sparse_guard_postgres }
-
-  - id: sparse_range_plan_guard__stand_sparse_guard_mysql
-    what: "the condition of row `sparse_range_plan_guard`, graded by this body."
-    varies: none
-    cell: { test: stand_sparse_guard_mysql }
-
-  - id: sparse_range_plan_guard__stand_sparse_guard_mssql
-    what: "the condition of row `sparse_range_plan_guard`, graded by this body."
-    varies: none
-    cell: { test: stand_sparse_guard_mssql }
-
-  - id: sparse_range_plan_guard__stand_sparse_guard_oracle
-    what: "the condition of row `sparse_range_plan_guard`, graded by this body."
-    varies: none
-    cell: { test: stand_sparse_guard_oracle }
-
-  - id: unusable_keyset_key_loud
-    what: "keyset requested on a key that isn't single-column NOT NULL UNIQUE/PK (or a heterogeneous BSON _id on Mongo) → bail pointing at the fix; the full scan stays the working remediation"
-    varies: none
-    cell: { test: stand_keyset_non_usable_bail_postgres }
-
-  - id: unusable_keyset_key_loud__stand_keyset_non_usable_bail_mysql
-    what: "the condition of row `unusable_keyset_key_loud`, graded by this body."
-    varies: none
-    cell: { test: stand_keyset_non_usable_bail_mysql }
-
-  - id: unusable_keyset_key_loud__mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works
-    what: "the condition of row `unusable_keyset_key_loud`, graded by this body."
-    varies: none
-    cell: { test: mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works }
-
-  - id: unusable_keyset_key_loud__stand_keyset_non_usable_bail_oracle
-    what: "the condition of row `unusable_keyset_key_loud`, graded by this body."
-    varies: none
-    cell: { test: stand_keyset_non_usable_bail_oracle }
 
   - id: strict_mode_unsafe_type_gates
     what: "--strict + an unsafe/unsupported source type (or a target-Fail type) → non-zero exit naming the column; without --strict, a printed un-gated note"

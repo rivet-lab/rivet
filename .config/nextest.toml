@@ -90,7 +90,7 @@ filter = 'test(=live_cdc_harm::a_mongo_cdc_drain_reads_the_oplog_not_the_collect
 threads-required = 'num-test-threads'
 
 [[profile.default.overrides]]
-filter = 'test(/_oracle$/)'
+filter = 'test(/_oracle(::(sqlite|postgres))?$/)'
 test-group = 'oracle'
 
 [profile.pr]

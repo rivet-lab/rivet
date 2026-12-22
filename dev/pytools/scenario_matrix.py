@@ -1,4 +1,4 @@
-"""Scenario matrices and their wrapper cells generated from the registry in tests/scenarios/src/attr.rs (design rule 18)."""
+"""Scenario matrices, their wrapper cells and their per-engine live cells, generated from the registry in tests/scenarios/src/attr.rs (design rule 18)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools import generated_regions  # noqa: E402
+from dev.pytools import contract_cells, generated_regions  # noqa: E402
 from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 
 BEGIN = generated_regions.SCENARIO
 CELLS = generated_regions.SCENARIO_FILE
+LIVE = generated_regions.SCENARIO_LIVE
+STATE_PARAM = "&StateCell"
 CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
 MAX_WIDTH = 100
 SUITE = "tests/offline_suite.rs"
@@ -81,13 +83,65 @@ def cells_text(current: str, matrices: list[dict]) -> str | None:
         raise AxisError(str(e)) from e
 
 
+def live_rows(registry: dict) -> dict[str, list[dict]]:
+    """Each live body file and the cells the registry generates into it, in registry order."""
+    out: dict[str, list[dict]] = {}
+    for matrix in registry["matrices"]:
+        for row in matrix["rows"]:
+            for c in row["cells"]:
+                if c.get("live"):
+                    out.setdefault(c["live"]["file"], []).append(c)
+    return out
+
+
+def live_cell(known: tuple, rel: str, text: str, c: dict) -> contract_cells.Cell:
+    """The generated test of one engine over a live body: `fn <body>(engine)`, or `fn <body>(engine, &StateCell)` as one test per state backend."""
+    features, urls, seconds, variants = known
+    body, variant, key = c["live"]["body"], c["live"]["variant"], c["column"]
+    where = f"{rel}: the cell `{c['test']}`"
+    if not contract_cells.fn_head(body).search(text):
+        raise AxisError(f"{where} calls `fn {body}(`, which the file does not define")
+    types = contract_cells.param_types(text, body)
+    binders, words = contract_cells.binders_for(ROOT, text), contract_cells.engine_words(ROOT, text)
+    engine = contract_cells.engine_expr(where, body, 0, types[0], binders, words, variant) if types else None
+    if engine is None or types[1:] not in ([], [STATE_PARAM]):
+        raise AxisError(f"{where}: `{body}` takes the engine, then at most `{STATE_PARAM}`, not {types}")
+    escapes = contract_cells.recorder_escapes(urls, text, body)
+    if escapes:
+        raise AxisError(f"{where}: `{body}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const")
+    second = contract_cells.second_service(seconds, variants, text, body, variant)
+    reason = contract_cells.reason({}, {"id": c["test"], key: {}}, key, {}, second)
+    return contract_cells.Cell(c["test"], body, (engine,), reason, key if key in features else None, variant, len(types) == 2)
+
+
+def live_files(root: Path, registry: dict) -> dict[str, str]:
+    """Each live body file with its one region rewritten: the generated cells, or no region where no row generates into it."""
+    rows = live_rows(registry)
+    holding = {p.relative_to(root).as_posix() for p in generated_regions.rust_files(root) if LIVE in p.read_text()}
+    if not rows and not holding:
+        return {}
+    urls = contract_cells.tree(ROOT).urls
+    known = (contract_cells.features(ROOT), urls, contract_cells.second_databases(ROOT), contract_cells.engine_variants(ROOT))
+    out = {}
+    for rel in sorted(rows.keys() | holding):
+        if not (root / rel).is_file():
+            raise AxisError(f"{rel}: a row names a live body file that does not exist")
+        text = (root / rel).read_text()
+        try:
+            region = "\n".join(live_cell(known, rel, text, c).render() for c in rows.get(rel, [])) or None
+            out[rel] = generated_regions.with_regions(text, LIVE, region)
+        except ValueError as e:
+            raise AxisError(str(e)) from e
+    return out
+
+
 def wanted(root: Path, registry: dict) -> dict[str, str | None]:
-    """Every file the registry makes: each matrix file and the wrapper file; None marks a file that must be absent."""
+    """Every file the registry makes: each matrix file, the wrapper file and each live body file; None marks a file that must be absent."""
     matrices = registry["matrices"]
     cells = root / CELLS
     out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
     out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
-    return out
+    return out | live_files(root, registry)
 
 
 def difference(rel: str, have: str, want: str) -> str:
@@ -99,6 +153,8 @@ def difference(rel: str, have: str, want: str) -> str:
         while line < len(lines) and not lines[line - 1].strip():
             line += 1
         message = f"{rel}:{line}: committed nothing, generated `{lines[line - 1]}`"
+    while line < len(lines) and lines[line - 1].startswith("#["):
+        line += 1
     named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )(\w+)", text))]
     return f"{message} (row `{named[-1]}`)" if named else message
 
@@ -120,7 +176,8 @@ def stale(root: Path, registry: dict) -> list[str]:
     declared = suite.exists() and MOD_LINE in suite.read_text()
     if (want_all[CELLS] is not None) != declared:
         out.append(f"{SUITE}: the `mod scenario_cells;` declaration must exist exactly when a row has a wrapper")
-    return out + [m for m in generated_regions.foreign(root, {BEGIN: {root / CELLS}}) if BEGIN in m]
+    owned = {BEGIN: {root / CELLS}, LIVE: {root / rel for rel in live_rows(registry)}}
+    return out + [m for m in generated_regions.foreign(root, owned) if f"`{BEGIN}`" in m or f"`{LIVE}`" in m]
 
 
 def write(root: Path, registry: dict) -> None:
@@ -155,6 +212,72 @@ FIXTURE = {
         }
     ]
 }
+
+
+LIVE_FILE = "tests/live/fixture.rs"
+LIVE_BODIES = """use crate::common::*;
+use rivet::config::SourceType;
+
+/// A body over the engine.
+fn holds(kind: SourceType) {
+    let _ = kind;
+}
+
+/// A body over the engine and its state.
+fn keeps(kind: SourceType, state: &StateCell) {
+    let _ = (kind, state);
+}
+
+/// A body that takes no engine.
+fn loose(flag: bool) {
+    let _ = flag;
+}
+"""
+
+
+def live_registry(body: str, stem: str, variants: list[str]) -> dict:
+    """A fixture registry of one row whose cells live in `LIVE_FILE`, one per variant."""
+    cells = [{"column": v.lower(), "test": f"{stem}_{v.lower()}", "wrapper": None, "live": {"file": LIVE_FILE, "body": body, "variant": v}} for v in variants]
+    return {"matrices": [{"slug": "live", "header": "# header\n\n", "axis": "SourceType", "columns": [v.lower() for v in variants], "rows": [{"id": stem, "what": "one live body", "axis": "columns", "cells": cells}]}]}
+
+
+def live_self_test() -> None:
+    """The live cells over a fixture: the region written, each way it goes stale and each body refused."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "docs").mkdir()
+        (root / "tests/live").mkdir(parents=True)
+        (root / "tests/offline").mkdir()
+        (root / SUITE).write_text("// suite\n")
+        (root / LIVE_FILE).write_text(LIVE_BODIES)
+        plain = live_registry("holds", "a_row", ["Postgres", "Oracle"])
+        write(root, plain)
+        assert stale(root, plain) == [], stale(root, plain)
+        text = (root / LIVE_FILE).read_text()
+        assert "fn a_row_postgres() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    holds(SourceType::Postgres)\n}\n" in text, text
+        assert '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: requires docker compose stand"]\nfn a_row_oracle()' in text, text
+        cell = text[text.index("#[test]") : text.index('#[cfg(feature = "oracle")]')]
+        (root / LIVE_FILE).write_text(text.replace(cell, ""))
+        assert "(row `a_row_postgres`)" in stale(root, plain)[0], stale(root, plain)
+        (root / LIVE_FILE).write_text(text.replace("holds(SourceType::Oracle)", "holds(SourceType::Postgres)"))
+        assert "(row `a_row_oracle`)" in stale(root, plain)[0], stale(root, plain)
+        (root / LIVE_FILE).write_text(text)
+        grown = live_registry("holds", "a_row", ["Postgres", "Oracle", "Mysql"])
+        assert any(LIVE_FILE in m and "a_row_mysql" in m for m in stale(root, grown)), stale(root, grown)
+        kept = live_registry("keeps", "b_row", ["Mysql"])
+        write(root, kept)
+        text = (root / LIVE_FILE).read_text()
+        assert "fn b_row_mysql(state: &StateCell) {\n    let _driven = Driven::stack(SourceType::Mysql);\n    keeps(SourceType::Mysql, state)\n}\nstate_cells!(fn b_row_mysql);\n" in text and "a_row" not in text, text
+        none = {"matrices": [dict(kept["matrices"][0], rows=[])]}
+        assert any(LIVE_FILE in m for m in stale(root, none)), "a region no row generates is stale"
+        write(root, none)
+        assert (root / LIVE_FILE).read_text().rstrip() == LIVE_BODIES.rstrip(), "the region is dropped"
+        for case, body in {"a body the file does not define": "renamed", "a body that takes no engine": "loose"}.items():
+            try:
+                wanted(root, live_registry(body, "c_row", ["Mysql"]))
+            except AxisError:
+                continue
+            raise AssertionError(f"{case}: generated without a refusal")
 
 
 def self_test() -> None:
@@ -207,6 +330,7 @@ def self_test() -> None:
         except AxisError:
             continue
         raise AssertionError(f"{case}: generated without a refusal")
+    live_self_test()
     print("scenario_matrix self-test: ok")
 
 
@@ -229,7 +353,7 @@ def main(argv: list[str]) -> int:
             return 1
         rows = [r for m in registry["matrices"] for r in m["rows"]]
         print(json.dumps({"rows": len(rows), "cells": sum(len(r["cells"]) for r in rows)}, sort_keys=True))
-    except AxisError as e:
+    except (AxisError, contract_cells.MatrixError) as e:
         print(e, file=sys.stderr)
         return 1
     return 0

@@ -1,5 +1,7 @@
 //! order_equals_seek: every engine of the test layer has key-type rows and every seeking mode is graded, read from the code.
 
+use rivet::config::capability::{Capability, EngineCapabilities as _};
+use rivet::config::{ExportMode, SourceType};
 use std::path::PathBuf;
 
 fn read(rel: &str) -> String {
@@ -66,7 +68,12 @@ fn every_mode_is_graded_and_every_engine_has_a_live_test() {
             "Mode::{m} is not in MODES"
         );
     }
-    for e in ["postgres", "mysql", "mssql", "oracle"] {
+    let seeks = |e: &SourceType| {
+        e.refusal(Capability::Mode(ExportMode::Incremental))
+            .is_none()
+    };
+    for e in SourceType::ALL.into_iter().filter(seeks) {
+        let e = e.key_name();
         assert!(
             live.contains(&format!("fn order_equals_seek_{e}()")),
             "no live test for {e}"

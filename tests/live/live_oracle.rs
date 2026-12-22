@@ -337,57 +337,6 @@ fn keyset_over_a_bare_number_pk_reads_every_row_once() {
     );
 }
 
-/// An incremental TIMESTAMP cursor: run 2 reads only what run 1 had not.
-/// The cursor is re-injected as text and converted by the pinned NLS mask.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_incremental_timestamp_cursor_resumes_past_the_last_row() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_inc",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         + NUMTODSINTERVAL(LEVEL * 7, 'MINUTE') / 1000000 FROM dual CONNECT BY LEVEL <= 50",
-        t.name()
-    ));
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(t.name())
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT")
-        .dest_path(out.path().to_path_buf());
-    let r1 = rig.run_args(&[]);
-    assert!(
-        r1.status.success(),
-        "{}",
-        String::from_utf8_lossy(&r1.stderr)
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT 50 + LEVEL, TIMESTAMP '2025-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 7",
-        t.name()
-    ));
-    let r2 = rig.run_args(&[]);
-    assert!(
-        r2.status.success(),
-        "{}",
-        String::from_utf8_lossy(&r2.stderr)
-    );
-    let mut all: Vec<i64> = Vec::new();
-    for e in std::fs::read_dir(out.path()).unwrap().flatten() {
-        if e.path().extension().is_some_and(|x| x == "parquet") {
-            all.extend(parquet_cells_file(&e.path()));
-        }
-    }
-    all.sort_unstable();
-    assert_eq!(
-        all,
-        (1..=57).collect::<Vec<_>>(),
-        "each row exactly once across two runs"
-    );
-}
-
 /// The ids in one parquet file, with multiplicity.
 fn parquet_cells_file(p: &Path) -> Vec<i64> {
     let bytes = bytes::Bytes::from(std::fs::read(p).unwrap());
@@ -962,41 +911,6 @@ fn assert_ok(run: &std::process::Output, ctx: &str) {
     );
 }
 
-/// Parallel keyset samples its range boundaries through a derived table Oracle must accept.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn parallel_keyset_reads_every_row_once() {
-    require_alive(LiveService::Oracle);
-    let t = seed_oracle_numeric_table(3_000);
-    let out = tempfile::tempdir().unwrap();
-    let run = Rig::oracle_batch(t.name())
-        .mode("chunked")
-        .export_line("chunk_by_key: ID")
-        .export_line("parallel: 4")
-        .export_line("chunk_size: 400")
-        .dest_path(out.path().to_path_buf())
-        .run_args(&[]);
-    assert_ok(&run, "parallel keyset");
-    assert_every_row_once(out.path(), t.name(), "parallel keyset");
-    let workers = range_workers(out.path());
-    assert!(
-        workers >= 2,
-        "parallel: 4 must fan out to several range workers, got {workers}"
-    );
-}
-
-/// Distinct `_pk_w<range>_` tokens among the part names in `dir`: the range workers that wrote.
-fn range_workers(dir: &Path) -> usize {
-    files_with_extension(dir, "parquet")
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_str()?;
-            Some(name.split("_pk_w").nth(1)?.split('_').next()?.to_string())
-        })
-        .collect::<std::collections::BTreeSet<String>>()
-        .len()
-}
-
 /// `ID NUMBER(18) PRIMARY KEY, PAYLOAD NUMBER(9)` holding ids `1..=rows`.
 fn int_key_table(prefix: &str, rows: i64) -> OracleTable {
     let t = OracleTable::create(
@@ -1052,13 +966,6 @@ fn keyset_incremental_three_runs(prefix: &str, extra: &[&str]) {
         (1_500, 1_500),
         "the run-unique manifest copies sum run 1 and run 3 to the source's own count"
     );
-}
-
-/// Keyset with a chunk checkpoint and `keyset_incremental`: a second run reads only keys past the stored one.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn keyset_checkpoint_resume_second_run_captures_only_new_keys_oracle() {
-    keyset_incremental_three_runs("ora_kinc", &[]);
 }
 
 /// The same three runs through the parallel keyset runner.

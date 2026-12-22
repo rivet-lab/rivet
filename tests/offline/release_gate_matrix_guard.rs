@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
+use rivet::config::SourceType;
 use serde_yaml_ng::Value;
 
 const GATE_MATRIX: &str = "docs/release-gate-matrix.yaml";
@@ -51,7 +52,10 @@ fn gate_py() -> Vec<PathBuf> {
     );
     out
 }
-const ENGINES: [&str; 5] = ["postgres", "mysql", "mssql", "mongo", "oracle"];
+/// Every engine's key name, the columns each row must hold.
+fn engine_columns() -> [&'static str; SourceType::ALL.len()] {
+    SourceType::ALL.map(SourceType::key_name)
+}
 
 // Total admitted gaps = scenario `gap` cells + preflight/infra `status: gap` +
 // grid version gaps. Shrink-only: LOWER when a gap is filled; never raise.
@@ -149,21 +153,7 @@ fn grid_matches_the_oracle_matrix_versions() {
     let grid = gate.get("grid").expect("gate matrix has a `grid`");
     let engines = oracle.get("engines").expect("oracle matrix has `engines`");
 
-    // r5 bughunt: this hand-typed list is ungoverned by the generative
-    // column-completeness guard (it iterates only the non-EXEMPT MATRICES),
-    // so a new SourceType variant would leave this matrix un-forced. Assert
-    // the list IS the enum — add a variant to SourceType and this goes RED
-    // until the matrix (and this const) gain the column.
-    {
-        let derived = super::chunking_matrix_guard::source_engine_variants();
-        let listed: std::collections::HashSet<String> =
-            ENGINES.iter().map(|e| e.to_string()).collect();
-        assert_eq!(
-            listed, derived,
-            "ENGINES hand-list drifted from the SourceType enum: listed {listed:?} vs enum {derived:?}"
-        );
-    }
-    for eng in ENGINES {
+    for eng in engine_columns() {
         let gated: BTreeSet<String> = grid
             .get(eng)
             .and_then(|e| e.get("gated"))
@@ -312,7 +302,7 @@ fn every_scenario_covers_all_engines_with_a_valid_cell() {
     let gate = load(GATE_MATRIX);
     for s in seq(&gate, "scenarios") {
         let id = scalar(s.get("id").unwrap());
-        for eng in ENGINES {
+        for eng in engine_columns() {
             let cell = s.get(eng).unwrap_or_else(|| {
                 panic!("scenario `{id}` is missing a cell for `{eng}` (column-completeness)")
             });
@@ -330,7 +320,7 @@ fn gaps_do_not_exceed_the_ratchet() {
     let mut gaps = 0usize;
 
     for s in seq(&gate, "scenarios") {
-        for eng in ENGINES {
+        for eng in engine_columns() {
             if s.get(eng).and_then(cell_kind) == Some("gap") {
                 gaps += 1;
             }

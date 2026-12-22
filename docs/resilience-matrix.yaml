@@ -103,9 +103,9 @@ scenarios:
   - id: chunked_crash_after_chunk_file_atleastonce
     what: "crash after a chunk file, before its commit → resume re-runs the chunk (at-least-once, no loss)"
     needs: [mode_chunked]
-    postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
+    postgres: { test: range_crash_resume_checkpoint_postgres }
+    mysql:    { test: range_crash_resume_checkpoint_mysql }
+    mssql:    { test: range_crash_resume_checkpoint_mssql }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   - id: parallel_chunked_crash_recovery
@@ -130,16 +130,16 @@ scenarios:
     postgres: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
     mysql:    { test: mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
     mssql:    { test: mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
-    mongo:    { test: mongo_batch_two_rapid_runs_into_same_prefix_do_not_clobber }
+    mongo:    { test: snapshot_full_mongo }
     oracle:   { test: rapid_incremental_runs_into_one_prefix_keep_every_part_oracle }
 
   - id: part_name_no_clobber_keyset_checkpoint
     what: "keyset/chunk-checkpoint resume: second run captures only new keys, prior parts survive (ms-stamped, run-unique)"
-    postgres: { test: keyset_checkpoint_resume_pg_second_run_captures_only_new_keys }
-    mysql:    { test: keyset_checkpoint_resume_second_run_captures_only_new_keys }
-    mssql:    { test: keyset_checkpoint_resume_mssql_second_run_captures_only_new_keys }
+    postgres: { test: keyset_resume_two_run_postgres }
+    mysql:    { test: keyset_resume_two_run_mysql }
+    mssql:    { test: keyset_resume_two_run_mssql }
     mongo:    { test: mongo_batch_resume_reads_only_new_since_last_run }
-    oracle:   { test: keyset_checkpoint_resume_second_run_captures_only_new_keys_oracle }
+    oracle:   { test: keyset_resume_two_run_oracle }
 
   # ── real-signal faults (not panic hooks) ──────────────────────────────────
   - id: sigkill_commit_window

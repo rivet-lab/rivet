@@ -2774,6 +2774,24 @@ mod tests {
         assert!(!tail.contains("chunk_by_key"), "{tail}");
     }
 
+    /// Every engine that accepts `mode: chunked` has a dialect, so a test over `SqlEngine::ALL` covers every engine that pages a key.
+    #[test]
+    fn every_engine_that_chunks_has_a_dialect() {
+        use crate::config::capability::{Capability, EngineCapabilities as _};
+        use crate::config::{ExportMode, SourceType};
+        let chunked = SourceType::ALL.into_iter().filter(|kind| {
+            kind.refusal(Capability::Mode(ExportMode::Chunked))
+                .is_none()
+        });
+        let dialects = crate::sql::dialect::SqlEngine::ALL.map(|e| e.source_type().key_name());
+        assert_eq!(
+            chunked
+                .map(|kind| kind.key_name())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(dialects)
+        );
+    }
+
     /// Init marks a column `not_keyset` exactly when the planner's `admit_keyset_keys` refuses it, for every type on every engine.
     #[test]
     fn init_and_the_planner_refuse_the_same_keyset_keys() {
@@ -2781,12 +2799,7 @@ mod tests {
         use crate::source::TableIntrospection;
         use crate::source::keyset_key::Wider;
         use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
-        for source in [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-        ] {
+        for source in crate::sql::dialect::SqlEngine::ALL.map(|e| e.source_type()) {
             for fact in [
                 None,
                 Some(Wider::FinerTimestamp),
@@ -2964,43 +2977,63 @@ mod tests {
 
     #[test]
     fn generate_config_chunked_single_pk_uses_keyset() {
-        let info = make_table(
-            2_000_000,
-            vec![col("id", "bigint", true), col("name", "text", false)],
-        );
-        let yaml = yaml_scaffold::generate_config(
-            &info,
-            "postgresql://localhost/db",
-            &super::SourceProvenance::Inline,
-            &InitYamlDestination::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(yaml.contains("mode: chunked"), "got:\n{yaml}");
-        assert!(yaml.contains("chunk_by_key: id"), "got:\n{yaml}");
-        assert!(
-            !yaml.contains("\n    chunk_column:"),
-            "PK must keyset, not range-chunk:\n{yaml}"
-        );
-        assert!(
-            !yaml.contains("\n    parallel:"),
-            "keyset must not emit parallel:\n{yaml}"
-        );
-        assert!(
-            yaml.contains("\n    chunk_checkpoint: true"),
-            "keyset must default chunk_checkpoint on (safe crash-recovery):\n{yaml}"
-        );
-        assert!(
-            yaml.contains("# keyset_incremental: true"),
-            "append-only incremental must be a commented opt-in:\n{yaml}"
-        );
-        assert!(yaml.contains("table: orders"), "got:\n{yaml}");
-        assert!(
-            !yaml.contains("query:"),
-            "keyset must use table:, not query:\n{yaml}"
-        );
-        assert!(yaml.contains("meta_columns:"), "got:\n{yaml}");
+        use crate::config::capability::{Capability, EngineCapabilities as _};
+        use crate::config::{ExportMode, SourceType};
+        let chunked = |kind: &&SourceType| {
+            kind.refusal(Capability::Mode(ExportMode::Chunked))
+                .is_none()
+        };
+        for kind in SourceType::ALL.iter().filter(chunked) {
+            let mut info = make_table(
+                2_000_000,
+                vec![col("id", "bigint", true), col("name", "text", false)],
+            );
+            if !yaml_scaffold::table_form_ok(&info, *kind) {
+                info.table = info.table.to_uppercase();
+                info.columns
+                    .iter_mut()
+                    .for_each(|c| c.name = c.name.to_uppercase());
+            }
+            let yaml = yaml_scaffold::generate_config(
+                &info,
+                &format!("{}://localhost/db", kind.key_name()),
+                &super::SourceProvenance::Inline,
+                &InitYamlDestination::default(),
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                yaml.contains(&format!("type: {}", kind.key_name())),
+                "got:\n{yaml}"
+            );
+            assert!(yaml.contains("mode: chunked"), "got:\n{yaml}");
+            let key = format!("chunk_by_key: {}", info.columns[0].name);
+            assert!(yaml.contains(&key), "got:\n{yaml}");
+            assert!(
+                !yaml.contains("\n    chunk_column:"),
+                "PK must keyset, not range-chunk:\n{yaml}"
+            );
+            assert!(
+                !yaml.contains("\n    parallel:"),
+                "keyset must not emit parallel:\n{yaml}"
+            );
+            assert!(
+                yaml.contains("\n    chunk_checkpoint: true"),
+                "keyset must default chunk_checkpoint on (safe crash-recovery):\n{yaml}"
+            );
+            assert!(
+                yaml.contains("# keyset_incremental: true"),
+                "append-only incremental must be a commented opt-in:\n{yaml}"
+            );
+            let table = format!("table: {}", info.table);
+            assert!(yaml.contains(&table), "got:\n{yaml}");
+            assert!(
+                !yaml.contains("query:"),
+                "keyset must use table:, not query:\n{yaml}"
+            );
+            assert!(yaml.contains("meta_columns:"), "got:\n{yaml}");
+        }
     }
 
     #[test]

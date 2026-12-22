@@ -53,13 +53,16 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 
 // 0 -> 1037 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 moves the probes into the seed and clones a template, step 4's dated DDL-subject ledger holds the rest.
 // 1037 -> 1035 (2026-12-19): ADR-0043 H14 step 4 PR 1, the live-test create sites of tests/common/sql_engine.rs and the clone helper share one statement.
-const CREATE_TABLE_PIN: usize = 1035; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 1035 -> 1024 (2026-12-21): the per-engine copies of the chunking rows are one seeded body each.
+const CREATE_TABLE_PIN: usize = 1024; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
-const INSERT_PIN: usize = 1500; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1500 -> 1483 (2026-12-21): the per-engine copies of the chunking rows are one seeded body each.
+const INSERT_PIN: usize = 1483; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
-const DROP_PIN: usize = 820; // ratchet-pin: statement-drop (review 2027-02-01)
+// 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
+const DROP_PIN: usize = 812; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)

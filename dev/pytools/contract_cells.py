@@ -62,18 +62,22 @@ class Cell(NamedTuple):
     reason: str
     feature: str | None
     variant: str
+    state: bool = False
 
     def render(self) -> str:
         """The cell as rustfmt writes it."""
         gate = f'#[cfg(feature = "{self.feature}")]\n' if self.feature else ""
-        inline = ", ".join(self.args)
+        args = self.args + (("state",) if self.state else ())
+        inline = ", ".join(args)
         call = f"    {self.body}({inline})"
         if len(call) > MAX_WIDTH or len(inline) > FN_CALL_WIDTH:
-            call = f"    {self.body}(\n" + "".join(f"        {a},\n" for a in self.args) + "    )"
-        sig = f"fn {self.name}()"
+            call = f"    {self.body}(\n" + "".join(f"        {a},\n" for a in args) + "    )"
+        sig = f"fn {self.name}({'state: &StateCell' if self.state else ''})"
         head = f"{sig} {{" if len(sig) + 2 <= MAX_WIDTH else f"{sig}\n{{" if len(sig) <= MAX_WIDTH else f"{sig}\n {{"
         kind = "gate_only" if self.reason.startswith(GATE_ONLY) else "stack"
         driven = f"    let _driven = Driven::{kind}(SourceType::{self.variant});"
+        if self.state:
+            return f"{gate}{head}\n{driven}\n{call}\n}}\n{gate}state_cells!(fn {self.name});\n"
         return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{driven}\n{call}\n}}\n'
 
 

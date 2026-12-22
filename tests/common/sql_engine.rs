@@ -50,6 +50,52 @@ impl LiveSource {
     }
 }
 
+/// A seeded full-mode export: its rig, its key column and the parts one run writes where the engine fixes that count.
+pub struct SeededFull {
+    pub rig: Rig,
+    pub key: &'static str,
+    pub parts: Option<usize>,
+    _source: Box<dyn std::any::Any>,
+}
+
+/// A full export of `kind` over a source holding the keys `1..=n`, delivering into a directory DuckDB reads.
+pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
+    let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
+    {
+        LiveSource::Sql(e) => {
+            e.alive();
+            let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
+            let (table, guard) = e.create("seeded_full", &columns);
+            e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
+            let rig = e
+                .rig(&table)
+                .query(&format!("SELECT id, name FROM {table}"));
+            (rig, "id", Some(1), guard)
+        }
+        LiveSource::Mongo => {
+            require_alive(LiveService::Mongo);
+            let db = unique_name("seeded_full");
+            let url = mongo_url(kind, &db);
+            let source = super::MongoTest::connect_url(&url, &db);
+            source.seed_int_id("t", n);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&url)
+                .mongo("page_size: 50");
+            let guard = MongoCollection {
+                db: source,
+                name: "t".to_string(),
+            };
+            (rig, "_id", None, Box::new(guard))
+        }
+    };
+    SeededFull {
+        rig: rig.mode("full").duckdb_oracle(),
+        key,
+        parts,
+        _source: source,
+    }
+}
+
 /// The SQL engine of `kind`, for a body whose matrix row grades no MongoDB cell.
 pub fn sql(kind: SourceType) -> SqlEngine {
     match LiveSource::of(kind) {
@@ -320,7 +366,7 @@ impl SqlEngine {
     }
 
     /// The widest integer column type range chunking accepts as its key (Oracle: `NUMBER(18)`).
-    fn range_int(self) -> &'static str {
+    pub fn range_int(self) -> &'static str {
         match self {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => "NUMBER(18)",
@@ -502,6 +548,22 @@ impl SqlEngine {
         spent: Option<i32>,
     ) {
         self.exec(&self.insert_sql(table, ids, minutes_ago, spent));
+    }
+
+    /// Insert one row per id of `ids` into `columns` of `table`, `row` giving each VALUES tuple.
+    pub fn insert_rows(
+        self,
+        table: &str,
+        columns: &str,
+        ids: std::ops::RangeInclusive<i64>,
+        row: impl Fn(i64) -> String,
+    ) {
+        let ids: Vec<i64> = ids.collect();
+        for batch in ids.chunks(500) {
+            let rows: Vec<String> = batch.iter().map(|&i| row(i)).collect();
+            let values = format!("({columns}) VALUES {}", rows.join(", "));
+            self.exec(&add_rows_sql(table, &values));
+        }
     }
 
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).

@@ -326,8 +326,8 @@ scenarios:
     chunked_parallel: { na: "there is nothing to resume: `chunk_checkpoint: false` means ExtractionStrategy::is_resumable() is false (plan/contract.rs:227), the runner writes no chunk_run/chunk_task rows, and job.rs:1068 / single.rs:229 route the resumable case to the checkpoint runners instead. A `--resume` of a plain chunked export re-runs the whole thing by design" }
     chunked_sequential_checkpoint: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
     chunked_parallel_checkpoint: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    keyset_sequential: { test: keyset_checkpoint_resume_second_run_captures_only_new_keys }
-    keyset_parallel: { test: keyset_checkpoint_resume_second_run_captures_only_new_keys }
+    keyset_sequential: { test: keyset_resume_two_run_mysql }
+    keyset_parallel: { test: keyset_resume_two_run_mysql }
     mongo_parallel: { na: "no checkpoint/resume — run_mongo_parallel reads no checkpoint state; a crash re-runs the full quiescent scan" }
     cdc:            { test: cdc_resume_captures_only_new_changes }
 
