@@ -1112,7 +1112,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     if rc != 0:
         return "FAIL", f"cargo mutants --list exited {rc}: cannot tell 'no mutants' from a broken tool; log {listing}"
     count = sum(1 for line in listing.read_text().splitlines() if line.strip())
-    budget = int(re.search(r"MUTANTS_DIFF_BUDGET:\s*(\d+)", (ROOT / ".github/workflows/ci.yml").read_text()).group(1))
+    budget = int(re.search(r"MUTANTS_DIFF_BUDGET:\s*(\d+)", (ROOT / ".github/workflows/mutants.yml").read_text()).group(1))
     if count == 0:
         return "PASS", "0 mutants in the diff"
     if count > budget:

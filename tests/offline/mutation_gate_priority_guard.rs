@@ -1,7 +1,7 @@
 //! The mutation gate PRIORITISES its mutants — this guards the half that can
 //! quietly stop meaning anything.
 //!
-//! `.github/workflows/ci.yml`'s `mutants-in-diff` job used to grade one
+//! `.github/workflows/mutants.yml`'s `mutants-in-diff` job used to grade one
 //! undifferentiated pile against one budget, and went quiet exactly where the
 //! risk is highest: past `MUTANTS_DIFF_BUDGET` it graded NOTHING, and inside it
 //! every MISSED mutant read alike. Measured on the 2026-08-21 refactor branch:
@@ -40,7 +40,7 @@
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CI: &str = ".github/workflows/ci.yml";
+const CI: &str = ".github/workflows/mutants.yml";
 const CLASSIFY: &str = ".github/scripts/mutants_classify.py";
 
 fn root() -> &'static str {
@@ -107,7 +107,7 @@ fn job_shell(job: &str, floor: usize) -> String {
     super::nonvacuity::require_enumerated(
         shell.lines().count(),
         floor,
-        &format!("non-comment shell lines in ci.yml's `{job}` job"),
+        &format!("non-comment shell lines in mutants.yml's `{job}` job"),
         "The job's steps parsed but its scripts did not — this guard is reading the workflow \
          wrong, and every needle below would miss against an empty haystack.",
     );
@@ -324,7 +324,7 @@ fn the_mutation_gate_actually_invokes_the_prioritiser() {
     ] {
         super::nonvacuity::require_needle(
             &mutate,
-            "ci.yml's `mutants-in-diff` shell",
+            "mutants.yml's `mutants-in-diff` shell",
             needle,
             1,
             &format!(
@@ -334,10 +334,7 @@ fn the_mutation_gate_actually_invokes_the_prioritiser() {
             ),
         );
     }
-    super::nonvacuity::require_gate_self_test(
-        &job_shell("gate-scripts", 2),
-        ".github/scripts/mutants_classify.py",
-    );
+    super::nonvacuity::require_gate_self_test(".github/scripts/mutants_classify.py");
 }
 
 /// The graded set and the exclusions a shard applies are decided once, in the plan.
@@ -370,7 +367,7 @@ fn the_shard_reads_the_graded_set_the_plan_decided() {
 /// as "nothing to worry about".
 ///
 /// RED-proven by adding a state (`"degraded"`) to `REACH_STATES` in
-/// `mutants_classify.py` and leaving ci.yml alone.
+/// `mutants_classify.py` and leaving mutants.yml alone.
 #[test]
 fn every_state_the_prioritiser_can_publish_is_handled_by_the_workflow() {
     let out = classify(&["--states"]);
@@ -401,6 +398,6 @@ fn every_state_the_prioritiser_can_publish_is_handled_by_the_workflow() {
         "these classifier states appear nowhere in the mutation gate's shell: {unhandled:?}. \
          A state the workflow neither publishes nor reads reaches `Mutants (coverage verdict)` \
          as an empty value, which that job reads as 'no concern' — the fail-open shape this \
-         whole gate keeps paying for. Teach ci.yml the state, or delete it from the script."
+         whole gate keeps paying for. Teach mutants.yml the state, or delete it from the script."
     );
 }
