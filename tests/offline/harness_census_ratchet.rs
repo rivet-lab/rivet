@@ -41,7 +41,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 683 -> 610 (2026-12-21): docs/fail-loud-matrix.yaml is generated from the scenario registry; its 73 prose na cells are deleted (ADR-0042 D8 amendment).
 // 610 -> 570 (2026-12-21): docs/pool-split-matrix.yaml is generated from the scenario registry; its 40 prose na cells are deleted.
 // 570 -> 534 (2026-12-21): docs/chunking-matrix.yaml is generated from the scenario registry; its 36 prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 534; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 534 -> 406 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; its 128 prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 406; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -58,7 +59,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 386 -> 347 (2026-12-21): the hand test cells of docs/fail-loud-matrix.yaml are scenario rows of the registry (ADR-0042 D8 amendment).
 // 347 -> 306 (2026-12-21): the hand test cells of docs/chunking-matrix.yaml are scenario rows of the registry (ADR-0042 D8 amendment).
 // 306 -> 293 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const HAND_CELL_CEILING: u64 = 293; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 293 -> 258 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, so rows split into one row per test took their tests out of the count, and no test was deleted.
+const HAND_CELL_CEILING: u64 = 258; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

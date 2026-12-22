@@ -10,6 +10,7 @@ use super::fan_in::{self, FanIn};
 use super::frame::RunnerFrame;
 use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
+use crate::config::capability::KeysetFanOut;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
@@ -35,10 +36,15 @@ pub(super) fn runner_of(plan: &ResolvedRunPlan) -> BatchRunner {
                 (true, true) => BatchRunner::ChunkedParallelCheckpoint,
             }
         }
-        ExtractionStrategy::Keyset(kp) if kp.fans_out() => {
-            plan.source.source_type.parallel_keyset_runner()
+        ExtractionStrategy::Keyset(kp) => {
+            match (kp.fans_out(), plan.source.source_type.keyset_fan_out()) {
+                (true, KeysetFanOut::IdRanges) => BatchRunner::MongoParallel,
+                (true, KeysetFanOut::KeyRanges) => BatchRunner::KeysetParallel,
+                (false, KeysetFanOut::KeyRanges | KeysetFanOut::IdRanges) => {
+                    BatchRunner::KeysetSequential
+                }
+            }
         }
-        ExtractionStrategy::Keyset(_) => BatchRunner::KeysetSequential,
     }
 }
 

@@ -316,6 +316,11 @@ def _rs_files(root: Path, rel: str) -> list[Path]:
     return sorted(p for p in (root / rel).rglob("*.rs") if p.is_file())
 
 
+def _crate_src(root: Path) -> list[str]:
+    """The repo-relative `src` directory of every crate under `crates/`."""
+    return sorted(p.relative_to(root).as_posix() for p in root.glob("crates/*/src"))
+
+
 def census(root: str | Path = ".") -> dict:
     """Count what the harness holds. Non-vacuous by construction — see the end."""
     root = Path(root)
@@ -332,7 +337,7 @@ def census(root: str | Path = ".") -> dict:
                 proven += 1
 
     documents_only, blind = 0, 0
-    for path in _rs_files(root, "tests") + _rs_files(root, "src"):
+    for path in _rs_files(root, "tests") + _rs_files(root, "src") + _rs_files(root, "crates"):
         text = path.read_text(encoding="utf-8", errors="replace")
         documents_only += len(_DOCUMENTS_ONLY.findall(_uncommented(text)))
         if _BLIND_SPOT.search(text):  # prose: read WITH the comments
@@ -365,7 +370,7 @@ def census(root: str | Path = ".") -> dict:
         # "the suite ran this many".
         "tests": {
             "offline_declared": declared(_rs_files(root, "tests/offline")),
-            "lib_declared": declared(_rs_files(root, "src")),
+            "lib_declared": declared([p for d in ("src", *_crate_src(root)) for p in _rs_files(root, d)]),
         },
     }
 
@@ -506,16 +511,20 @@ def self_test() -> int:
         )
         (root / "tests/offline/helper.rs").write_text("pub fn h() {}\n")
         (root / "src/lib.rs").write_text("#[cfg(test)]\nmod t { #[test] fn e() {} }\n")
+        (root / "crates/a/src").mkdir(parents=True)
+        (root / "crates/a/tests").mkdir()
+        (root / "crates/a/src/lib.rs").write_text("#[cfg(test)]\nmod t { #[test] fn f_documents_the_wire() {} }\n")
+        (root / "crates/a/tests/moved.rs").write_text("//! WHAT THIS CANNOT SEE: the store.\n#[test]\nfn g() {}\n")
         got = census(root)
     assert got["guards"] == {
         "guard_files": 3,
         "convention_cops": 2,
         "subject_proven_non_empty": 1,
         "subject_unproven": 1,
-        "documents_only_tests": 1,
-        "files_declaring_blind_spots": 1,
+        "documents_only_tests": 2,
+        "files_declaring_blind_spots": 2,
     }, got["guards"]
-    assert got["tests"] == {"offline_declared": 4, "lib_declared": 1}, got["tests"]
+    assert got["tests"] == {"offline_declared": 4, "lib_declared": 2}, got["tests"]
     assert shape(got)["warnings"] == [], shape(got)["warnings"]
 
     try:
