@@ -4167,7 +4167,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "simdutf8",
  "tempfile",
  "uuid",
  "xxhash-rust",
