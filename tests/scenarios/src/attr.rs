@@ -5388,7 +5388,7 @@ define_scenarios! {
     LoadModeFullEmptyStagingKeepsTheTable => {
         matrix: LoadMode,
         id: "full_empty_staging_keeps_the_table",
-        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a third after the whole staged prefix was deleted, exit 0 and leave the table with the source's rows.",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
         codes: &[],
         needs: &[],
         body: Body::External(External {

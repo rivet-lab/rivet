@@ -639,7 +639,7 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
     );
 }
 
-/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts and after the whole prefix was deleted.
+/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and after a run's prefix was deleted before its load.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
@@ -674,10 +674,16 @@ fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
     load(&rig);
     assert_eq!(held(), source, "a load after the cleanup writes nothing");
 
+    rig.run_ok();
+    assert_eq!(parts(), 1, "the next run stages one part");
     rig.empty_fake_gcs_destination();
     assert_eq!(rig.fake_gcs_destination_names(), Vec::<String>::new());
     load(&rig);
-    assert_eq!(held(), source, "a load over an empty prefix writes nothing");
+    assert_eq!(
+        held(),
+        source,
+        "a load of a run whose staged files are gone writes nothing"
+    );
 }
 
 /// An incremental export: the first (cursor-less) run loads a table, the first

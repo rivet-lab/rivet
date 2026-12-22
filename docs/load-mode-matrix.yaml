@@ -30,7 +30,7 @@ scenarios:
     cell: { test: latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating }
 
   - id: full_empty_staging_keeps_the_table
-    what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a third after the whole staged prefix was deleted, exit 0 and leave the table with the source's rows."
+    what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows."
     varies: none
     cell: { test: a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was }
 
