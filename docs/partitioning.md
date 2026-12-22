@@ -127,7 +127,7 @@ GROUP BY 1;
   export as one un-partitioned job (its `{partition}` token stays literal in the
   shown path, the row estimate is the whole span, strategy is the base mode).
   Treat their output as the per-partition shape, not the campaign.
-- **A `partition_by` export cannot be sealed.** `rivet plan --output <file>` refuses it with
+- **A `partition_by` export cannot be sealed.** `rivet plan --format json --output <file>` refuses it with
   `RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED` before writing the artifact. Apply the config instead:
   `rivet apply <config.yaml>` or `rivet run`.
 - **Validating a single partition today:** point `validate` at the concrete

@@ -88,6 +88,7 @@ pub mod destination_for_tests {
 pub mod cli_for_tests {
     pub use crate::cli::args::Cli;
     pub use crate::cli::roles::Leaf;
+    pub use crate::cli::validate::validate_cli;
 }
 /// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
 #[doc(hidden)]

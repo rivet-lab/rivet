@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use regex::Regex;
 
-use super::journey_registry::{Parsed, parse};
+use super::journey_registry::{Parsed, Refused, parse};
 
 /// The `docs/SUMMARY.md` heading the user pages end at.
 const FIRST_INTERNAL_SECTION: &str = "# Evidence & quality";
@@ -21,13 +21,16 @@ static ALTERNATIVES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<([^<>|]+)\|[^<>]*>|\(([^()|]+)\|[^()]*\)").expect("regex"));
 static SUBSTITUTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\(([^()]*)\)").expect("regex"));
-static FENCED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\$ )?(rivet (?:[-\[<({]|[a-z-]+(?:\s|$)).*)").expect("regex")
+static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:\$ )?(?:[A-Z_][A-Z0-9_]*=\S+ +)*(?:\S*/)?(rivet +(?:[-\[<({]|[a-z-]+(?:\s|$)).*)$",
+    )
+    .expect("regex")
 });
 static VALUE_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9_]*(?:-[A-Z]+)*$").expect("regex"));
 static CODE_SPAN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"`(rivet [a-z][^`]*)`").expect("regex"));
+    LazyLock::new(|| Regex::new(r"`(rivet\s+[a-z][^`]*)`").expect("regex"));
 
 /// One command as a page shows it; a `whole` one is a line to run, not a name in a sentence or a `<COMMAND>` synopsis.
 #[derive(Debug)]
@@ -55,7 +58,7 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
-/// The commands `line` runs: its unquoted `&&`, `;`, `|` and `>` parts that start with `rivet`, comments dropped.
+/// The commands `line` runs: its unquoted `&&`, `;`, `|` and `>` parts that call `rivet`, a path or variables before it and comments dropped.
 fn shell_commands(line: &str) -> Vec<String> {
     let mut parts = vec![String::new()];
     let mut quote = None;
@@ -84,8 +87,7 @@ fn shell_commands(line: &str) -> Vec<String> {
     }
     parts
         .into_iter()
-        .map(|p| p.trim().to_string())
-        .filter(|p| p == "rivet" || p.starts_with("rivet "))
+        .filter_map(|p| COMMAND.captures(p.trim()).map(|c| c[1].to_string()))
         .collect()
 }
 
@@ -146,12 +148,9 @@ fn commands_on(page: &str) -> Vec<DocCommand> {
             }
             continue;
         }
-        let Some(first) = FENCED.captures(trimmed) else {
-            continue;
-        };
-        let mut whole = first[1].to_string();
+        let mut whole = trimmed.to_string();
         while let Some((_, next)) =
-            lines.next_if(|(_, next)| whole.ends_with('\\') || next.trim().starts_with('['))
+            lines.next_if(|(_, next)| whole.ends_with('\\') || next.trim().starts_with("[-"))
         {
             whole = format!("{} {}", whole.trim_end_matches('\\'), next.trim());
         }
@@ -160,25 +159,23 @@ fn commands_on(page: &str) -> Vec<DocCommand> {
     out
 }
 
-/// The argv of a shown command: `[OPTIONS]` and ellipses dropped, a `[..]` group kept, an upper-case word a placeholder.
+/// The argv of a shown command: `[OPTIONS]` dropped, a `[..]` group kept, an upper-case word and a flag's `...` a placeholder, other ellipses dropped.
 fn argv(text: &str) -> Vec<String> {
     let open = text
         .replace("[OPTIONS]", "")
-        .replace("...", "")
-        .replace('…', "")
+        .replace('…', "...")
         .replace(['[', ']'], "");
-    shlex::split(&open)
-        .unwrap_or_else(|| panic!("`{text}` is no shell line"))
-        .into_iter()
-        .enumerate()
-        .map(|(i, word)| {
-            if VALUE_WORD.is_match(&word) {
-                format!("placeholder0{i}x")
-            } else {
-                word
-            }
-        })
-        .collect()
+    let words = shlex::split(&open).unwrap_or_else(|| panic!("`{text}` is no shell line"));
+    let mut out: Vec<String> = Vec::new();
+    for (i, word) in words.into_iter().enumerate() {
+        let after_flag = out.last().is_some_and(|w| w.starts_with("--"));
+        if VALUE_WORD.is_match(&word) || (word == "..." && after_flag) {
+            out.push(format!("placeholder0{i}x"));
+        } else if word != "..." {
+            out.push(word.trim_end_matches("...").to_string());
+        }
+    }
+    out
 }
 
 /// The string clap reports under `kind`.
@@ -198,7 +195,8 @@ fn parse_shown(cmd: &DocCommand) -> Result<Option<Parsed>, String> {
     loop {
         let e = match parse(&argv) {
             Ok(parsed) => return Ok(Some(parsed)),
-            Err(e) => e,
+            Err(Refused::CrossFlag(e)) => return Err(e),
+            Err(Refused::Clap(e)) => e,
         };
         if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
             return Ok(None);
@@ -314,6 +312,22 @@ fn the_shell_around_a_command_is_not_part_of_it() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(
         found[0].contains("'applies'") && found[1].contains("'validates'"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_path_a_variable_or_a_line_break_before_the_command_does_not_hide_it() {
+    let page = "```\nRUST_LOG=info rivet runs -c a.yaml\n../target/release/rivet runs -c a.yaml\n\
+                export A=1; rivet runs -c a.yaml\nrivet doctor: verifying auth\n```\n\nUse `rivet\nruns` here.\n";
+    assert_eq!(problems_of(page).len(), 4, "{:?}", problems_of(page));
+}
+
+#[test]
+fn a_flag_pair_the_binary_refuses_after_clap_is_a_problem() {
+    let found = problems_of("Use `rivet plan -c a.yaml -o plan.json`.\n");
+    assert!(
+        found.len() == 1 && found[0].contains("--output requires --format json"),
         "{found:?}"
     );
 }

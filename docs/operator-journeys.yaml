@@ -6,7 +6,7 @@
 # steps:    cli: the words after `rivet`, exit: ok (default), killed or an exit class; with: optional flag sets, one at a time.
 #           source: a change to the source table. edit: a change to the config.
 # branches: another continuation after the first `after` steps.
-# unhappy:  what the pages say can go wrong at a step: how it is reached, the code it stops with, the command that leads out.
+# unhappy:  what can go wrong at a step: refused with a code or killed, and the command that leads out. No live run has walked them yet.
 # owed:     an engine the owner wants in the journey and the capability seam still refuses.
 journeys:
   - id: j01_quickstart
@@ -72,14 +72,6 @@ journeys:
         steps:
           - cli: "plan --config {config} --export {export} --format json -o {plan}"
           - cli: "apply {plan}"
-    unhappy:
-      - step: apply
-        mutation: refuse
-        code: RIVET_DEST_ALREADY_COMPLETE
-        remedy: "apply {config} --resume --force"
-      - step: apply
-        mutation: refuse
-        code: RIVET_DEST_PREFIX_FOREIGN_EXPORT
 
   - id: j06_warehouse_batch
     docs: [docs/getting-started.md, docs/reference/cli.md]
@@ -113,10 +105,6 @@ journeys:
       - cli: "validate --config {config}"
     unhappy:
       - step: compact
-        mutation: skip
-        code: RIVET_LOAD_BUFFER_NOT_COMPACTED
-        remedy: "compact --config {config}"
-      - step: compact
         mutation: kill
         remedy: "compact --config {config}"
 
@@ -128,6 +116,7 @@ journeys:
         with:
           - "--max-events 10"
           - "--stream"
+          - "--capture-instance {capture_instance}"
           - "--output {out} --format parquet --checkpoint {checkpoint}"
 
   - id: j09_interrupted_run
@@ -165,7 +154,7 @@ journeys:
           - cli: "state finish-run --config {config} --run-id {run_id}"
           - cli: "run --config {config} --export {export}"
     unhappy:
-      - step: reconcile
+      - step: repair
         mutation: refuse
         code: RIVET_STATE_CHUNK_RUN_UNFINISHED
         remedy: "run --config {config} --export {export} --resume"
@@ -177,6 +166,12 @@ journeys:
         mutation: refuse
         code: RIVET_DEST_PREFIX_UNLISTABLE
         remedy: "run --config {config} --export {export} --resume"
+      - step: run
+        mutation: refuse
+        code: RIVET_DEST_ALREADY_COMPLETE
+      - step: run
+        mutation: refuse
+        code: RIVET_DEST_PREFIX_FOREIGN_EXPORT
       - step: repair
         mutation: refuse
         code: RIVET_DEST_MANIFEST_MISSING
@@ -198,7 +193,7 @@ journeys:
       - cli: "run --config {config} --validate"
 
   - id: j13_state_refusals
-    docs: [docs/getting-started.md]
+    docs: [docs/getting-started.md, docs/reference/state.md]
     needs: [mode_full]
     steps:
       - cli: "run --config {config}"

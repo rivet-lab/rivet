@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Command, CommandFactory, FromArgMatches};
-use rivet::cli_for_tests::{Cli, Leaf};
+use rivet::cli_for_tests::{Cli, Leaf, validate_cli};
 use rivet::error::ExitClass;
 use serde::Deserialize;
 
@@ -18,13 +18,36 @@ pub struct Parsed {
     pub args: BTreeSet<String>,
 }
 
-/// Parses `argv`, `rivet` included, with the clap tree the binary runs.
-pub fn parse(argv: &[String]) -> Result<Parsed, clap::Error> {
+/// Why the binary refuses a command line before it does anything.
+#[derive(Debug)]
+pub enum Refused {
+    Clap(clap::Error),
+    CrossFlag(String),
+}
+
+impl From<clap::Error> for Refused {
+    fn from(e: clap::Error) -> Self {
+        Self::Clap(e)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Clap(e) => e.fmt(f),
+            Self::CrossFlag(e) => e.fmt(f),
+        }
+    }
+}
+
+/// Parses `argv`, `rivet` included, with the clap tree and the cross-flag checks the binary runs.
+pub fn parse(argv: &[String]) -> Result<Parsed, Refused> {
     let mut command = Cli::command();
     let matches = command.try_get_matches_from_mut(argv)?;
     let mut args = BTreeSet::new();
     given(&command, &matches, &mut args);
     let cli = Cli::from_arg_matches(&matches)?;
+    validate_cli(&cli.command).map_err(|e| Refused::CrossFlag(e.to_string()))?;
     Ok(Parsed {
         leaf: cli.command.leaf(),
         args,
@@ -85,6 +108,7 @@ slots! {
     StateUrl => "state_url", "postgresql://h/db";
     RunId => "run_id", "r1";
     Checkpoint => "checkpoint", "orders.ckpt";
+    CaptureInstance => "capture_instance", "dbo_orders";
     Out => "out", "out";
 }
 
@@ -129,7 +153,7 @@ impl Exit {
         match name {
             "ok" => Ok(Self::Ok),
             "killed" => Ok(Self::Killed),
-            class => (1..=6)
+            class => (0..=i32::from(u8::MAX))
                 .filter_map(ExitClass::from_code)
                 .find(|c| c.name() == class)
                 .map(Self::Class)
@@ -153,11 +177,10 @@ pub enum ConfigEdit {
     QueryFilter,
 }
 
-/// How an unhappy path is reached and what it stops with: the refusal at the step, the refusal after the step was left out, or the step killed.
+/// How an unhappy path is reached: the step is refused with a code, or it is killed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mutation {
     Refuse(&'static str),
-    Skip(&'static str),
     Kill,
 }
 
@@ -356,7 +379,6 @@ fn unhappy(raw: RawUnhappy) -> Result<Unhappy, String> {
             .ok_or_else(|| format!("`step: {}` names no command", raw.step))?,
         mutation: match (raw.mutation.as_str(), code) {
             ("refuse", Some(code)) => Mutation::Refuse(code),
-            ("skip", Some(code)) => Mutation::Skip(code),
             ("kill", None) => Mutation::Kill,
             (other, code) => return Err(format!("`mutation: {other}` with code {code:?}")),
         },

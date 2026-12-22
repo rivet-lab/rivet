@@ -213,7 +213,7 @@ fn a_step_the_binary_cannot_run_is_refused_by_name() {
         flag.starts_with("j: step 1: ") && flag.contains("--annotate-wave"),
         "{flag}"
     );
-    let slot = read(&one("{ cli: 'run --config {confg}' }")).unwrap_err();
+    let slot = read(&one("{ cli: 'run --config {conf}' }")).unwrap_err();
     assert!(slot.contains("a slot no `Slot` names"), "{slot}");
     let exit = read(&one("{ cli: 'run --config {config}', exit: refused }")).unwrap_err();
     assert!(exit.contains("names no exit class"), "{exit}");

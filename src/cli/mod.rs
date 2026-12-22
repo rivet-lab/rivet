@@ -4,7 +4,7 @@ pub(crate) mod args;
 mod dispatch;
 mod params;
 pub(crate) mod roles;
-mod validate;
+pub(crate) mod validate;
 
 pub use args::parse_cli;
 pub use dispatch::dispatch;
