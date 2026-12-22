@@ -26,7 +26,7 @@
 //! Run: `docker compose up -d postgres minio fake-gcs && \
 //!       cargo test --test audit_cloud_multipart -- --ignored`
 
-use crate::common::need::{FakeGcs, Minio, Postgres, needs};
+use crate::common::need::{DuckDb, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 
 const N: i64 = 1_000;
@@ -89,7 +89,7 @@ fn assert_rotated_keys(keys: &[String], ctx: &str) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
-    let (_pg, minio) = needs::<(Postgres, Minio)>();
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
 
     let bucket = "rivet-qa-multipart";
     ensure_minio_bucket(bucket);

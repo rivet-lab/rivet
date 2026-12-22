@@ -20,7 +20,7 @@
 //!
 //! Run with: `cargo test --test audit_column_validation -- --ignored`
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── #31: missing cursor column must be flagged by `check` ────────────────────
@@ -195,7 +195,7 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn audit_scale_zero_override_must_not_silently_truncate() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     let table = unique_name("audit_scale0");

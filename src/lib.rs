@@ -158,8 +158,7 @@ pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
-// from `src/cli/dispatch.rs` (binary-only) and the internal
-// `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
+// from `src/cli/dispatch.rs` (binary-only).
 //
 // We expose this as `pub mod` rather than `pub(crate) mod` so dead-code
 // analysis sees the entry points as part of the crate's public API. Without

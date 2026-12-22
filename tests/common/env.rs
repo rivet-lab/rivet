@@ -1,9 +1,4 @@
-//! Live-service endpoints and reachability gate.
-//!
-//! Every constant in this file mirrors `docker-compose.yaml`.  Tests that need
-//! a live service call `require_alive(LiveService::Foo)` at the top; if the
-//! stack is down they fail fast with an actionable message rather than waiting
-//! for a driver timeout.
+//! Live-service endpoints: the DSNs and logins of the stand entries, mirrored from `docker-compose.yaml`; a cell declares what it needs through `need::needs`.
 
 #![allow(dead_code)]
 
@@ -149,8 +144,7 @@ pub const ORACLE_URL: &str = "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1";
 /// `RIVET_TEST_ORACLE_LATIN1_URL` points it elsewhere.
 pub fn oracle_latin1_url() -> String {
     super::reach_second_service(SourceType::Oracle, "oracle-latin1");
-    std::env::var("RIVET_TEST_ORACLE_LATIN1_URL")
-        .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
+    stand_url("oracle-latin1")
 }
 /// The common LogMiner user (`dev/oracle/init/02-logminer.sh`), connected to the PDB it captures.
 pub fn oracle_cdc_url() -> &'static str {
@@ -463,16 +457,6 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-/// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
-pub fn require_alive(service: LiveService) {
-    let (entry, at) = service.reach();
-    let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
-    need::require_entry(&format!("{service:?}"), entry, at);
-    if matches!(service, LiveService::Postgres) {
-        need::require_no_shadowing_schema(POSTGRES_URL);
-    }
-}
-
 /// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
     let entry = stand::stand().entry(service).ok();
@@ -492,125 +476,6 @@ pub fn require_url_reachable(url: &str, service: &str) {
         panic!(
             "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
-    }
-}
-
-#[derive(Debug, Copy, Clone)]
-pub enum LiveService {
-    Postgres,
-    Mysql,
-    /// SQL Server source engine. TCP :1433.
-    Mssql,
-    /// SQL Server dedicated to the concurrency-governor canaries. TCP :1435.
-    /// See [`MSSQL_GOVERNOR_URL`] for why it is not the shared instance.
-    MssqlGovernor,
-    /// Oracle Database 23ai Free source engine. TCP :1521.
-    Oracle,
-    /// MongoDB standalone source engine (batch JSON-blob). TCP :27017.
-    Mongo,
-    /// MongoDB single-node replica set (change-stream CDC). TCP :27018.
-    MongoRs,
-    /// Two-shard MongoDB cluster behind mongos (profile `shard`). TCP :27991.
-    MongoShard,
-    /// Auth-enabled MongoDB with a least-privilege read-only user. TCP :27020.
-    MongoAuth,
-    /// Auth-enabled MongoDB replica set (change streams) with a view-only role. TCP :27021.
-    MongoAuthRs,
-    Minio,
-    FakeGcs,
-    /// Azure Blob emulator (Azurite). Blob endpoint :10000.
-    Azurite,
-    Toxiproxy,
-    PgBouncer,
-    ProxySql,
-    /// MySQL at server time zone `+03:00`. TCP :3397.
-    MysqlTz,
-    /// MySQL CDC server reserved for `RESET MASTER` cells. TCP :3317.
-    MysqlReset,
-    /// ProxySQL dropping `SET time_zone` in front of `mysql-tz`. TCP :6097.
-    ProxySqlTz,
-    /// ADR-0014 Parquet validator: `python:3.12-slim + duckdb`. No TCP port —
-    /// probed via `docker inspect` health.
-    DuckDb,
-    /// ADR-0014 Parquet validator: `clickhouse/clickhouse-server`. HTTP :8123.
-    ClickHouse,
-    /// ClickHouse at server time zone Asia/Tokyo. HTTP :8125.
-    ClickHouseTz,
-}
-
-impl LiveService {
-    /// Every live service in declaration order; a variant added without a slot here fails to compile.
-    pub const ALL: [LiveService; 22] = {
-        const fn slot(s: LiveService) -> usize {
-            match s {
-                LiveService::Postgres => 0,
-                LiveService::Mysql => 1,
-                LiveService::Mssql => 2,
-                LiveService::MssqlGovernor => 3,
-                LiveService::Oracle => 4,
-                LiveService::Mongo => 5,
-                LiveService::MongoRs => 6,
-                LiveService::MongoShard => 7,
-                LiveService::MongoAuth => 8,
-                LiveService::MongoAuthRs => 9,
-                LiveService::Minio => 10,
-                LiveService::FakeGcs => 11,
-                LiveService::Azurite => 12,
-                LiveService::Toxiproxy => 13,
-                LiveService::PgBouncer => 14,
-                LiveService::ProxySql => 15,
-                LiveService::MysqlTz => 16,
-                LiveService::MysqlReset => 17,
-                LiveService::ProxySqlTz => 18,
-                LiveService::DuckDb => 19,
-                LiveService::ClickHouse => 20,
-                LiveService::ClickHouseTz => 21,
-            }
-        }
-        let all = [
-            LiveService::Postgres,
-            LiveService::Mysql,
-            LiveService::Mssql,
-            LiveService::MssqlGovernor,
-            LiveService::Oracle,
-            LiveService::Mongo,
-            LiveService::MongoRs,
-            LiveService::MongoShard,
-            LiveService::MongoAuth,
-            LiveService::MongoAuthRs,
-            LiveService::Minio,
-            LiveService::FakeGcs,
-            LiveService::Azurite,
-            LiveService::Toxiproxy,
-            LiveService::PgBouncer,
-            LiveService::ProxySql,
-            LiveService::MysqlTz,
-            LiveService::MysqlReset,
-            LiveService::ProxySqlTz,
-            LiveService::DuckDb,
-            LiveService::ClickHouse,
-            LiveService::ClickHouseTz,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            assert!(slot(all[i]) == i);
-            i += 1;
-        }
-        all
-    };
-
-    /// The stand entry behind this service and the host and port it is reached at; `None` when it is probed by container health.
-    fn reach(self) -> (&'static stand::Entry, Option<(String, u16)>) {
-        let name = format!("{self:?}");
-        let registry = stand::stand();
-        let (entry, _) = match registry.live(&name) {
-            Ok(found) => found,
-            Err(e) => panic!("{name}: {e}"),
-        };
-        match registry.live_addr(&name) {
-            Ok(at) => (entry, at),
-            Err(e) => panic!("{name}: {e}"),
-        }
     }
 }
 

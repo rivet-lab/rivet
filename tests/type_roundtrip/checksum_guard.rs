@@ -13,9 +13,8 @@ use super::helpers::{
     MysqlCleanup, PG_MATRIX_COLUMNS, PgCleanup, setup_mssql_matrix_table, setup_mysql_matrix_table,
     setup_pg_matrix_table,
 };
-use crate::common::{
-    MSSQL_URL, MYSQL_URL, POSTGRES_URL, run_rivet_export, unique_name, write_config,
-};
+use crate::common::need::*;
+use crate::common::{run_rivet_export, unique_name, write_config};
 
 fn assert_mismatch_free(out: std::process::Output, engine: &str) {
     let err = String::from_utf8_lossy(&out.stderr);
@@ -30,100 +29,63 @@ fn assert_mismatch_free(out: std::process::Output, engine: &str) {
     );
 }
 
+/// The full type matrix `table` of the engine `kind`, its `columns` exported from `url`, shows no checksum mismatch; `source` holds further lines of the `source:` block.
+fn matrix_is_mismatch_free(kind: &str, url: &str, source: &str, columns: &str, table: &str) {
+    let out = tempfile::tempdir().unwrap();
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let yaml = format!(
+        r#"
+source:
+  type: {kind}
+  url: "{url}"
+{source}exports:
+  - name: ck_guard
+    query: >-
+      SELECT {columns} FROM {table} ORDER BY id
+    mode: full
+    format: parquet
+    compression: zstd
+{MATRIX_COLUMN_OVERRIDES_YAML}
+    destination:
+      type: local
+      path: {path}
+"#,
+        path = out.path().display()
+    );
+    let cfg = write_config(&cfg_dir, &yaml);
+    assert_mismatch_free(run_rivet_export(&cfg, "ck_guard"), kind);
+}
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_type_matrix_value_checksum_guard() {
+    let pg = needs::<Postgres>();
     let table = unique_name("ck_guard_pg");
     let enum_type = setup_pg_matrix_table(&table);
     let _g = PgCleanup {
         table: table.clone(),
         enum_type,
     };
-    let out = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: postgres
-  url: "{POSTGRES_URL}"
-exports:
-  - name: ck_guard
-    query: >-
-      SELECT {PG_MATRIX_COLUMNS} FROM {table} ORDER BY id
-    mode: full
-    format: parquet
-    compression: zstd
-{MATRIX_COLUMN_OVERRIDES_YAML}
-    destination:
-      type: local
-      path: {path}
-"#,
-        path = out.path().display()
-    );
-    let cfg = write_config(&cfg_dir, &yaml);
-    assert_mismatch_free(run_rivet_export(&cfg, "ck_guard"), "postgres");
+    matrix_is_mismatch_free("postgres", &pg.url(), "", PG_MATRIX_COLUMNS, &table);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_type_matrix_value_checksum_guard() {
+    let mysql = needs::<Mysql>();
     let table = unique_name("ck_guard_my");
     setup_mysql_matrix_table(&table);
     let _g = MysqlCleanup(table.clone());
-    let out = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: mysql
-  url: "{MYSQL_URL}"
-exports:
-  - name: ck_guard
-    query: >-
-      SELECT {MYSQL_MATRIX_COLUMNS} FROM {table} ORDER BY id
-    mode: full
-    format: parquet
-    compression: zstd
-{MATRIX_COLUMN_OVERRIDES_YAML}
-    destination:
-      type: local
-      path: {path}
-"#,
-        path = out.path().display()
-    );
-    let cfg = write_config(&cfg_dir, &yaml);
-    assert_mismatch_free(run_rivet_export(&cfg, "ck_guard"), "mysql");
+    matrix_is_mismatch_free("mysql", &mysql.url(), "", MYSQL_MATRIX_COLUMNS, &table);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_type_matrix_value_checksum_guard() {
+    let mssql = needs::<Mssql>();
     let table = unique_name("ck_guard_ms");
     setup_mssql_matrix_table(&table);
     let _g = MssqlCleanup(table.clone());
-    let out = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: mssql
-  url: "{MSSQL_URL}"
-  tls:
-    accept_invalid_certs: true
-exports:
-  - name: ck_guard
-    query: >-
-      SELECT {MSSQL_MATRIX_COLUMNS} FROM {table} ORDER BY id
-    mode: full
-    format: parquet
-    compression: zstd
-{MATRIX_COLUMN_OVERRIDES_YAML}
-    destination:
-      type: local
-      path: {path}
-"#,
-        path = out.path().display()
-    );
-    let cfg = write_config(&cfg_dir, &yaml);
-    assert_mismatch_free(run_rivet_export(&cfg, "ck_guard"), "mssql");
+    let tls = "  tls:\n    accept_invalid_certs: true\n";
+    matrix_is_mismatch_free("mssql", &mssql.url(), tls, MSSQL_MATRIX_COLUMNS, &table);
 }

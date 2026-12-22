@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
@@ -149,12 +150,11 @@ fn run_cdc(rig: &Rig, crash: bool) -> std::process::Output {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
-
-    #[test]
-    #[ignore = "live: requires docker compose --profile cdc mysql-cdc (:3307)"]
-    fn cdc_replay_reconstructs_source(ops in prop::collection::vec(op_strategy(), 1..40)) {
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_replay_reconstructs_source() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    proptest!(ProptestConfig { cases: 24, ..ProptestConfig::default() }, |(ops in prop::collection::vec(op_strategy(), 1..40))| {
         let (d, ckpt, expected) = setup_and_apply("cdc_prop", &ops);
         let out = d.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
@@ -164,15 +164,14 @@ proptest! {
             &replay(read_cdc_rows(&out)), &expected,
             "replaying the captured changes must reconstruct the source's final state; ops = {:?}", ops
         );
-    }
+    });
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
-
-    #[test]
-    #[ignore = "live: requires docker compose --profile cdc mysql-cdc (:3307)"]
-    fn cdc_replay_reconstructs_after_a_crash(rest in prop::collection::vec(op_strategy(), 0..30)) {
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_replay_reconstructs_after_a_crash() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    proptest!(ProptestConfig { cases: 16, ..ProptestConfig::default() }, |(rest in prop::collection::vec(op_strategy(), 0..30))| {
         // Prepend a guaranteed change so the crash point (after the part is durable,
         // before the checkpoint) is actually reached.
         let mut ops = vec![Op::Upsert(1, 0)];
@@ -195,5 +194,5 @@ proptest! {
             &replay(read_cdc_rows(&out)), &expected,
             "a crash before the checkpoint must lose nothing — the resume reconstructs the source; ops = {:?}", ops
         );
-    }
+    });
 }

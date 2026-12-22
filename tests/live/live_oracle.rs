@@ -9,7 +9,7 @@ use std::path::Path;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, TimeUnit};
 
-use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Mysql, Oracle, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// The `rivet.text_form` label on a column of the first part under `dir`.
@@ -2932,6 +2932,7 @@ fn unistr(s: &str) -> String {
 #[test]
 #[ignore = "live+gate-only: requires the oracle-latin1 service"]
 fn a_non_unicode_database_round_trips_character_types_byte_exact() {
+    let _oracle_latin1 = needs::<OracleLatin1>();
     let url = oracle_latin1_url();
     let cs = std::panic::catch_unwind(|| {
         ora_text_rows_on(

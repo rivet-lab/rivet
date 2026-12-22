@@ -11,7 +11,7 @@
 //!   - No row loss.
 //!   - Null handling matches source expectations.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 use arrow::array::{Array, AsArray, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -315,7 +315,7 @@ fn run_pg_override(table: &PgTable, override_line: &str) -> (Option<i32>, String
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_override_table(
         "a int2 NOT NULL, b int4 NOT NULL, c int2 NOT NULL, d int4 NOT NULL",
         "(1, -32768, -2147483648, 7, 70000), (2, 32767, 2147483647, -7, -70000), (3, -1, 0, 32767, 5)",
@@ -422,7 +422,7 @@ fn a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_uuid_column_overridden_to_string_lands_as_postgres_own_text() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_override_table(
         "u uuid NOT NULL",
         "(1, '123e4567-e89b-12d3-a456-426614174000'), (2, 'ffffffff-0000-0000-0000-000000000001')",

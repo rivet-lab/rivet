@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::live_cdc_oracledb::cdc_table;
+use crate::common::need::*;
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
@@ -147,8 +148,9 @@ fn unreadable_table(label: &str) -> OracleTable {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table("ogr_cdc", HIDDEN_PASS);
     let d = tempfile::tempdir().unwrap();
@@ -208,8 +210,9 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table("ogr_bat", HIDDEN_PASS);
     for (mode, lines) in [
@@ -248,8 +251,9 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_table_the_account_may_read_whole_is_delivered_whole_under_the_policy_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table(
         "ogr_whole",
@@ -298,8 +302,9 @@ fn a_table_the_account_may_read_whole_is_delivered_whole_under_the_policy_oracle
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_table_the_account_may_not_read_is_refused_by_code_in_batch_cdc_and_check_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = unreadable_table("ogr_deny");
     let d = tempfile::tempdir().unwrap();
@@ -346,8 +351,9 @@ fn a_table_the_account_may_not_read_is_refused_by_code_in_batch_cdc_and_check_or
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table(
         "ogr_key",
@@ -370,8 +376,9 @@ fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table("ogr_cur", HIDDEN_PASS);
     for (what, mode, lines) in [
@@ -398,8 +405,9 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let t = invisible_table("ogr_say", HIDDEN_PASS);
     let d = tempfile::tempdir().unwrap();

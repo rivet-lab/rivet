@@ -61,7 +61,7 @@ fn make_stale_plan(plan_json: &str) -> String {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_full_export_round_trip() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(30);
@@ -149,7 +149,7 @@ fn plan_and_apply_full_export_round_trip() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     // 150 rows / chunk_size 50 → exactly 3 chunks.
@@ -512,7 +512,7 @@ fn apply_rejects_expired_plan_without_force() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn apply_force_flag_bypasses_expired_plan() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
@@ -575,7 +575,7 @@ fn apply_force_flag_bypasses_expired_plan() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_param_flag_substitutes_in_query() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     // Seed 40 rows (ids 0–39); plan with param max_id=19 → 20 rows.
