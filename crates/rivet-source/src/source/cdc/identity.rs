@@ -4,18 +4,18 @@ use crate::error::Result;
 
 /// One relation the catalog reports for a configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CatalogMatch {
+pub struct CatalogMatch {
     pub schema: String,
     pub table: String,
     /// Can this relation actually CARRY a change event?
-    pub(crate) capturable: bool,
+    pub capturable: bool,
     /// What the catalog calls it — `BASE TABLE`, `VIEW`, a PostgreSQL `relkind`.
     pub kind: String,
 }
 
 /// A configured `table:` resolved to exactly one relation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CapturedTable {
+pub struct CapturedTable {
     /// The string the operator wrote.
     pub configured: String,
     /// The catalog's own spelling — what wire events will carry.
@@ -26,10 +26,7 @@ pub(crate) struct CapturedTable {
 }
 
 /// Resolve one configured `table:` against what the catalog reported for it.
-pub(crate) fn resolve_captured_table(
-    configured: &str,
-    matches: &[CatalogMatch],
-) -> Result<CapturedTable> {
+pub fn resolve_captured_table(configured: &str, matches: &[CatalogMatch]) -> Result<CapturedTable> {
     let mut distinct: Vec<&CatalogMatch> = Vec::new();
     for m in matches {
         if !distinct.iter().any(|d| **d == *m) {
@@ -121,7 +118,7 @@ pub(crate) fn resolve_captured_table(
 }
 
 /// A config `table:` entry cut at its first dot into schema and table, or `None` for a bare name.
-pub(crate) fn split_configured(cfg: &str) -> Option<(&str, &str)> {
+pub fn split_configured(cfg: &str) -> Option<(&str, &str)> {
     cfg.split_once('.')
 }
 
