@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::DestinationConfig;
 
 /// The relations between the runs that live under one prefix.
-pub mod census;
+pub(crate) mod census;
 
 /// Current manifest schema version.  See ADR-0012 §Manifest schema.
 pub const MANIFEST_VERSION: u32 = 1;

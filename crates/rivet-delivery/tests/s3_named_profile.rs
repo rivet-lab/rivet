@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 use rivet_config::facade::config::{DestinationConfig, DestinationType};
-use rivet_delivery::destination::create_destination;
+use rivet_delivery::facade::destination::create_destination;
 
 const AWS_ENV: &[&str] = &[
     "AWS_PROFILE",
