@@ -95,8 +95,9 @@ pub mod cli_for_tests {
 /// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
 #[doc(hidden)]
 pub mod capability_for_tests {
-    pub use crate::config::capability_cells::{CapabilityCell, CellRefusal, capability_cells};
-    pub use crate::pipeline::runner_cells;
+    pub use crate::config::capability_cells::{
+        CapabilityCell, CellRefusal, capability_cells, runner_cells,
+    };
 }
 // Public since §5h: the auditor recomputes `_rivet_row_hash` over re-extracted
 // sample rows, and it must do so with THIS function. A reimplementation on the
