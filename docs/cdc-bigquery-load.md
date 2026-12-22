@@ -273,8 +273,11 @@ range from every Parquet footer and packs the files, in order of their lowest
 value, into jobs whose combined span fits — so a keyset export over an
 autoincrement key (whose files are date-local because `id` grows with time)
 loads eleven years of daily partitions in three or four jobs, never coarsened
-to `month`. A whole-table (`OVERWRITE`) load that needs several jobs fills a
-`<table>__staging` table and swaps it in with one zero-copy `CLONE`. The one
+to `month`. A whole-table (`OVERWRITE`) load fills a `<table>__staging` table
+first and compares its row count with the count the runs declare; a wrong count
+fails the load and leaves `<table>` as it was. A load of one job then loads the
+same files into `<table>`; one that needs several jobs swaps the staging table
+in with one zero-copy `CLONE`. The one
 shape nothing splits is a single file wider than 4,000 partitions (dates
 uncorrelated with the read key): that is refused before any job, naming the
 file and the granularity that fits.

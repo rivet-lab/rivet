@@ -279,11 +279,11 @@ def staged_rows(staged: dict[str, bytes]) -> list[dict]:
 
 
 def grade_columns(cell: str, bq: list[dict], staged: dict[str, bytes]) -> Result:
-    """The load statement's column list and part list against the parquet footers the store holds."""
-    jobs = job_inserts(bq)
-    if len(jobs) != 1:
-        return red(cell, COLUMN_DROPPED, f"{len(jobs)} job inserts, expected the one LOAD DATA")
-    declared, uris = sql_columns(jobs[0]["body"]), sql_uris(jobs[0]["body"])
+    """The column list and part list of the load that replaces the target against the parquet footers the store holds."""
+    jobs = [j for j in job_inserts(bq) if "LOAD DATA" in json.loads(j["body"])["configuration"]["query"]["query"]]
+    if not jobs:
+        return red(cell, COLUMN_DROPPED, "no LOAD DATA job insert")
+    declared, uris = sql_columns(jobs[-1]["body"]), sql_uris(jobs[-1]["body"])
     parts = parts_of(staged)
     if not parts:
         return red(cell, nsn.EMPTY, "no staged parquet part to compare with")
