@@ -1,4 +1,4 @@
-//! Shared seams of `src/`: a seam's bypass shapes appear only in its owner file and at the listed exceptions; that list only shrinks.
+//! Shared seams of every product crate: a seam's bypass shapes appear only in its owner file and at the listed exceptions; that list only shrinks.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,19 +298,16 @@ fn pattern_sites(pat: &[Tok], toks: &Toks) -> Vec<usize> {
         .collect()
 }
 
-/// `file::fn` of every place `seam`'s patterns match in `files` outside the owner: a definition (`fn name`) never matches.
+/// `file::fn` of every place `seam`'s patterns match in `files` outside the owner, under its `scope` or in every file without one: a definition (`fn name`) never matches.
 fn found_bypasses(seam: &Seam, files: &[Product]) -> BTreeMap<String, usize> {
     let owner = seam.owner.split_once("::").map_or("", |(p, _)| p);
-    let scope: Vec<&str> = if seam.scope.is_empty() {
-        vec!["src/"]
-    } else {
-        seam.scope.iter().map(String::as_str).collect()
-    };
+    let in_scope =
+        |rel: &str| seam.scope.is_empty() || seam.scope.iter().any(|s| rel.starts_with(s.as_str()));
     let patterns: Vec<Vec<Tok>> = seam.bypass.iter().map(|p| pattern_tokens(p)).collect();
     let mut found = BTreeMap::new();
     for f in files {
         let home = f.rel == owner || seam.also_in.contains(&f.rel);
-        if home || !scope.iter().any(|s| f.rel.starts_with(s)) {
+        if home || !in_scope(&f.rel) {
             continue;
         }
         let spans = std::cell::OnceCell::new();
@@ -533,7 +530,7 @@ fn the_registry_matches_the_tree() {
     assert_eq!(
         errors,
         Vec::<String>::new(),
-        "{SEAMS_PATH} and src/ disagree"
+        "{SEAMS_PATH} and the product sources disagree"
     );
 }
 
@@ -606,6 +603,22 @@ fn a_new_bypass_outside_the_exceptions_fails() {
             .any(|e| e.contains("bypass at src/other.rs::caller")),
         "{errors:?}"
     );
+}
+
+#[test]
+fn a_seam_without_a_scope_reads_every_crate_and_a_scope_narrows_it() {
+    let files = tree(&[
+        OWNER,
+        ("crates/a/src/other.rs", "fn caller() { read_it ( 2 ); }"),
+    ]);
+    let mut reg = registry(&[], "read_it (");
+    let found = |reg: &Registry| found_bypasses(&reg.seams[0], &files);
+    assert_eq!(
+        found(&reg).keys().collect::<Vec<_>>(),
+        ["crates/a/src/other.rs::caller"]
+    );
+    reg.seams[0].scope = vec!["src/".to_string()];
+    assert!(found(&reg).is_empty());
 }
 
 #[test]
