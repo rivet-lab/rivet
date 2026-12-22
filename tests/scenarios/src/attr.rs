@@ -2524,7 +2524,7 @@ define_scenarios! {
         what: "a replication protocol invariant or a poisoned transaction stops as an internal source invariant",
         codes: &[codes::INTERNAL_SOURCE_INVARIANT],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/postgres/pgoutput.rs",
+            file: "crates/rivet-source-pg/src/source/postgres/pgoutput.rs",
             test: "protocol_invariants_and_a_poisoned_transaction_carry_their_codes",
         }),
     };
