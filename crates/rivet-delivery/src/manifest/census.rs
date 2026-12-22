@@ -1,41 +1,16 @@
-//! **Layer: Trust contract**
-//!
-//! ONE census over the manifests under a destination prefix: given the
-//! `(key, manifest)` pairs a reader listed, it answers *which runs live here and
-//! how do they relate* — run enumeration + run-id dedupe, family membership,
-//! split-unit identity, supersession/liveness, generation coherence, and the
-//! per-family claimed-part set.
-//!
-//! Two verifiers ask those questions over the SAME artifact set — `--validate`
-//! (`pipeline::validate_manifest`, "is every declared part present and is
-//! anything here unaccounted for") and `rivet load`
-//! (`load::reconcile`, "which runs may I load, and what may I delete"). They used
-//! to each define the relations for themselves, in two dialects: validate keyed a
-//! split unit off `split_window`, reconcile off the `{family}#i` export-NAME
-//! pattern; each dialect was blind exactly where the other could see, and every
-//! split bug of the 0.24.x pool/split hardening had to be diagnosed against both.
-//! The relations live here now; the two verifiers keep only their distinct
-//! question, and the I/O that feeds them stays where it is (validate reads the
-//! sidecars through a `Destination`, reconcile through the GCS store).
-//!
-//! Pure and borrow-only: a census is a view over the caller's slice — no I/O, no
-//! clones, so both callers can build one per pass without paying for it.
+//! **Layer: Trust contract** — one pure census over the manifests under a prefix, shared by `--validate` and `rivet load`.
 
 use super::{
     ManifestStatus, PartStatus, RunManifest, identity_family, is_run_unique_manifest_name,
 };
 use anyhow::Result;
 
-/// One run in the census: the manifest, the key it was read from, and the two
-/// derived identities every relation below is phrased in — its FAMILY and, when
-/// it is a `--pool --split` unit, its unit index.
+/// One run in the census: the manifest, the key it was read from, its family and its split-unit index.
 #[derive(Debug)]
 pub struct CensusRun<'a> {
-    /// Position in the slice the census was built from. Lets a caller that owns
-    /// that slice materialise a selection without cloning the manifests.
+    /// Position in the slice the census was built from.
     pub index: usize,
-    /// Storage key the manifest was read from (the canonical `manifest.json`
-    /// pointer or an immutable `manifest-<run_id>.json` copy).
+    /// Storage key the manifest was read from: the canonical pointer or a per-run copy.
     pub key: &'a str,
     pub manifest: &'a RunManifest,
     family: &'a str,
@@ -43,9 +18,7 @@ pub struct CensusRun<'a> {
 }
 
 impl<'a> CensusRun<'a> {
-    /// The family this run belongs to — [`identity_family`] resolved ONCE, over
-    /// the whole census, so a legacy (family-less) manifest joins the recorded
-    /// family of a manifest sharing its `export_name` instead of standing alone.
+    /// The family this run belongs to: [`identity_family`], resolved once over the whole census.
     pub fn family(&self) -> &'a str {
         self.family
     }
@@ -55,38 +28,20 @@ impl<'a> CensusRun<'a> {
         self.unit
     }
 
-    /// Is this run a `--pool --split` UNIT of its family?
-    ///
-    /// The two signals are reconciled here, once, because each is blind where the
-    /// other sees:
-    /// - `split_window` is the precise mark a UNIT's terminal manifest carries —
-    ///   but a unit's `running` MARKER carries `split_window: None` (the terminal
-    ///   overwrites it), so supersession, which must read markers, cannot use it;
-    /// - the `{family}#i` export NAME is all a marker carries — but it is a
-    ///   naming convention, so a unit whose terminal manifest lost its name shape
-    ///   would fall out of validate's presence check.
-    ///
-    /// Either signal is sufficient. This is where a stamped split-generation id
-    /// lands when it exists (the tracked follow-up
-    /// [`ensure_single_generation`] documents), replacing both.
+    /// Is this run a `--pool --split` unit of its family, by its `split_window` or by its `{family}#i` export name?
     pub fn is_split_unit(&self) -> bool {
         self.unit.is_some() || self.manifest.split_window.is_some()
     }
 }
 
-/// The relations over one prefix's manifests. Build with [`ManifestCensus::new`];
-/// every query is a pure read over the borrowed slice.
+/// The relations over one prefix's manifests; every query is a pure read over the borrowed slice.
 #[derive(Debug)]
 pub struct ManifestCensus<'a> {
     runs: Vec<CensusRun<'a>>,
 }
 
 impl<'a> ManifestCensus<'a> {
-    /// Census the `(key, manifest)` pairs a reader listed under one prefix.
-    ///
-    /// Run enumeration applies the run-id dedupe ([`dedupe_by_run_id`]) so the
-    /// canonical pointer and its immutable copy never count as two runs; family
-    /// and unit index are resolved once per run.
+    /// Census the `(key, manifest)` pairs listed under one prefix, one run per run id ([`dedupe_by_run_id`]).
     pub fn new(keyed: &'a [(String, RunManifest)]) -> Self {
         let runs = keep_one_per_run(keyed)
             .into_iter()
@@ -112,33 +67,7 @@ impl<'a> ManifestCensus<'a> {
         &self.runs
     }
 
-    /// A `running` manifest is SUPERSEDED only when a NEWER **Success** of the
-    /// SAME family exists — a full pass genuinely happened after it, so the
-    /// marker no longer protects anything. A newer FAILED manifest proves
-    /// somebody TRIED, not that this run died (an overlapping cycle that fails
-    /// fast must not retire a live writer's marker); a newer RUNNING marker
-    /// proves even less — and costs nothing to ignore, because that successor
-    /// keeps [`Self::active_running`] true by itself. The ONE clock-free
-    /// staleness predicate, shared by [`Self::active_running`] (spare the
-    /// non-superseded) and `gc_orphans`'s marker-GC sweep (delete the
-    /// superseded). The ledger enforces the same rule in SQL
-    /// (`r2.status = 'success'`, both spellings) — that copy cannot share this
-    /// Rust, and round-4 caught this copy still on the pre-fix any-newer rule
-    /// while its doc claimed parity.
-    ///
-    /// FAMILY, not name: a CDC run's `running` marker carries the EXPORT name
-    /// while the drain's terminal manifest carries the TABLE string, so with
-    /// `name:` ≠ `table:` a name-only compare never matched — a crashed marker
-    /// stayed "active" forever and gc over-deferred cleanup permanently.
-    ///
-    /// BUT a `--pool --split` fans ONE family into N units (`{family}#0..#N-1`)
-    /// that run CONCURRENTLY under that shared family. A later-STARTED sibling
-    /// that finishes first must NOT make an earlier, still-live sibling look
-    /// superseded — that would let a cross-host `gc_orphans` (whose only liveness
-    /// signal is [`Self::active_running`]) delete the live sibling's in-flight
-    /// parts (post-0.24.3 convergence HIGH). A crash SUCCESSOR of a unit shares
-    /// its export NAME (`orders#0` re-run), so it still supersedes correctly;
-    /// only a DIFFERENT sibling (`orders#1` vs `orders#0`) is excluded.
+    /// A `running` manifest is superseded only by a newer `Success` of its family that is not a different split unit.
     pub fn superseded(&self, run: &CensusRun<'_>) -> bool {
         self.runs.iter().any(|o| {
             o.manifest.status == ManifestStatus::Success
@@ -148,25 +77,14 @@ impl<'a> ManifestCensus<'a> {
         })
     }
 
-    /// Is a LIVE run's `running` MARKER manifest present under the prefix — the
-    /// bucket-side projection of the run-status ledger, for a cross-boundary load
-    /// (Airflow / a foreign-host `rivet load`) that cannot read the extract's
-    /// state DB? True iff some `running` manifest is not [`Self::superseded`].
+    /// Is a live run's `running` marker present under the prefix, i.e. one that is not [`Self::superseded`]?
     pub fn active_running(&self) -> bool {
         self.runs
             .iter()
             .any(|r| r.manifest.status == ManifestStatus::Running && !self.superseded(r))
     }
 
-    /// [`Self::active_running`] at RUN-ID granularity — which live runs, not merely
-    /// whether one exists.
-    ///
-    /// The bool answers gc's question ("may I delete an unmanifested part?"). A load
-    /// asks a different one: *which* runs must not be recorded as fully consumed,
-    /// because they are still writing into the prefix it just read. The ledger is the
-    /// precise answer to that and this is its cross-boundary projection — needed
-    /// exactly when the ledger answers EMPTY without erroring, which is what a load on
-    /// a foreign host gets from the fresh state DB opened beside its own config.
+    /// The run ids behind [`Self::active_running`], which a load must not record as fully consumed.
     pub fn active_running_ids(&self) -> std::collections::HashSet<String> {
         self.runs
             .iter()
@@ -175,14 +93,7 @@ impl<'a> ManifestCensus<'a> {
             .collect()
     }
 
-    /// True if `run` (a Failed/Interrupted manifest) is superseded by a LIVE run
-    /// of the SAME family — a non-superseded `Running` marker with a newer
-    /// `started_at`. That live run is a chunk-checkpoint resume which ADOPTS the
-    /// crashed run's run_id and REUSES its committed parts, so those parts are
-    /// being adopted, NOT dead debris — gc must SPARE them until the resume
-    /// finalizes. When no same-family run is live, the parts stay terminal
-    /// (deleted even while an unrelated run is active), so genuine crash debris is
-    /// never over-deferred.
+    /// True if a newer live run of the same family may be adopting `run`'s committed parts, so gc must spare them.
     pub fn adopted_by_active_running(&self, run: &CensusRun<'_>) -> bool {
         self.runs.iter().any(|o| {
             o.manifest.status == ManifestStatus::Running
@@ -192,19 +103,7 @@ impl<'a> ManifestCensus<'a> {
         })
     }
 
-    /// The LATEST run per split unit — the snapshot generation a Full (replace)
-    /// load materialises.
-    ///
-    /// Grouped by export NAME, then the newest per group by `finished_at`. A
-    /// `--pool --split` snapshot is N units `{family}#0..#N-1`, each its OWN
-    /// run_id/manifest finishing at a slightly different instant; a `max_by` over
-    /// the WHOLE set picks exactly ONE — silently dropping the other N-1 units on
-    /// a Full load. A non-split export keeps ONE export_name across repeated runs
-    /// → a single group → the single latest snapshot, unchanged replace semantics.
-    /// Ordered by unit name (BTreeMap) so the selection is deterministic.
-    ///
-    /// Coherence of the selection is a separate question — see
-    /// [`ensure_single_generation`].
+    /// The latest run per split unit by `finished_at`, the snapshot a Full load takes; [`ensure_single_generation`] checks its coherence.
     pub fn latest_generation(&self) -> Vec<&CensusRun<'a>> {
         let mut latest: std::collections::BTreeMap<&str, &CensusRun<'a>> =
             std::collections::BTreeMap::new();
@@ -221,13 +120,7 @@ impl<'a> ManifestCensus<'a> {
         latest.into_values().collect()
     }
 
-    /// The `--pool --split` UNITS of `family` (see [`CensusRun::is_split_unit`]).
-    ///
-    /// A plain export's family is its own name, so its HISTORICAL repeated-run
-    /// copies share the family too — but they are SUPERSEDED snapshots, not
-    /// co-current units, and a presence check over them would false-fail on a
-    /// legitimately cleaned old part. An empty family cannot disambiguate
-    /// anything, so it selects nothing.
+    /// The `--pool --split` units of `family`, without a plain export's superseded runs; an empty family selects nothing.
     #[cfg(test)]
     pub(crate) fn split_units(&self, family: &str) -> Vec<&CensusRun<'a>> {
         if family.is_empty() {
@@ -272,15 +165,7 @@ impl<'a> ManifestCensus<'a> {
             .collect()
     }
 
-    /// The set of destination keys CLAIMED by the runs of `family` — every
-    /// `Committed` part they declare, resolved against `manifest_dir`.
-    ///
-    /// Covers BOTH split units AND a plain export's superseded historical / CDC-
-    /// soak copies, so neither reads as untracked surplus (noise that also MASKS
-    /// a real orphan). A FOREIGN family's parts are never claimed, so
-    /// cross-contamination under a mistakenly-shared prefix still surfaces. An
-    /// empty family claims nothing — a legacy prefix is single-run, and folding by
-    /// empty family could hide cross-contamination.
+    /// The destination keys of every `Committed` part the runs of `family` declare; an empty family claims nothing.
     pub fn claimed_parts(
         &self,
         family: &str,
@@ -301,8 +186,7 @@ impl<'a> ManifestCensus<'a> {
     }
 }
 
-/// True if `a` and `b` are DIFFERENT split units of the same family (`{family}#i`
-/// vs `{family}#j`, i≠j) — concurrent siblings, not a crash + successor.
+/// True if `a` and `b` are different split units of one family (`{family}#i` vs `{family}#j`), i.e. concurrent siblings.
 fn split_siblings(a: &CensusRun<'_>, b: &CensusRun<'_>) -> bool {
     a.family() == b.family()
         && a.manifest.export_name != b.manifest.export_name
@@ -310,8 +194,7 @@ fn split_siblings(a: &CensusRun<'_>, b: &CensusRun<'_>) -> bool {
         && b.is_split_unit()
 }
 
-/// `"orders#0"` under family `"orders"` → `Some("0")`; a non-split name → `None`.
-/// A family-less manifest has no prefix to strip, so it is never a unit.
+/// `"orders#0"` under family `"orders"` is `Some("0")`; a non-split name or an empty family is `None`.
 fn unit_index<'a>(m: &'a RunManifest, family: &str) -> Option<&'a str> {
     if family.is_empty() {
         return None;
@@ -322,10 +205,7 @@ fn unit_index<'a>(m: &'a RunManifest, family: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// True if `a`'s finished-at instant is strictly after `b`'s (RFC3339; falls back
-/// to a lexical compare only if either fails to parse). Parses as an INSTANT — a
-/// lexical byte compare mis-picks on mixed RFC3339 precision (`…00.5Z` sorts
-/// before `…00Z`) — and never panics on a malformed manifest.
+/// True if `a`'s RFC3339 instant is strictly after `b`'s; a lexical compare only if either fails to parse.
 pub fn finished_after(a: &str, b: &str) -> bool {
     match (
         chrono::DateTime::parse_from_rfc3339(a).ok(),
@@ -336,9 +216,7 @@ pub fn finished_after(a: &str, b: &str) -> bool {
     }
 }
 
-/// Per-entry keep mask for the run-id dedupe — the rule [`dedupe_by_run_id`] and
-/// [`ManifestCensus::new`] share so a census and the vector it was built from
-/// enumerate the SAME runs.
+/// Per-entry keep mask of the run-id dedupe, shared by [`dedupe_by_run_id`] and [`ManifestCensus::new`].
 fn keep_one_per_run(keyed: &[(String, RunManifest)]) -> Vec<bool> {
     let copy_run_ids: std::collections::HashSet<&str> = keyed
         .iter()
@@ -351,18 +229,12 @@ fn keep_one_per_run(keyed: &[(String, RunManifest)]) -> Vec<bool> {
         .collect()
 }
 
-/// A listed key whose final segment is a per-run manifest COPY
-/// (`manifest-<run_id>.json`) rather than the canonical pointer.
+/// A listed key whose final segment is a per-run manifest copy rather than the canonical pointer.
 pub fn is_copy_key(key: &str) -> bool {
     is_run_unique_manifest_name(key.rsplit('/').next().unwrap_or(""))
 }
 
-/// One manifest per RUN: the canonical `manifest.json` is a last-writer-wins
-/// POINTER to the latest run, so when its run_id is also present as an immutable
-/// `manifest-<run_id>.json` copy, keep the copy and drop the pointer (the
-/// double-count guard). A run_id present ONLY under the canonical name — a legacy
-/// run predating the run-unique copies — survives, so an upgraded prefix still
-/// counts it (#173).
+/// One manifest per run: the canonical pointer is dropped when its run id also has a per-run copy, and kept otherwise.
 pub fn dedupe_by_run_id(keyed: Vec<(String, RunManifest)>) -> Vec<(String, RunManifest)> {
     let keep = keep_one_per_run(&keyed);
     keyed
@@ -372,24 +244,7 @@ pub fn dedupe_by_run_id(keyed: Vec<(String, RunManifest)>) -> Vec<(String, RunMa
         .collect()
 }
 
-/// A Full selection must be ONE coherent split generation (or a single plain
-/// snapshot). A `--pool --split` prefix accumulates a manifest copy per unit per
-/// run (different run_ids → different part names → nothing overwrites), and there
-/// is no generation id, so if a later run split into a DIFFERENT unit count — or
-/// the export toggled unsplit↔split — [`ManifestCensus::latest_generation`]'s
-/// group-by-unit selection would mix TWO generations: their windows overlap and a
-/// Full (replace) load would DUPLICATE rows (the count gate can't catch it —
-/// `expected_rows` inflates with the parts). Every coherent split generation has
-/// EXACTLY one bottom unit (`lo == None`) and one top (`hi == None`) and no
-/// plain/split mix; violate that and we cannot tell which parts form the current
-/// snapshot, so REFUSE loudly rather than silently duplicate. (Proper fix: stamp a
-/// split-generation id on the units — tracked follow-up; it lands beside
-/// [`CensusRun::is_split_unit`], the other half of this question.)
-///
-/// Keyed off `split_window` rather than [`CensusRun::is_split_unit`] because
-/// coherence needs the WINDOW itself (the boundaries must tile), not merely
-/// unit-hood: a windowless unit is a `running` MARKER, which a Full selection has
-/// already filtered out (only `Success` runs are loadable).
+/// Refuse a Full selection that is not one plain snapshot or one split generation whose windows tile the key space.
 pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
     let split: Vec<&RunManifest> = selected
         .iter()
@@ -397,7 +252,7 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
         .filter(|m| m.split_window.is_some())
         .collect();
     if split.is_empty() {
-        return Ok(()); // a plain single-snapshot selection is always coherent
+        return Ok(());
     }
     let plain = selected.len() - split.len();
     #[expect(clippy::unwrap_used)]
@@ -427,18 +282,6 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
             }
         );
     }
-    // bottoms==1, tops==1, plain==0 is NECESSARY but NOT sufficient. When two generations
-    // split into the SAME unit COUNT but at DIFFERENT boundaries and an INTERIOR unit is
-    // substituted from the older generation (its newer sibling crashed, so latest_generation
-    // falls back to the stale Success), the selection still has exactly one bottom + one top —
-    // yet the windows no longer tile: a GAP loses rows and an OVERLAP duplicates them, and the
-    // count gate can't see it (expected_rows inflates with the parts). Post-0.24.3 review HIGH.
-    //
-    // A coherent split tiles the key space: every INTERIOR boundary appears once as some
-    // unit's `hi` and once as the NEXT unit's `lo`. So the multiset of non-None `lo` bounds
-    // must equal the multiset of non-None `hi` bounds. Compare them sorted — order-free, no
-    // numeric parse of opaque key text (a gap leaves a `hi` with no matching `lo`; an overlap
-    // leaves a `lo` with no matching `hi`).
     #[expect(clippy::unwrap_used)]
     let mut los: Vec<&String> = split
         .iter()
@@ -467,9 +310,7 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// Ties are not "after" in either direction (a `>=` would make the pin's
-    /// comparator an inconsistent order), mixed precision compares as an instant,
-    /// and the malformed fallback is lexical in the SAME direction.
+    /// Ties are not "after", mixed precision compares as an instant, and the malformed fallback is lexical in the same direction.
     #[test]
     fn finished_after_is_a_strict_instant_order_with_a_lexical_fallback() {
         use super::finished_after;
@@ -502,8 +343,7 @@ mod tests {
         MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, SplitWindow,
     };
 
-    /// A minimal Success manifest — the census reads only identity, timing,
-    /// status, window and parts, so everything else is inert filler.
+    /// A minimal Success manifest with the fields the census reads.
     fn m(run: &str, export_name: &str, family: &str) -> RunManifest {
         RunManifest {
             manifest_version: MANIFEST_VERSION,
@@ -563,11 +403,7 @@ mod tests {
         (format!("base/manifest-{run}.json"), m)
     }
 
-    // ── run enumeration ──────────────────────────────────────────────────────
-
-    /// The canonical pointer and the copy of the SAME run are ONE run; a run
-    /// recorded only under the canonical name (a legacy prefix that later gained
-    /// copies) still counts.
+    /// The canonical pointer and the copy of one run are one run; a run only under the canonical name still counts.
     #[test]
     fn census_counts_one_run_per_run_id_keeping_a_legacy_canonical_only_run() {
         let keyed = vec![
@@ -598,11 +434,7 @@ mod tests {
         );
     }
 
-    // ── family + split-unit identity ─────────────────────────────────────────
-
-    /// A legacy (family-less) manifest joins the recorded family of a manifest
-    /// sharing its export NAME — the upgrade story `identity_family` owns,
-    /// resolved once for every consumer of the census.
+    /// A legacy (family-less) manifest joins the recorded family of a manifest sharing its export name.
     #[test]
     fn a_legacy_manifest_takes_the_recorded_family_of_the_same_export_name() {
         let keyed = vec![
@@ -613,10 +445,7 @@ mod tests {
         assert_eq!(census.runs()[0].family(), "orders_cdc");
     }
 
-    /// EITHER signal makes a split unit: the terminal manifest's `split_window`
-    /// (whose name shape a future scheme could change) OR the `{family}#i` export
-    /// name (all a `running` MARKER carries, since the terminal overwrites its
-    /// window). A plain export's repeated run is neither.
+    /// Either signal makes a split unit, the `split_window` or the `{family}#i` export name; a plain export's repeated run has neither.
     #[test]
     fn split_unit_identity_reconciles_the_window_and_the_name_pattern() {
         let mut windowed = m("r1", "daily-unit", "daily");
@@ -626,7 +455,7 @@ mod tests {
         let keyed = vec![
             keyed("r1", windowed),
             keyed("r2", marker),
-            keyed("r3", m("r3", "daily", "daily")), // plain repeated run
+            keyed("r3", m("r3", "daily", "daily")),
         ];
         let census = ManifestCensus::new(&keyed);
         let units: Vec<&str> = census
@@ -693,10 +522,7 @@ mod tests {
         assert!(census.completed_split_units("").is_empty());
     }
 
-    // ── supersession / liveness ──────────────────────────────────────────────
-
-    /// A later-STARTED split sibling that finished first must not mask a live
-    /// sibling — concurrent units of one family, not a crash + successor.
+    /// A later-started split sibling that finished first does not supersede a live sibling.
     #[test]
     fn a_split_sibling_does_not_supersede_a_live_sibling_but_its_own_rerun_does() {
         let live = {
@@ -715,7 +541,6 @@ mod tests {
         assert!(!census.superseded(&census.runs()[0]));
         assert!(census.active_running(), "the live unit is still writing");
 
-        // A crash SUCCESSOR of the SAME unit shares its export name → supersedes.
         let mut rerun = m("r2", "orders#0", "orders");
         rerun.started_at = "2026-08-21T00:01:00Z".into();
         let keyed = vec![
@@ -727,13 +552,7 @@ mod tests {
         assert!(!census.active_running());
     }
 
-    /// `active_running_ids` names the SAME runs `active_running` counts — including
-    /// when supersession makes a `running` marker dead.
-    ///
-    /// The bool answers gc's question; the ids answer the load's, which is WHICH runs
-    /// must stay out of the consumed set. They must never disagree: a marker the bool
-    /// calls dead but the ids call live would defer a run for ever, and the reverse
-    /// would strand the parts it is still writing.
+    /// `active_running_ids` names the same runs `active_running` counts, also when supersession makes a marker dead.
     #[test]
     fn active_running_ids_names_exactly_the_runs_active_running_counts() {
         let running = |id: &str, unit: &str, at: &str| {
@@ -743,7 +562,6 @@ mod tests {
             x
         };
 
-        // Two live markers of DIFFERENT split units: both named, neither superseded.
         let two_live = vec![
             keyed("r0", running("r0", "orders#0", "2026-08-21T00:00:00Z")),
             keyed("r9", running("r9", "orders#1", "2026-08-21T00:00:00Z")),
@@ -754,8 +572,6 @@ mod tests {
         assert_eq!(ids.len(), 2, "both live markers are named: {ids:?}");
         assert!(ids.contains("r0") && ids.contains("r9"), "{ids:?}");
 
-        // A newer SUCCESS of the same unit supersedes the marker: dead, so the bool
-        // goes false and the ids must go EMPTY, not merely shrink.
         let mut done = m("r1", "orders#0", "orders");
         done.started_at = "2026-08-21T00:01:00Z".into();
         let superseded = vec![
@@ -771,11 +587,7 @@ mod tests {
         );
     }
 
-    /// Census twin of the ledger's `a_newer_failed_run_does_not_supersede_a_live_one`
-    /// (round-3 fixed the SQL spellings; round-4 found THIS spelling still on the
-    /// any-newer rule). A newer FAILED manifest — the overlap-then-fail-fast cycle —
-    /// and a newer RUNNING marker both leave the older live marker ACTIVE; only a
-    /// newer SUCCESS retires it. RED against dropping the Success requirement.
+    /// A newer failed or running run leaves an older live marker active; only a newer success retires it.
     #[test]
     fn a_newer_failed_or_running_run_does_not_supersede_a_live_marker() {
         let live = {
@@ -803,7 +615,6 @@ mod tests {
                 "the live marker must keep protecting its unmanifested parts"
             );
         }
-        // And the release: a newer SUCCESS genuinely supersedes.
         let mut done = m("r2", "orders", "orders");
         done.started_at = "2026-08-21T00:10:00Z".into();
         let keyed = vec![keyed("r0", live), keyed("r2", done)];
@@ -812,9 +623,7 @@ mod tests {
         assert!(!census.active_running());
     }
 
-    /// A LIVE same-family run is adopting a crashed run's committed parts
-    /// (chunk-checkpoint resume reuses the run_id), so gc must spare them; with no
-    /// live run they are terminal debris.
+    /// A crashed run's parts are spared while a same-family run is live, and are terminal debris otherwise.
     #[test]
     fn a_terminal_run_is_adopted_only_while_a_same_family_run_is_live() {
         let mut crashed = m("r1", "orders", "orders");
@@ -833,8 +642,7 @@ mod tests {
         assert!(census.adopted_by_active_running(&census.runs()[0]));
     }
 
-    /// Only a `{family}#<digits>` name is a split unit: `#eu`, a bare `#` and a
-    /// plain name are ordinary exports of the family, superseded like any other.
+    /// Only a `{family}#<digits>` name is a split unit: `#eu`, a bare `#` and a plain name are ordinary exports of the family.
     #[test]
     fn only_a_digit_suffix_after_the_family_makes_a_run_a_split_unit() {
         let named = |name: &str| {
@@ -853,8 +661,6 @@ mod tests {
             assert_eq!(named(plain), (None, false, 0), "{plain}");
         }
 
-        // The consequence: a newer success of `orders#eu` retires the marker of
-        // `orders#us`, because neither is a unit of a split.
         let mut marker = m("r0", "orders#us", "orders");
         marker.status = ManifestStatus::Running;
         let mut done = m("r1", "orders#eu", "orders");
@@ -864,8 +670,7 @@ mod tests {
         assert!(census.superseded(&census.runs()[0]));
     }
 
-    /// "Newer" is strict on both liveness relations: a run that started at the
-    /// very instant of another is its contemporary, never its successor.
+    /// A run that started at the same instant as another neither supersedes nor adopts it.
     #[test]
     fn a_run_that_started_at_the_same_instant_neither_supersedes_nor_adopts() {
         let at = |run: &str, status: ManifestStatus, started: &str| {
@@ -877,7 +682,6 @@ mod tests {
         const T0: &str = "2026-08-21T00:00:00+00:00";
         const T1: &str = "2026-08-21T00:00:01+00:00";
 
-        // (success started at, is the marker started at T0 superseded)
         for (success_at, superseded) in [(T1, true), (T0, false)] {
             let keyed = vec![
                 at("r0", ManifestStatus::Running, T0),
@@ -892,7 +696,6 @@ mod tests {
             assert_eq!(census.active_running(), !superseded, "{success_at}");
         }
 
-        // (marker started at, is the run that crashed at T0 adopted by it)
         for (marker_at, adopted) in [(T1, true), (T0, false)] {
             let keyed = vec![
                 at("r0", ManifestStatus::Interrupted, T0),
@@ -906,14 +709,12 @@ mod tests {
             );
         }
 
-        // A live marker is not its own successor.
         let keyed = vec![at("r0", ManifestStatus::Running, T0)];
         let census = ManifestCensus::new(&keyed);
         assert!(!census.adopted_by_active_running(&census.runs()[0]));
     }
 
-    /// Two runs of one unit whose finish stamps are the same unreadable text: the
-    /// selection keeps the first listed, it does not flip to whichever came last.
+    /// Two runs whose finish stamps are the same unreadable text: the selection keeps the first listed.
     #[test]
     fn an_unreadable_finish_stamp_that_ties_is_not_after_in_either_direction() {
         assert!(!finished_after("junk", "junk"));
@@ -934,10 +735,7 @@ mod tests {
         assert_eq!(sel, vec!["r1"]);
     }
 
-    // ── generation selection + coherence ─────────────────────────────────────
-
-    /// A plain snapshot beside a complete split generation is two generations of
-    /// one table, and a second top window is named as such, with the counts.
+    /// A plain snapshot beside a split generation is refused, and a second top window is named with the counts.
     #[test]
     fn a_plain_snapshot_or_a_second_top_window_is_refused_as_a_second_generation() {
         let unit = |run: &str, name: &str, lo, hi| {
@@ -983,8 +781,7 @@ mod tests {
         );
     }
 
-    /// The latest run PER UNIT — a split snapshot's N units all belong to the
-    /// selection, and their coherence check passes when the windows tile.
+    /// The latest run per unit: all N units of a split snapshot are selected, and their windows tile.
     #[test]
     fn latest_generation_takes_the_newest_run_of_every_unit() {
         let unit = |run: &str, name: &str, finished: &str, lo, hi| {
@@ -1009,8 +806,7 @@ mod tests {
         ensure_single_generation(&sel).expect("the two windows tile the key space");
     }
 
-    /// Two generations mixed in one selection — the union would DUPLICATE rows, so
-    /// the census refuses rather than let the count gate miss it.
+    /// Two generations mixed in one selection are refused, because their union would duplicate rows.
     #[test]
     fn ensure_single_generation_refuses_a_mixed_and_a_non_tiling_selection() {
         let unit = |run: &str, name: &str, lo, hi| {
@@ -1018,7 +814,6 @@ mod tests {
             x.split_window = Some(window(lo, hi));
             keyed(run, x)
         };
-        // Two bottoms: a 2-unit generation plus a stale 3-unit one.
         let mixed = vec![
             unit("r1", "daily#0", None, Some("500")),
             unit("r2", "daily#1", Some("500"), None),
@@ -1031,7 +826,6 @@ mod tests {
         let err = err.to_string();
         assert!(err.contains("MORE THAN ONE split generation"), "{err}");
 
-        // One bottom + one top, but the interior boundaries do not meet.
         let holed = vec![
             unit("r1", "daily#0", None, Some("500")),
             unit("r2", "daily#1", Some("700"), None),
@@ -1043,17 +837,12 @@ mod tests {
         let err = err.to_string();
         assert!(err.contains("INCOHERENT set of split windows"), "{err}");
 
-        // A plain single snapshot is always coherent.
         let plain = vec![keyed("r1", m("r1", "orders", "orders"))];
         let census = ManifestCensus::new(&plain);
         ensure_single_generation(&census.latest_generation()).unwrap();
     }
 
-    // ── claimed parts ────────────────────────────────────────────────────────
-
-    /// Every SAME-FAMILY run's committed parts are claimed (a split unit AND a
-    /// plain export's superseded historical copy), never a foreign family's, never
-    /// a quarantined part, and nothing at all under an empty family.
+    /// Every same-family run's committed parts are claimed; never a foreign family's, a quarantined part, or any under an empty family.
     #[test]
     fn claimed_parts_covers_the_family_only_and_committed_only() {
         let with_part = |run: &str, name: &str, fam: &str, path: &str, status| {
@@ -1090,9 +879,6 @@ mod tests {
                 "other_p.parquet",
                 PartStatus::Committed,
             ),
-            // A manifest with NO identity at all (no family, no name) resolves to the
-            // empty family. It must never fold with anything — an empty family groups
-            // unrelated legacy runs together, which is how cross-contamination hides.
             {
                 let (k, mut nameless) =
                     with_part("r5", "", "", "nameless_p.parquet", PartStatus::Committed);

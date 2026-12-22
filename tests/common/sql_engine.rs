@@ -3,9 +3,9 @@
 #![allow(dead_code)]
 
 use super::{
-    LiveService, MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig,
-    mssql_exec, mssql_query_strings, mysql_connect, mysql_root_connect, pg_connect, read_all_parts,
-    require_alive, unique_name,
+    MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig, mssql_exec,
+    mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect, read_all_parts,
+    unique_name,
 };
 #[cfg(feature = "oracle")]
 use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
@@ -63,7 +63,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
     let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
     {
         LiveSource::Sql(e) => {
-            e.alive();
+            e.alive_with::<need::DuckDb>();
             let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
             let (table, guard) = e.create("seeded_full", &columns);
             e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
@@ -73,7 +73,7 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
             (rig, "id", Some(1), guard)
         }
         LiveSource::Mongo => {
-            require_alive(LiveService::Mongo);
+            need::needs::<(need::Mongo, need::DuckDb)>();
             let db = unique_name("seeded_full");
             let url = mongo_url(kind, &db);
             let source = super::MongoTest::connect_url(&url, &db);
@@ -230,16 +230,15 @@ impl SqlEngine {
         super::drove(self.source_type());
     }
 
-    /// Skip unless this engine's live service is up.
+    /// Declare this engine's batch stand entry as the cell's need.
     pub fn alive(self) {
+        self.alive_with::<()>();
+    }
+
+    /// Declare this engine's batch stand entry and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn alive_with<N: need::Needs>(self) -> N::Held {
         self.drove();
-        require_alive(match self {
-            SqlEngine::Mysql => LiveService::Mysql,
-            SqlEngine::Pg => LiveService::Postgres,
-            SqlEngine::Mssql => LiveService::Mssql,
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => LiveService::Oracle,
-        });
+        need::needs_source::<N>(self.source_type())
     }
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).

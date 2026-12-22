@@ -529,10 +529,8 @@ def store_probe_self_test() -> None:
     media = "/download/storage/v1/b/b/o/p%2Fa.parquet"
     one = _json.dumps({"items": [{"name": "p/a.parquet"}]}).encode()
     kw = {"timeout": 0.5, "attempts": 3, "pause": 0.0}
-    with socket.socket() as s0:
-        s0.bind(("127.0.0.1", 0))
-        closed = s0.getsockname()[1]
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
         with Fake({listing: [(1.2, 200, one), (0, 200, one)], media: [(0, 500, b""), (0, 200, b"PAR1")]}) as f:
             assert gp.pull(f.url, "b", "p/", d, **kw) == 1, "a list slower than the timeout is retried and delivers"
             assert (Path(d) / "part_0.parquet").read_bytes() == b"PAR1", "a download that failed once is retried"
@@ -558,7 +556,7 @@ def store_probe_self_test() -> None:
         with Fake(pages) as f:
             assert gp.pull(f.url, "b", "p/", d, **kw) == 2, "every page of the list is read"
         try:
-            gcs_pull("b", "p/", Path(d), endpoint=f"http://127.0.0.1:{closed}")
+            gcs_pull("b", "p/", Path(d), endpoint=f"http://127.0.0.1:{silent.getsockname()[1]}")
         except StoreReadError:
             pass
         else:

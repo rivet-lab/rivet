@@ -1,7 +1,4 @@
 //! How a column's values travel (ADR-0038 CP2/CP5): natively, or as one canonical text form.
-//!
-//! The renderers are pure functions of typed values, so a text column is byte-identical
-//! whichever engine or mode (batch, CDC) wrote it (CP12).
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use serde::Serialize;

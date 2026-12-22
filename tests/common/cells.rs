@@ -7,33 +7,28 @@
 
 #![allow(unused_macros)]
 
+use std::cell::OnceCell;
 use std::path::Path;
 
 use super::Rig;
+use super::need::{Needs, PostgresState, needs, needs_source};
 use super::state::ScratchStateSchema;
 use super::state_db::{StateBackend, StateDb};
+use rivet::config::SourceType;
 
 /// The state one generated cell runs on: SQLite beside the rig's config, or a schema of its own on the state server.
 pub struct StateCell {
     backend: StateBackend,
-    schema: Option<ScratchStateSchema>,
+    schema: OnceCell<ScratchStateSchema>,
 }
 
 impl StateCell {
-    /// A cell's state for `backend`; a Postgres cell gets a schema nobody else reads, already migrated.
+    /// A cell's state for `backend`; nothing is opened until the cell first asks where it is.
     pub fn new(backend: StateBackend) -> Self {
-        let schema = match backend {
-            StateBackend::Sqlite => None,
-            StateBackend::Postgres => {
-                let schema = ScratchStateSchema::new("cell");
-                rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(
-                    schema.url().into(),
-                ))
-                .expect("migrate the cell's state schema");
-                Some(schema)
-            }
-        };
-        Self { backend, schema }
+        Self {
+            backend,
+            schema: OnceCell::new(),
+        }
     }
 
     /// The backend this cell runs on.
@@ -41,12 +36,28 @@ impl StateCell {
         self.backend
     }
 
-    /// The `RIVET_STATE_URL` the cell's runs and reads use; empty pins SQLite whatever the gate grades.
+    /// The cell's one declaration: `N`, and on Postgres the state server its state lives on.
+    pub fn needs<N: Needs>(&self) -> N::Held {
+        match self.backend {
+            StateBackend::Sqlite => needs::<N>(),
+            StateBackend::Postgres => needs::<(N, PostgresState)>().0,
+        }
+    }
+
+    /// [`StateCell::needs`] of a body that takes its engine as a value: the engine's primary source comes first.
+    pub fn needs_source<N: Needs>(&self, engine: SourceType) -> N::Held {
+        match self.backend {
+            StateBackend::Sqlite => needs_source::<N>(engine),
+            StateBackend::Postgres => needs_source::<(N, PostgresState)>(engine).0,
+        }
+    }
+
+    /// The `RIVET_STATE_URL` the cell's runs and reads use: empty pins SQLite whatever the gate grades, a Postgres cell gets a schema nobody else reads, already migrated.
     pub fn url(&self) -> String {
-        self.schema
-            .as_ref()
-            .map(ScratchStateSchema::url)
-            .unwrap_or_default()
+        match self.backend {
+            StateBackend::Sqlite => String::new(),
+            StateBackend::Postgres => self.schema.get_or_init(migrated_schema).url(),
+        }
     }
 
     /// `rig` with its state on this cell's backend.
@@ -60,13 +71,25 @@ impl StateCell {
     }
 }
 
+/// A fresh schema on the state server, migrated.
+fn migrated_schema() -> ScratchStateSchema {
+    let schema = ScratchStateSchema::new("cell");
+    rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(schema.url().into()))
+        .expect("migrate the cell's state schema");
+    schema
+}
+
 impl Drop for StateCell {
     /// A Postgres cell that ends with no run row in its own schema ran on some other state.
     fn drop(&mut self) {
-        let Some(schema) = &self.schema else { return };
         if std::thread::panicking() {
             return;
         }
+        let schema = match self.backend {
+            StateBackend::Sqlite => return,
+            StateBackend::Postgres => self.schema.get(),
+        };
+        let schema = schema.expect("the Postgres cell never asked for the state it owns");
         let runs: i64 = schema
             .client()
             .query_one("SELECT count(*) FROM run_status", &[])

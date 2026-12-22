@@ -1,5 +1,6 @@
 //! Property check_equals_run: every pre-run command passes only what `run` (or `apply`) will do; one generated matrix, graded by exit class and registry code.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
@@ -1416,7 +1417,7 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
             }
         }
         None if engine == SourceType::Mongo => {
-            require_alive(LiveService::Mongo);
+            let _mongo = needs::<Mongo>();
             let db = unique_name("pm_check_equals_run_db");
             let m = MongoTest::connect(27017, &db);
             let table = unique_name("pm_check_equals_run_c");

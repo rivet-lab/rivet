@@ -9,15 +9,61 @@
 
 use std::net::TcpStream;
 
-use super::env::{LiveService, require_alive};
+use super::need::{Held, StandEntry, Toxiproxy};
 use super::unique_name;
+
+/// A Toxiproxy route in front of one stand entry: the only value a toxic is added through.
+#[derive(Debug, Clone)]
+pub struct Front {
+    admin: String,
+    proxy: String,
+    addr: String,
+    url: String,
+}
+
+impl Front {
+    /// The `host:port` a client reaches the entry at through the proxy.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// The entry's DSN through the proxy.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// One admin request on this route: `path` is relative to the route's own `/proxies/<name>`.
+    fn admin(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let path = format!("/proxies/{}{path}", self.proxy);
+        toxi_admin(&self.admin, method, &path, body)
+    }
+
+    /// Post one toxic named after `kind`: its name, and the admin API's status and body for the injector to assert on.
+    fn post(
+        &self,
+        kind: &str,
+        stream: &str,
+        attributes: serde_json::Value,
+    ) -> (String, u16, String) {
+        let name = unique_name(&format!("rivet_{kind}"));
+        let payload = serde_json::json!({
+            "name": name,
+            "type": kind,
+            "stream": stream,
+            "toxicity": 1.0,
+            "attributes": attributes,
+        });
+        let (code, body) = self.admin("POST", "/toxics", Some(&payload.to_string()));
+        (name, code, body)
+    }
+}
 
 /// Execute a one-shot HTTP/1.0 request against the Toxiproxy admin API and
 /// return the (status_code, body) pair.  Panics on IO errors — this is a
 /// test harness, not production code.
-fn toxi_admin(method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+fn toxi_admin(admin: &str, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     use std::io::{Read, Write};
-    let mut s = TcpStream::connect("127.0.0.1:8474").expect("connect toxiproxy api");
+    let mut s = TcpStream::connect(admin).expect("connect toxiproxy api");
     let body_bytes = body.unwrap_or("").as_bytes();
     let mut req = format!(
         "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -42,134 +88,142 @@ fn toxi_admin(method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     (status, body)
 }
 
-/// Ensure that Toxiproxy has a proxy named `name` forwarding `listen_port` to
-/// `upstream` (e.g. `"postgres:5432"`).  If the proxy already exists it is
-/// left in place (idempotent).  Returns when the proxy is ready to accept
-/// traffic.
-///
-/// Toxiproxy starts with an empty runtime configuration; without this helper
-/// every live test routed through :15432 / :13306 hits a reset connection.
-pub fn ensure_toxi_proxy(name: &str, listen_port: u16, upstream: &str) {
-    require_alive(LiveService::Toxiproxy);
-    let payload = format!(
-        r#"{{"name":"{name}","listen":"0.0.0.0:{listen_port}","upstream":"{upstream}","enabled":true}}"#
-    );
-    let (code, body) = toxi_admin("POST", "/proxies", Some(&payload));
-    // 201 Created = first time. 409 Conflict or 500-with-existing = already
-    // present from an earlier test (toxiproxy does not expose a native
-    // "create or update", so we treat both as success).
-    assert!(
-        code == 201 || code == 409 || body.contains("already exists"),
-        "toxiproxy POST /proxies for '{name}' returned unexpected status {code}: {body}"
-    );
+/// The JSON answer of a GET on the admin API.
+fn toxi_json(admin: &str, path: &str) -> serde_json::Value {
+    let (code, body) = toxi_admin(admin, "GET", path, None);
+    assert!(code == 200, "GET {path}: status {code}, body:\n{body}");
+    serde_json::from_str(&body).unwrap_or_else(|e| panic!("GET {path}: {e} in:\n{body}"))
 }
 
-/// Remove every toxic from the named proxy (does NOT delete the proxy itself).
-/// Use at the start of a test to reset state left by a previous flaky run.
-pub fn toxi_reset_toxics(name: &str) {
-    require_alive(LiveService::Toxiproxy);
-    let (code, body) = toxi_admin("GET", &format!("/proxies/{name}/toxics"), None);
-    if code != 200 {
-        return;
+/// The proxy of `proxies` (the `/proxies` answer) that listens on `port`, as (name, upstream).
+fn listening_on(proxies: &serde_json::Value, port: u16) -> Option<(String, String)> {
+    let suffix = format!(":{port}");
+    proxies.as_object()?.iter().find_map(|(name, proxy)| {
+        proxy["listen"].as_str()?.ends_with(&suffix).then(|| {
+            let upstream = proxy["upstream"].as_str().unwrap_or_default();
+            (name.clone(), upstream.to_string())
+        })
+    })
+}
+
+/// The route of `toxi` in front of `behind`, created when nothing listens on its port yet (Toxiproxy starts empty), enabled and free of toxics.
+pub fn ensure_toxi_front(toxi: &Held<Toxiproxy>, behind: &Held<impl StandEntry>) -> Front {
+    let service = behind.entry().service.as_str();
+    let (_, listen) = toxi
+        .entry()
+        .fronts
+        .iter()
+        .find(|(fronted, _)| fronted == service)
+        .unwrap_or_else(|| panic!("{service}: the toxiproxy entry's `fronts` does not name it"));
+    let port = listen.container_port;
+    let inner = behind.entry().primary.as_ref().map(|p| p.container_port);
+    let upstream = format!("{service}:{}", inner.expect("a fronted entry has a port"));
+    let admin = toxi.addr();
+    let proxy = match listening_on(&toxi_json(&admin, "/proxies"), port) {
+        Some((name, to)) => {
+            assert_eq!(
+                to, upstream,
+                "toxiproxy `{name}` on :{port} forwards elsewhere"
+            );
+            name
+        }
+        None => {
+            let payload = serde_json::json!({
+                "name": service,
+                "listen": format!("0.0.0.0:{port}"),
+                "upstream": upstream,
+                "enabled": true,
+            });
+            let (code, body) = toxi_admin(&admin, "POST", "/proxies", Some(&payload.to_string()));
+            assert!(
+                code == 201,
+                "create `{service}`: status {code}, body:\n{body}"
+            );
+            service.to_string()
+        }
+    };
+    let front = Front {
+        admin,
+        proxy,
+        addr: format!("{}:{}", listen.host_ip, listen.host_port),
+        url: behind
+            .entry()
+            .url_at(&listen.host_ip, listen.host_port)
+            .unwrap_or_else(|| panic!("{service}: the stand entry carries no dsn")),
+    };
+    toxi_reset_toxics(&front);
+    toxi_enable(&front);
+    front
+}
+
+/// The state ledger's URL through `front`, or `RIVET_TEST_STATE_TOXI_URL` when the release gate points
+/// the ledger at its own per-run database.
+pub fn postgres_state_toxi_url(front: &Front) -> String {
+    std::env::var("RIVET_TEST_STATE_TOXI_URL").unwrap_or_else(|_| front.url().to_string())
+}
+
+/// Database `db` of the standalone Mongo through `front`; server selection gives up after 5 s, above the outage the recovery cell heals.
+pub fn mongo_toxi_url(front: &Front, db: &str) -> String {
+    super::drove(rivet::config::SourceType::Mongo);
+    format!(
+        "mongodb://{}/{db}?directConnection=true&serverSelectionTimeoutMS=5000",
+        front.addr()
+    )
+}
+
+/// Remove every toxic from `front`; the route stays.
+pub fn toxi_reset_toxics(front: &Front) {
+    let toxics = toxi_json(&front.admin, &format!("/proxies/{}/toxics", front.proxy));
+    for toxic in toxics.as_array().into_iter().flatten() {
+        if let Some(name) = toxic["name"].as_str() {
+            toxi_remove_toxic(front, name);
+        }
     }
-    // Crude JSON parse: each toxic is preceded by a `"name":"..."` field.
-    // Extract those names and DELETE each.
-    for toxic_name in body
-        .split("\"name\":\"")
-        .skip(1)
-        .filter_map(|chunk| chunk.split('"').next())
-    {
-        let _ = toxi_admin(
-            "DELETE",
-            &format!("/proxies/{name}/toxics/{toxic_name}"),
-            None,
-        );
-    }
 }
 
-/// Add a latency toxic to a proxy: every byte in the downstream direction is
-/// delayed by `latency_ms` milliseconds.  Returns the toxic name (so tests
-/// can remove it explicitly); use `toxi_reset_toxics` for broad cleanup.
-pub fn toxi_add_latency(proxy: &str, latency_ms: u64) -> String {
-    let toxic_name = unique_name("rivet_latency");
-    let payload = format!(
-        r#"{{"name":"{toxic_name}","type":"latency","stream":"downstream","toxicity":1.0,"attributes":{{"latency":{latency_ms},"jitter":0}}}}"#
-    );
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}/toxics"), Some(&payload));
-    assert!(
-        code == 200,
-        "add latency to {proxy}: status {code}, body:\n{body}"
-    );
-    toxic_name
+/// Delay every downstream byte by `latency_ms` milliseconds; returns the toxic's name.
+pub fn toxi_add_latency(front: &Front, latency_ms: u64) -> String {
+    let attributes = serde_json::json!({"latency": latency_ms, "jitter": 0});
+    let (toxic, code, body) = front.post("latency", "downstream", attributes);
+    assert!(code == 200, "add {toxic}: status {code}, body:\n{body}");
+    toxic
 }
 
-/// Cap the proxy's throughput at `rate_kbps` KB/s — the SHARED-LINK simulator
-/// (#166 GA): the client field run showed 60 concurrent exports moving ~0.25
-/// MB/s AGGREGATE over one tunnel, i.e. per-connection parallelism split one
-/// ceiling instead of adding throughput. A pool run through this toxic is the
-/// honest test of the LPT model on a bandwidth-bound source: it must still
-/// complete correctly, and its makespan claim must not be trusted blindly.
-/// `stream`: "downstream" caps server→client (query results — the read leg).
-pub fn toxi_add_bandwidth(proxy: &str, rate_kbps: u64, stream: &str) -> String {
-    let toxic_name = unique_name("rivet_bw");
-    let payload = format!(
-        r#"{{"name":"{toxic_name}","type":"bandwidth","stream":"{stream}","toxicity":1.0,"attributes":{{"rate":{rate_kbps}}}}}"#
-    );
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}/toxics"), Some(&payload));
-    assert!(
-        code == 200,
-        "add bandwidth to {proxy}: status {code}, body:\n{body}"
-    );
-    toxic_name
+/// Cap the route's throughput at `rate_kbps` KB/s, one shared link for every connection; `downstream` caps server to client.
+pub fn toxi_add_bandwidth(front: &Front, rate_kbps: u64, stream: &str) -> String {
+    let (toxic, code, body) =
+        front.post("bandwidth", stream, serde_json::json!({"rate": rate_kbps}));
+    assert!(code == 200, "add {toxic}: status {code}, body:\n{body}");
+    toxic
 }
 
-/// Cut the connection after `bytes` of downstream data — a DETERMINISTIC
-/// mid-stream network failure (unlike latency/timeout, the cut point does not
-/// depend on timing). Simulates a binlog/replication connection dying partway
-/// through a drain, or an upload dying partway through a part.
-/// `stream`: "downstream" cuts server→client (a binlog/replication read);
-/// "upstream" cuts client→server (an upload). NOTE: the byte budget is
-/// PER-CONNECTION — pick a limit smaller than a single transfer if the client
-/// may open a fresh connection per request.
-pub fn toxi_add_limit_data(proxy: &str, bytes: u64, stream: &str) -> String {
-    let toxic_name = unique_name("rivet_limit");
-    let payload = format!(
-        r#"{{"name":"{toxic_name}","type":"limit_data","stream":"{stream}","toxicity":1.0,"attributes":{{"bytes":{bytes}}}}}"#
-    );
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}/toxics"), Some(&payload));
-    assert!(
-        code == 200,
-        "add limit_data to {proxy}: status {code}, body:\n{body}"
-    );
-    toxic_name
+/// Cut each connection after `bytes` of `stream` data: the budget is per connection, and the cut point does not depend on timing.
+pub fn toxi_add_limit_data(front: &Front, bytes: u64, stream: &str) -> String {
+    let (toxic, code, body) = front.post("limit_data", stream, serde_json::json!({"bytes": bytes}));
+    assert!(code == 200, "add {toxic}: status {code}, body:\n{body}");
+    toxic
 }
 
-/// Reset every connection through `proxy` (TCP RST) on its next `stream` data, until the toxic is removed.
-pub fn toxi_add_reset_peer(proxy: &str, stream: &str) -> String {
-    let toxic_name = unique_name("rivet_reset");
-    let payload = format!(
-        r#"{{"name":"{toxic_name}","type":"reset_peer","stream":"{stream}","toxicity":1.0,"attributes":{{"timeout":0}}}}"#
-    );
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}/toxics"), Some(&payload));
-    assert!(
-        code == 200,
-        "add reset_peer to {proxy}: status {code}, body:\n{body}"
-    );
-    toxic_name
+/// Reset every connection through `front` (TCP RST) on its next `stream` data, until the toxic is removed.
+pub fn toxi_add_reset_peer(front: &Front, stream: &str) -> String {
+    let (toxic, code, body) = front.post("reset_peer", stream, serde_json::json!({"timeout": 0}));
+    assert!(code == 200, "add {toxic}: status {code}, body:\n{body}");
+    toxic
 }
 
 /// Remove one toxic by the name its `toxi_add_*` returned.
-pub fn toxi_remove_toxic(proxy: &str, toxic: &str) {
-    let (code, body) = toxi_admin("DELETE", &format!("/proxies/{proxy}/toxics/{toxic}"), None);
+pub fn toxi_remove_toxic(front: &Front, toxic: &str) {
+    let (code, body) = front.admin("DELETE", &format!("/toxics/{toxic}"), None);
     assert!(
         code == 204,
-        "remove toxic {toxic} from {proxy}: status {code}, body:\n{body}"
+        "remove toxic {toxic} from {}: status {code}, body:\n{body}",
+        front.proxy
     );
 }
 
-/// Once the paused run raises `marker`, reset every connection through `proxy` until `lifted()` holds, then remove the toxic; false when the run never paused.
+/// Once the paused run raises `marker`, reset every connection through `front` until `lifted()` holds, then remove the toxic; false when the run never paused.
 pub fn reset_peer_until(
-    proxy: &str,
+    front: &Front,
     marker: &std::path::Path,
     mut lifted: impl FnMut() -> bool,
 ) -> bool {
@@ -182,28 +236,34 @@ pub fn reset_peer_until(
         }
         std::thread::sleep(nap);
     }
-    let toxic = toxi_add_reset_peer(proxy, "downstream");
+    let toxic = toxi_add_reset_peer(front, "downstream");
     let t1 = std::time::Instant::now();
     while !lifted() && t1.elapsed() < limit {
         std::thread::sleep(nap);
     }
-    toxi_remove_toxic(proxy, &toxic);
+    toxi_remove_toxic(front, &toxic);
     true
 }
 
 /// Disable the proxy — every open connection is closed and new ones refused
 /// until re-enabled.  Simulates a hard "database went away" event.
-pub fn toxi_disable(proxy: &str) {
-    let payload = r#"{"enabled":false}"#;
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}"), Some(payload));
-    assert!(code == 200, "disable {proxy}: status {code}, body:\n{body}");
+pub fn toxi_disable(front: &Front) {
+    let (code, body) = front.admin("POST", "", Some(r#"{"enabled":false}"#));
+    assert!(
+        code == 200,
+        "disable {}: status {code}, body:\n{body}",
+        front.proxy
+    );
 }
 
 /// Re-enable a disabled proxy.
-pub fn toxi_enable(proxy: &str) {
-    let payload = r#"{"enabled":true}"#;
-    let (code, body) = toxi_admin("POST", &format!("/proxies/{proxy}"), Some(payload));
-    assert!(code == 200, "enable {proxy}: status {code}, body:\n{body}");
+pub fn toxi_enable(front: &Front) {
+    let (code, body) = front.admin("POST", "", Some(r#"{"enabled":true}"#));
+    assert!(
+        code == 200,
+        "enable {}: status {code}, body:\n{body}",
+        front.proxy
+    );
 }
 
 /// Take the suite-wide lock on the Toxiproxy admin API, blocking until it is free.
@@ -211,11 +271,11 @@ pub fn toxiproxy_guard() -> super::held_lock::HeldLock {
     super::held_lock::HeldLock::take("rivet_qa_toxiproxy.lock")
 }
 
-/// Run `rig` with a byte-budget cut armed on `proxy`, lift the cut once the first retry starts, and grade exactly-once delivery.
+/// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the first retry starts, and grade exactly-once delivery.
 pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
     rig: &super::Rig,
     export: &str,
-    proxy: &str,
+    front: &Front,
     cut_after_bytes: u64,
     rows: i64,
     pad_bytes: usize,
@@ -223,12 +283,12 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
 ) {
     use std::time::{Duration, Instant};
 
-    toxi_add_limit_data(proxy, cut_after_bytes, "downstream");
+    toxi_add_limit_data(front, cut_after_bytes, "downstream");
     let mut run = rig.spawn_args_env(&["--export", export], &[]);
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         if run.stderr_so_far().contains("retry 1/") {
-            toxi_reset_toxics(proxy);
+            toxi_reset_toxics(front);
             break;
         }
         if run.try_wait().expect("poll the run").is_some() {
@@ -237,7 +297,7 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
         std::thread::sleep(Duration::from_millis(50));
     }
     let out_run = run.wait_with_output().expect("reap the run");
-    toxi_reset_toxics(proxy);
+    toxi_reset_toxics(front);
 
     let stderr = String::from_utf8_lossy(&out_run.stderr);
     assert!(

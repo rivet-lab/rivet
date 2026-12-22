@@ -63,7 +63,7 @@ TREE_CAP = 4000
 SQL_VALUES_CAP = 200
 SHOWN_DIFFS = 12
 LINE_LEAF = re.compile(r":\d+$")
-TOKEN = re.compile(r"[^\W_]+|\S")
+TOKEN = re.compile(r"[A-Za-z0-9+/]{22}==|[^\W_]+|\S")
 DIGITS = re.compile(r"\d+")
 VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])-?(?=[0-9a-f-]*\d)(?=[0-9a-f-]{6})[0-9a-f]+(?:-[0-9a-f]+)*(?![0-9A-Za-z])|\d+)")
 RULE = re.compile(r"([^\w\s])\1+")
@@ -449,6 +449,19 @@ def read_handle(fd: int) -> int | None:
         return None
 
 
+def reaped_status(pidfd: int) -> int | None:
+    """The wait status of a process its parent has already reaped, from PIDFD_GET_INFO (Linux 6.15 and later); None before the reap or on an older kernel."""
+    import fcntl
+    import struct
+
+    info = bytearray(struct.pack("Q", 1 << 3).ljust(64, b"\0"))
+    try:
+        fcntl.ioctl(pidfd, 0xC040FF0B, info)
+    except OSError:
+        return None
+    return struct.unpack_from("i", info, 60)[0] if struct.unpack_from("Q", info)[0] & 1 << 3 else None
+
+
 def exit_waiter(pid: int):
     """A function that blocks up to its timeout until `pid` exits: a pidfd on Linux, a kqueue on macOS (which returns the wait status, reaped or not), else a sleep."""
     import select
@@ -458,7 +471,7 @@ def exit_waiter(pid: int):
             fd = os.pidfd_open(pid)
             poller = select.poll()
             poller.register(fd, select.POLLIN)
-            return lambda timeout: (poller.poll(timeout * 1000), None)[1]
+            return lambda timeout: reaped_status(fd) if poller.poll(timeout * 1000) else None
     if hasattr(select, "kqueue"):
         with contextlib.suppress(OSError):
             kq = select.kqueue()
@@ -1091,7 +1104,10 @@ def settle_unchanged(recs: list[dict]) -> tuple[list[dict], list[str], list[str]
         for k, e in r["files"].items():
             side[path_shape(k)].add("unchanged" in e)
     shapes = set().union(*kinds)
-    mixed = {sh for sh in shapes if len(set().union(*(side.get(sh, set()) for side in kinds))) > 1}
+    left = [Counter(path_shape(k) for k, e in r["files"].items() if "unchanged" in e) for r in recs]
+    both = {sh for sh in shapes if all(side.get(sh) == {True, False} for side in kinds) and len({c[sh] for c in left}) == 1}
+    recs = [{**r, "files": {k: e for k, e in r["files"].items() if not ("unchanged" in e and path_shape(k) in both)}} for r in recs]
+    mixed = {sh for sh in shapes - both if len(set().union(*(side.get(sh, set()) for side in kinds))) > 1}
     edge = {sh for sh in shapes - mixed if any(sh not in side for side in kinds) and all(side.get(sh, {True}) == {True} for side in kinds)}
     if not mixed | edge:
         return recs, [], []
@@ -1319,6 +1335,8 @@ def self_test() -> int:
     assert grade_leaf("x", "1,ALICE,2026-12-21T10:00:01Z", "1,alice,2026-12-21T10:00:02Z", "1,alice,2026-12-21T10:00:03Z", none) == "differs"
     assert grade_leaf("x", "1,alice,2026-12-21T10:00:01Z", "1,alice,2026-12-21T10:00:02Z", "1,alice,2026-12-21T10:00:03Z", none) == "same"
     assert grade_leaf("x", "elapsed=12ms", "took_ms=13", "took_ms=14", none) == "suspect"
+    md5 = [f'"content_md5": "{d}==",' for d in ("uFiNoa/jmUSTXTf4qA2FQg", "qx1ApGY6t6KQQjs+szrUPg", "hTloD+9AgpbpCWfvbwW4yQ")]
+    assert grade_leaf("x", *md5, none) == "same" and grade_leaf("x", md5[0], md5[1], md5[1], none) == "differs"
     stamp = ("[2026-12-21T16:10:26Z WARN x] 9 rows", "[2026-12-21T16:11:12Z WARN x] 9 rows", "[2026-12-21T16:12:12Z WARN x] 10 rows")
     learned = learn({"t": {"run.0": {"stderr": f"{stamp[0]}\nb 2\n"}}}, {"t": {"run.0": {"stderr": f"{stamp[1]}\nb 2\n"}}}, [])
     assert learned == {("line", shape_of("stderr:1", stamp[0])[1], 0)}, learned
@@ -1396,7 +1414,9 @@ def self_test() -> int:
         assert decoded(probe_status(reader, 7)) == 7
         slow = subprocess.Popen(["/bin/sh", "-c", "sleep 0.3; exit 9"])
         waiter = exit_waiter(slow.pid)
-        assert slow.wait() == 9 and (sys.platform != "darwin" or decoded(waiter(5)) == 9), "the exit of a reaped process was lost"
+        assert slow.wait() == 9, "the slow child did not exit 9"
+        late_exit = decoded(waiter(5))
+        assert late_exit == 9 or not reads_reaped_exits() and late_exit is None, f"the exit of a reaped process was lost: {late_exit}"
         (side / "records" / "t").mkdir(parents=True)
         (side / "records" / "t" / "run.0.json").write_text(json.dumps({"exit": UNFINISHED}))
         assert [f.name for f in settle_recorders(side, 0)] == ["run.0.json"]
@@ -1503,6 +1523,11 @@ def self_test() -> int:
     assert grade_record(ckpt(kept), base, base, [], none)["verdict"] == "suspect" and grade_record(base, ckpt(kept), ckpt(kept), [], none)["verdict"] == "suspect"
     assert grade_record(ckpt(kept), base, ckpt(kept), [], none)["verdict"] == "unstable"
     assert grade_record(ckpt(wrote), base, base, [], none)["verdict"] == "differs" and grade_record(base, ckpt(wrote), ckpt(wrote), [], none)["verdict"] == "differs"
+    second = lambda status, **more: {**base, "files": {"<ROOT0>/runs/t_1_T1.5/summary.json": kept, "<ROOT0>/runs/t_1_T2.6/summary.json": {"text": f'{{"status": "{status}"}}'}, **more}}
+    assert grade_record(second("success"), second("failed"), second("failed"), [], none)["verdict"] == "differs"
+    assert grade_record(second("success"), second("success"), second("success"), [], none)["verdict"] == "same"
+    third = {"<ROOT0>/runs/t_1_T0.4/summary.json": kept}
+    assert grade_record(second("success", **third), second("success"), second("success"), [], none)["verdict"] == "differs"
     db = {"<ROOT0>/.rivet_state.db": {"text": "d"}}
     assert grade_record({**base, "files": {**db, "<ROOT0>/.rivet_state.db-shm": {"bytes": 32768}, "<ROOT0>/.rivet_state.db-wal": {"text": ""}}}, {**base, "files": db}, {**base, "files": db}, [], none)["verdict"] == "same"
     assert grade_record({**base, "files": {"<ROOT0>/x.db-wal": {"text": ""}}}, base, base, [], none)["verdict"] == "differs"
@@ -1548,6 +1573,13 @@ def self_test() -> int:
                 assert e["sqlite"]["schema_version"]["values"] == want and "run_status" in e["sqlite"], e
     print("split_parity self-test ok")
     return 0
+
+
+def reads_reaped_exits() -> bool:
+    """Whether this OS still gives the exit of a process its parent has reaped: macOS, or Linux 6.15 and later."""
+    if sys.platform != "linux":
+        return sys.platform == "darwin"
+    return tuple(int(n) for n in re.findall(r"\d+", os.uname().release)[:2]) >= (6, 15)
 
 
 def ancestors_of_children(pid: int) -> list[tuple[int, str]]:

@@ -1,5 +1,6 @@
 //! Mode transitions (ADR-0033): what an incremental export inherits from the export's previous mode.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 use std::path::Path;
@@ -158,7 +159,7 @@ fn transition_with(
 
 /// Export `_id` 1..=10 with `prior`, add 11..=13, switch to `page_size` + `resume`, check the first resumed run.
 fn mongo_switch_to_resume(kind: SourceType, prior: Option<&str>, parallel: bool, expect: Expect) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mt_mongo");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("t", 10);
@@ -984,7 +985,7 @@ fn stream_query_repoint(engine: SqlEngine) {
 
 /// Mongo `resume`: export collection `hi` (`_id` 101..=110), then read `lo` (`_id` 1..=10) under the same export name and state.
 fn mongo_stream(kind: SourceType, shared_name: bool) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mt_stream");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("lo", 10);
@@ -1348,7 +1349,7 @@ fn crashed_checkpoint_removed_reset(engine: SqlEngine, shape: Checkpointed) {
 
 /// MT10 on MongoDB: a `resume: true` run crashes after its first page, then `resume` is removed.
 fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("mt_resume_off");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("t", 10);

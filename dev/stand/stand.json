@@ -846,10 +846,7 @@
       "seed_sql": null,
       "seed": null,
       "live": [
-        "Toxiproxy",
-        "PostgresToxi",
-        "PostgresStateToxi",
-        "MysqlToxi"
+        "Toxiproxy"
       ],
       "version": null
     },
