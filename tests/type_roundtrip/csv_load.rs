@@ -19,6 +19,7 @@
 //!     Values still compare bit-exact below 2^53 magnitude; for full
 //!     decimal fidelity the consumer should use a typed schema hint.
 
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
@@ -26,10 +27,9 @@ use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
 // ─── PostgreSQL matrix → CSV → DuckDB ──────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn duckdb_validates_postgres_csv_serialization() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::DuckDb);
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table_name = unique_name("ddcsv_pg");
     let enum_type = setup_pg_matrix_table(&table_name);

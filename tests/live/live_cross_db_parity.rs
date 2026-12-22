@@ -14,6 +14,7 @@
 //!
 //! This file proves the *core* parity: no row loss, no phantom row duplication.
 
+use crate::common::need::{Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 use arrow::array::types::Decimal128Type;
 use arrow::array::{Array, AsArray};
@@ -86,10 +87,9 @@ fn read_id_set(path: &std::path::Path) -> std::collections::BTreeSet<i64> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Mysql);
+    let (pg, mysql) = needs::<(Postgres, Mysql)>();
 
     const ROWS: i64 = 40;
 
@@ -100,7 +100,7 @@ fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
     let my_out = tempfile::tempdir().unwrap();
 
     let pg_path = export_to_parquet_local(
-        POSTGRES_URL,
+        &pg.url(),
         "postgres",
         &format!(
             "SELECT id, name, amount FROM {} ORDER BY id",
@@ -109,7 +109,7 @@ fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
         pg_out.path(),
     );
     let my_path = export_to_parquet_local(
-        MYSQL_URL,
+        &mysql.url(),
         "mysql",
         &format!(
             "SELECT id, name, amount FROM {} ORDER BY id",
@@ -141,10 +141,9 @@ fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_and_mysql_empty_exports_behave_identically() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Mysql);
+    let (_pg, _mysql) = needs::<(Postgres, Mysql)>();
 
     let pg_table = seed_pg_numeric_table(0);
     let my_table = seed_mysql_numeric_table(0);
@@ -176,7 +175,7 @@ fn pg_and_mysql_empty_exports_behave_identically() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
     // Chunked execution exercises a different SQL shaping path
     // (`build_chunk_query_sql` with the dialect-appropriate identifier
@@ -189,8 +188,7 @@ fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
     // the id-set == {0..ROWS} catches any dropped id; together they prove
     // exactly-once. (keyset already has this lock via read_uid_set; the
     // BETWEEN path did not — see the data-correctness audit.)
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Mysql);
+    let (pg, mysql) = needs::<(Postgres, Mysql)>();
 
     const ROWS: i64 = 30;
 
@@ -202,14 +200,14 @@ fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
 
     for (url, src, table_name, out_dir, tag) in [
         (
-            POSTGRES_URL,
+            &pg.url(),
             "postgres",
             pg_table.name().to_string(),
             pg_out.path().to_path_buf(),
             "pg",
         ),
         (
-            MYSQL_URL,
+            &mysql.url(),
             "mysql",
             my_table.name().to_string(),
             my_out.path().to_path_buf(),
@@ -285,10 +283,9 @@ fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
 /// — previously MSSQL only had its own independent differential, never a
 /// cross-engine agreement check.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_and_mssql_full_exports_agree_on_row_count_and_id_set() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::Mssql);
+    let (pg, _mssql) = needs::<(Postgres, Mssql)>();
     const ROWS: i64 = 500;
 
     let pg_table = seed_pg_numeric_table(ROWS);
@@ -296,7 +293,7 @@ fn pg_and_mssql_full_exports_agree_on_row_count_and_id_set() {
 
     let pg_out = tempfile::tempdir().unwrap();
     let pg_path = export_to_parquet_local(
-        POSTGRES_URL,
+        &pg.url(),
         "postgres",
         &format!("SELECT id, name, amount FROM {}", pg_table.name()),
         pg_out.path(),

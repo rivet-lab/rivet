@@ -13,6 +13,7 @@
 //! at their own project. The step-by-step operator version of this scenario is
 //! `docs/cdc-full-cycle.md`.
 
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 
 fn load_ok(rig: &Rig) {
@@ -241,7 +242,7 @@ fn full_cdc_cycle_mongo() {
     let Some(bq) = BqLive::from_env("cycle_mg") else {
         return;
     };
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("cycle_mg", |r, t| shaped(r, t, "_id", &bq));
     full_cycle(scn, bq);
 }
