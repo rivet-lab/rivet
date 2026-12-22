@@ -68,7 +68,9 @@ pub fn get_rss_mb() -> usize {
 #[expect(unsafe_code, reason = "task_info has no safe spelling")]
 fn macos_rss_mb() -> usize {
     use std::mem;
-    // SAFETY: a stable macOS kernel API on a zeroed struct with its own `count`; the return code is checked before the read.
+    // SAFETY: `task_info` is a stable macOS kernel API.  We zero-initialise the
+    // struct, pass the correct `count` (struct size / natural_t), and check the
+    // return code before reading the result.  No aliasing or lifetime issues.
     unsafe {
         let mut info: libc::mach_task_basic_info_data_t = mem::zeroed();
         #[expect(clippy::as_conversions)]
