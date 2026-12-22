@@ -98,7 +98,7 @@ Sweep of every `SourceType::` match outside `src/config/capability.rs` (1056 occ
 - CDC text declaration, type seam (`src/types/override_table.rs`): `refuse_cdc_text_declaration` (`src/types/override_table.rs:526`) is the table; its callers `refuse_mssql_datetime_text_declared` (`src/pipeline/planning.rs:136`), `refuse_text_the_stream_renders_otherwise` (`src/pipeline/planning.rs:154`, a Postgres-only fork) and `refuse_stream_text_declaration` (`src/source/cdc/mod.rs:1365`, a `Postgres | Mssql` fork) repeat the engine list, so they are the capability candidate `CdcStreamRendersText`. `override_is_read` and `refusal_message` (`src/types/override_table.rs:348`, `:642`) and `check_engine` (`src/types/kind_doc.rs:120`) are the type seam itself.
 - Cursor admission, capability candidate: `refuse_text_declared_temporal` (`src/plan/cursor_admission.rs:82`, Postgres) and `admission` (`src/plan/cursor_admission.rs:120`, Mongo has no probe).
 - SQL Server column and load facts, type seam: `warehouse_keeps_column_type` (`src/pipeline/load_spec.rs:99`), `refuse_unchecked_microseconds` (`src/pipeline/load_spec.rs:153`) and `resolved_units` (`src/preflight/type_report.rs:327`) each fork on `Mssql` alone for a `datetime2` fact.
-- CDC event shape, adapter data: `split_move` (`src/source/cdc/partition_guard.rs:135`) and `partition_moves` (`src/source/cdc/partition_guard.rs:299`) fork per engine over what an UPDATE that moves a partition looks like on the wire, and `stamp_text` (`src/source/cdc/value.rs:1357`) over how each engine renders a value; not yet placed.
+- CDC event shape, adapter data: `stamp_text` (`src/source/cdc/value.rs:1357`) forks over how each engine renders a value; not yet placed. (Delivered 2026-12-22: an UPDATE without its previous partition value is refused through `SourceType::partition_move_without_old_value()`, and `split_move` names no engine.)
 - CDC job steps keyed on the engine: `snapshot_targets` (`src/pipeline/cdc_job.rs:450`, `Mssql` and `Mysql` forks), `refuse_mixed_id_types` (`src/pipeline/cdc_job.rs:291`, Mongo); not yet placed.
 - Mongo has collections, not tables: `collection_to_bind` (`src/pipeline/incarnation.rs:9`) and the `mongo` fork inside `write_run_manifest` (`src/pipeline/finalize.rs:291`); capability candidate.
 - A label written twice: `reject_unrecoverable_inline_url` (`src/pipeline/apply_cmd.rs:405`, the match at `:437`) spells the engine name by hand where `SourceType::label` already does; a naming, not a decision.
@@ -281,7 +281,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
 | cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
-| cli-surface | S | scenario attribute (2 properties) | `Leaf::ALL` (`src/cli/roles.rs:97`) filtered by `Role` (`roles.rs:7`), replacing the hand `state` subcommand columns | none | none |
+| cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
 | cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |
 | csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
@@ -305,7 +305,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
 | type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
 | type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
-| url-safety | S | scenario attribute | `SourceType::ALL` | a connection-URL capability (to add, `Capability`); today's "driver owns the parse" `na` becomes its answer | none |
+| url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
 | warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
 | bench | R | `dev/bench/smoke.py` results | none | none | none |
 
@@ -322,7 +322,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
 | `EngineStep` with `ALL`: the D2 steps | `rivet-source`, beside `EngineInterface` | the hand method rows | source-conformance |
 | `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
-| a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | url-safety |
+| a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | none yet: the url-safety rows need no engine column (2026-12-22); it is added with its first product reader (decision 2) |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
 | scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 13 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
 | typed gate-check id | `dev/release_oracle` (ADR-0043 H10) | the `sc_*` and `verify_*` name scan | release-gate |
@@ -354,7 +354,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | Group | First lands | Matrices, one PR each | Waits for ADR-0044 |
 |---|---|---|---|
 | 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
-| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety (with its capability); then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
+| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety; then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
 | 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |

@@ -43,7 +43,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 570 -> 534 (2026-12-21): docs/chunking-matrix.yaml is generated from the scenario registry; its 36 prose na cells are deleted.
 // 534 -> 406 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; its 128 prose na cells are deleted.
 // 406 -> 398 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 398; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 398 -> 374 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; its 24 prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 374; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -62,7 +63,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 306 -> 293 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 293 -> 258 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, so rows split into one row per test took their tests out of the count, and no test was deleted.
 // 258 -> 250 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; two time-window tests are generated cells now, and the other six left the count because the census counts only rows naming two or more tests; no other test was deleted.
-const HAND_CELL_CEILING: u64 = 250; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 250 -> 249 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, and no test was deleted.
+const HAND_CELL_CEILING: u64 = 249; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

@@ -10,7 +10,7 @@ Rivet's test suite is organised into two tiers, selected by the standard
 | **Offline** | `cargo test` | none | Unit tests, pure-function property/fuzz smoke, state-layer contracts, format round-trip, CLI help snapshots, invariants I1–I7, F1–F5 crash-boundary F-matrix, validation regressions |
 | **Live** | `cargo test -- --ignored` | `docker compose up -d` | Full rivet binary against real Postgres/MySQL/SQL Server/MongoDB, MinIO (S3), fake-gcs, Toxiproxy; Parquet round-trip E2E; **type/trust golden** DB → rivet → Parquet → Arrow read-back (postgres + mysql); cross-database parity; destination parity; resume; retry and mid-stream faults; schema drift; performance smoke; crash-point recovery matrix |
 
-The offline tier runs in CI (`.github/workflows/ci.yml`) in the `test` job on every push and PR. The live tier does not run per PR: it runs nightly (`.github/workflows/nightly-live.yml`, 03:30 UTC, or by manual dispatch), and a red nightly names the merges since the last green one in its job summary:
+The offline tier runs in CI (`.github/workflows/ci.yml`) in the `test` job on every PR and merge queue entry; a push to main runs it only when no green queue run tested the same tree. The live tier does not run per PR: it runs nightly (`.github/workflows/nightly-live.yml`, 03:30 UTC, or by manual dispatch), and a red nightly names the merges since the last green one in its job summary:
 
 - Live suite runs in the nightly workflow:
   - **`e2e`** — four legs (`pre`, then three count partitions of the live sweep) on the full stack (Postgres, MySQL, SQL Server, MinIO, fake-gcs, Azurite, Toxiproxy, plus DuckDB/ClickHouse targets and the `cdc` / `replica` / `pool` compose profiles); seeds databases, builds a **debug** binary (deliberately — the e2e layer checks correctness, not throughput; the release profile is exercised by the separate release-build job), runs `python3 -m dev.pytools.e2e`, then runs all remaining `--ignored` tests **except the MongoDB suites** (`live_mongo*` / `live_cdc_mongo`), which run in the dedicated nightly `mongo-versions` matrix (4.4 → 8.0, `nightly-live.yml`).
@@ -199,7 +199,7 @@ hard rules over the live CDC suite's SOURCES:
 
 ## Mutation testing (per PR)
 
-`ci.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
+`mutants.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
 mutants of the diff, `mutants-shard` runs them against the offline suite, and
 `mutants-in-diff` (`Mutants (grade)`) grades their outcomes. A surviving mutant is a named test blind
 spot — the meta-gate that finds holes in the gates above.
@@ -218,7 +218,7 @@ Moving a PR to this flow:
 
 - A check that was green before the change still lets a PR into the merge queue, but `merge_group` refuses it with `no mutants verdict is recorded on the PR head` until the head has a verdict. Add the `ready` label and let a fresh run grade it.
 - "Re-run failed jobs" replays the original event, so it does not see a label added after that run started. Re-run after labelling is not enough; push, or remove the label and add it again.
-- Any `labeled` event, whatever the label, cancels the in-flight run, shards included, and starts a new one. Add `ready` last, when no other label is about to change. Removing a label starts no run.
+- Any `labeled` event, whatever the label, cancels the in-flight `Mutants` run, shards included, and starts a new one; the tests in `ci.yml` keep running. Add `ready` last, when no other label is about to change. Removing a label starts no run.
 - The key of the recorded verdict is the diff of Rust, tests, Cargo files and `mutants.toml` against the base, binary files included.
 
 The nightly rotation
