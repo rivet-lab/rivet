@@ -3,6 +3,7 @@
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
+use crate::runner::{BatchRunner, UnitPhase};
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
@@ -408,9 +409,101 @@ impl EngineCapabilities for SourceType {
     }
 }
 
+/// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
+pub trait RunnerCapabilities {
+    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
+    fn needs(self) -> Option<Capability>;
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    fn runs_on(self, source: SourceType) -> bool;
+
+    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool;
+}
+
+impl RunnerCapabilities for BatchRunner {
+    fn needs(self) -> Option<Capability> {
+        match self {
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                Some(Capability::Mode(ExportMode::Full))
+            }
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
+            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+        }
+    }
+
+    fn runs_on(self, source: SourceType) -> bool {
+        match self {
+            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
+            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
+            BatchRunner::Single
+            | BatchRunner::KeysetSequential
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => self
+                .needs()
+                .is_some_and(|capability| source.refusal(capability).is_none()),
+        }
+    }
+
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
+        match phase {
+            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
+            UnitPhase::CursorCommit => commits_cursor(self, mode),
+        }
+    }
+}
+
+/// Whether a successful run of `runner` in `mode` leaves a high-water the job commits as its cursor.
+fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
+    match runner {
+        BatchRunner::Single => match mode {
+            ExportMode::Incremental => true,
+            ExportMode::Full | ExportMode::Chunked | ExportMode::TimeWindow | ExportMode::Cdc => {
+                false
+            }
+        },
+        BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
+        BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedParallel
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::ChunkedParallelCheckpoint
+        | BatchRunner::MongoParallel => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_have_its_loop() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert_eq!(
+                    runner.runs_on(kind),
+                    runner != BatchRunner::MongoParallel,
+                    "{kind:?} {runner:?}"
+                );
+            }
+        }
+        for &runner in BatchRunner::ALL {
+            let on_mongo = matches!(
+                runner,
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+            );
+            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
+        }
+    }
 
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]

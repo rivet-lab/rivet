@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use super::BatchRunner;
 use super::RunSummary;
 use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
-use super::unit_driver::BatchRunner;
+use super::unit_driver::runner_of;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
@@ -205,7 +206,7 @@ pub(crate) fn run_export(
 ) -> Result<()> {
     summary.state_backed = true;
 
-    match BatchRunner::of(plan) {
+    match runner_of(plan) {
         BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
                 Reader { engines, src },
@@ -221,7 +222,7 @@ pub(crate) fn run_export(
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::MongoParallel => {
-            return super::mongo_parallel::run_mongo_parallel(plan, summary, state);
+            return super::mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
             return super::keyset::run_keyset_parallel(
@@ -528,7 +529,7 @@ mod tests {
     /// The phases a unit passes, in order: the source read, then the part's file, then its manifest row.
     #[test]
     fn a_unit_reaches_its_phases_in_the_order_the_driver_owns() {
-        use super::super::unit_driver::{UnitPhase, reached};
+        use super::super::{UnitPhase, unit_driver::reached};
         let out = tempfile::tempdir().unwrap();
         let mut plan = minimal_plan();
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());

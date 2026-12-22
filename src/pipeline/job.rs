@@ -3,10 +3,13 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
+use crate::source::mysql_wire::zero_date_warning;
 use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
+use super::BatchRunner;
 use super::RunOptions;
+use super::cdc_job::refuse_mixed_id_types;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::manifest_writer::Delivery;
@@ -14,7 +17,7 @@ use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
 use super::summary::RunSummary;
-use super::unit_driver::BatchRunner;
+use super::unit_driver::runner_of;
 use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
@@ -1302,7 +1305,7 @@ fn dispatches_to_cdc_runner(mode: crate::config::ExportMode) -> bool {
 fn warn_nulled_cells(cells: &[(String, u64)]) {
     for (column, n) in cells {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", crate::source::mysql::zero_date_warning(column, *n));
+            log::warn!("{}", zero_date_warning(column, *n));
         }
     }
 }
@@ -1372,7 +1375,7 @@ fn run_batch_runner(
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
     let engines = meta.engines();
-    match BatchRunner::of(plan) {
+    match runner_of(plan) {
         BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
             config_path,
             state,
@@ -1415,7 +1418,7 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(plan) {
+    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1801,9 +1804,7 @@ fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let cdc_config_dir = std::path::Path::new(config_path)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
+        let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
             Err(e) => {
@@ -1814,6 +1815,7 @@ fn run_export_job_inner(
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
+            opts.engines,
             config,
             export,
             state,
@@ -1838,7 +1840,7 @@ fn run_export_job_inner(
             return (Err(e), summary);
         }
         if !pending.is_empty()
-            && let Err(e) = super::cdc_job::refuse_mixed_id_types(config, export, cdc_config_dir)
+            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
         {
             return stop_around_baseline(config, export, state, first_run, e);
         }
@@ -4679,11 +4681,17 @@ mod tests {
         warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_a"),
-            [crate::source::mysql::zero_date_warning("nulled_cells_a", 3)]
+            [crate::source::mysql_wire::zero_date_warning(
+                "nulled_cells_a",
+                3
+            )]
         );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_b"),
-            [crate::source::mysql::zero_date_warning("nulled_cells_b", 1)]
+            [crate::source::mysql_wire::zero_date_warning(
+                "nulled_cells_b",
+                1
+            )]
         );
     }
 }
@@ -4783,6 +4791,72 @@ mod harm_bracket_tests {
             collection: &str,
         ) -> crate::error::Result<()> {
             NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
+        }
+
+        fn cdc_baseline_reads(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            export: &str,
+            tables: &[String],
+            capture_instance: Option<&str>,
+        ) -> crate::error::Result<HashMap<String, String>> {
+            NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
+        }
+
+        fn cdc_slot_exists(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<bool> {
+            NOTHING.cdc_slot_exists(url, slot, tls)
+        }
+
+        fn drop_cdc_slot(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<()> {
+            NOTHING.drop_cdc_slot(url, slot, tls)
+        }
+
+        fn cdc_keyed_tables(
+            &self,
+            config: &crate::config::Config,
+            export: &crate::config::ExportConfig,
+        ) -> Vec<String> {
+            NOTHING.cdc_keyed_tables(config, export)
+        }
+
+        fn recorded_cdc_key_types(
+            &self,
+            checkpoint: Option<&Path>,
+            keyed: &[String],
+        ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>>
+        {
+            NOTHING.recorded_cdc_key_types(checkpoint, keyed)
+        }
+
+        fn collection_incarnation(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            collection: &str,
+        ) -> crate::error::Result<Option<String>> {
+            NOTHING.collection_incarnation(url, tls, collection)
+        }
+
+        fn split_key_ranges(
+            &self,
+            url: &str,
+            source: &crate::config::SourceConfig,
+            collection: &str,
+            incarnation: Option<&str>,
+            parallel: usize,
+        ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
+            NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
         }
     }
 

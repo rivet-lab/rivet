@@ -139,6 +139,9 @@ pub mod redact {
 pub mod resource {
     pub use crate::resource::{RssPeakSampler, Semaphore, check_memory, get_rss_mb};
 }
+pub mod runner {
+    pub use crate::runner::{BatchRunner, UnitPhase};
+}
 pub mod scalar {
     pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 }

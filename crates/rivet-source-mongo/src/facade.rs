@@ -11,9 +11,7 @@ pub mod source {
             };
         }
         pub mod id_types {
-            pub use crate::source::mongo::id_types::{
-                IdTypes, guard_keyed, id_span_on, keyed_tables, persisted,
-            };
+            pub use crate::source::mongo::id_types::{IdTypes, keyed_tables, persisted};
         }
     }
 }
