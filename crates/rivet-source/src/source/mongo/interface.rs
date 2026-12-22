@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
+    ensure_checkpoint_anchor, opts_of_another_engine, resolve_checkpoint, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
@@ -116,6 +116,15 @@ impl EngineInterface for MongoEngine {
             }
         }
     }
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        checkpoint: Option<&str>,
+        config_dir: &Path,
+        collection: &str,
+    ) -> Result<()> {
+        let checkpoint = checkpoint.map(|raw| resolve_checkpoint(raw, config_dir));
+        super::id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
+
 
     fn cdc_baseline_reads(
         &self,

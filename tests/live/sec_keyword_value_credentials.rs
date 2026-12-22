@@ -2,6 +2,7 @@
 //! keyword/value string authenticates, exports every row, advances its cursor, and its
 //! password reaches no sink — stdout, stderr, the state DB, `plan.json`, the run reports.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use std::path::Path;
 
@@ -112,9 +113,9 @@ fn files_holding_the_password(dir: &Path, root: &Path, out: &mut Vec<String>) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const ROWS: i64 = 40;
     for (form, password, quote) in [
         ("unquoted", "Kv9Zq4LiveSecretP40x", ""),

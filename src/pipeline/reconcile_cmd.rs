@@ -36,7 +36,7 @@ pub fn run_reconcile_command(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
 
-    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
+    let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;

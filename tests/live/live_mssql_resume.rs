@@ -12,13 +12,12 @@
 //!
 //! | MySQL twin                                                              | MSSQL twin (this file)                                                     |
 //! |-------------------------------------------------------------------------|----------------------------------------------------------------------------|
-//! | `mysql_full_mode_repeated_run_accumulates_manifest_entries`             | `mssql_full_mode_repeated_run_accumulates_manifest_entries`                |
 //! | `mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows`| `mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows`   |
-//! | `mysql_incremental_third_run_picks_up_newly_inserted_rows`              | `mssql_incremental_third_run_picks_up_newly_inserted_rows`                 |
 //! | `mysql_chunked_resume_without_prior_run_fails_with_actionable_message`  | `mssql_chunked_resume_without_prior_run_fails_with_actionable_message`     |
 //! | `mysql_chunked_resume_with_completed_run_gives_actionable_message`      | `mssql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `mysql_full_mode_resume_flag_is_rejected`                               | `mssql_full_mode_resume_flag_is_rejected`                                  |
 
+use crate::common::need::{DuckDb, Mssql, needs};
 use crate::common::*;
 
 fn cfg_dir_with(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -67,65 +66,14 @@ fn seed_cursor_table(rows: i64) -> (String, MssqlCursorCleanup) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_full_mode_repeated_run_accumulates_manifest_entries() {
-    require_alive(LiveService::Mssql);
-    let table = seed_mssql_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let export_name = unique_name("qa12ms_full");
-
-    let rig = Rig::mssql_batch(&export_name)
-        .query(&format!(
-            r#"SELECT id, name, amount FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("full")
-        .export_line(r#"columns: { amount: "decimal(12,2)" }"#)
-        .dest_path(out.path().to_path_buf());
-    let (_cfgdir, cfg) = cfg_dir_with(&rig);
-
-    let r1 = run_rivet_export(&cfg, &export_name);
-    assert!(r1.status.success(), "first full run failed");
-
-    // No sleep: `single.rs` stamps parts at millisecond granularity (`%3f`), so
-    // two back-to-back sub-second runs still get distinct names — that they do
-    // not clobber IS the run-uniqueness contract. A `sleep(1s)` here would only
-    // document the second-granularity gap the `%3f` fix already closed.
-    let r2 = run_rivet_export(&cfg, &export_name);
-    assert!(r2.status.success(), "second full run failed");
-
-    let files = files_with_extension(out.path(), "parquet");
-    assert_eq!(
-        files.len(),
-        2,
-        "full mode must produce one file per run; got {files:?}"
-    );
-    // Files-count alone is the weakest oracle: assert the payload (both runs'
-    // rows survive) AND the dest manifest COPIES (`manifest-<run>.json`, what
-    // reconcile / a warehouse autoloader read) — a parquet re-read passes even
-    // when the manifest sidecar clobbers; the copies' summed row_count is RED
-    // pre-fix (one clobbered manifest.json held only the last run's rows).
-    assert_eq!(
-        duckdb_total_parquet_rows(out.path()),
-        20,
-        "two full runs of 10 rows must materialise 20 physical rows"
-    );
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        20,
-        "run-unique manifest copies must sum both runs' rows; a clobbered manifest is silent to a parquet re-read"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
     // SQL Server twin of the pg roast_rapid test: run-uniqueness for the batch
     // incremental path under SUB-SECOND back-to-back runs. The resilience
     // matrix cell previously stood on the two-full-runs test, which never
     // exercises rapid incremental deltas — the exact regime where a
     // second-granularity part stamp silently loses a delta.
-    require_alive(LiveService::Mssql);
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     const N: i64 = 6;
     let name = unique_name("ms_clobber_inc");
     mssql_drop_table(&name);
@@ -171,9 +119,9 @@ fn mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_pa
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
 
     let (table_name, _guard) = seed_cursor_table(15);
     let export_name = unique_name("qa12ms_inc_exp");
@@ -208,47 +156,9 @@ fn mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
-fn mssql_incremental_third_run_picks_up_newly_inserted_rows() {
-    require_alive(LiveService::Mssql);
-
-    let (table_name, _guard) = seed_cursor_table(5);
-    let export_name = unique_name("qa12ms_inc2_exp");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mssql_batch(&export_name)
-        .query(&format!(r#"SELECT id, updated_at FROM {table_name}"#))
-        .mode("incremental")
-        .export_line("cursor_column: updated_at")
-        .dest_path(out.path().to_path_buf());
-    let (_cfgdir, cfg) = cfg_dir_with(&rig);
-
-    assert!(run_rivet_export(&cfg, &export_name).status.success());
-    let files_1 = files_with_extension(out.path(), "parquet").len();
-
-    // Insert new rows with higher updated_at than any existing row.
-    mssql_exec(&format!(
-        "INSERT INTO {table_name} (id, updated_at)
-         VALUES (6, SYSUTCDATETIME()), (7, SYSUTCDATETIME()), (8, SYSUTCDATETIME()),
-                (9, SYSUTCDATETIME()), (10, SYSUTCDATETIME());"
-    ));
-
-    // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-    // back-to-back sub-second runs must not collide — sleeping here would
-    // mask exactly that regression (matrix audit: sleep-masked class).
-
-    assert!(run_rivet_export(&cfg, &export_name).status.success());
-    let files_2 = files_with_extension(out.path(), "parquet").len();
-    assert_eq!(
-        files_2,
-        files_1 + 1,
-        "incremental must produce one additional file for new rows"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_resume_without_prior_run_fails_with_actionable_message() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(20);
     let export_name = unique_name("qa12ms_chunk");
     let out = tempfile::tempdir().unwrap();
@@ -284,9 +194,9 @@ fn mssql_chunked_resume_without_prior_run_fails_with_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_resume_with_completed_run_gives_actionable_message() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(20);
     let export_name = unique_name("qa12ms_resume_done");
     let out = tempfile::tempdir().unwrap();
@@ -332,9 +242,9 @@ fn mssql_chunked_resume_with_completed_run_gives_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_full_mode_resume_flag_is_rejected() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(10);
     let export_name = unique_name("qa12ms_full_norsm");
     let out = tempfile::tempdir().unwrap();

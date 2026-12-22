@@ -100,6 +100,7 @@ mod connect_error_tests {
     /// A refused port and a failed TLS handshake are classified by the seam as they were by the raw client error.
     #[test]
     fn an_http_connect_that_is_not_a_resolver_failure_keeps_its_verdict() {
+        let plain_http = plain_http_port();
         for (what, url, class) in [
             (
                 "refused",
@@ -108,7 +109,7 @@ mod connect_error_tests {
             ),
             (
                 "tls handshake",
-                format!("https://127.0.0.1:{}", plain_http_port()),
+                format!("https://127.0.0.1:{plain_http}"),
                 PERMANENT,
             ),
         ] {
@@ -400,8 +401,8 @@ mod connect_error_tests {
     #[test]
     fn host_and_port_are_the_legacy_reading_except_where_a_fragment_ends_the_authority() {
         let (mut same, mut fragment) = (0, 0);
-        for (_, scheme) in crate::url_text::corpus::SOURCES {
-            for url in crate::url_text::corpus::urls(scheme) {
+        for (_, scheme) in rivet_core::facade::url_text::corpus::SOURCES {
+            for url in rivet_core::facade::url_text::corpus::urls(scheme) {
                 let (old, new) = (legacy_url_host_port(&url), url_host_port(&url));
                 if url.contains('#') && old != new {
                     fragment += 1;

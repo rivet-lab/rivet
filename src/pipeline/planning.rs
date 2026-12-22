@@ -25,6 +25,18 @@ pub(crate) struct PlanFlags {
     pub strict: bool,
 }
 
+impl PlanFlags {
+    /// The flags of a `run`: its validate, reconcile, resume and strict switches.
+    pub(crate) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+        Self {
+            validate: opts.validate,
+            reconcile: opts.reconcile,
+            resume: opts.resume,
+            strict: opts.strict,
+        }
+    }
+}
+
 /// One batch export as run would plan it: its plan and the non-refusing diagnostics.
 pub(crate) struct PlannedExport {
     pub plan: ResolvedRunPlan,
@@ -33,6 +45,7 @@ pub(crate) struct PlannedExport {
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
 pub(crate) fn plan_batch_export(
+    engines: crate::source::engine_interface::Engines,
     probe: Option<&mut dyn Source>,
     config: &Config,
     export: &ExportConfig,
@@ -47,6 +60,7 @@ pub(crate) fn plan_batch_export(
     #[expect(clippy::as_conversions)]
     let plan = crate::plan::build::build_plan_on(
         probe.as_deref_mut().map(|s| s as &mut dyn Source),
+        engines.of,
         config,
         export,
         config_dir,
@@ -62,15 +76,11 @@ pub(crate) fn plan_batch_export(
         config,
         export,
         &plan,
-        crate::plan::build::connect_source,
+        |source| crate::plan::build::connect_source(engines.of, source),
     )?;
-    refuse_text_the_stream_renders_otherwise(
-        config,
-        export,
-        &plan,
-        probe,
-        crate::plan::build::connect_source,
-    )?;
+    refuse_text_the_stream_renders_otherwise(config, export, &plan, probe, |source| {
+        crate::plan::build::connect_source(engines.of, source)
+    })?;
     let diags = crate::plan::validate_plan(&plan);
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &diags) {
         return Err(err);
@@ -235,7 +245,7 @@ pub(crate) fn admit_columns(
     params: Option<&HashMap<String, String>>,
     strict: bool,
 ) -> Result<()> {
-    crate::preflight::type_report::refuse_override_wire_mismatch_on(
+    crate::plan::type_probe::refuse_override_wire_mismatch_on(
         src,
         config,
         export,
@@ -243,9 +253,9 @@ pub(crate) fn admit_columns(
         config_dir,
         params,
     )?;
-    let mappings = match crate::preflight::type_report::probe_mappings(
+    let mappings = match crate::plan::type_probe::probe_mappings(
         src,
-        crate::preflight::type_report::is_stream(export),
+        crate::plan::type_probe::is_stream(export),
         &plan.base_query,
         &plan.column_overrides,
     ) {
@@ -281,9 +291,15 @@ pub(crate) fn select_exports(
     RunSet::select(config, export_name)?.in_process(engines, &config.source, config_dir, params)
 }
 
+/// The engine assembly and the shared source connection (or why it failed) one export is planned and admitted against.
+struct Probe<'a> {
+    engines: crate::source::engine_interface::Engines,
+    src: &'a mut std::result::Result<Box<dyn Source>, String>,
+}
+
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 fn plan_and_admit(
-    src: &mut std::result::Result<Box<dyn Source>, String>,
+    Probe { engines, src }: Probe<'_>,
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
@@ -293,6 +309,7 @@ fn plan_and_admit(
 ) -> Result<PlannedExport> {
     #[expect(clippy::as_conversions)]
     plan_batch_export(
+        engines,
         src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
         config,
         export,
@@ -379,7 +396,10 @@ pub(crate) fn plan_run(
     for export in &exports {
         if export.mode != ExportMode::Cdc {
             let one = plan_and_admit(
-                &mut src,
+                Probe {
+                    engines,
+                    src: &mut src,
+                },
                 state.as_ref(),
                 config,
                 export,
@@ -407,7 +427,10 @@ pub(crate) fn plan_run(
             Ok(legs) => {
                 for leg in legs {
                     let one = plan_and_admit(
-                        &mut src,
+                        Probe {
+                            engines,
+                            src: &mut src,
+                        },
                         state.as_ref(),
                         config,
                         &leg,
@@ -448,12 +471,13 @@ pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
 
 /// `build_plan` without the run's validate, reconcile or resume, its error coded as every caller codes it.
 pub(crate) fn build_plan_coded(
+    engines: crate::source::engine_interface::Engines,
     config: &crate::config::Config,
     export: &crate::config::ExportConfig,
     config_dir: &std::path::Path,
     params: Option<&std::collections::HashMap<String, String>>,
 ) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
-    crate::plan::build_plan(config, export, config_dir, false, false, false, params)
+    crate::plan::build_plan(engines.of, config, export, config_dir, params)
         .map_err(missing_relation_of(export))
 }
 
@@ -490,6 +514,26 @@ mod tests {
         );
         let other = missing_relation_of(&export)(test_anyhow!("connection reset by peer"));
         assert_eq!(crate::error::code_of(&other), None);
+    }
+
+    /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
+    #[test]
+    fn plan_flags_of_a_run_carry_each_switch() {
+        let base = crate::pipeline::RunOptions::apply(crate::engines::ENGINES, true, false);
+        let flags = |opts: &crate::pipeline::RunOptions<'_>| {
+            let f = PlanFlags::of_run(opts);
+            (f.validate, f.reconcile, f.resume, f.strict)
+        };
+        assert_eq!(flags(&base), (false, false, false, false));
+        let on = |set: fn(&mut crate::pipeline::RunOptions<'_>)| {
+            let mut opts = base;
+            set(&mut opts);
+            flags(&opts)
+        };
+        assert_eq!(on(|o| o.validate = true), (true, false, false, false));
+        assert_eq!(on(|o| o.reconcile = true), (false, true, false, false));
+        assert_eq!(on(|o| o.resume = true), (false, false, true, false));
+        assert_eq!(on(|o| o.strict = true), (false, false, false, true));
     }
 
     use super::*;
@@ -543,9 +587,17 @@ mod tests {
                 ..PlanFlags::default()
             };
             let export = &config.exports[0];
-            let err = plan_batch_export(None, &config, export, Path::new("."), flags, None)
-                .err()
-                .expect("a validated export `content` cannot pass");
+            let err = plan_batch_export(
+                crate::engines::ENGINES,
+                None,
+                &config,
+                export,
+                Path::new("."),
+                flags,
+                None,
+            )
+            .err()
+            .expect("a validated export `content` cannot pass");
             crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
         }
     }
@@ -881,6 +933,7 @@ mod tests {
     fn the_batch_plan_hands_its_probe_to_the_text_guard() {
         let (config, leg) = declared_text_leg("planned_probe");
         let err = plan_batch_export(
+            crate::engines::ENGINES,
             Some(&mut date_probe()),
             &config,
             &leg,
@@ -908,7 +961,10 @@ mod tests {
             .map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
-            &mut src,
+            Probe {
+                engines: crate::engines::ENGINES,
+                src: &mut src,
+            },
             None,
             &config,
             &leg,
@@ -939,7 +995,10 @@ mod tests {
             .map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
-            &mut src,
+            Probe {
+                engines: crate::engines::ENGINES,
+                src: &mut src,
+            },
             None,
             &config,
             &leg,
@@ -1476,10 +1535,9 @@ mod tests {
         );
 
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
-        let key =
-            crate::plan::build_plan(&wrote, &wrote.exports[0], dir, false, false, false, None)
-                .unwrap()
-                .progress_key();
+        let key = crate::plan::build_plan(crate::engines::of, &wrote, &wrote.exports[0], dir, None)
+            .unwrap()
+            .progress_key();
         state.update_with_column(&key, "10").unwrap();
         let before = stored_rows(dir);
         assert_eq!(before.len(), 1, "{before:?}");
@@ -1520,7 +1578,7 @@ mod tests {
             "planning completed the legacy row"
         );
         let key =
-            crate::plan::build_plan(&config, &config.exports[0], dir, false, false, false, None)
+            crate::plan::build_plan(crate::engines::of, &config, &config.exports[0], dir, None)
                 .unwrap()
                 .progress_key();
         state.claim(key).unwrap();

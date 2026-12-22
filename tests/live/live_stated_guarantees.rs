@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 const ROWS: i64 = 12;
@@ -323,7 +324,7 @@ fn sql_export(engine: SqlEngine, tag: &str) -> (Rig, Box<dyn std::any::Any>) {
 
 /// A fresh database on the standalone MongoDB with `ROWS` documents in `t`: its URL and drop guard.
 fn mongo_db(tag: &str) -> (String, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name(tag);
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -363,7 +364,7 @@ fn validate_never_queries_the_source_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_never_queries_the_source_mongo() {
     let (url, _guard) = mongo_db("guar_val");
     validate_never_queries_the_source(Rig::mongo_batch("t").source_url(&url), &url);
@@ -440,7 +441,7 @@ fn a_sealed_plan_carries_no_state_url_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_carries_no_state_url_mongo() {
     let (url, _guard) = mongo_db("guar_plan");
     a_sealed_plan_carries_no_state_url(Rig::mongo_batch("t").source_url(&url));
@@ -760,7 +761,7 @@ fn mode_full_documents_the_longest_statement_it_holds_oracle() {
 
 /// A fresh database on the standalone MongoDB with `WIRE_ROWS` documents of `pad` bytes in `t`: its URL and drop guard.
 fn wire_collection(pad: usize) -> (String, MongoDbGuard) {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("guar_page");
     let guard = MongoDbGuard {
         port: MONGO_PORT,
@@ -775,7 +776,7 @@ fn wire_collection(pad: usize) -> (String, MongoDbGuard) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn the_longest_statement_of_a_paged_export_is_one_page_mongo() {
     // 2 kB documents: a page outweighs the server's status answers.
     let (url, _guard) = wire_collection(2000);
@@ -793,7 +794,7 @@ const MONGO_REPLY: u64 = 16 * 1024 * 1024 + 64 * 1024;
 
 /// MongoDB sets no cursor batch size: `mode: full` holds one server reply of up to 16 MiB per statement, neither a `batch_size` page nor the collection.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn mode_full_documents_the_longest_statement_it_holds_mongo() {
     let (url, _guard) = wire_collection(10_000);
     let rig = Rig::mongo_batch("t").export_line(&format!("tuning: {{batch_size: {WIRE_PAGE}}}"));
@@ -812,12 +813,11 @@ fn mode_full_documents_the_longest_statement_it_holds_mongo() {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres() {
-    let _alone = pgbouncer_alone();
+    let alone = pgbouncer_alone();
     let engine = SqlEngine::Pg;
-    engine.alive();
     let (table, _guard) = engine.range_table("guar_pool");
     engine.insert(&table, 1..=ROWS, 180, Some(10));
-    let before = pooled_session_without_set_formats();
+    let before = pooled_session_without_set_formats(&alone);
     let shapes: [(&str, &[&str]); 4] = [
         ("full", &[]),
         ("chunked", &["chunk_by_key: id", "chunk_size: 5"]),
@@ -830,7 +830,7 @@ fn every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_p
         for cycle in 1..=2 {
             let rig = engine
                 .staged(engine.rig(&table).export_named(&export), mode, lines)
-                .source_url(PGBOUNCER_URL)
+                .source_url(&alone.url())
                 .export_line("tuning: {statement_timeout_s: 300, lock_timeout_s: 30}")
                 .dest_path(dest.path().to_path_buf());
             rig.run_ok();
@@ -842,7 +842,7 @@ fn every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_p
                 );
             }
             assert_eq!(
-                pooled_session(),
+                pooled_session(&alone),
                 before,
                 "{mode} {lines:?}, run {cycle}: the run changed the session of the pooled connection"
             );
@@ -854,7 +854,7 @@ fn every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_p
                     String::from_utf8_lossy(&out.stderr)
                 );
                 assert_eq!(
-                    pooled_session(),
+                    pooled_session(&alone),
                     before,
                     "{mode} {lines:?}, run {cycle}: `{command}` changed the session of the pooled connection"
                 );
@@ -875,9 +875,9 @@ impl Drop for ScratchRole {
 /// docs/reference/compatibility.md: rivet's connection prints UTC, ISO dates, postgres intervals and hex bytea,
 /// whatever the role defaults are. A role whose own session prints none of the four exports the text its query casts.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn the_text_a_query_casts_is_utc_iso_and_hex_whatever_the_role_defaults_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("guar_fmt");
     let role = unique_name("rivet_fmt");
     let mut c = pg_connect();

@@ -49,7 +49,7 @@ pub fn run_repair_command(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
 
-    let mut plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
+    let mut plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,

@@ -89,6 +89,14 @@ pub trait EngineInterface: Sync {
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
 
+    /// Refuse a keyed CDC load of `collection` whose checkpoint (`cdc.checkpoint:` as written, read beside `config_dir`) records keys this engine cannot dedup as one.
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        checkpoint: Option<&str>,
+        config_dir: &Path,
+        collection: &str,
+    ) -> Result<()>;
+
     /// The relation each captured table's baseline snapshot reads, by table; a table the map leaves out reads its own name.
     fn cdc_baseline_reads(
         &self,
@@ -177,10 +185,10 @@ pub struct CdcAnchor<'a> {
 }
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
-#[cfg(test)]
-pub(crate) struct ReadsNothing(pub SourceType);
+#[cfg(any(test, feature = "testkit"))]
+pub struct ReadsNothing(pub SourceType);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
         self.0
@@ -192,7 +200,9 @@ impl EngineInterface for ReadsNothing {
         _tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Err(test_anyhow!("the test engine reads nothing"))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
@@ -207,7 +217,9 @@ impl EngineInterface for ReadsNothing {
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        Err(test_anyhow!("the test engine reads nothing"))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -223,11 +235,15 @@ impl EngineInterface for ReadsNothing {
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
-        Err(test_anyhow!("the test engine reads nothing"))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
-        Err(test_anyhow!("the test engine reads nothing"))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn open_change_stream(
@@ -236,6 +252,17 @@ impl EngineInterface for ReadsNothing {
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 

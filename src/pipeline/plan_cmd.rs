@@ -309,7 +309,7 @@ fn build_plan_artifact(
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = super::planning::build_plan_coded(config, export, config_dir, params)?;
+    let mut plan = super::planning::build_plan_coded(engines, config, export, config_dir, params)?;
     if sealing && export.partition_by.is_some() {
         super::planning::refuse_to_seal(&plan)?;
     }
@@ -340,7 +340,7 @@ fn build_plan_artifact(
         config, &planned,
     ) {
         Ok(mut diag) => {
-            crate::preflight::overlay_measured_rows(
+            crate::plan::analysis::overlay_measured_rows(
                 &mut diag,
                 &planned,
                 config.source.source_type,

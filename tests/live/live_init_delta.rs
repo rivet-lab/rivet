@@ -20,6 +20,7 @@
 //! Until 2026-10-01 the one-table row was "nothing": that scaffold carried no
 //! baseline, and its first `rivet compact` refused a base never loaded.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Sorted `id`s of every part directly under `dir` — an INDEPENDENT read of the
@@ -660,9 +661,10 @@ fn a_cyrillic_lookalike_column_lands_under_its_latin_name_with_every_value() {
 // ── batch: incremental ────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let e = SqlEngine::Pg;
     let (table, _guard) = e.create(
         "init_delta_inc",
@@ -679,7 +681,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
     init_ok(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         &table,
         "--mode",
@@ -697,7 +699,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
         "init must resume from the MUTATION stamp:\n{generated}"
     );
 
-    let db = [("DATABASE_URL", POSTGRES_URL)];
+    let db = [("DATABASE_URL", pg_url.as_str())];
     let run = || {
         rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     };
@@ -2112,7 +2114,8 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
 
 /// A copy into a PostgreSQL state that already holds state rows (the same SQLite state copied a
 /// second time) is refused by code, on every attempt, before a row is written; a schema of its
-/// own, the refusal's remedy, takes the copy.
+/// own, the refusal's remedy, takes the copy. A copy into a state whose `run_status` silently drops
+/// every insert is refused `RIVET_STATE_COPY_COUNT_MISMATCH` and commits nothing.
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_state_copy_into_a_state_with_rows_is_refused_and_walked_out() {
@@ -2167,4 +2170,28 @@ fn a_state_copy_into_a_state_with_rows_is_refused_and_walked_out() {
         "the remedy copied the same state"
     );
     assert!(runs(&fresh) > 0, "the copied state holds the run");
+    let lossy = ScratchStateSchema::new("rivet_copy_lossy");
+    let lossy_url = lossy.url();
+    let again = rig.cli(&["state", "copy", "--to", &lossy_url]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    lossy
+        .client()
+        .batch_execute(
+            "DO $$ DECLARE t text; BEGIN \
+             FOR t IN SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' \
+             AND table_name NOT IN ('schema_version', 'rivet_schema_version', 'state_lease') \
+             LOOP EXECUTE format('TRUNCATE %I CASCADE', t); END LOOP; END $$; \
+             CREATE RULE lose_every_run AS ON INSERT TO run_status DO INSTEAD NOTHING",
+        )
+        .unwrap();
+    assert_refused(
+        &rig.cli(&["state", "copy", "--to", &lossy_url]),
+        Refused::by_code("RIVET_STATE_COPY_COUNT_MISMATCH", 3),
+    );
+    assert_eq!(runs(&lossy), 0, "the copy that lost rows committed nothing");
 }

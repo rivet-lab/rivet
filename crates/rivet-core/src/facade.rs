@@ -9,8 +9,6 @@ pub mod engine {
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
-    #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::assert_coded;
     pub use crate::error::{
         Code, CodedError, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
         ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
@@ -19,6 +17,8 @@ pub mod error {
         coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
         source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::error::{assert_coded, test_error};
     pub mod codes {
         pub use crate::error::codes::{
             ALL, CLI_CHECK_REPORTED_ERRORS, CLI_EXECUTABLE_UNRESOLVED, CLI_EXPORT_UNKNOWN,
@@ -162,7 +162,7 @@ pub mod sql {
         count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
         oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
         row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from,
+        strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{

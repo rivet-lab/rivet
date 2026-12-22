@@ -5,6 +5,7 @@
 //! ONLY input (`decide_export_retry` — pipeline/single.rs). Template:
 //! `parallel_keyset_worker_error_still_counts_the_durable_parts_postgres`.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// A multi-part single export (max_file_size + small batches force the roll —
@@ -15,9 +16,9 @@ use crate::common::*;
 /// the durable parts — observed at the boundary from the REAL producer, not fed
 /// to the decider by the test.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn single_commit_error_still_counts_the_durable_parts_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("single_abort");
     let mut c = pg_connect();
     c.batch_execute(&format!(

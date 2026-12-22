@@ -59,7 +59,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 193),
+    ("src/cli/dispatch.rs::dispatch#1", 192),
     (
         "crates/rivet-core/src/error/retry.rs::classify_error#1",
         187,
@@ -80,10 +80,6 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/apply_cmd.rs::run_apply_command#1", 239),
     ("src/pipeline/cdc/sink.rs::run_to_files#1", 210),
     (
-        "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
-        159,
-    ),
-    (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
         272,
     ),
@@ -98,7 +94,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
     ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
-    ("src/pipeline/job.rs::run_export_job_inner#1", 203),
+    ("src/pipeline/job.rs::run_export_job_inner#1", 200),
     ("src/pipeline/keyset.rs::run_keyset#1", 165),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 306),
     (
@@ -112,16 +108,16 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
         222,
     ),
-    ("src/plan/build.rs::build_plan_on#1", 173),
+    ("crates/rivet-plan/src/plan/build.rs::build_plan_on#1", 168),
     (
-        "src/plan/build.rs::chunked_strategy_from_introspection#1",
+        "crates/rivet-plan/src/plan/build.rs::chunked_strategy_from_introspection#1",
         154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),
     ("src/preflight/mod.rs::check#1", 203),
     (
-        "crates/rivet-source/src/source/mssql/arrow_convert.rs::build_array#1",
+        "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
         220,
     ),
     (
@@ -130,7 +126,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     ("crates/rivet-source/src/source/mysql/cdc.rs::fill#1", 228),
     (
-        "crates/rivet-source/src/source/oracle/arrow_convert.rs::build_column#1",
+        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,
     ),
 ]; // ratchet-pin: end

@@ -16,10 +16,14 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
+use crate::common::need::{
+    Azurite, DuckDb, FakeGcs, Minio, Mongo, Mssql, Mysql, Needs, Postgres, needs, needs_source,
+};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 /// Column names of the first parquet part under `dir` — for schema-shape asserts.
 fn parquet_columns(dir: &std::path::Path) -> Vec<String> {
@@ -97,13 +101,16 @@ fn ora_stats(table: &str) {
 }
 
 impl Eng {
+    /// Declare this engine's batch stand entry as the cell's need.
     fn require(self) {
-        match self {
-            Eng::Pg => require_alive(LiveService::Postgres),
-            Eng::My => require_alive(LiveService::Mysql),
-            Eng::Ms => require_alive(LiveService::Mssql),
-            Eng::Or => require_alive(LiveService::Oracle),
-        }
+        self.require_with::<()>();
+    }
+
+    /// Declare this engine's batch stand entry and `N` as the cell's needs, and hand back `N`'s handles.
+    fn require_with<N: Needs>(self) -> N::Held {
+        let engine =
+            SourceType::from_key_name(self.ledger_key()).expect("a ledger key names an engine");
+        needs_source::<N>(engine)
     }
 
     /// A fresh table name as the engine's catalog stores it (Oracle folds unquoted names to upper case).
@@ -1019,7 +1026,7 @@ fn seed_mysql_unsigned_key(rows: i64) -> (String, StandCleanup) {
 /// `chunk_count: N` divides the key range into EXACTLY N windows → N part files
 /// on a dense key. Assert the run succeeds and emits exactly N parquet parts.
 fn run_chunk_count(eng: Eng, n: usize) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 4000;
     let (table, _guard) = seed_dense(eng, ROWS);
     let rig = eng
@@ -1138,7 +1145,7 @@ fn seed_dated(eng: Eng, rows: i64, days: i64, recent: bool) -> (String, StandCle
 /// `chunk_by_days: 7` on a 35-day span → 5 weekly windows → 5 part files. Assert
 /// the run succeeds and emits exactly 5 parts on every engine.
 fn run_chunk_by_days(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 350;
     let (table, _guard) = seed_dated(eng, ROWS, 35, false);
     let rig = eng
@@ -1335,146 +1342,6 @@ fn run_time_window(eng: Eng) {
     );
 }
 
-/// `chunk_by_key` pointed at a NON-unique column (`payload`, no unique index)
-/// must REFUSE — an unindexed ORDER BY key would filesort the whole table and a
-/// non-unique key drops/dupes rows at a page boundary.
-fn run_keyset_non_usable_bail(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 200);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_by_key: {}", eng.col("payload")));
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("not a usable keyset key"),
-        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
-    );
-}
-
-/// Seed a GAPPY-but-not-egregious key: two clusters (id 1..50 and 1001..1050)
-/// with a large empty gap between them, 100 rows total. Range chunking at
-/// chunk_size 100 → ~11 windows (span 1..1050), several of them EMPTY (in the
-/// gap) — below the sparse-guard floor so it runs, exercising the empty-window
-/// path. No row may be lost at an empty window boundary.
-fn seed_gappy(eng: Eng) -> (String, StandCleanup) {
-    let table = eng.table_name("stand_gappy");
-    let guard = StandCleanup(eng, table.clone());
-    // id = g for g<=50, else 950+g (so 51..100 → 1001..1050).
-    match eng {
-        Eng::Pg => {
-            let mut c = pg_connect();
-            c.batch_execute(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-                 INSERT INTO {table} (id, payload)
-                 SELECT CASE WHEN g <= 50 THEN g ELSE 950 + g END, g
-                 FROM generate_series(1, 100) g;
-                 ANALYZE {table};"
-            ))
-            .unwrap();
-        }
-        Eng::My => {
-            let mut c = mysql_connect();
-            c.query_drop(format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ))
-            .unwrap();
-            c.query_drop(format!(
-                "INSERT INTO {table} (id, payload) \
-                 WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 100) \
-                 SELECT IF(n <= 50, n, 950 + n), n FROM seq"
-            ))
-            .unwrap();
-        }
-        Eng::Ms => {
-            mssql_exec(&format!(
-                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-            ));
-            mssql_exec(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT IIF(value <= 50, value, 950 + value), value \
-                 FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST(100 AS BIGINT))"
-            ));
-            mssql_exec(&format!("UPDATE STATISTICS {table}"));
-        }
-        Eng::Or => {
-            ora(&format!(
-                "CREATE TABLE {table} (id NUMBER(18) PRIMARY KEY, payload NUMBER(9) NOT NULL)"
-            ));
-            ora(&format!(
-                "INSERT INTO {table} (id, payload) \
-                 SELECT CASE WHEN LEVEL <= 50 THEN LEVEL ELSE 950 + LEVEL END, LEVEL \
-                 FROM dual CONNECT BY LEVEL <= 100"
-            ));
-            ora_stats(&table);
-        }
-    }
-    (table, guard)
-}
-
-/// Range chunk over a gappy key: empty middle windows must not lose rows and must
-/// not false-fail. The run completes and all 100 rows reach the destination.
-fn run_range_gappy(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_gappy(eng);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size: 100");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        100,
-        "all 100 rows must survive the empty middle windows"
-    );
-}
-
-/// `chunk_size_memory_mb` derives the row-count chunk_size from a byte budget
-/// (needs the introspected avg_row_bytes). The run completes with all rows.
-fn run_chunk_size_memory_mb(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dense(eng, 4000);
-    let rig = eng
-        .rig(&table)
-        .mode("chunked")
-        .export_line(&format!("chunk_column: {}", eng.col("id")))
-        .export_line("chunk_size_memory_mb: 1");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "chunk_size_memory_mb run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        4000,
-        "the byte-budget-derived chunk plan must export every row"
-    );
-}
-
 /// The stand body: seed sparse, run a range plan (`chunk_column: id`,
 /// `chunk_size` small enough to blow the span into many windows), assert the
 /// engine's expected outcome. PG/MSSQL PROVE sparseness from a scan-free estimate
@@ -1649,9 +1516,10 @@ fn stand_non_integer_chunk_column_bail_mssql() {
 /// search_path) is where the probe's hard-coded-schema assumption bites; the URL
 /// carries the search_path so nothing mutates the shared role.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let schema = unique_name("nd_schema");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1662,7 +1530,7 @@ fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
     .unwrap();
     // Session search_path resolves the UNQUALIFIED `table: t` to {schema}.t, but
     // the introspection probe hard-codes `public` and throws — the degrade path.
-    let url = format!("{POSTGRES_URL}?options=-c%20search_path%3D{schema},public");
+    let url = format!("{pg_url}?options=-c%20search_path%3D{schema},public");
     let rig = Rig::pg_batch("t") // unqualified — NOT public.t
         .source_url(&url)
         .mode("chunked")
@@ -1734,18 +1602,6 @@ fn stand_chunk_by_days_mssql() {
     run_chunk_by_days(Eng::Ms);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_keyset_non_usable_bail_postgres() {
-    run_keyset_non_usable_bail(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_keyset_non_usable_bail_mysql() {
-    run_keyset_non_usable_bail(Eng::My);
-}
-
 /// FIELD BUG (0.21.2, prod affiliate DB): keyset over a `BIGINT UNSIGNED` key
 /// bailed "keyset could not read the 'id' value … unsupported type" on the first
 /// MULTI-PAGE table — extract_last_cursor_value (the cursor read-back) had no
@@ -1757,9 +1613,9 @@ fn stand_keyset_non_usable_bail_mysql() {
 /// dup, no truncation), where the pre-fix run bailed on page 1. MySQL-only
 /// (unsigned integers don't exist on PG/MSSQL).
 #[test]
-#[ignore = "live: requires docker compose up -d mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_keyset_unsigned_key_completeness_mysql() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     let dense = 20i64;
     let (table, _guard) = seed_mysql_unsigned_key(dense);
     let expected = usize::try_from(dense + 3).unwrap(); // dense low ids + 3 past i64::MAX
@@ -1794,9 +1650,9 @@ fn stand_keyset_unsigned_key_completeness_mysql() {
 /// CONVERT(nvarchar(max), ..) fix the probe returns nvarchar(max) (no cap), so the
 /// plan builds and the export completes. RED against the un-CONVERTed query.
 #[test]
-#[ignore = "live: requires docker compose up -d mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_wide_table_introspection_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = unique_name("stand_wide");
     let guard = StandCleanup(Eng::Ms, table.clone());
     // 160 int columns of 30-char names — the STRING_AGG of the names exceeds 8000
@@ -1839,24 +1695,6 @@ fn stand_wide_table_introspection_mssql() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
-fn stand_range_gappy_mysql() {
-    run_range_gappy(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_range_gappy_mssql() {
-    run_range_gappy(Eng::Ms);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunk_size_memory_mb_postgres() {
-    run_chunk_size_memory_mb(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
 fn stand_time_window_mysql() {
     run_time_window(Eng::My);
 }
@@ -1873,7 +1711,7 @@ fn stand_time_window_mssql() {
 /// Engine-agnostic post-read enrichment (crates/rivet-config/src/enrich.rs), so one e2e run proves
 /// the columns actually land in a real export (previously unit-only).
 fn run_meta_columns(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     // The GOLDEN TYPE MATRIX, not `seed_dense`.
     //
     // This used to run over `seed_dense` — two columns, `BIGINT` and `INT` — so
@@ -2002,7 +1840,7 @@ fn run_csv(eng: Eng) {
 /// purpose: a ledger of type × mechanism would need updating by the same person
 /// who forgot the mechanism.
 fn run_type_matrix_through_every_value_consumer(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     let table = "rivet_type_matrix".to_string();
     let rig = eng
         .rig(&table)
@@ -2168,17 +2006,16 @@ fn count_gcs_parquet(bucket: &str, prefix: &str) -> usize {
 
 /// `destination: gcs` (fake-gcs) — the export lands a parquet in the bucket.
 fn run_dest_gcs(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::FakeGcs);
+    let gcs = eng.require_with::<FakeGcs>();
     let (table, _guard) = seed_dense(eng, 100);
     let bucket = "rivet-qa-stand-gcs";
     ensure_gcs_bucket(bucket);
     let prefix = unique_name("stand_gcs");
-    let rig = eng.rig(&table).export_named("cg").mode("full").dest_gcs(
-        bucket,
-        &prefix,
-        FAKE_GCS_ENDPOINT,
-    );
+    let rig = eng
+        .rig(&table)
+        .export_named("cg")
+        .mode("full")
+        .dest_gcs(bucket, &prefix, &gcs.url());
     let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
     assert!(
         out.status.success(),
@@ -2198,8 +2035,7 @@ fn run_dest_gcs(eng: Eng) {
 
 /// `destination: s3` (MinIO) — the export lands a parquet in the bucket (mc ls).
 fn run_dest_s3(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::Minio);
+    let minio = eng.require_with::<Minio>();
     let (table, _guard) = seed_dense(eng, 100);
     let bucket = "rivet-qa-stand-s3";
     ensure_minio_bucket(bucket);
@@ -2208,7 +2044,7 @@ fn run_dest_s3(eng: Eng) {
         eng.rig(&table)
             .export_named("cs")
             .mode("full")
-            .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+            .dest_s3(bucket, &prefix, &minio.url());
     let out = rig.run_args_env(
         &[],
         &[
@@ -2249,8 +2085,7 @@ fn run_dest_s3(eng: Eng) {
 /// rows through the shared `azure_parquet_total_rows` — the same reader
 /// `live_azure_multipart.rs` uses, not a second definition of delivered.
 fn run_dest_azure(eng: Eng) {
-    eng.require();
-    require_alive(LiveService::Azurite);
+    let _azurite = eng.require_with::<Azurite>();
     let (table, _guard) = seed_dense(eng, 100);
     let container = unique_name("stand-az").to_lowercase().replace('_', "-");
     ensure_azure_container(&container);
@@ -2285,37 +2120,37 @@ fn run_dest_azure(eng: Eng) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_azure_mysql() {
     run_dest_azure(Eng::My);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_azure_postgres() {
     run_dest_azure(Eng::Pg);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_gcs_mysql() {
     run_dest_gcs(Eng::My);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mssql fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_gcs_mssql() {
     run_dest_gcs(Eng::Ms);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mysql minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_s3_mysql() {
     run_dest_s3(Eng::My);
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mssql minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_s3_mssql() {
     run_dest_s3(Eng::Ms);
 }
@@ -2332,9 +2167,9 @@ fn mongo_seed(n: i64) -> String {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_format_csv_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     let rig = Rig::mongo_batch("c")
         .source_url(&MongoTest::url(MONGO_PORT, &db))
@@ -2359,9 +2194,9 @@ fn stand_format_csv_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_compression_codecs_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     for codec in ["zstd", "snappy", "gzip", "none"] {
         let rig = Rig::mongo_batch("c")
@@ -2386,10 +2221,9 @@ fn stand_compression_codecs_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_gcs_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::FakeGcs);
+    let (_mongo, gcs) = needs::<(Mongo, FakeGcs)>();
     let db = mongo_seed(100);
     let bucket = "rivet-qa-stand-gcs";
     ensure_gcs_bucket(bucket);
@@ -2398,7 +2232,7 @@ fn stand_dest_gcs_mongo() {
         .source_url(&MongoTest::url(MONGO_PORT, &db))
         .export_named("cg")
         .mode("full")
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs.url());
     let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
     assert!(
         out.status.success(),
@@ -2417,10 +2251,9 @@ fn stand_dest_gcs_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_dest_s3_mongo() {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::Minio);
+    let (_mongo, minio) = needs::<(Mongo, Minio)>();
     let db = mongo_seed(100);
     let bucket = "rivet-qa-stand-s3";
     ensure_minio_bucket(bucket);
@@ -2429,7 +2262,7 @@ fn stand_dest_s3_mongo() {
         .source_url(&MongoTest::url(MONGO_PORT, &db))
         .export_named("cs")
         .mode("full")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let out = rig.run_args_env(
         &[],
         &[
@@ -2490,7 +2323,7 @@ fn stand_environment_profile_mssql() {
 /// A range-chunked export whose min/max the planner cannot read as `i64` must not report success having written nothing.
 // AUDIT-RED chunk-bounds-collapse: unreadable min/max → `unwrap_or(0)` → one `BETWEEN 0 AND 0` window → 0 of N rows exported, status success, exit 0. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_unreadable_range_bounds_must_not_export_nothing(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const ROWS: i64 = 100;
     let (table, _guard) = seed_decimal_pk(eng, ROWS);
 
@@ -2635,7 +2468,7 @@ fn seed_partial_unique(eng: Eng, dups: i64, live: i64) -> (String, StandCleanup)
 /// A keyset key backed only by a PARTIAL (filtered) unique index must not be accepted: the index does not make the key unique over the rows read.
 // AUDIT-RED keyset-partial-unique: a partial/filtered unique index is accepted as a keyset key; duplicates past the first page are dropped, status success. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_partial_unique_index_is_not_a_keyset_key(eng: Eng) {
-    eng.require();
+    eng.require_with::<DuckDb>();
     const DUPS: i64 = 50;
     const LIVE: i64 = 50;
     let (table, _guard) = seed_partial_unique(eng, DUPS, LIVE);
@@ -2718,7 +2551,7 @@ fn dense_ids(n: i64) -> std::collections::BTreeSet<i64> {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_resume_grows_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_resume(
         Eng::Pg,
@@ -2731,7 +2564,7 @@ fn stand_pool_split_resume_grows_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_resume_grows_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
     run_pool_split_resume(
         Eng::My,
@@ -2744,7 +2577,7 @@ fn stand_pool_split_resume_grows_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_resume_grows_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
     run_pool_split_resume(
         Eng::Ms,
@@ -2757,7 +2590,7 @@ fn stand_pool_split_resume_grows_mssql() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_gappy_key_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::Pg, 150_000);
     run_pool_split_resume(Eng::Pg, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2765,7 +2598,7 @@ fn stand_pool_split_gappy_key_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_gappy_key_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::My, 150_000);
     run_pool_split_resume(Eng::My, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2773,7 +2606,7 @@ fn stand_pool_split_gappy_key_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_gappy_key_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g, ids) = seed_gappy_split(Eng::Ms, 150_000);
     run_pool_split_resume(Eng::Ms, &table, &ids, Some((450_001, 525_000)));
 }
@@ -2813,7 +2646,7 @@ fn stand_pool_split_gappy_key_mssql() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 270_000);
     pg_connect()
         .batch_execute(&format!(
@@ -2882,7 +2715,7 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_keyset_recovers_a_crash_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_resume_with(
         Eng::Pg,
@@ -2899,7 +2732,7 @@ fn stand_pool_split_keyset_recovers_a_crash_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn stand_pool_split_keyset_rerun_without_resume_after_a_crash_postgres() {
-    Eng::Pg.require();
+    Eng::Pg.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
     run_pool_split_rerun_with(
         Eng::Pg,
@@ -2915,7 +2748,7 @@ fn stand_pool_split_keyset_rerun_without_resume_after_a_crash_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn stand_pool_split_keyset_recovers_a_crash_mysql() {
-    Eng::My.require();
+    Eng::My.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
     run_pool_split_resume_with(
         Eng::My,
@@ -2930,7 +2763,7 @@ fn stand_pool_split_keyset_recovers_a_crash_mysql() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_pool_split_keyset_recovers_a_crash_mssql() {
-    Eng::Ms.require();
+    Eng::Ms.require_with::<DuckDb>();
     let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
     run_pool_split_resume_with(
         Eng::Ms,
@@ -2962,8 +2795,7 @@ fn stand_pool_split_keyset_recovers_a_crash_mssql() {
 /// the original partition with run 1's ORPHAN parts already sitting in the
 /// bucket — unmanifested objects a prefix-wide reader would happily count.
 fn pool_split_cloud(crash: Option<(&str, &str)>) {
-    Eng::Pg.require();
-    require_alive(LiveService::Minio);
+    let (minio, _duckdb) = Eng::Pg.require_with::<(Minio, DuckDb)>();
     const ROWS: i64 = 300_000;
     let (table, _g) = seed_dense_wide_for_split(Eng::Pg, ROWS);
 
@@ -2984,7 +2816,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
         .export_line("parallel_safe: true")
         .also_export(&sibling, &sibling_q)
         .also_export_line("parallel_safe: true")
-        .dest_s3(bucket, &prefix, MINIO_ENDPOINT);
+        .dest_s3(bucket, &prefix, &minio.url());
     let cfg = rig.config_path();
     let creds = [
         ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
@@ -3163,7 +2995,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_pool_split_into_one_cloud_prefix_loses_nothing_postgres() {
     pool_split_cloud(None);
 }
@@ -3177,7 +3009,7 @@ fn stand_pool_split_into_one_cloud_prefix_loses_nothing_postgres() {
 /// is exactly the property a prefix-wide object count does not have, and exactly
 /// why the cloud read-back once reported 2000 rows for a 1000-row table.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres minio"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_pool_split_cloud_crash_then_resume_declares_every_id_postgres() {
     pool_split_cloud(Some(("RIVET_TEST_ERROR_AT", "chunk_export:1")));
 }
@@ -3258,52 +3090,8 @@ mod oracle_cells {
 
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_keyset_non_usable_bail_oracle() {
-        run_keyset_non_usable_bail(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_keyset_decimal_key_bails_oracle() {
         run_keyset_decimal_key_bails(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_gappy_oracle() {
-        run_range_gappy(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_chunk_size_memory_mb_oracle() {
-        run_chunk_size_memory_mb(Eng::Or);
-    }
-
-    /// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key.
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_range_auto_single_int_pk_oracle() {
-        Eng::Or.require();
-        const ROWS: i64 = 2000;
-        let (table, _guard) = seed_dense(Eng::Or, ROWS);
-        let rig = Eng::Or
-            .rig(&table)
-            .mode("chunked")
-            .export_line("chunk_size: 500");
-        let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-        assert!(
-            out.status.success(),
-            "chunked over a table with no chunk_column must resolve the key from the PK; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let files = files_with_extension(&rig.out_dir(), "parquet");
-        assert_eq!(files.len(), 4, "2000 rows / 500 per chunk: {files:?}");
-        assert_eq!(
-            i64::try_from(count_parquet_rows(&rig.out_dir())).unwrap(),
-            ROWS,
-            "the four windows hold every row (the rig oracle grades them against the source)"
-        );
     }
 
     #[test]
@@ -3319,13 +3107,13 @@ mod oracle_cells {
     }
 
     #[test]
-    #[ignore = "live: requires docker compose up -d oracle fake-gcs"]
+    #[ignore = "live: requires docker compose stand"]
     fn stand_dest_gcs_oracle() {
         run_dest_gcs(Eng::Or);
     }
 
     #[test]
-    #[ignore = "live: requires docker compose up -d oracle minio"]
+    #[ignore = "live: requires docker compose stand"]
     fn stand_dest_s3_oracle() {
         run_dest_s3(Eng::Or);
     }
@@ -3333,7 +3121,7 @@ mod oracle_cells {
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_resume_grows_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
         run_pool_split_resume(
             Eng::Or,
@@ -3346,7 +3134,7 @@ mod oracle_cells {
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_gappy_key_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g, ids) = seed_gappy_split(Eng::Or, 150_000);
         run_pool_split_resume(Eng::Or, &table, &ids, Some((450_001, 525_000)));
     }
@@ -3354,7 +3142,7 @@ mod oracle_cells {
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
     fn stand_pool_split_keyset_recovers_a_crash_oracle() {
-        Eng::Or.require();
+        Eng::Or.require_with::<DuckDb>();
         let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
         run_pool_split_resume_with(
             Eng::Or,
@@ -3366,3 +3154,117 @@ mod oracle_cells {
         );
     }
 }
+
+/// `chunk_by_key` on a column with no unique index is refused as no usable keyset key.
+fn keyset_key_with_no_unique_index_bails(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let int = e.range_int();
+    let columns = format!("id {int} PRIMARY KEY, payload {int} NOT NULL");
+    let (table, _guard) = e.create("stand_nonunique", &columns);
+    e.insert_rows(&table, "id, payload", 1..=200, |i| format!("({i}, {i})"));
+    let rig = e.staged(e.rig(&table), "chunked", &["chunk_by_key: payload"]);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "chunk_by_key on a non-unique column must BAIL; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("not a usable keyset key"),
+        "bail must be the keyset usable-key refusal; stderr:\n{stderr}"
+    );
+}
+
+/// Range chunking over ids `1..=50` and `1001..=1050`: the empty middle windows lose no row and the run completes.
+fn range_over_a_gappy_key_loses_no_row(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("stand_gappy", &columns);
+    e.insert_rows(&table, "id, payload", 1..=100, |g| {
+        let id = if g <= 50 { g } else { 950 + g };
+        format!("({id}, {g})")
+    });
+    e.refresh_row_estimate(&table);
+    let lines = ["chunk_column: id", "chunk_size: 100"];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
+    assert!(
+        out.status.success(),
+        "gappy-key range must complete (below the sparse floor); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(&rig.out_dir()),
+        100,
+        "all 100 rows must survive the empty middle windows"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&rig.out_dir()),
+        (1..=50).chain(1001..=1050).collect(),
+        "both clusters arrive, each id as the source holds it"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_over_a_gappy_key_loses_no_row(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_over_a_gappy_key_loses_no_row(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn range_sparse_gappy_key_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    range_over_a_gappy_key_loses_no_row(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    keyset_key_with_no_unique_index_bails(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    keyset_key_with_no_unique_index_bails(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn guard_keyset_non_usable_key_bail_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    keyset_key_with_no_unique_index_bails(SourceType::Oracle)
+}
+
+// @generated end

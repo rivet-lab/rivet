@@ -448,7 +448,7 @@ pub fn accept_state(
     })?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
+    let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let state = StateStore::open(config_path)?;
     let _held = super::chunked::claim_export_progress(
         &state,
@@ -2059,12 +2059,10 @@ exports:
             let export = &config.exports[0];
             let params = by(column);
             crate::plan::build_plan(
+                crate::engines::ENGINES.of,
                 &config,
                 export,
                 dir.path(),
-                false,
-                false,
-                false,
                 Some(&params),
             )
             .unwrap()

@@ -1004,8 +1004,6 @@ SKIP_ALLOWED: dict[str, str] = {
         "a fixture GENERATOR (RIVET_REGENERATE_FIXTURES=1), not a check (review 2027-02-01)",
     "live_cdc_mbt::cdc_destination_disk_full_is_loud_and_lossless":
         "needs a mounted tiny filesystem (RIVET_TINYFS_DIR) the stand does not provision (review 2027-02-01)",
-    "live_keyset_parallel::parallel_keyset_incremental_survives_no_backslash_escapes_mysql":
-        "sets @@global.sql_mode, which needs SUPER; the stand's test user has none (review 2027-02-01)",
     "live_clickhouse_load::a_rolled_back_state_loads_the_tables_the_newer_release_created_once_they_are_dropped":
         "skips only when the previous release writes this tree's state schema: nothing migrates, so no copy is left "
         "to roll back to; it runs again with the next migration (review 2027-02-01)",

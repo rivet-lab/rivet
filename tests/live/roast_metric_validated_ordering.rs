@@ -1,5 +1,6 @@
 //! `export_metrics.validated` carries the final verdict of a `--validate` run, not the mid-run one.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Latest `export_metrics` row for the export: `(run_id, validated)`.
@@ -29,9 +30,9 @@ fn latest_metric_row(cfg: &std::path::Path, export: &str) -> (String, Option<boo
 // validated=pass for a run whose own summary.json says validation FAILED.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_metric_validated_matches_final_summary_verdict() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(50);
     let export = unique_name("roast_metric_order");

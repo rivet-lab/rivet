@@ -11,6 +11,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_pooled_reads::/)'
 //! ```
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const ENGINE: SqlEngine = SqlEngine::Pg;
@@ -106,8 +107,8 @@ fn delivered(rig: &Rig) -> (Vec<(String, String)>, Vec<Vec<String>>) {
 }
 
 /// Export `table` through the pooler in `mode` and require the destination to equal the source: columns, types, values.
-fn pooled_export_equals_the_source(table: &str, mode: &str, what: &str) {
-    let rig = staged(ENGINE.rig(table).source_url(PGBOUNCER_URL), mode);
+fn pooled_export_equals_the_source(pooled: &Pooled, table: &str, mode: &str, what: &str) {
+    let rig = staged(ENGINE.rig(table).source_url(&pooled.url()), mode);
     let out = rig.run();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -163,16 +164,16 @@ fn destination_equals_the_source(rig: &Rig, table: &str, mode: &str, what: &str)
 }
 
 /// A table of `first` columns, then one of `second` columns, both through the pooler in `mode`.
-fn a_second_table_arrives_as_itself(mode: &str, second: (&str, &str)) {
-    forget_pooled_statements();
+fn a_second_table_arrives_as_itself(pooled: &Pooled, mode: &str, second: (&str, &str)) {
+    forget_pooled_statements(pooled);
     let (a, _a) = table_of(
         "pool_a",
         "id BIGINT PRIMARY KEY, v BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL",
         "g, g * 10, TIMESTAMP '2026-01-01 00:00:00' + g * INTERVAL '1 second'",
     );
     let (b, _b) = table_of("pool_b", second.0, second.1);
-    pooled_export_equals_the_source(&a, mode, "the first table");
-    pooled_export_equals_the_source(&b, mode, "the second table");
+    pooled_export_equals_the_source(pooled, &a, mode, "the first table");
+    pooled_export_equals_the_source(pooled, &b, mode, "the second table");
 }
 
 const SAME_WIDTH: (&str, &str) = (
@@ -186,17 +187,22 @@ const WIDER: (&str, &str) = (
 );
 
 /// One table through the pooler in `mode`, then `alter`, then the same table again as a fresh export.
-fn an_altered_table_arrives_as_the_source_holds_it(mode: &str, id_type: &str, alter: &str) {
-    forget_pooled_statements();
+fn an_altered_table_arrives_as_the_source_holds_it(
+    pooled: &Pooled,
+    mode: &str,
+    id_type: &str,
+    alter: &str,
+) {
+    forget_pooled_statements(pooled);
     let (t, _t) = table_of(
         "pool_t",
         &format!("id {id_type} PRIMARY KEY, v BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL"),
         "g, g * 10, TIMESTAMP '2026-01-01 00:00:00' + g * INTERVAL '1 second'",
     );
-    pooled_export_equals_the_source(&t, mode, "before the ALTER");
+    pooled_export_equals_the_source(pooled, &t, mode, "before the ALTER");
     ENGINE.exec(&alter.replace("{t}", &t));
     ENGINE.refresh_row_estimate(&t);
-    pooled_export_equals_the_source(&t, mode, "after the ALTER");
+    pooled_export_equals_the_source(pooled, &t, mode, "after the ALTER");
 }
 
 const RETYPED: &str = "ALTER TABLE {t} ALTER COLUMN v TYPE DOUBLE PRECISION USING v + 0.5";
@@ -206,143 +212,143 @@ const KEY_WIDENED: &str = "ALTER TABLE {t} ALTER COLUMN id TYPE BIGINT";
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_second_table_through_one_transaction_pooler_arrives_as_itself_full_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("full", SAME_WIDTH);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "full", SAME_WIDTH);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_second_table_through_one_transaction_pooler_arrives_as_itself_keyset_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("keyset", SAME_WIDTH);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "keyset", SAME_WIDTH);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_second_table_through_one_transaction_pooler_arrives_as_itself_range_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("range", SAME_WIDTH);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "range", SAME_WIDTH);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_second_table_through_one_transaction_pooler_arrives_as_itself_incremental_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("incremental", SAME_WIDTH);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "incremental", SAME_WIDTH);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_wider_second_table_through_one_transaction_pooler_is_delivered_full_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("full", WIDER);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "full", WIDER);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_wider_second_table_through_one_transaction_pooler_is_delivered_keyset_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("keyset", WIDER);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "keyset", WIDER);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_wider_second_table_through_one_transaction_pooler_is_delivered_range_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("range", WIDER);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "range", WIDER);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_wider_second_table_through_one_transaction_pooler_is_delivered_incremental_postgres() {
-    let _alone = pgbouncer_alone();
-    a_second_table_arrives_as_itself("incremental", WIDER);
+    let alone = pgbouncer_alone();
+    a_second_table_arrives_as_itself(&alone, "incremental", WIDER);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_retyped_column_through_one_transaction_pooler_arrives_as_the_source_holds_it_full_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("full", "BIGINT", RETYPED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "full", "BIGINT", RETYPED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_retyped_column_through_one_transaction_pooler_arrives_as_the_source_holds_it_keyset_postgres()
 {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("keyset", "BIGINT", RETYPED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "keyset", "BIGINT", RETYPED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_retyped_column_through_one_transaction_pooler_arrives_as_the_source_holds_it_range_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("range", "BIGINT", RETYPED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "range", "BIGINT", RETYPED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_retyped_column_through_one_transaction_pooler_arrives_as_the_source_holds_it_incremental_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("incremental", "BIGINT", RETYPED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "incremental", "BIGINT", RETYPED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_gained_column_through_one_transaction_pooler_is_delivered_full_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("full", "BIGINT", GAINED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "full", "BIGINT", GAINED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_gained_column_through_one_transaction_pooler_is_delivered_keyset_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("keyset", "BIGINT", GAINED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "keyset", "BIGINT", GAINED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_gained_column_through_one_transaction_pooler_is_delivered_range_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("range", "BIGINT", GAINED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "range", "BIGINT", GAINED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_gained_column_through_one_transaction_pooler_is_delivered_incremental_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("incremental", "BIGINT", GAINED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "incremental", "BIGINT", GAINED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_widened_key_through_one_transaction_pooler_is_delivered_full_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("full", "INTEGER", KEY_WIDENED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "full", "INTEGER", KEY_WIDENED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_widened_key_through_one_transaction_pooler_is_delivered_keyset_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("keyset", "INTEGER", KEY_WIDENED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "keyset", "INTEGER", KEY_WIDENED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_widened_key_through_one_transaction_pooler_is_delivered_range_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("range", "INTEGER", KEY_WIDENED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "range", "INTEGER", KEY_WIDENED);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_widened_key_through_one_transaction_pooler_is_delivered_incremental_postgres() {
-    let _alone = pgbouncer_alone();
-    an_altered_table_arrives_as_the_source_holds_it("incremental", "INTEGER", KEY_WIDENED);
+    let alone = pgbouncer_alone();
+    an_altered_table_arrives_as_the_source_holds_it(&alone, "incremental", "INTEGER", KEY_WIDENED);
 }
 
 /// An enum, a domain over INTEGER and a composite type of this cell's own, dropped with the guard.
@@ -385,11 +391,20 @@ fn run_within_the_bound(rig: &Rig, mode: &str) -> std::process::Output {
     })
 }
 
-/// A table of an enum, a domain and wide rows, exported in `mode` over `url`: delivered as the source holds it, within `BOUND`.
-fn an_enum_and_a_domain_are_delivered(mode: &str, url: &str) {
-    if url == PGBOUNCER_URL {
-        forget_pooled_statements();
+/// The URL a cell reads over: the pooler, with its statements forgotten, or PostgreSQL directly.
+fn url_of(pooled: Option<&Pooled>) -> String {
+    match pooled {
+        Some(pooled) => {
+            forget_pooled_statements(pooled);
+            pooled.url()
+        }
+        None => needs::<Postgres>().url(),
     }
+}
+
+/// A table of an enum, a domain and wide rows, exported in `mode` through `pooled` or directly: delivered as the source holds it, within `BOUND`.
+fn an_enum_and_a_domain_are_delivered(mode: &str, pooled: Option<&Pooled>) {
+    let url = url_of(pooled);
     let types = OwnTypes::new();
     let stem = &types.stem;
     let (table, _table) = table_of(
@@ -403,7 +418,7 @@ fn an_enum_and_a_domain_are_delivered(mode: &str, url: &str) {
              TIMESTAMP '2026-03-03 00:00:00' + g * INTERVAL '1 second'"
         ),
     );
-    let rig = staged(ENGINE.rig(&table).source_url(url), mode);
+    let rig = staged(ENGINE.rig(&table).source_url(&url), mode);
     let out = run_within_the_bound(&rig, mode);
     assert!(
         out.status.success(),
@@ -413,11 +428,9 @@ fn an_enum_and_a_domain_are_delivered(mode: &str, url: &str) {
     destination_equals_the_source(&rig, &table, mode, "an enum and a domain");
 }
 
-/// A composite column beside wide rows, over `url`: delivered as the server's text and equal to the source, within `BOUND`.
-fn a_composite_is_delivered_as_server_text_within_the_bound(url: &str) {
-    if url == PGBOUNCER_URL {
-        forget_pooled_statements();
-    }
+/// A composite column beside wide rows, through `pooled` or directly: delivered as the server's text and equal to the source, within `BOUND`.
+fn a_composite_is_delivered_as_server_text_within_the_bound(pooled: Option<&Pooled>) {
+    let url = url_of(pooled);
     let types = OwnTypes::new();
     let stem = &types.stem;
     let (table, _table) = table_of(
@@ -425,7 +438,7 @@ fn a_composite_is_delivered_as_server_text_within_the_bound(url: &str) {
         &format!("id BIGINT PRIMARY KEY, x {stem}_c NOT NULL, wide TEXT NOT NULL"),
         &format!("g, ROW(g, 'x')::{stem}_c, {WIDE}"),
     );
-    let rig = ENGINE.rig(&table).source_url(url);
+    let rig = ENGINE.rig(&table).source_url(&url);
     let out = run_within_the_bound(&rig, "full");
     assert!(
         out.status.success(),
@@ -435,11 +448,9 @@ fn a_composite_is_delivered_as_server_text_within_the_bound(url: &str) {
     destination_equals_the_source(&rig, &table, "full", "a composite");
 }
 
-/// An enum array beside wide rows, over `url`: delivered as a list of strings holding the source's labels, within `BOUND`.
-fn an_enum_array_is_delivered_within_the_bound(url: &str) {
-    if url == PGBOUNCER_URL {
-        forget_pooled_statements();
-    }
+/// An enum array beside wide rows, through `pooled` or directly: delivered as a list of strings holding the source's labels, within `BOUND`.
+fn an_enum_array_is_delivered_within_the_bound(pooled: Option<&Pooled>) {
+    let url = url_of(pooled);
     let types = OwnTypes::new();
     let stem = &types.stem;
     let (table, _table) = table_of(
@@ -447,7 +458,7 @@ fn an_enum_array_is_delivered_within_the_bound(url: &str) {
         &format!("id BIGINT PRIMARY KEY, x {stem}_e[] NOT NULL, wide TEXT NOT NULL"),
         &format!("g, ARRAY['new', 'paid']::{stem}_e[], {WIDE}"),
     );
-    let rig = ENGINE.rig(&table).source_url(url).no_oracle(
+    let rig = ENGINE.rig(&table).source_url(&url).no_oracle(
         "the cell reads every list element back from the delivered Parquet; the source side is PostgreSQL text",
     );
     let out = run_within_the_bound(&rig, "full");
@@ -476,84 +487,84 @@ fn an_enum_array_is_delivered_within_the_bound(url: &str) {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_is_delivered_full_direct_postgres() {
-    an_enum_and_a_domain_are_delivered("full", POSTGRES_URL);
+    an_enum_and_a_domain_are_delivered("full", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_through_one_transaction_pooler_is_delivered_full_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_enum_and_a_domain_are_delivered("full", PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    an_enum_and_a_domain_are_delivered("full", Some(&alone));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_is_delivered_keyset_direct_postgres() {
-    an_enum_and_a_domain_are_delivered("keyset", POSTGRES_URL);
+    an_enum_and_a_domain_are_delivered("keyset", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_through_one_transaction_pooler_is_delivered_keyset_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_enum_and_a_domain_are_delivered("keyset", PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    an_enum_and_a_domain_are_delivered("keyset", Some(&alone));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_is_delivered_range_direct_postgres() {
-    an_enum_and_a_domain_are_delivered("range", POSTGRES_URL);
+    an_enum_and_a_domain_are_delivered("range", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_through_one_transaction_pooler_is_delivered_range_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_enum_and_a_domain_are_delivered("range", PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    an_enum_and_a_domain_are_delivered("range", Some(&alone));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_is_delivered_incremental_direct_postgres() {
-    an_enum_and_a_domain_are_delivered("incremental", POSTGRES_URL);
+    an_enum_and_a_domain_are_delivered("incremental", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_table_of_an_enum_and_a_domain_with_wide_rows_through_one_transaction_pooler_is_delivered_incremental_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_enum_and_a_domain_are_delivered("incremental", PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    an_enum_and_a_domain_are_delivered("incremental", Some(&alone));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_composite_column_with_wide_rows_is_delivered_as_server_text_within_the_bound_direct_postgres()
 {
-    a_composite_is_delivered_as_server_text_within_the_bound(POSTGRES_URL);
+    a_composite_is_delivered_as_server_text_within_the_bound(None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_composite_column_with_wide_rows_through_one_transaction_pooler_is_delivered_as_server_text_within_the_bound_postgres()
  {
-    let _alone = pgbouncer_alone();
-    a_composite_is_delivered_as_server_text_within_the_bound(PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    a_composite_is_delivered_as_server_text_within_the_bound(Some(&alone));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_array_of_an_enum_with_wide_rows_is_delivered_within_the_bound_direct_postgres() {
-    an_enum_array_is_delivered_within_the_bound(POSTGRES_URL);
+    an_enum_array_is_delivered_within_the_bound(None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn an_array_of_an_enum_with_wide_rows_through_one_transaction_pooler_is_delivered_within_the_bound_postgres()
  {
-    let _alone = pgbouncer_alone();
-    an_enum_array_is_delivered_within_the_bound(PGBOUNCER_URL);
+    let alone = pgbouncer_alone();
+    an_enum_array_is_delivered_within_the_bound(Some(&alone));
 }

@@ -112,6 +112,15 @@ impl EngineInterface for MysqlEngine {
             | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mysql, other)),
         }
     }
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
+        Ok(())
+    }
+
 
     fn cdc_baseline_reads(
         &self,

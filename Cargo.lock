@@ -3916,8 +3916,11 @@ dependencies = [
  "rivet-load-bigquery",
  "rivet-load-clickhouse",
  "rivet-load-snowflake",
+ "rivet-plan",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-mssql",
+ "rivet-source-oracle",
  "rivet-state",
  "rusqlite",
  "rustix",
@@ -4107,6 +4110,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-plan"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "chrono",
+ "log",
+ "mysql",
+ "proptest",
+ "rand 0.10.3",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "rivet-scenarios"
 version = "0.0.0"
 dependencies = [
@@ -4130,7 +4157,6 @@ dependencies = [
  "mongodb",
  "mysql",
  "mysql_common",
- "oracledb",
  "parquet",
  "postgres",
  "postgres-types",
@@ -4139,17 +4165,53 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
- "rustls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "simdutf8",
  "tempfile",
+ "tokio",
+ "uuid",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-mssql"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "futures-util",
+ "log",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "serde_yaml_ng",
  "tiberius",
  "tokio",
  "tokio-util",
  "uuid",
- "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-oracle"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "chrono",
+ "log",
+ "oracledb",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "rustls",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
 ]
 
 [[package]]

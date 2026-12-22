@@ -46,7 +46,6 @@ pub fn validate_recorded_checksums(
     Ok(None)
 }
 
-/// Re-read Parquet parts and fold per-column checksums by name; `Ok(Err(detail))` when a part will not decode.
 /// What a destination-side re-read found wrong, typed so the caller classifies it without sniffing the message.
 #[derive(Debug)]
 pub enum ReadbackFault {

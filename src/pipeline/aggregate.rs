@@ -1281,7 +1281,6 @@ mod tests {
             .match_indices('\n')
             .map(|(i, _)| (i + 1, code[i + 1..].lines().next().unwrap_or("")))
         {
-            // module is indented, and rustfmt keeps it that way.
             let decl = line
                 .strip_prefix("pub ")
                 .or_else(|| {

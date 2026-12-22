@@ -1832,6 +1832,55 @@ mod tests {
         range("pg/a").expect_err("one range per index and source");
     }
 
+    /// A state file a v33 release left holding an unowned in-progress chunk run beside another source's progress refuses to resume it, by code and twice, once upgraded.
+    #[test]
+    fn a_v33_state_file_with_an_unowned_chunk_run_and_two_sources_is_refused_by_code_on_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("old_state.db");
+        {
+            let conn = Connection::open(&file).unwrap();
+            ensure_schema_version_table(&conn);
+            for &(ver, sql) in MIGRATIONS {
+                if ver <= 33 {
+                    conn.execute_batch(&format!(
+                        "BEGIN;\n{sql}\nINSERT INTO schema_version (version) VALUES ({ver});\nCOMMIT;"
+                    ))
+                    .unwrap();
+                }
+            }
+            conn.execute_batch(
+                "INSERT INTO chunk_run (run_id, export_name, plan_hash, status, max_chunk_attempts, created_at, updated_at) \
+                    VALUES ('r1', 'orders', 'h', 'in_progress', 3, 't', 't');
+                 INSERT INTO export_state (export_name, prefix, last_cursor_value) VALUES ('orders', 'pg/b', '5');",
+            )
+            .unwrap();
+        }
+        let store = StateStore::open_at_path(&file).unwrap();
+        let claim = store
+            .claim(crate::state::ProgressKey::chunked("orders", "pg/a"))
+            .unwrap();
+        for cycle in 1..=2 {
+            let e = claim.chunk_run().unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&e),
+                Some("RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN"),
+                "cycle {cycle}: {e:#}"
+            );
+            assert_eq!(crate::error::classify_exit(&e), 5, "cycle {cycle}");
+        }
+        assert_eq!(
+            store
+                .query(
+                    "SELECT status || ':' || COALESCE(source, 'none') FROM chunk_run",
+                    &[],
+                    |r| r.text(0)
+                )
+                .unwrap(),
+            vec!["in_progress:none"],
+            "a refusal adopts nothing"
+        );
+    }
+
     /// v38 keys the by-name load spec by the source.
     #[test]
     fn v38_keys_the_load_spec_by_source_and_keeps_a_v37_row_as_sourceless() {

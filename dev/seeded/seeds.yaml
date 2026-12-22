@@ -234,9 +234,9 @@ seeds:
         switch: keyset-key-by-catalog-order
         cells: ["lib:the_primary_key_comes_first_and_a_column_is_listed_once"]
       mssql:
-        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source/src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source-mssql/src/mssql/mod.rs); the shared seam is covered under mysql/postgres"
       oracle:
-        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source-oracle/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
       mongo:
         na: "no SQL catalog and no keyset key introspection; `_id` is the only key"
   - name: committed-every-event
@@ -1157,7 +1157,7 @@ seeds:
       postgres:
         switch: unreadable-probe-read-as-no-rows
         cells:
-          - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_postgres
+          - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres
           - parallel_keyset_incremental_on_a_real_key_is_refused_by_name_postgres
           - a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres
       mysql:
@@ -3248,7 +3248,7 @@ seeds:
         na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
-        - an_incremental_timestamp_cursor_resumes_past_the_last_row
+        - incremental_cursor_oracle
         - a_incremental_run_killed_at_each_point_recovers_oracle
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
@@ -3761,19 +3761,19 @@ seeds:
     engines:
       postgres:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_postgres
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres
       mysql:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mysql
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mysql
       mssql:
         cells:
-        - parallel_keyset_incremental_on_a_smallint_key_delivers_the_source_rows_mssql
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mssql
       mongo:
         cells:
         - mongo_batch_keyset_no_loss_or_dup
       oracle:
         cells:
-        - parallel_keyset_incremental_on_a_number5_key_delivers_the_source_rows_oracle
+        - parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_oracle
   - name: max-file-size-never-checked
     class: the sink never asks whether the open part reached max_file_size, so one part holds the whole export
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -4136,11 +4136,11 @@ seeds:
       mysql:
         na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source/src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-mssql/src/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
         na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (crates/rivet-source/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source-oracle/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"
@@ -6654,7 +6654,7 @@ seeds:
         cells: [edge_oracle_types_export_losslessly, "lib:an_interval_is_delivered_as_labelled_iso8601_text_and_nothing_next_to_it_is"]
   - name: keyset-key-oracle-exact-number-refused
     class: "the keyset key check refuses every column delivered as text, so an Oracle NUMBER held as exact decimal text (a bare NUMBER, which main pages by correctly) stops with RIVET_PLAN_CHUNK_KEY_UNUSABLE on a table that read every row once before the check"
-    history: "RED on the PR head 2026-11-05: live_oracle keyset_over_a_bare_number_pk_reads_every_row_once and parallel_keyset_reads_every_row_once refused after the merge of #845, which delivers a bare NUMBER as decimal_plain text"
+    history: "RED on the PR head 2026-11-05: live_oracle keyset_over_a_bare_number_pk_reads_every_row_once and its parallel sibling (since deleted) refused after the merge of #845, which delivers a bare NUMBER as decimal_plain text"
     scope: source
     engines:
       postgres:
@@ -6754,7 +6754,7 @@ seeds:
         patch: ca-file-second-trust-anchor/mssql.patch
         cells: [mssql_system_store_is_not_a_second_anchor]
       oracle:
-        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built"
+        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source-oracle/src/source/oracle/mod.rs), so no trust anchor is built"
       mongo:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
@@ -7445,7 +7445,7 @@ seeds:
 
   - name: cursor-column-admitted-at-plan
     class: "the incremental plan accepts any cursor_column: a nullable one exports its NULL-cursor rows on run 1 and never again (later NULL-cursor inserts are lost with exit 0), and a type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond) is a WARN plus a full re-export every run"
-    history: "2026-11-11 - owner decision 2026-11-10 (axis-6 hunt, P2 and P3): the plan now reads the server's nullability and the delivered type once and refuses with RIVET_PLAN_CURSOR_NULLABLE or RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED from check, validate, plan, run and apply; fixed in src/plan/cursor_admission.rs::admit_incremental_cursor"
+    history: "2026-11-11 - owner decision 2026-11-10 (axis-6 hunt, P2 and P3): the plan now reads the server's nullability and the delivered type once and refuses with RIVET_PLAN_CURSOR_NULLABLE or RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED from check, validate, plan, run and apply; fixed in crates/rivet-plan/src/plan/cursor_admission.rs::admit_incremental_cursor"
     scope: source
     switch: cursor-column-admitted-at-plan
     engines:
@@ -9289,7 +9289,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source/src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source-mssql/src/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:

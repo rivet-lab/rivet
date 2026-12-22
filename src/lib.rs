@@ -27,49 +27,10 @@ pub use arrow;
 #[macro_use]
 extern crate rivet_core;
 
-/// An uncoded error built from `args` the way `anyhow!` builds it.
-#[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a unit test builds an uncoded error"
-)]
-fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
-    match args.as_str() {
-        Some(message) => anyhow::Error::msg(message),
-        None => anyhow::Error::msg(std::fmt::format(args)),
-    }
-}
-
-/// An uncoded error, as `anyhow!` builds it from a format string.
-#[cfg(test)]
-macro_rules! test_anyhow {
-    ($($arg:tt)+) => {
-        $crate::test_error(format_args!($($arg)+))
-    };
-}
-
-/// Return an uncoded error, as `bail!` does.
-#[cfg(test)]
-macro_rules! test_bail {
-    ($($arg:tt)+) => {
-        return Err(test_anyhow!($($arg)+))
-    };
-}
-
-/// Return an uncoded error unless `cond` holds, as `ensure!` does.
-#[cfg(test)]
-macro_rules! test_ensure {
-    ($cond:expr, $($arg:tt)+) => {
-        if !($cond) {
-            test_bail!($($arg)+);
-        }
-    };
-}
-
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
-pub use rivet_config::config;
+pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
@@ -78,15 +39,21 @@ pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
-pub use rivet_config::journal;
+pub use rivet_config::facade::journal;
 pub use rivet_delivery::manifest;
 pub use rivet_load::facade::load;
 pub mod pipeline;
-pub use rivet_config::tuning;
+pub use rivet_config::facade::tuning;
 pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
-pub use rivet_source::source;
-pub use rivet_state::state;
+/// The source layer under its old path, each extracted engine crate in it.
+pub mod source {
+    pub use rivet_source::source::*;
+    pub use rivet_source_mssql::facade::mssql;
+    #[cfg(feature = "oracle")]
+    pub use rivet_source_oracle::facade::source::oracle;
+}
+pub use rivet_state::facade::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
 // API contract — same "internal, may change at any patch" disclaimer applies.
@@ -151,10 +118,9 @@ pub mod google_auth {
 // Its clap help text indents shell examples, which rustdoc would compile as doctests.
 #[cfg(not(doctest))]
 pub mod cli;
-pub use rivet_config::enrich;
+pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
-pub(crate) mod plan;
 pub(crate) use rivet_core::facade::host_env;
 pub use rivet_core::facade::redact;
 pub use rivet_core::facade::secret;
@@ -173,6 +139,7 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
@@ -184,7 +151,7 @@ pub(crate) use rivet_core::facade::unreachable;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) use rivet_config::quality;
+pub(crate) use rivet_config::facade::quality;
 pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::workers;

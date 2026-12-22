@@ -1,5 +1,6 @@
 //! The remedy of a value refusal, loaded: a PostgreSQL date, time, timestamp, timestamptz or array column declared `text` lands in each warehouse as the server's own text, read back through that warehouse's own client.
 
+use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -143,19 +144,18 @@ impl Drop for ChDb {
 }
 
 #[test]
-#[ignore = "live: requires clickhouse + fake-gcs + postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_declared_column_loads_into_clickhouse_as_the_server_text() {
-    require_alive(LiveService::Postgres);
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
+    let (_pg, clickhouse, gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
+    let clickhouse_url = clickhouse.url();
     ensure_gcs_bucket(BUCKET);
     let (table, _guard) = held_table();
     let db = ChDb::new();
     let rig = readback_only(Rig::pg_batch(&table))
         .export_line(&declared())
-        .dest_gcs(BUCKET, &unique_name("vrlch"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(BUCKET, &unique_name("vrlch"), &gcs.url())
         .top_line(&format!(
-            "load: {{ target: clickhouse, url: \"{CLICKHOUSE_HTTP_URL}\", database: {}, \
+            "load: {{ target: clickhouse, url: \"{clickhouse_url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {PASSWORD_ENV}, pk: [id] }}",
             db.0
         ));
@@ -175,7 +175,7 @@ fn a_text_declared_column_loads_into_bigquery_as_the_server_text() {
     let Some(bq) = BqLive::from_env("vrl_bq") else {
         return;
     };
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = held_table();
     let _cleanup = bq.cleanup(&[&table]);
     let rig = readback_only(Rig::pg_batch(&table))
@@ -203,7 +203,7 @@ fn a_text_declared_column_loads_into_snowflake_as_the_server_text() {
     let Some(sf) = SfLive::from_env("vrl_sf") else {
         return;
     };
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, _guard) = held_table();
     let _cleanup = sf.cleanup(&[&table]);
     let rig = readback_only(Rig::pg_batch(&table))

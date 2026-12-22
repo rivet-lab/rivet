@@ -1,5 +1,6 @@
 use crate::config::{Config, DestinationType, SourceType};
 use crate::error::{Result, categorize_source_error, source_error_hint};
+use crate::plan::cursor_admission::admit_exports;
 
 /// One `rivet doctor` probe result.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -253,7 +254,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     let mut cursor_refusal: Option<anyhow::Error> = None;
     if source_ok && seeded!("doctor-skips-cursor-admission", false, true) {
         let declared = crate::config::declared_exports(&config, None)?;
-        for a in crate::plan::cursor_admission::admit_exports(&config, &declared, config_dir) {
+        for a in admit_exports(crate::engines::of, &config, &declared, config_dir) {
             let (ok, detail) = match &a.verdict {
                 Ok(crate::plan::cursor_admission::Admission::Admitted) => (true, None),
                 Ok(crate::plan::cursor_admission::Admission::Unverified(w)) => {
@@ -823,7 +824,6 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_FAILED", 1);
         let err = doctor_failure_error(Some(transient_probe("connection refused (os error 61)")));
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_UNVERIFIED", 2);
-        // A config that does not load keeps the config error's own code.
         let err = doctor("/nonexistent/rivet-doctor-test.yaml", false, &|_, _| {
             Ok(vec![])
         })
@@ -880,7 +880,6 @@ exports:
         let config_path = config_dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
 
-        // Source auth fails on the unset env var, and doctor must say so — then still probe both paths.
         let err = doctor(config_path.to_str().unwrap(), false, &|_, _| Ok(vec![]))
             .expect_err("an unresolvable source must fail doctor, not pass it");
         assert!(

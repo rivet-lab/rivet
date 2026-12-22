@@ -11,11 +11,13 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::{config_bail, rivet_bail};
 
-pub mod config;
-pub mod enrich;
-pub mod journal;
-pub mod quality;
-pub mod tuning;
+pub mod facade;
+
+mod config;
+mod enrich;
+mod journal;
+mod quality;
+mod tuning;
 
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;

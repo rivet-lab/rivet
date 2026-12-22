@@ -1,6 +1,7 @@
 //! Live CDC regression — locks the invariants the CDC build kept getting wrong.
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::{DuckDb, FakeGcs, MysqlCdc, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -2869,8 +2870,10 @@ fn cdc_multi_table_stream_one_binlog_connection_and_resumes() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
+    let (_mysql_cdc, gcs) = needs::<(MysqlCdc, FakeGcs)>();
+    let gcs_url = gcs.url();
     let d = tempfile::tempdir().unwrap();
     let ta = unique_name("cdc_gcs_a");
     let tb = unique_name("cdc_gcs_b");
@@ -2890,7 +2893,7 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
         .tables(&[&ta, &tb])
         .export_named("app_cdc")
         .checkpoint_path(ckpt.clone())
-        .dest_gcs(bucket, &prefix, FAKE_GCS_ENDPOINT);
+        .dest_gcs(bucket, &prefix, &gcs_url);
     let cfg = rig.config_path();
     let root = format!("{prefix}/app_cdc");
 
@@ -2901,12 +2904,10 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
         .unwrap();
     run_rivet_ok(&cfg);
 
-    let body = reqwest::blocking::get(format!(
-        "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-    ))
-    .expect("gcs list request")
-    .text()
-    .expect("gcs list body");
+    let body = reqwest::blocking::get(format!("{gcs_url}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+        .expect("gcs list request")
+        .text()
+        .expect("gcs list body");
     let json: serde_json::Value = serde_json::from_str(&body).expect("gcs list json");
     let keys: Vec<&str> = json["items"]
         .as_array()
@@ -5872,7 +5873,7 @@ fn mysql_cdc_compressed_payload_in_stream_refuses_not_skips() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog)"]
 fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clobber() {
-    require_alive(LiveService::DuckDb);
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_roll");
     c.query_drop(format!(
@@ -5964,7 +5965,7 @@ fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clo
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog)"]
 fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
-    require_alive(LiveService::DuckDb);
+    let (_mysql, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let mut c = conn();
     let tbl = unique_name("rivet_cdc_csv");
     c.query_drop(format!(
@@ -6429,14 +6430,13 @@ fn assert_nothing_delivered(rig: &Rig) {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres() {
-    let _alone = pgbouncer_alone();
+    let alone = pgbouncer_alone();
     let engine = SqlEngine::Pg;
-    engine.alive();
     let (table, _guard) = engine.range_table("guar_pool_cdc");
     let slot = unique_name("guar_pool_slot");
-    let _slot = Slot::on(POSTGRES_URL, slot.clone());
-    let before = pooled_session_without_set_formats();
-    let rig = Rig::pg_cdc(&table, &slot).source_url(PGBOUNCER_URL);
+    let _slot = Slot::on(&alone.postgres().url(), slot.clone());
+    let before = pooled_session_without_set_formats(&alone);
+    let rig = Rig::pg_cdc(&table, &slot).source_url(&alone.url());
     for cycle in 1..=2 {
         let out = rig.run();
         assert!(
@@ -6445,7 +6445,7 @@ fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_p
         );
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
         assert_eq!(
-            pooled_session(),
+            pooled_session(&alone),
             before,
             "cycle {cycle}: the refused CDC run changed the session of the pooled connection"
         );

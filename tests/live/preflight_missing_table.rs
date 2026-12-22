@@ -7,6 +7,7 @@
 //! Run: `docker compose up -d postgres mysql mssql oracle && \
 //!       cargo test --test preflight_missing_table -- --ignored`
 
+use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs};
 use crate::common::*;
 
 fn check_rejects_missing_table(base: Rig) {
@@ -21,30 +22,30 @@ fn check_rejects_missing_table(base: Rig) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_check_rejects_missing_table() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     check_rejects_missing_table(Rig::pg_batch("probe"));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_check_rejects_missing_table() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     check_rejects_missing_table(Rig::mysql_batch("probe"));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_check_rejects_missing_table() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     check_rejects_missing_table(Rig::mssql_batch("probe"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_check_rejects_missing_table() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     check_rejects_missing_table(Rig::oracle_batch("probe"));
 }
 
@@ -72,94 +73,94 @@ fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_by_key: id"));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_by_key: id"));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_by_key: id"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_by_key: id"));
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), None);
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), None);
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), None);
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), None);
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_column: id"));
 }
 
 #[test]
-#[ignore = "live: mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
     keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_column: id"));
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_column: id"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
 }
 
 /// A table the search_path reaches but the catalog probe's `public.` lookup does not still plans on its explicit `chunk_column:` and delivers.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("kmt_sp").to_lowercase();
     let schema = ScratchSchema::new("kmt_sch");
     pg_connect()
@@ -183,9 +184,9 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
 
 /// A keyset export over a table the search_path reaches but the catalog probe misses is refused as unreadable with the qualify remedy by check, run, plan and reconcile, never as a missing table.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("kmt_spk").to_lowercase();
     let schema = ScratchSchema::new("kmt_sch");
     pg_connect()

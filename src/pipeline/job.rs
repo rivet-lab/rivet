@@ -118,7 +118,7 @@ fn capture_open_forensics(
         return;
     };
     summary.server_context_json = src.server_context();
-    match crate::preflight::type_report::probe_mappings(
+    match crate::plan::type_probe::probe_mappings(
         src,
         false,
         &plan.base_query,
@@ -134,7 +134,7 @@ fn capture_open_forensics(
                     );
                 }
                 summary.open_finer_than_microsecond =
-                    crate::preflight::type_report::finer_than_microsecond_of(
+                    crate::plan::type_probe::finer_than_microsecond_of(
                         src,
                         plan.source_table.as_deref(),
                         &plan.base_query,
@@ -1908,16 +1908,12 @@ fn run_export_job_inner(
     };
     #[expect(clippy::as_conversions)]
     let planned = match super::planning::plan_batch_export(
+        opts.engines,
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
         export,
         config_dir,
-        super::planning::PlanFlags {
-            validate: opts.validate,
-            reconcile: opts.reconcile,
-            resume: opts.resume,
-            strict: opts.strict,
-        },
+        super::planning::PlanFlags::of_run(opts),
         opts.params,
     ) {
         Ok(p) => p,
@@ -4696,5 +4692,129 @@ mod tests {
                 1
             )]
         );
+    }
+}
+
+#[cfg(test)]
+mod harm_bracket_tests {
+    use super::super::run::{HarmWindow, RunHarmBracket};
+    use crate::config::{MongoConfig, SourceType, TlsConfig};
+    use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
+    use crate::source::engine_interface::{
+        CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
+    };
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static TEMP_FILES: AtomicI64 = AtomicI64::new(0);
+    const NOTHING: ReadsNothing = ReadsNothing(SourceType::Postgres);
+
+    /// A PostgreSQL engine whose every connect reports 500 more temp files than the one before.
+    struct Spilling;
+
+    impl EngineInterface for Spilling {
+        fn source_type(&self) -> SourceType {
+            SourceType::Postgres
+        }
+
+        fn connect(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _mongo: Option<&MongoConfig>,
+        ) -> crate::error::Result<Box<dyn crate::source::Source>> {
+            let files = TEMP_FILES.fetch_add(500, Ordering::SeqCst);
+            Ok(Box::new(
+                crate::source::catalog::scripted::ScriptedSource::default()
+                    .harm_with(move || Some(vec![("pg_temp_files".to_string(), files)])),
+            ))
+        }
+
+        fn columns_from_grants_boundary(&self) -> &'static str {
+            NOTHING.columns_from_grants_boundary()
+        }
+
+        fn resolve_column_grants(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+            declared: &HashMap<String, Vec<String>>,
+            capture_instance: Option<&str>,
+        ) -> crate::error::Result<ColumnGrants> {
+            NOTHING.resolve_column_grants(url, tls, tables, declared, capture_instance)
+        }
+
+        fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
+            NOTHING.column_denied_by_server(err)
+        }
+
+        fn refuse_unmet_cdc_prerequisites(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+            drain: DrainMode,
+            capture_instance: Option<&str>,
+            columns_from_grants: bool,
+        ) -> crate::error::Result<()> {
+            NOTHING.refuse_unmet_cdc_prerequisites(
+                url,
+                tls,
+                tables,
+                drain,
+                capture_instance,
+                columns_from_grants,
+            )
+        }
+
+        fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> crate::error::Result<()> {
+            NOTHING.ensure_cdc_anchor(anchor)
+        }
+
+        fn open_change_stream(
+            &self,
+            url: &str,
+            cfg: &CdcConfig,
+            peek: PeekBound,
+        ) -> crate::error::Result<Box<dyn ChangeStream>> {
+            NOTHING.open_change_stream(url, cfg, peek)
+        }
+
+        fn refuse_unloadable_checkpoint_keys(
+            &self,
+            checkpoint: Option<&str>,
+            config_dir: &Path,
+            collection: &str,
+        ) -> crate::error::Result<()> {
+            NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
+        }
+    }
+
+    /// The bracket reads the source before and after the window and WARNs the spills between them.
+    #[test]
+    fn closing_the_bracket_warns_the_spills_of_its_window() {
+        install_warn_capture();
+        let engines = Engines {
+            of: |_| &Spilling,
+            all: || &[&Spilling],
+        };
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n\
+             \x20 - name: e\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: { type: local, path: ./out }\n",
+        )
+        .expect("the fixture config loads");
+        let (bracket, _) = RunHarmBracket::open(engines, &config.source);
+        bracket.close_and_warn(HarmWindow::Pool {
+            exports: 4242,
+            slots: 7,
+        });
+        let said = captured_warnings_mentioning("4242 exports");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("500 temp-file spills"), "{said:?}");
     }
 }
