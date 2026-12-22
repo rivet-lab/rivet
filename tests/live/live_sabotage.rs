@@ -9,6 +9,7 @@
 //! run reads about itself (`Rig::damage`, `Rig::edit_state`) and grade the next command through
 //! `Rig::delivers_or_refuses`.
 
+use crate::common::need::{Azurite, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -3263,20 +3264,23 @@ fn a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_lo
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_s3_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     bucket_removed(Store::S3);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_gcs_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _gcs) = needs::<(Postgres, FakeGcs)>();
     bucket_removed(Store::Gcs);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + azurite"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres() {
+    let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     bucket_removed(Store::Azure);
 }
 
@@ -3732,8 +3736,9 @@ fn a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_mo
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + minio"]
+#[ignore = "live: requires docker compose stand"]
 fn an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres() {
+    let (_pg, _minio) = needs::<(Postgres, Minio)>();
     cursor_destination_moved_to_another_store();
 }
 

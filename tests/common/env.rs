@@ -294,9 +294,30 @@ impl std::fmt::Display for StandSetting {
         f.write_str(self.get())
     }
 }
-/// The ClickHouse HTTP endpoint; `RIVET_TEST_CLICKHOUSE_URL` names a server run beside the shared stand.
-pub static CLICKHOUSE_HTTP_URL: StandSetting =
-    StandSetting::new("RIVET_TEST_CLICKHOUSE_URL", "http://127.0.0.1:8123");
+/// The DSN of one stand entry, read once with its environment override applied.
+pub struct StandDsn {
+    service: &'static str,
+    cell: std::sync::OnceLock<String>,
+}
+impl StandDsn {
+    pub const fn new(service: &'static str) -> Self {
+        Self {
+            service,
+            cell: std::sync::OnceLock::new(),
+        }
+    }
+    /// The entry's DSN.
+    pub fn get(&self) -> &str {
+        self.cell.get_or_init(|| stand_url(self.service))
+    }
+}
+impl std::fmt::Display for StandDsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.get())
+    }
+}
+/// The ClickHouse HTTP endpoint, for the helpers a cell calls after it declared `ClickHouse`.
+pub static CLICKHOUSE_HTTP_URL: StandDsn = StandDsn::new("clickhouse");
 pub static CLICKHOUSE_USER: StandSetting = StandSetting::new("RIVET_TEST_CLICKHOUSE_USER", "rivet");
 pub static CLICKHOUSE_PASSWORD: StandSetting =
     StandSetting::new("RIVET_TEST_CLICKHOUSE_PASSWORD", "rivet");
@@ -316,9 +337,6 @@ pub fn clickhouse_http_addr_from_duckdb() -> String {
     }
 }
 pub const CLICKHOUSE_DB: &str = "rivet";
-/// ClickHouse whose server time zone is Asia/Tokyo (`clickhouse-tz`).
-pub const CLICKHOUSE_TZ_HTTP_URL: &str = "http://127.0.0.1:8125";
-pub const CLICKHOUSE_TZ_PORT: u16 = 8125;
 
 /// The stand ClickHouse over HTTPS, its certificate signed by the test CA in `dev/clickhouse/tls/ca.pem`.
 pub const CLICKHOUSE_HTTPS_URL: &str = "https://localhost:8443";
@@ -636,13 +654,6 @@ impl LiveService {
             Ok(found) => found,
             Err(e) => panic!("{name}: {e}"),
         };
-        if let LiveService::ClickHouse = self {
-            let at = clickhouse_http_addr()
-                .rsplit_once(':')
-                .and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?)))
-                .unwrap_or_else(|| panic!("RIVET_TEST_CLICKHOUSE_URL names host:port"));
-            return (entry, Some(at));
-        }
         match registry.live_addr(&name) {
             Ok(at) => (entry, at),
             Err(e) => panic!("{name}: {e}"),

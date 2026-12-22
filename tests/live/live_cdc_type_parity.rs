@@ -12,6 +12,7 @@ use std::path::Path;
 
 use rivet_core::facade::types::target::ExportTarget;
 
+use crate::common::need::*;
 use crate::common::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -353,8 +354,6 @@ fn warehouse_batch(rig: Rig, view: &str, pk: &str) -> Warehouse {
 
 /// The shared wiring of [`warehouse`] and [`warehouse_batch`].
 fn warehouse_of(rig: Rig, view: &str, changes: bool, pk: &str) -> Warehouse {
-    require_alive(LiveService::ClickHouse);
-    require_alive(LiveService::FakeGcs);
     ensure_gcs_bucket(CH_BUCKET);
     let db = unique_name("ledger_ch");
     clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
@@ -2010,6 +2009,8 @@ fn census_violations(rig: &Rig, want: i64) -> Vec<String> {
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + duckdb"]
 fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
+    let ((_pg_cdc, _duckdb), (_clickhouse, _gcs)) =
+        needs::<((PostgresCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use postgres::NoTls;
     let (lg, refused) = split_refused(ledger("postgres"));
     let (loadable, lists) = split_lists(lg.clone());
@@ -2123,9 +2124,29 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
     }
 }
 
+/// The whole two-mode cycle over `st`, loaded into ClickHouse, delivers every row of `lg` alike and passes the batch census.
+fn assert_both_modes_deliver_the_ledger(lg: &Ledger, st: &Stand) {
+    let n = seed(lg, st);
+    capture(st);
+    rewrite(lg, st, n);
+    capture(st);
+    load(st);
+    st.batch.run_ok();
+    let mut bad = duckdb_ledger_verdict(lg, st, n);
+    bad.extend(census_violations(&st.batch, 3 * n));
+    assert!(
+        bad.is_empty(),
+        "{} ledger violations:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
+    let ((_mysql_cdc, _duckdb), (_clickhouse, _gcs)) =
+        needs::<((MysqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use mysql::prelude::Queryable;
     let lg = ledger("mysql");
     let table = unique_name("ledger_my");
@@ -2157,25 +2178,14 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
         batch: graded(batch),
         warehouse: Some(warehouse(Rig::mysql_cdc(&table), &table)),
     };
-    let n = seed(&lg, &st);
-    capture(&st);
-    rewrite(&lg, &st, n);
-    capture(&st);
-    load(&st);
-    st.batch.run_ok();
-    let mut bad = duckdb_ledger_verdict(&lg, &st, n);
-    bad.extend(census_violations(&st.batch, 3 * n));
-    assert!(
-        bad.is_empty(),
-        "{} ledger violations:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    assert_both_modes_deliver_the_ledger(&lg, &st);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + duckdb"]
 fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
+    let ((_mssql_cdc, _duckdb), (_clickhouse, _gcs)) =
+        needs::<((MssqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
     let _serial = cross_process_serial("mssql_cdc");
     let lg = ledger("mssql");
     let table = unique_name("ledger_ms");
@@ -2205,20 +2215,7 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
         batch: graded(batch),
         warehouse: Some(warehouse(Rig::mssql_cdc(&table, &ci), &table)),
     };
-    let n = seed(&lg, &st);
-    capture(&st);
-    rewrite(&lg, &st, n);
-    capture(&st);
-    load(&st);
-    st.batch.run_ok();
-    let mut bad = duckdb_ledger_verdict(&lg, &st, n);
-    bad.extend(census_violations(&st.batch, 3 * n));
-    assert!(
-        bad.is_empty(),
-        "{} ledger violations:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+    assert_both_modes_deliver_the_ledger(&lg, &st);
 }
 
 /// DuckDB has no Oracle scanner, so the source leg is Oracle's own rendering through its client; parts and state DBs are read by DuckDB.
@@ -2226,6 +2223,8 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + duckdb"]
 fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
+    let ((_oracle, _duckdb), (_clickhouse, _gcs)) =
+        needs::<((Oracle, DuckDb), (ClickHouse, FakeGcs))>();
     let _serial = cross_process_serial("oracle_cdc");
     const DECLARED: &str = "TIMESTAMP(9)";
     let mut lg = ledger("oracle");

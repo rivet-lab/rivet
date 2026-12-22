@@ -1,6 +1,6 @@
 //! A SQL Server value a `timestamp_ns` override cannot hold is refused by code, never written as NULL.
 
-use crate::common::need::{Mssql, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Mssql, needs};
 use crate::common::*;
 
 /// One column type under its override: the in-range values, and the values past the nanosecond range.
@@ -307,7 +307,6 @@ fn a_numeric_column_declared_text_is_delivered_as_the_servers_text() {
 
 /// A temporal column declared `text` loads into `kind` and a second client reads back the server's own text, years 0001 and 9999 included.
 fn text_loads_into(kind: WarehouseKind, case: &TextCase) {
-    require_alive(LiveService::Mssql);
     let Some(mut w) = Warehouse::of(kind, "mssqltxt") else {
         return;
     };
@@ -345,20 +344,23 @@ fn text_loads_every_case_into(kind: WarehouseKind) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_temporal_declared_text_loads_into_clickhouse_as_the_servers_text() {
+    let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
     text_loads_every_case_into(WarehouseKind::ClickHouse);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql + BigQuery creds"]
 fn a_temporal_declared_text_loads_into_bigquery_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     text_loads_every_case_into(WarehouseKind::BigQuery);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql + Snowflake creds"]
 fn a_temporal_declared_text_loads_into_snowflake_as_the_servers_text() {
+    let _mssql = needs::<Mssql>();
     text_loads_every_case_into(WarehouseKind::Snowflake);
 }
 

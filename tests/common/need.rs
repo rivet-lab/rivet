@@ -66,7 +66,7 @@ impl<E: StandEntry> Held<E> {
         }
     }
 
-    /// The entry's DSN, with the process's port override applied.
+    /// The entry's DSN, with the process's port or URL override applied.
     pub fn url(&self) -> String {
         match self.entry.url() {
             Some(url) => url,
