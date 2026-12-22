@@ -85,10 +85,10 @@ pub struct CdcAnchor<'a> {
 }
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
-#[cfg(test)]
-pub(crate) struct ReadsNothing(pub SourceType);
+#[cfg(any(test, feature = "testkit"))]
+pub struct ReadsNothing(pub SourceType);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
         self.0
