@@ -7159,11 +7159,12 @@ mod tests {
     fn live_the_catalog_reads_of_a_drain_do_not_grow_with_its_rows() {
         let retyped = |to: &str| format!("ALTER TABLE t ALTER COLUMN b TYPE {to}");
         let of = |tag: &str, mode: fn() -> DrainMode, after: &str| {
-            let least = |rows| {
-                let once = || transactions_of_a_drain(tag, mode(), after, rows);
-                once().min(once())
-            };
-            let (few, many) = (least(20), least(1000));
+            let (few, many) = std::thread::scope(|s| {
+                let runs = [20, 20, 1000, 1000]
+                    .map(|rows| s.spawn(move || transactions_of_a_drain(tag, mode(), after, rows)));
+                let [a, b, c, d] = runs.map(|run| run.join().unwrap());
+                (a.min(b), c.min(d))
+            });
             eprintln!("{tag}: 80 changes in {few} transactions, 4000 in {many}");
             assert!(
                 (many - few).abs() <= STRAY_TRANSACTIONS,
