@@ -392,8 +392,8 @@ an existing module. Earlier moves (v0.5.3 → v0.6.0) reduced the
 number of multi-purpose files: `tuning.rs` (678 LoC) → `tuning/` (4
 files), `cli/mod.rs` (~1000 LoC) → `cli/` (4 files), `journal.rs`
 moved from `pipeline/` to a top-level crate module, and `mcp.rs` now
-ships as a separate `rivet-mcp` binary rather than a `rivet mcp`
-subcommand. The `source/` tree since grew from two flat driver files
+ships as a separate `rivet-mcp` binary rather than an `mcp`
+subcommand of `rivet`. The `source/` tree since grew from two flat driver files
 (`postgres.rs`, `mysql.rs`) into a per-engine directory each with its
 own `arrow_convert.rs` and `cdc.rs`, plus SQL Server (`mssql/`),
 MongoDB (`mongo/`), and the engine-neutral `cdc/` seam.
