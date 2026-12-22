@@ -92,7 +92,9 @@ impl EngineInterface for ReadsNothing {
         _tls: Option<&TlsConfig>,
         _mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>> {
-        Err(anyhow::Error::new(std::io::Error::other("the test engine reads nothing")))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {
@@ -107,7 +109,9 @@ impl EngineInterface for ReadsNothing {
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        Err(anyhow::Error::new(std::io::Error::other("the test engine reads nothing")))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -123,11 +127,15 @@ impl EngineInterface for ReadsNothing {
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other("the test engine reads nothing")))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
-        Err(anyhow::Error::new(std::io::Error::other("the test engine reads nothing")))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 
     fn open_change_stream(
@@ -136,6 +144,8 @@ impl EngineInterface for ReadsNothing {
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        Err(anyhow::Error::new(std::io::Error::other("the test engine reads nothing")))
+        Err(anyhow::Error::new(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
     }
 }
