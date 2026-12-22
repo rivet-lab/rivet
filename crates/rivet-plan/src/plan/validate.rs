@@ -178,10 +178,11 @@ mod tests {
     use super::*;
     use crate::config::IncrementalCursorMode;
     use crate::config::SourceConfig;
+    use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
     use crate::plan::test_support::test_plan;
     use crate::plan::{
-        ChunkedPlan, CompressionType, DestinationConfig, DestinationType, ExtractionStrategy,
-        IncrementalCursorPlan, QualityConfig, ResolvedRunPlan,
+        CompressionType, DestinationConfig, DestinationType, ExtractionStrategy, QualityConfig,
+        ResolvedRunPlan,
     };
 
     fn incremental_simple() -> ExtractionStrategy {
@@ -677,7 +678,7 @@ mod tests {
     }
 
     fn keyset_plan_strategy() -> ExtractionStrategy {
-        ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+        ExtractionStrategy::Keyset(crate::plan::contract::KeysetPlan {
             key_column: "uuid_pk".into(),
             chunk_size: 10_000,
             checkpoint: false,

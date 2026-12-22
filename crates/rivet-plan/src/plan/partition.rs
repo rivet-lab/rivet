@@ -7,10 +7,10 @@ use crate::sql::dialect::SqlEngine;
 use crate::sql::strip_select_star_from;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
-pub(crate) const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
+pub const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
 
 /// The child-name suffix of the NULL bucket (`<parent>__null`).
-pub(crate) const NULL_BUCKET_LABEL: &str = "null";
+pub const NULL_BUCKET_LABEL: &str = "null";
 
 /// Whether `value` is a bucket label of `granularity`.
 fn is_label_at(value: &str, granularity: PartitionGranularity) -> bool {
@@ -24,7 +24,7 @@ fn is_label_at(value: &str, granularity: PartitionGranularity) -> bool {
 }
 
 /// Whether `value` is a name suffix `partition_by` gave a child at any granularity.
-pub(crate) fn is_child_label(value: &str) -> bool {
+pub fn is_child_label(value: &str) -> bool {
     value == NULL_BUCKET_LABEL
         || [
             PartitionGranularity::Day,
@@ -44,9 +44,9 @@ pub(crate) fn is_child_label(value: &str) -> bool {
 
 /// One partition bucket: a Hive `col=value` value label and its half-open `[lo, hi)` date bounds (inclusive `lo`, exclusive `hi`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PartitionRange {
+pub struct PartitionRange {
     /// The value side of the `col=value` path segment, formatted per granularity (`2023-01-01` / `2023-01` / `2023`).
-    pub(crate) label_value: String,
+    pub label_value: String,
     /// Inclusive lower bound (`col >= lo`).
     pub(crate) lo: NaiveDate,
     /// Exclusive upper bound (`col < hi`).
@@ -55,13 +55,13 @@ pub(crate) struct PartitionRange {
 
 impl PartitionRange {
     /// The half-open `[lo, hi)` bounds.
-    pub(crate) fn bounds(&self) -> (NaiveDate, NaiveDate) {
+    pub fn bounds(&self) -> (NaiveDate, NaiveDate) {
         (self.lo, self.hi)
     }
 }
 
 /// Generate the ordered, gap-free list of partition buckets covering `[min_day, max_day]` at `granularity`.
-pub(crate) fn generate_ranges(
+pub fn generate_ranges(
     min_day: NaiveDate,
     max_day: NaiveDate,
     granularity: PartitionGranularity,
@@ -123,7 +123,7 @@ pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
 }
 
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
-pub(crate) fn build_chunk_query_sql(
+pub fn build_chunk_query_sql(
     base_query: &str,
     order_column: &str,
     start: i64,
@@ -187,7 +187,7 @@ pub(crate) fn build_null_query(base_query: &str, col: &str, engine: SqlEngine) -
 }
 
 /// `SELECT count(*) … WHERE {col} IS NULL` — non-zero ⇒ emit a NULL bucket.
-pub(crate) fn build_null_count_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
+pub fn build_null_count_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
     let q = crate::sql::quote_ident(engine, col);
     let d = crate::sql::derived(engine, "_rivet_nc");
     format!("SELECT count(*) FROM ({base_query}) {d} WHERE {q} IS NULL")

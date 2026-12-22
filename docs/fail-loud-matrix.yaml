@@ -155,7 +155,7 @@ scenarios:
     code: [RIVET_PLAN_CHUNK_KEY_UNUSABLE, RIVET_SOURCE_KEYSET_KEY_UNORDERED]
     postgres: { test: stand_keyset_non_usable_bail_postgres }
     mysql:    { test: stand_keyset_non_usable_bail_mysql }
-    mssql:    { na: "the refusal is engine-agnostic plan logic (src/plan/build.rs, is_usable_keyset_key); only the ACCEPT side is engine-specific (mssql_keyset_on_non_pk_unique_index) — pinned once on PG+MySQL" }
+    mssql:    { na: "the refusal is engine-agnostic plan logic (crates/rivet-plan/src/plan/build.rs, is_usable_keyset_key); only the ACCEPT side is engine-specific (mssql_keyset_on_non_pk_unique_index) — pinned once on PG+MySQL" }
     mongo:    { test: mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works }
     oracle:   { test: stand_keyset_non_usable_bail_oracle }
 
