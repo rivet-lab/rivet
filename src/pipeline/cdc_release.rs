@@ -250,7 +250,7 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::ENGINES;
+    use crate::pipeline::TEST_ENGINES as ENGINES;
     use std::cell::RefCell;
 
     struct FakeSlots {
@@ -345,7 +345,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&["another"]);
         let first = FirstRun::proven(
-            crate::engines::of(SourceType::Postgres),
+            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             &config,
             &export,
             &state,
@@ -368,7 +368,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             setup(dir.path(), &config, &export, &state);
             FirstRun::proven(
-                crate::engines::of(SourceType::Postgres),
+                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
                 &config,
                 &export,
                 &state,
@@ -411,7 +411,7 @@ mod tests {
         let held = FakeSlots::holding(&["s_o"]);
         assert!(
             FirstRun::proven(
-                crate::engines::of(SourceType::Postgres),
+                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
                 &config,
                 &export,
                 &state,
@@ -426,7 +426,7 @@ mod tests {
         };
         assert!(
             FirstRun::proven(
-                crate::engines::of(SourceType::Postgres),
+                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
                 &config,
                 &export,
                 &state,
@@ -440,7 +440,7 @@ mod tests {
         let none = FakeSlots::holding(&[]);
         assert!(
             FirstRun::proven(
-                crate::engines::of(SourceType::Postgres),
+                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
                 &config,
                 &export,
                 &state,
@@ -460,7 +460,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let slots = FakeSlots::holding(&[]);
             let first = FirstRun::proven(
-                crate::engines::of(SourceType::Postgres),
+                (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
                 &config,
                 &export,
                 &state,
@@ -490,7 +490,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let slots = FakeSlots::holding(&[]);
         let first = FirstRun::proven(
-            crate::engines::of(SourceType::Postgres),
+            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             &config,
             &export,
             &state,
@@ -516,7 +516,7 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun::proven(
-            crate::engines::of(SourceType::Postgres),
+            (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             &config,
             &export,
             &state,
@@ -656,7 +656,7 @@ mod tests {
     #[test]
     fn an_unreachable_server_is_an_error_for_both_slot_calls() {
         let server = EngineSlots {
-            engine: crate::engines::of(SourceType::Postgres),
+            engine: (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             url: "postgres://u:p@127.0.0.1:1/app".into(),
             tls: None,
         };
@@ -693,7 +693,7 @@ mod tests {
         let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun {
-            engine: crate::engines::of(SourceType::Postgres),
+            engine: (crate::pipeline::TEST_ENGINES.of)(SourceType::Postgres),
             slot: Some("s_o".to_string()),
             checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),

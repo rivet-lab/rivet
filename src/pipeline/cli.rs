@@ -1983,7 +1983,8 @@ exports:
     fn accept_of_a_partitioned_export_or_its_child_is_refused_by_code() {
         let (_dir, config_path, state) = partition_setup(&["a__2026-01-01"]);
         for name in ["a", "a__2026-01-01"] {
-            let err = accept_state(crate::engines::ENGINES, &config_path, name, None).unwrap_err();
+            let err =
+                accept_state(crate::pipeline::TEST_ENGINES, &config_path, name, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_ACCEPT_PARTITIONED"),
@@ -2059,7 +2060,7 @@ exports:
             let export = &config.exports[0];
             let params = by(column);
             crate::plan::build_plan(
-                crate::engines::ENGINES.of,
+                crate::pipeline::TEST_ENGINES.of,
                 &config,
                 export,
                 dir.path(),
@@ -2096,12 +2097,12 @@ exports:
             assert_eq!(acceptances(&state), [], "{want}");
         };
         stopped(
-            accept_state(crate::engines::ENGINES, &config_path, "orders", None),
+            accept_state(crate::pipeline::TEST_ENGINES, &config_path, "orders", None),
             "'${cursor}' in the config is unresolved",
         );
         stopped(
             accept_state(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &config_path,
                 "ghost",
                 Some(&by("id")),
@@ -2109,7 +2110,7 @@ exports:
             "export 'ghost' is not defined",
         );
         accept_state(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &config_path,
             "changes",
             Some(&by("id")),
@@ -2119,7 +2120,7 @@ exports:
         assert_eq!(state.recent_journals("changes", 10).unwrap().len(), 0);
         stopped(
             accept_state(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &config_path,
                 "orders",
                 Some(&by("updated_at")),
@@ -2129,7 +2130,7 @@ exports:
         write_accept_config(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
         stopped(
             accept_state(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2146,7 +2147,7 @@ exports:
             .expect("a live run's lease");
         for _cycle in 1..=2 {
             let refused = accept_state(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2161,7 +2162,7 @@ exports:
         drop(held);
 
         accept_state(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &config_path,
             "orders",
             Some(&by("id")),
@@ -2180,7 +2181,7 @@ exports:
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
         accept_state(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &config_path,
             "orders",
             Some(&by("id")),

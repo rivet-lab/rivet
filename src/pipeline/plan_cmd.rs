@@ -1010,7 +1010,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let build = |i: usize, sealing: bool| {
             super::build_plan_artifact(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 &cfg,
                 &cfg.exports[i],
                 "rivet.yaml",
@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = super::run_plan_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
@@ -1896,7 +1896,13 @@ mod tests {
             .expect("the fixture config loads")
         };
         let refuse = |cfg: &crate::config::Config| {
-            super::refuse_what_run_refuses(crate::engines::ENGINES, cfg, Path::new("."), None, None)
+            super::refuse_what_run_refuses(
+                crate::pipeline::TEST_ENGINES,
+                cfg,
+                Path::new("."),
+                None,
+                None,
+            )
         };
         assert!(refuse(&config("{ type: local, path: ./out }")).is_ok());
         let err = refuse(&config("{ type: stdout }\n    max_file_size: 1MB"))
