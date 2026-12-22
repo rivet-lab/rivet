@@ -1478,7 +1478,7 @@ fn a_crashed_checkpoint_run_recovers_on_a_plain_rerun(
     let crash = rig.run_args_env(&["--export", &export], &[("RIVET_TEST_PANIC_AT", point)]);
     assert!(!crash.status.success(), "the crash run must die at {point}");
     assert!(
-        duckdb_declared_rows(rig.oracle_dir()) < 150,
+        duckdb_declared_rows(rig.duckdb_dir()) < 150,
         "fixture: the crash must leave the export incomplete"
     );
 
@@ -1491,7 +1491,7 @@ fn a_crashed_checkpoint_run_recovers_on_a_plain_rerun(
     assert!(!said.contains("still in progress"), "{said}");
     let source = pg_count(table.name());
     duckdb_declared_assert_complete(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         source,
         "a crashed run then a plain re-run must deliver every row exactly once",
@@ -1551,7 +1551,7 @@ fn a_live_checkpoint_run_refuses_a_concurrent_run(state: &StateCell, key_lines: 
     );
     assert!(owner.wait().unwrap().success(), "the owner run must finish");
     duckdb_declared_assert_complete(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         pg_count(table.name()),
         "the refused run must not disturb the live one",
@@ -1643,7 +1643,7 @@ fn a_failed_runs_durable_parts_are_counted(
 
     rig.run_ok();
     duckdb_declared_assert_complete(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         pg_count(table.name()),
         "the re-run after a failed chunk must deliver every row exactly once",

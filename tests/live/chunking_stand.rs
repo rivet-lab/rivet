@@ -1759,7 +1759,7 @@ fn run_meta_columns(eng: Eng) {
     // on PostgreSQL), and a name list would pass on one engine and lie on the
     // others. What must hold everywhere is that the export carries a
     // TIMEZONE-AWARE timestamp — the exact shape `row_hash` could not render.
-    let dir = rig.oracle_dir();
+    let dir = rig.duckdb_dir();
     let described = duckdb_run_sql_json(&format!(
         "DESCRIBE SELECT * FROM read_parquet('{dir}/**/*.parquet')"
     ));
@@ -1867,7 +1867,7 @@ fn run_type_matrix_through_every_value_consumer(eng: Eng) {
     // Not just "exit 0": the hash must actually DISTINGUISH the rows. A consumer
     // that silently drops a cell still exits 0 — that is precisely how this class
     // hides — so read the output back with a decoder rivet does not share.
-    let dir = rig.oracle_dir();
+    let dir = rig.duckdb_dir();
     let rows = duckdb_parquet_rows(dir);
     assert!(
         rows > 1,

@@ -321,7 +321,7 @@ fn moving_from_a_sqlite_state_to_a_postgres_state_loses_no_row() {
         String::from_utf8_lossy(&moved.stderr)
     );
     duckdb_declared_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         6000,
         3000,

@@ -517,10 +517,10 @@ scenarios:
     body: a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
     needs: [mode_cdc, cdc_multi_table]
     what: "RIVET_STATE_CDC_TABLE_REJOINED: a table removed from `tables:` and put back"
-    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
-    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
-    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
-    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
+    postgres: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql:    { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql }
+    mongo:    { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo }
+    oracle:   { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle }
 
   - id: refusal_state_chunk_run_owner_unknown
     what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share"

@@ -2009,7 +2009,7 @@ fn census_violations(rig: &Rig, want: i64) -> Vec<String> {
 
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + duckdb"]
-fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn postgres_cdc_delivers_values_as_batch_does() {
     use postgres::NoTls;
     let (lg, refused) = split_refused(ledger("postgres"));
     let (loadable, lists) = split_lists(lg.clone());
@@ -2125,7 +2125,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + duckdb"]
-fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn mysql_cdc_delivers_values_as_batch_does() {
     use mysql::prelude::Queryable;
     let lg = ledger("mysql");
     let table = unique_name("ledger_my");
@@ -2175,7 +2175,7 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + duckdb"]
-fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn mssql_cdc_delivers_values_as_batch_does() {
     let _serial = cross_process_serial("mssql_cdc");
     let lg = ledger("mssql");
     let table = unique_name("ledger_ms");
@@ -2225,7 +2225,7 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + duckdb"]
-fn oracle_batch_and_cdc_deliver_every_ledger_row_alike() {
+fn oracle_cdc_delivers_values_as_batch_does() {
     let _serial = cross_process_serial("oracle_cdc");
     const DECLARED: &str = "TIMESTAMP(9)";
     let mut lg = ledger("oracle");

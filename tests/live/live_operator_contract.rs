@@ -6844,7 +6844,7 @@ fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mss
 
 #[test]
 #[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
-fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo() {
+fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
     let _driven = Driven::gate_only(SourceType::Mongo);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mongo)
 }

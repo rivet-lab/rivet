@@ -185,7 +185,7 @@ fn cdc_captures_json_as_valid_json() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_picks_up_a_column_added_between_runs() {
+fn mysql_cdc_delivers_a_column_added_to_the_source() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_drift");
     let _drop = Table(tbl.clone());
@@ -270,7 +270,7 @@ fn cdc_throughput_drains_a_large_backlog() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_intra_transaction_updates_get_distinct_seq() {
+fn mysql_cdc_orders_the_changes_of_one_transaction() {
     const N: i64 = 200;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_seq");
@@ -347,7 +347,7 @@ fn cdc_sum_reconciles_across_intra_txn_updates() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_idle_first_run_then_change_is_captured_not_skipped() {
+fn mysql_cdc_idle_first_run_then_change_is_captured() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_idle_bin");
     let mut c = conn();
@@ -386,7 +386,7 @@ fn cdc_idle_first_run_then_change_is_captured_not_skipped() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
-fn cdc_crash_after_flush_before_ack_re_reads_on_resume() {
+fn mysql_cdc_crash_before_the_ack_is_reread_on_resume() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_crash");
     let _drop = Table(tbl.clone());
@@ -439,7 +439,7 @@ fn pg_cdc_config(
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_resume_captures_only_new_changes() {
+fn postgres_cdc_resume_captures_only_new_changes() {
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pg");
@@ -484,7 +484,7 @@ fn pg_cdc_resume_captures_only_new_changes() {
 /// A steady-state PostgreSQL CDC run opens at most two source connections: the run's own and the change stream's.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_steady_state_run_opens_at_most_two_source_connections() {
+fn postgres_cdc_steady_state_run_opens_no_extra_source_connection() {
     let (forward, via) = respelled_source(postgres_cdc_url());
     let mut scn = CdcScenario::pg_with("conns_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
@@ -499,7 +499,7 @@ fn pg_cdc_steady_state_run_opens_at_most_two_source_connections() {
 /// A steady-state MySQL CDC run opens at most the two source connections the release before it opened.
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc"]
-fn mysql_cdc_steady_state_run_opens_at_most_two_source_connections() {
+fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
     let (forward, via) = respelled_source(mysql_cdc_url());
     let mut scn = CdcScenario::mysql_with("conns_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
@@ -514,7 +514,7 @@ fn mysql_cdc_steady_state_run_opens_at_most_two_source_connections() {
 /// A steady-state SQL Server CDC run opens at most the two source connections the release before it opened.
 #[test]
 #[ignore = "live: requires docker compose mssql-cdc"]
-fn mssql_cdc_steady_state_run_opens_at_most_two_source_connections() {
+fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
     let _serial = cross_process_serial("mssql_cdc");
     let (forward, via) = respelled_source(mssql_cdc_url());
     let mut scn = CdcScenario::mssql_with("conns_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
@@ -530,7 +530,7 @@ fn mssql_cdc_steady_state_run_opens_at_most_two_source_connections() {
 /// A steady-state MongoDB CDC run opens at most the six source connections the release before it opened.
 #[test]
 #[ignore = "live: requires docker compose mongo replica set"]
-fn mongo_cdc_steady_state_run_opens_at_most_six_source_connections() {
+fn mongo_cdc_steady_state_run_opens_no_extra_source_connection() {
     let (forward, _) = respelled_source(&mongo_rs_url());
     let mut scn = CdcScenario::mongo_with("conns_mg", |r, _| r.source_url_through(&forward));
     let opened = scn.steady_state_connections(&forward);
@@ -542,7 +542,7 @@ fn mongo_cdc_steady_state_run_opens_at_most_six_source_connections() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_intra_transaction_updates_get_distinct_seq() {
+fn postgres_cdc_orders_the_changes_of_one_transaction() {
     use postgres::NoTls;
     const N: i64 = 200;
     let d = tempfile::tempdir().unwrap();
@@ -1072,149 +1072,42 @@ fn pg_cdc_domain_columns_decode_as_their_base_type_and_match_batch() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_update_and_delete_carry_full_types() {
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_updel_my");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {tbl} (id INT PRIMARY KEY, amount DECIMAL(18,4), dt DATETIME(6), \
+fn mysql_cdc_update_and_delete_carry_the_row() {
+    CdcScenario::mysql(
+        "cdc_updel_my",
+        "id INT PRIMARY KEY, amount DECIMAL(18,4), dt DATETIME(6), \
          tm TIME(6), en ENUM('a','b','c'), st SET('x','y','z'), vb VARBINARY(8), \
-         big BIGINT UNSIGNED, note TEXT)"
-    ))
-    .unwrap();
-    let _guard = Table(tbl.clone());
-
-    let out = d.path().join("out");
-    let batch_out = d.path().join("batch");
-    let ckpt = d.path().join("cdc.ckpt");
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::create_dir_all(&batch_out).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out));
-    c.query_drop(format!(
-        "INSERT INTO {tbl} VALUES (1, 1.5000, '2024-01-01 00:00:00', '01:02:03', \
-         'a', 'x', 0xAA, 1, 'v1')"
-    ))
-    .unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out));
-
-    c.query_drop(format!(
-        "UPDATE {tbl} SET amount=999999999999.9999, dt='2035-08-07 09:08:07.987654', \
+         big BIGINT UNSIGNED, note TEXT",
+    )
+    .run_and_assert_update_and_delete(
+        "1, 1.5000, '2024-01-01 00:00:00', '01:02:03', 'a', 'x', 0xAA, 1, 'v1'",
+        "amount=999999999999.9999, dt='2035-08-07 09:08:07.987654', \
          tm='23:59:59.999999', en='c', st='x,y,z', vb=0xDEADBEEF, \
-         big=18446744073709551615, note='üñíçødé v2' WHERE id=1"
-    ))
-    .unwrap();
-    let upd_out = d.path().join("upd");
-    std::fs::create_dir_all(&upd_out).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &upd_out));
-    run_rivet_ok(&full_config(&d, &tbl, &batch_out));
-    let upd = read_one_batch(&upd_out);
-    assert_eq!(upd.num_rows(), 1, "exactly the update event");
-    assert_eq!(parquet_one_string(&upd_out, "__op"), "update");
-    let batch = read_one_batch(&batch_out);
-    for field in batch.schema().fields() {
-        let bi = batch.schema().index_of(field.name()).unwrap();
-        let ci = upd.schema().index_of(field.name()).unwrap();
-        assert_eq!(
-            batch.column(bi).to_data(),
-            upd.column(ci).to_data(),
-            "update after-image column {}: differs from post-update batch",
-            field.name()
-        );
-    }
-
-    c.query_drop(format!("DELETE FROM {tbl} WHERE id=1"))
-        .unwrap();
-    let del_out = d.path().join("del");
-    std::fs::create_dir_all(&del_out).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &del_out));
-    let del = read_one_batch(&del_out);
-    assert_eq!(del.num_rows(), 1);
-    assert_eq!(parquet_one_string(&del_out, "__op"), "delete");
-    use arrow::array::Int32Array;
-    let id = del
-        .column(del.schema().index_of("id").unwrap())
-        .as_any()
-        .downcast_ref::<Int32Array>()
-        .expect("typed PK in the delete image");
-    assert_eq!(id.value(0), 1);
+         big=18446744073709551615, note='üñíçødé v2'",
+        arrow::array::Int32Array::from(vec![1]),
+        |tbl, out| full_rig(tbl, out, "parquet"),
+    );
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_update_and_delete_carry_full_types() {
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_updel_pg");
-    let slot = unique_name("rivet_updel_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (
-           id BIGINT PRIMARY KEY, amount NUMERIC(18,2), ts TIMESTAMPTZ, u UUID,
-           tags TEXT[], nums INTEGER[], iv INTERVAL, note TEXT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
-    c.execute(
-        "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-        &[&slot],
+fn postgres_cdc_update_and_delete_carry_the_row() {
+    CdcScenario::pg_with(
+        "cdc_updel_pg",
+        "id BIGINT PRIMARY KEY, amount NUMERIC(18,2), ts TIMESTAMPTZ, u UUID, \
+         tags TEXT[], nums INTEGER[], iv INTERVAL, note TEXT",
+        |rig, _| rig,
     )
-    .unwrap();
-    c.batch_execute(&format!(
-        "INSERT INTO {tbl} VALUES (1, 1.50, '2024-01-01T00:00:00Z',
-           'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380011', ARRAY['a'], ARRAY[1],
-           INTERVAL '1 day', 'v1')"
-    ))
-    .unwrap();
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out));
-
-    c.batch_execute(&format!(
-        "UPDATE {tbl} SET amount=999999999999.99, ts='2035-08-07T09:08:07.987654Z',
-           u='ffffffff-ffff-ffff-ffff-ffffffffffff',
-           tags=ARRAY['with,comma', NULL], nums=ARRAY[7, NULL, 9],
-           iv=INTERVAL '1 year 2 mons 3 days', note='üñíçødé v2' WHERE id=1"
-    ))
-    .unwrap();
-    let upd_out = d.path().join("upd");
-    let batch_out = d.path().join("batch");
-    std::fs::create_dir_all(&upd_out).unwrap();
-    std::fs::create_dir_all(&batch_out).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &upd_out));
-    let batch_rig = pg_full_rig(&tbl, postgres_cdc_url(), &batch_out);
-    run_rivet_ok(&batch_rig.config_path());
-    let upd = read_one_batch(&upd_out);
-    assert_eq!(upd.num_rows(), 1, "exactly the update event");
-    assert_eq!(parquet_one_string(&upd_out, "__op"), "update");
-    let batch = read_one_batch(&batch_out);
-    for field in batch.schema().fields() {
-        let bi = batch.schema().index_of(field.name()).unwrap();
-        let ci = upd.schema().index_of(field.name()).unwrap();
-        assert_eq!(
-            batch.column(bi).to_data(),
-            upd.column(ci).to_data(),
-            "update after-image column {}: differs from post-update batch",
-            field.name()
-        );
-    }
-
-    c.execute(&format!("DELETE FROM {tbl} WHERE id=1"), &[])
-        .unwrap();
-    let del_out = d.path().join("del");
-    std::fs::create_dir_all(&del_out).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &del_out));
-    let del = read_one_batch(&del_out);
-    assert_eq!(del.num_rows(), 1);
-    assert_eq!(parquet_one_string(&del_out, "__op"), "delete");
-    use arrow::array::Int64Array;
-    let id = del
-        .column(del.schema().index_of("id").unwrap())
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .expect("typed PK in the delete image");
-    assert_eq!(id.value(0), 1);
+    .run_and_assert_update_and_delete(
+        "1, 1.50, '2024-01-01T00:00:00Z', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380011', \
+         ARRAY['a'], ARRAY[1], INTERVAL '1 day', 'v1'",
+        "amount=999999999999.99, ts='2035-08-07T09:08:07.987654Z', \
+         u='ffffffff-ffff-ffff-ffff-ffffffffffff', \
+         tags=ARRAY['with,comma', NULL], nums=ARRAY[7, NULL, 9], \
+         iv=INTERVAL '1 year 2 mons 3 days', note='üñíçødé v2'",
+        arrow::array::Int64Array::from(vec![1]),
+        |tbl, out| pg_full_rig(tbl, postgres_cdc_url(), out),
+    );
 }
 
 #[test]
@@ -1535,7 +1428,7 @@ fn cdc_multi_table_same_column_name_different_types_resolve_per_table() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_initial_snapshot_covers_preexisting_rows_then_streams() {
+fn mysql_cdc_initial_snapshot_covers_preexisting_rows() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_my");
     let mut c = conn();
@@ -1704,7 +1597,7 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
 /// The slot-created warning's remedy, followed as printed.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_gone() {
+fn postgres_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     use postgres::NoTls;
     let tbl = unique_name("cdc_slotgap");
     let slot = unique_name("rivet_slotgap");
@@ -1746,7 +1639,7 @@ fn pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_go
 /// A slot lost under a completed baseline.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_gone() {
+fn postgres_cdc_log_gone_before_the_first_changes_run_is_refused() {
     use postgres::NoTls;
     let tbl = unique_name("cdc_slotref");
     let slot = unique_name("rivet_slotref");
@@ -2040,7 +1933,7 @@ fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: S
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues() {
+fn postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
     let (t, _guards, mut c) = pg_trio("cdc_switch");
     let slot = unique_name("rivet_switch_slot");
     let _slot = Slot::new(slot.clone());
@@ -2054,7 +1947,7 @@ fn pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_c
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues() {
+fn mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
     let (t, _guards, mut c) = mysql_trio("cdc_switch");
     a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
         Rig::mysql_cdc(&t[0]),
@@ -2169,7 +2062,7 @@ fn mysql_state_reset_lifts_a_lost_checkpoint_refusal() {
 /// A checkpoint lost under a completed baseline.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_missing_checkpoint_refusal_remedy_recovers_the_row_written_while_it_was_gone() {
+fn mysql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     let mut s = CdcScenario::mysql_with("cdc_ckref", "id INT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc_line("initial: snapshot")
     });
@@ -2383,7 +2276,7 @@ fn cdc_initial_snapshot_of_an_empty_table_converges_despite_skip_empty() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_initial_snapshot_covers_preexisting_rows_then_streams() {
+fn postgres_cdc_initial_snapshot_covers_preexisting_rows() {
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_init_pg");
@@ -2939,7 +2832,7 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn cdc_resume_from_missing_binlog_fails_loudly_not_silently() {
+fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_1236");
     let mut c = conn();
@@ -3203,7 +3096,7 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_idle_first_run_then_change_is_captured_not_skipped() {
+fn postgres_cdc_idle_first_run_then_change_is_captured() {
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgidle");
@@ -3241,7 +3134,7 @@ fn pg_cdc_idle_first_run_then_change_is_captured_not_skipped() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_crash_after_flush_before_ack_does_not_advance_the_slot() {
+fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgcrash");
@@ -3629,7 +3522,7 @@ fn pg_cdc_column_types_match_batch_export() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
-fn cdc_resume_captures_only_new_changes() {
+fn mysql_cdc_resume_captures_only_new_changes() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_regr");
     let _drop = Table(tbl.clone());
@@ -3733,7 +3626,7 @@ fn cdc_run_is_recorded_in_state_db() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn pg_cdc_column_added_mid_stream_is_captured() {
+fn postgres_cdc_delivers_a_column_added_to_the_source() {
     use postgres::NoTls;
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_cdc_pgdrift");
@@ -3888,7 +3781,7 @@ fn cdc_until_current_terminates_under_sustained_writes() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-fn roast_pg_until_current_open_bound_two_runs_lose_nothing() {
+fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
     use postgres::NoTls;
     let tbl = unique_name("rivet_cdc_pgob");
     let slot = unique_name("rivet_ob_slot");
@@ -3957,7 +3850,7 @@ fn roast_pg_until_current_open_bound_two_runs_lose_nothing() {
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn roast_mysql_until_current_open_bound_two_runs_lose_nothing() {
+fn mysql_cdc_until_current_open_bound_two_runs_lose_nothing() {
     let tbl = unique_name("rivet_cdc_myob");
     let _drop = Table(tbl.clone());
     let mut c = conn();
@@ -9341,14 +9234,14 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
 
 #[test]
 #[ignore = "live: requires docker compose pg18-cdc"]
-fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres() {
+fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql80-cdc"]
-fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql() {
+fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
 }
@@ -9356,14 +9249,14 @@ fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mys
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle() {
+fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mongo80-cdc"]
-fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo() {
+fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)
 }

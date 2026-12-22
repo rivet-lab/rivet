@@ -36,7 +36,11 @@ def matrix_text(matrix: dict) -> str:
             out.append(f"    code: [{', '.join(row['codes'])}]\n")
         if row.get("needs"):
             out.append(f"    needs: [{', '.join(row['needs'])}]\n")
-        if row["axis"] == "once":
+        if row.get("gap"):
+            if row["cells"] or row["axis"] != "once":
+                raise AxisError(f"{name}/{row['id']}: an open row has a cell or a column")
+            out.append(f"    varies: none\n    cell: {{ gap: {json.dumps(row['gap'], ensure_ascii=False)} }}\n")
+        elif row["axis"] == "once":
             (cell,) = row["cells"]
             out.append(f"    varies: none\n    cell: {{ test: {cell['test']} }}\n")
         else:
@@ -208,6 +212,7 @@ FIXTURE = {
                 {"id": "a_coded_external", "what": "a body elsewhere that raises codes", "axis": "once", "codes": ["RIVET_A", "RIVET_B"], "cells": [cell(None, "t_one", None)]},
                 {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
                 {"id": "a_needing", "what": "bodies elsewhere, a column refused", "axis": "columns", "needs": ["range_split"], "cells": [cell("local", "t_each_local", None)]},
+                {"id": "an_open", "what": "no test yet", "axis": "once", "gap": "no stand: \"x\"", "cells": []},
             ],
         }
     ]
@@ -299,6 +304,7 @@ def self_test() -> None:
         rust = (root / CELLS).read_text()
         assert "Scenario::APerColumn.run_cell(Some(Column::Destination(DestinationType::S3)));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
         assert "    needs: [range_split]\n    local: { test: t_each_local }\n" in text and "t_each_s3" not in text, text
+        assert '  - id: an_open\n    what: "no test yet"\n    varies: none\n    cell: { gap: "no stand: \\"x\\"" }\n' in text, text
         assert "t_external" not in rust and "t_each" not in rust, "a body elsewhere has no wrapper"
         (root / "docs/destination-matrix.yaml").write_text(text.replace("a_per_column_on_s3", "other"))
         assert "(row `a_per_column`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
@@ -321,9 +327,10 @@ def self_test() -> None:
     short = {"matrices": [dict(entry, rows=[dict(entry["rows"][3], cells=entry["rows"][3]["cells"][:1])])]}
     twice = {"matrices": [dict(entry, rows=[entry["rows"][0], entry["rows"][0]])]}
     needing = entry["rows"][4]
+    graded = {"matrices": [dict(entry, rows=[dict(entry["rows"][5], cells=entry["rows"][0]["cells"])])]}
     unknown = {"matrices": [dict(entry, rows=[dict(needing, cells=[cell("gcs", "t_each_gcs", None)])])]}
     disordered = {"matrices": [dict(entry, rows=[dict(needing, cells=[cell("s3", "t_each_s3", None), cell("local", "t_each_local", None)])])]}
-    cases = {"a row with a missing column": short, "a row named twice": twice, "a column the matrix does not have": unknown, "columns out of order": disordered}
+    cases = {"an open row with a test": graded, "a row with a missing column": short, "a row named twice": twice, "a column the matrix does not have": unknown, "columns out of order": disordered}
     for case, registry in cases.items():
         try:
             matrix_text(registry["matrices"][0])
