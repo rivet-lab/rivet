@@ -5,6 +5,7 @@
 - Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
 - Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
 - Amended 2026-12-21 (owner): D8 plan replaced; every matrix is derived from a product type, a scenario attribute or a generated report. No matrix stays hand or semi-generated.
+- Amended 2026-12-22 (owner): section "Done when" added; step 6 is out of the closing condition.
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
   - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
@@ -110,6 +111,8 @@ A matrix, seed or known-red text that names a symbol defined nowhere in `src`, `
 One module holds the dialect facts shared by SQL engines: identifier quoting, the "first N rows" spelling, row-estimate shape, and the placeholder style. It is keyed by a four-variant type (`SqlEngine`: Postgres, Mysql, Mssql, Oracle), so the Mongo arms are not in it and the `unreachable!` arms go away. Catalog SQL text stays per engine, because the catalogs differ.
 
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
+
+Amendment 2026-12-22 (temporal literals): how an engine spells a date or a timestamp literal so it parses whatever the session's date settings are (SQL Server `YYYYMMDD` and ISO `T`, Oracle `DATE` / `TIMESTAMP`) is one match of the dialect module, `temporal_form` behind `date_format()`, `date_literal()` and `timestamp_literal()`. The tables in `crates/rivet-plan/src/plan/partition.rs` (`date_literal`, `date_literal_format`) and `crates/rivet-plan/src/plan/contract.rs` (`time_window_query`) are gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`.
 
 ### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
@@ -442,6 +445,22 @@ The crate split of ADR-0044 makes crate-level imports a compile error. It does n
 - **ADR-0011** (`Source: Send`): the trait keeps `Send`; the template takes `&mut self` as now.
 - **ADR-0026** (first-party extension seam): the `Source` trait is not a public extension seam, so it may change shape; no external crate implements it.
 - **Load side:** the load driver over `TargetLoader` (`CONTEXT.md:76-95`) is the precedent for a driver over a coarse adapter.
+
+## Done when (owner 2026-12-22)
+
+ADR-0042 is closed when all of these hold on main:
+
+1. `tests/offline/ledgers/engine-branches.txt` has zero rows. `tests/offline/engine_interface_ratchets.rs` then asserts zero sites directly and the ledger file is deleted.
+2. A decision on an engine is taken only in these places: `crates/rivet-core/src/engine.rs` (the engine identity), `crates/rivet-core/src/sql/dialect.rs` (SQL spelling), `crates/rivet-config/src/config/capability.rs` (capability answers, the URL form), `src/engines.rs` (the engine choice) and `tests/common/readiness.rs` (stand readiness), or in the engine's own directory or crate. `ENGINE_INTERFACE_HOMES` lists exactly these files; it gains no other.
+3. Inside each of those places a question is one exhaustive `match` that names every variant: no `matches!`, `==` or catch-all.
+4. `SourceEngine`, `CdcEngineOpts` and `NanosSource` are deleted. `SourceType` and `SqlEngine`, derived from it, are the only engine enums.
+
+The owner's choices for the remaining rows:
+
+- Per-engine type facts (`crates/rivet-core/src/types/override_table.rs`, `NanosSource`) move to the engines, behind the engine interface; the type module does not become a home.
+- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates.
+- The per-engine preflight probes (`src/preflight/`) move into the engine crates after ADR-0044 extracts them.
+- Step 6 (Mongo parallel onto `run_keyset_parallel`) is a behaviour change, frozen until the ADR-0044 split is done; it is tracked on its own and is not part of this closing condition.
 
 ## Left to the owner
 

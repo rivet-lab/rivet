@@ -169,7 +169,8 @@ pub mod sql {
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, quote_for_source,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, date_format, date_literal,
+            quote_for_source, timestamp_literal,
         };
     }
 }

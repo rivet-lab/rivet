@@ -27,4 +27,4 @@ You are a rivet bughunter for ONE axis. First read docs/dev/agents-base.md in th
 
 ## Rules
 
-Before starting, read `~/.claude/rivet-process-rules.md` (and `~/.claude/rivet-working-rules.md` where it exists): the process rules learned from rivet defects that no longer live in CLAUDE.md.
+Before starting, read docs/dev/process-rules.md: the process rules learned from rivet defects.

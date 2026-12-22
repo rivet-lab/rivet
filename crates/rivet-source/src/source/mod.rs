@@ -8,7 +8,6 @@ pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
-pub mod mongo;
 pub mod mysql;
 pub(crate) mod mysql_wire;
 pub mod partition_bucket;

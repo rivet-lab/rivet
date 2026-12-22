@@ -2239,7 +2239,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`",
         codes: &[codes::SOURCE_KEYSET_KEY_UNORDERED],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mongo/mod.rs",
+            file: "crates/rivet-source-mongo/src/source/mongo/mod.rs",
             test: "an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code",
         }),
     };
@@ -2589,7 +2589,7 @@ define_scenarios! {
         what: "a corrupt or hollow CDC checkpoint is refused by code under its failure class, never read as absent",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "crates/rivet-source/src/source/mongo/cdc.rs",
+            file: "crates/rivet-source-mongo/src/source/mongo/cdc.rs",
             test: "an_unrecognised_resume_token_checkpoint_is_refused_by_code",
         }),
     };
