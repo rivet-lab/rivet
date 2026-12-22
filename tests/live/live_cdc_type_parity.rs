@@ -2124,15 +2124,8 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
     }
 }
 
-/// The whole two-mode cycle over `st`, loaded into ClickHouse, delivers every row of `lg` alike and passes the batch census.
-fn assert_both_modes_deliver_the_ledger(lg: &Ledger, st: &Stand) {
-    let n = seed(lg, st);
-    capture(st);
-    rewrite(lg, st, n);
-    capture(st);
-    load(st);
-    st.batch.run_ok();
-    let mut bad = duckdb_ledger_verdict(lg, st, n);
+/// Fails on any ledger violation in `bad` and on any the batch census of the `n` seeded rows adds.
+fn assert_ledger_delivered(st: &Stand, n: i64, mut bad: Vec<String>) {
     bad.extend(census_violations(&st.batch, 3 * n));
     assert!(
         bad.is_empty(),
@@ -2178,7 +2171,13 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
         batch: graded(batch),
         warehouse: Some(warehouse(Rig::mysql_cdc(&table), &table)),
     };
-    assert_both_modes_deliver_the_ledger(&lg, &st);
+    let n = seed(&lg, &st);
+    capture(&st);
+    rewrite(&lg, &st, n);
+    capture(&st);
+    load(&st);
+    st.batch.run_ok();
+    assert_ledger_delivered(&st, n, duckdb_ledger_verdict(&lg, &st, n));
 }
 
 #[test]
@@ -2215,7 +2214,13 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
         batch: graded(batch),
         warehouse: Some(warehouse(Rig::mssql_cdc(&table, &ci), &table)),
     };
-    assert_both_modes_deliver_the_ledger(&lg, &st);
+    let n = seed(&lg, &st);
+    capture(&st);
+    rewrite(&lg, &st, n);
+    capture(&st);
+    load(&st);
+    st.batch.run_ok();
+    assert_ledger_delivered(&st, n, duckdb_ledger_verdict(&lg, &st, n));
 }
 
 /// DuckDB has no Oracle scanner, so the source leg is Oracle's own rendering through its client; parts and state DBs are read by DuckDB.
