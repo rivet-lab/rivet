@@ -50,6 +50,10 @@ define_matrix! {
         slug: "cdc",
         header: "# CDC behaviour matrix: what a `mode: cdc` run must do, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<engine>_<stem>` or\n# `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, or per-engine tests that do not all exist or grade different\n# things. Such rows are not engine-complete: a new engine does not force a test for them.\n\n"
     };
+    CliFlag => {
+        slug: "cli-flag",
+        header: "# Export-strategy flag matrix: what the read-strategy flags and the strategy decisions of init, plan and run do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A `kind: flag` row is keyed by its `--flag` (`flag:` in its declaration) and compared with the clap tree (tests/offline/cli_flag_matrix_guard.rs).\n# GOLDEN rows seed clean hand-authored shapes; GARBAGE rows seed an anonymized field shape. src/init/catalog_replay.rs replays init's pure strategy decision over\n# src/init/fixtures/hostile_catalog.json (schema and statistics, no rows); tests/live/chunking_stand.rs runs the flags through the binary on the docker databases.\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
@@ -128,7 +132,7 @@ impl Axis {
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking | Matrix::Cdc => {
+        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking | Matrix::Cdc | Matrix::CliFlag => {
             ("SourceType", Axis::Source.columns())
         }
     }
@@ -256,12 +260,13 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, prose, codes, needed capabilities and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
     pub also: &'static [Matrix],
     pub id: &'static str,
+    pub flag: Option<&'static str>,
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
@@ -467,6 +472,16 @@ macro_rules! also_of {
     };
 }
 
+/// The `flag:` of a row, none when the row declares none.
+macro_rules! flag_of {
+    () => {
+        None
+    };
+    ($flag:literal) => {
+        Some($flag)
+    };
+}
+
 /// The `needs:` of a row, none when the row declares none.
 macro_rules! needs_of {
     () => {
@@ -482,6 +497,7 @@ macro_rules! define_scenarios {
         matrix: $matrix:ident,
         $(also: $also:expr,)?
         id: $id:literal,
+        $(flag: $flag:literal,)?
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
@@ -511,6 +527,7 @@ macro_rules! define_scenarios {
                         matrix: Matrix::$matrix,
                         also: also_of!($($also)?),
                         id: $id,
+                        flag: flag_of!($($flag)?),
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
@@ -2789,8 +2806,10 @@ define_scenarios! {
     };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
+        also: &[Matrix::CliFlag],
         id: "range_split_resume_after_source_growth",
-        what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
+        flag: "--split",
+        what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3671,6 +3690,7 @@ define_scenarios! {
     };
     ChunkingChunkCountN => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_count_n",
         what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
         codes: &[],
@@ -3682,8 +3702,9 @@ define_scenarios! {
     };
     ChunkingChunkByDays => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_by_days",
-        what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB).",
+        what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3748,6 +3769,7 @@ define_scenarios! {
     };
     ChunkingGuardSparseBailWarn => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_sparse_bail_warn",
         what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
         codes: &[],
@@ -3759,6 +3781,7 @@ define_scenarios! {
     };
     ChunkingGuardNullKeyedRangeBail => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_null_keyed_range_bail",
         what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
         codes: &[],
@@ -3802,6 +3825,7 @@ define_scenarios! {
     };
     ChunkingKeysetUnsignedKeyCompleteness => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "keyset_unsigned_key_completeness",
         what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2).",
         codes: &[],
@@ -4873,6 +4897,195 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
+        }),
+    };
+    CliInitModeFull => {
+        matrix: CliFlag,
+        id: "init_mode_forced_full",
+        flag: "--mode",
+        what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_full",
+        }),
+    };
+    CliInitModeIncremental => {
+        matrix: CliFlag,
+        id: "init_mode_forced_incremental",
+        what: "The config `rivet init --mode incremental` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_incremental",
+        }),
+    };
+    CliInitModeChunked => {
+        matrix: CliFlag,
+        id: "init_mode_forced_chunked",
+        what: "The config `rivet init --mode chunked` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_chunked",
+        }),
+    };
+    CliInitModeCdc => {
+        matrix: CliFlag,
+        id: "init_mode_forced_cdc",
+        what: "The config `rivet init --mode cdc` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_cdc",
+        }),
+    };
+    CliInitModeTimeWindowScaffold => {
+        matrix: CliFlag,
+        id: "init_mode_forced_time_window__scaffold",
+        what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/yaml_scaffold.rs",
+            test: "time_window_mode_scaffolds_time_column_and_days_window",
+        }),
+    };
+    CliInitMongoRefusesSqlModes => {
+        matrix: CliFlag,
+        id: "init_mode_refused__mongo",
+        what: "MongoDB: `rivet init --mode` incremental, chunked or time_window is refused with the modes MongoDB supports, and no config is written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init.rs",
+            test: "init_mongo_refuses_a_forced_mode_mongo_cannot_run",
+        }),
+    };
+    CliStrategyOnDistilledCatalog => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile",
+        what: "The `mode` / `chunk_by_key` / `cursor_column` scaffold of `rivet init` is a PURE function of catalog shape, locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK -> keyset(id); PK beats a present timestamp cursor; small keyed table -> full below the 100k threshold) by the OFFLINE oracle. The decision does not read the engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/catalog_replay.rs",
+            test: "scaffold_strategy_matches_every_distilled_field_shape",
+        }),
+    };
+    CliStrategyOnDistilledCatalogOracle => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile__oracle_live_catalog",
+        what: "Oracle: every distilled GARBAGE shape created on the server, `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects, except the decimal-key shapes: `NUMBER(p,0)` is an integer key on Oracle, so they page by `keyset(ID)` where the fixture says `full`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "init_scaffolds_every_distilled_field_shape_oracle",
+        }),
+    };
+    CliNonIntegerChunkColumnBails => {
+        matrix: CliFlag,
+        id: "noninteger_chunk_column_bails",
+        what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_non_integer_chunk_column_bail",
+        }),
+    };
+    CliNondefaultSchemaProbeDegrades => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__postgres",
+        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+        }),
+    };
+    CliCurrentSchemaUnqualifiedOracle => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "chunked_over_an_unqualified_table_resolved_through_current_schema_oracle",
+        }),
+    };
+    CliWideTableIntrospectionMssql => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__mssql",
+        what: "GARBAGE, SQL Server: a table wide enough that STRING_AGG over its column names exceeds 8000 bytes (Msg 9829, #21) still plans and exports chunked. PostgreSQL and MySQL read catalog rows with no STRING_AGG, so they have no such cap.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_wide_table_introspection_mssql",
+        }),
+    };
+    CliWideTableOracle => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__oracle_thousand_columns",
+        what: "Oracle: a 1000-column table with a LOB pages by key, and the zero-length-as-NULL degradation is warned.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "a_thousand_column_table_with_a_lob_pages_by_key",
+        }),
+    };
+    CliTimeWindow => {
+        matrix: CliFlag,
+        id: "time_window_bounded_range",
+        what: "GOLDEN: `mode: time_window` with a 40-day window over rows dated today, 30 and 60 days ago exports the first two dates and none of the third.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::TimeWindow)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_time_window_exports_only_the_rows_inside_it",
+            stem: "stand_time_window",
+        }),
+    };
+    CliTimeWindowOracleColumnTypes => {
+        matrix: CliFlag,
+        id: "time_window_date_and_timestamp_columns__oracle",
+        what: "Oracle: `mode: time_window` on DATE and TIMESTAMP columns reads only the rows inside the window.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "time_window_on_date_and_timestamp_reads_only_the_window",
+        }),
+    };
+    CliTimeWindowNumericHint => {
+        matrix: CliFlag,
+        id: "time_window_numeric_from_the_catalog__postgres",
+        what: "PostgreSQL: a `mode: time_window` export over `query:` with an undeclared NUMERIC column takes its type from the catalog and succeeds with no override.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_catalog_hints.rs",
+            test: "time_window_resolves_numeric_via_base_catalog_hint",
+        }),
+    };
+    CliKeysetKeyTypeExtractable => {
+        matrix: CliFlag,
+        id: "keyset_key_type_extractable",
+        what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_keyset_decimal_key_bails",
+        }),
+    };
+    CliMongoParallelNeedsPageSize => {
+        matrix: CliFlag,
+        id: "mongo_parallel_needs_page_size",
+        what: "MongoDB: `parallel: N` on a `mode: full` export without `source.mongo.page_size` is planned as one snapshot; with it, as keyset pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-plan/src/plan/build.rs",
+            test: "full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns",
         }),
     };
 }

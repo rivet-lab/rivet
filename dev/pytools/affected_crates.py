@@ -373,6 +373,7 @@ VERIFIER_ALL = (
     "Cargo.lock",
     "Cargo.toml",
     ".github/workflows/ci.yml",
+    ".github/workflows/mutants.yml",
 )
 
 VERIFIER_FROM_CORE = (

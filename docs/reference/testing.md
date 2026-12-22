@@ -199,7 +199,7 @@ hard rules over the live CDC suite's SOURCES:
 
 ## Mutation testing (per PR)
 
-`ci.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
+`mutants.yml` runs `cargo-mutants` on the lines a PR changes: `mutants-plan` lists the
 mutants of the diff, `mutants-shard` runs them against the offline suite, and
 `mutants-in-diff` (`Mutants (grade)`) grades their outcomes. A surviving mutant is a named test blind
 spot — the meta-gate that finds holes in the gates above.
@@ -218,7 +218,7 @@ Moving a PR to this flow:
 
 - A check that was green before the change still lets a PR into the merge queue, but `merge_group` refuses it with `no mutants verdict is recorded on the PR head` until the head has a verdict. Add the `ready` label and let a fresh run grade it.
 - "Re-run failed jobs" replays the original event, so it does not see a label added after that run started. Re-run after labelling is not enough; push, or remove the label and add it again.
-- Any `labeled` event, whatever the label, cancels the in-flight run, shards included, and starts a new one. Add `ready` last, when no other label is about to change. Removing a label starts no run.
+- Any `labeled` event, whatever the label, cancels the in-flight `Mutants` run, shards included, and starts a new one; the tests in `ci.yml` keep running. Add `ready` last, when no other label is about to change. Removing a label starts no run.
 - The key of the recorded verdict is the diff of Rust, tests, Cargo files and `mutants.toml` against the base, binary files included.
 
 The nightly rotation

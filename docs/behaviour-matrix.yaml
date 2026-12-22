@@ -44,7 +44,7 @@ scenarios:
   - id: mode_time_window
     what: "mode: time_window — bounded date scan (time_column + days_window), anchored on today"
     needs: [mode_time_window]
-    postgres: { test: time_window_resolves_numeric_via_base_catalog_hint }
+    postgres: { test: stand_time_window_postgres }
     mysql:    { test: stand_time_window_mysql }
     mssql:    { test: stand_time_window_mssql }
     oracle:   { test: time_window_on_date_and_timestamp_reads_only_the_window }
