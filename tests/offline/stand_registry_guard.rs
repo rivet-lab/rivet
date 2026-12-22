@@ -404,7 +404,7 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
     );
 }
 
-/// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
+/// A set `url_env` moves the DSN and the probed address to the server it names, an empty one moves neither, and one without a port is refused.
 #[test]
 fn a_url_override_moves_the_dsn_and_the_probed_address_together() {
     let entry = stand::stand().entry("clickhouse").expect("entry");
@@ -431,6 +431,7 @@ fn a_url_override_moves_the_dsn_and_the_probed_address_together() {
     assert!(entry.published_with(&portless).is_err());
 }
 
+/// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
 #[test]
 fn every_stream_source_is_in_every_live_stack() {
     let mut seen = 0;
