@@ -25,7 +25,8 @@ RULE = "// @generated begin: RIVET_RULE_MATRIX_WRITE=1 cargo test --test offline
 RULE_FILE = "crates/rivet-config/src/config/tests/rules.rs"
 SCENARIO = "// @generated begin: RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix"
 SCENARIO_FILE = "tests/offline/scenario_cells.rs"
-MARKERS = (CONTRACT, CYCLE, RULE, SCENARIO)
+SCENARIO_LIVE = "// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix"
+MARKERS = (CONTRACT, CYCLE, RULE, SCENARIO, SCENARIO_LIVE)
 SKIP_DIRS = frozenset({"target", ".git", ".claude", ".venv", "node_modules"})
 
 
@@ -86,7 +87,7 @@ def rust_files(root: Path) -> list[Path]:
 
 
 def foreign(root: Path, owned: dict[str, set[Path]]) -> list[str]:
-    """Each region of the tree no generator owns: an unknown marker, a file the marker's generator does not write, a second region, an unclosed one."""
+    """Each region of the tree no generator owns: an unknown marker, a file the marker's generator does not write, a second region, an unclosed one; a marker of `MARKERS` outside `owned` is graded by its own generator alone."""
     bad = []
     for path in rust_files(root):
         text = path.read_text()
@@ -96,6 +97,8 @@ def foreign(root: Path, owned: dict[str, set[Path]]) -> list[str]:
         seen: set[str] = set()
         for r in regions(text):
             line = text.count("\n", 0, r.start) + 1
+            if r.marker not in owned and r.marker in MARKERS:
+                continue
             if r.marker not in owned:
                 bad.append(f"{rel}:{line}: `{r.marker}` is no generator's marker")
             elif path not in owned[r.marker]:
@@ -158,6 +161,9 @@ def self_test() -> None:
         mine.write_text(f"{CONTRACT}\nx\n{CLOSE}\n")
         other.write_text(f"{CONTRACT}\nhand code\n{CLOSE}\n")
         assert "writes no region into this file" in foreign(root, owned)[0], foreign(root, owned)
+        other.write_text(f"{SCENARIO_LIVE}\nx\n{CLOSE}\n")
+        assert foreign(root, owned) == [], "a marker its own generator grades is no other generator's finding"
+        assert "writes no region into this file" in foreign(root, {**owned, SCENARIO_LIVE: {mine}})[0], "its own generator grades it"
     print("generated_regions self-test: ok")
 
 

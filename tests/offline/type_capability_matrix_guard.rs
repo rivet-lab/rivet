@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use std::collections::BTreeMap;
 
+use rivet::config::SourceType;
 use rivet_core::facade::types::target::ExportTarget;
 use rivet_core::facade::types::{TargetOutcome, TextForm};
 use serde_yaml_ng::Value;
@@ -1008,20 +1009,18 @@ fn a_known_defect_without_today_delivery_is_refused() {
     );
 }
 
-/// A warehouse leg written by hand on a ledger row is refused.
+/// A warehouse leg written by hand on a ledger row is refused, for every target on every engine.
 #[test]
 fn a_hand_warehouse_leg_on_a_ledger_row_is_refused() {
-    for (engine, native, leg) in [
-        ("mssql", "BIGINT", "bigquery"),
-        ("postgres", "TEXT", "snowflake"),
-        ("mysql", "VARCHAR(200)", "clickhouse"),
-        ("oracle", "NUMBER(18)", "duckdb"),
-    ] {
-        let mut doc = ledger();
-        row_mut(&mut doc, engine, native)
-            .insert(leg.into(), serde_yaml_ng::from_str("{type: BLOB}").unwrap());
-        let want = format!("engines.{engine}.rows[{native}]: `{leg}:` is not a row field");
-        assert!(row_violations(&doc).contains(&want), "{want}");
+    for engine in keys(&ledger(), "engines") {
+        for leg in ExportTarget::ALL.map(|t| t.label()) {
+            let mut doc = ledger();
+            let native = rows(&doc, &engine)[0].0.clone();
+            row_mut(&mut doc, &engine, &native)
+                .insert(leg.into(), serde_yaml_ng::from_str("{type: BLOB}").unwrap());
+            let want = format!("engines.{engine}.rows[{native}]: `{leg}:` is not a row field");
+            assert!(row_violations(&doc).contains(&want), "{want}");
+        }
     }
 }
 
@@ -1558,7 +1557,7 @@ fn an_unregistered_undated_or_stray_cdc_delete_is_refused() {
 fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_decision() {
     let doc = ledger();
     let mut deciding = 0;
-    for engine in ["postgres", "mysql", "mssql", "oracle", "mongo"] {
+    for engine in SourceType::ALL.map(SourceType::key_name) {
         for (native, r) in rows(&doc, engine) {
             if r["delivery"].as_str().is_some_and(csv_text_delivery) {
                 assert_eq!(r["csv"].as_str(), Some("text"), "{engine} {native}");
