@@ -48,7 +48,8 @@ fn registry() -> serde_json::Value {
                         })
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
-                    serde_json::json!({ "id": d.id, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
+                    let (id, kind) = id_and_kind(*matrix, &d);
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
@@ -56,6 +57,15 @@ fn registry() -> serde_json::Value {
         })
         .collect();
     serde_json::json!({ "matrices": matrices })
+}
+
+/// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
+fn id_and_kind(matrix: Matrix, d: &Decl) -> (&'static str, Option<&'static str>) {
+    match (matrix == Matrix::CliFlag, d.flag) {
+        (true, Some(flag)) => (flag, Some("flag")),
+        (true, None) => (d.id, Some("behaviour")),
+        (false, _) => (d.id, None),
+    }
 }
 
 /// The `needs:` spelling of each capability a row needs, as the seam's cells spell it.
@@ -234,6 +244,11 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
                 d.id
             );
         }
+        assert!(
+            d.flag.is_none() || d.listed_in(Matrix::CliFlag),
+            "{}: `flag:` on a row the flag matrix does not list",
+            d.id
+        );
         let cells = d.cells();
         assert_eq!(
             cells.is_empty(),
@@ -259,6 +274,7 @@ fn per_source_row(needs: &'static [Capability]) -> Decl {
         matrix: Matrix::PoolSplit,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs,
@@ -446,6 +462,7 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
         matrix: Matrix::Destination,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],
@@ -487,6 +504,7 @@ fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
         matrix: Matrix::FailLoud,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],
