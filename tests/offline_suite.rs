@@ -198,6 +198,8 @@ mod live_service_ports_guard;
 mod live_shared_tmp_resolution;
 #[path = "offline/live_skip_policy_guard.rs"]
 mod live_skip_policy_guard;
+#[path = "offline/log_target.rs"]
+mod log_target;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
 #[allow(dead_code)]

@@ -698,6 +698,16 @@ pub type LogRoute = fn(String) -> bool;
 
 struct UiRoutedLogger(env_logger::Logger, LogRoute);
 
+/// The target a line is logged and filtered under: a workspace crate's `rivet_<crate>::path` reads `rivet::path`, as the one-crate binary named it.
+fn product_target(target: &str) -> std::borrow::Cow<'_, str> {
+    let (head, rest) = target.split_once("::").unwrap_or((target, ""));
+    if !head.starts_with("rivet_") {
+        return std::borrow::Cow::Borrowed(target);
+    }
+    let sep = if rest.is_empty() { "" } else { "::" };
+    std::borrow::Cow::Owned(format!("rivet{sep}{rest}"))
+}
+
 /// A logger over `inner` that hands each formatted line to `route`.
 #[cfg(any(test, feature = "testkit"))]
 pub fn routed_logger_for_test(inner: env_logger::Logger, route: LogRoute) -> impl log::Log {
@@ -706,10 +716,25 @@ pub fn routed_logger_for_test(inner: env_logger::Logger, route: LogRoute) -> imp
 
 impl log::Log for UiRoutedLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        self.0.enabled(metadata)
+        let target = product_target(metadata.target());
+        self.0.enabled(
+            &log::Metadata::builder()
+                .level(metadata.level())
+                .target(&target)
+                .build(),
+        )
     }
 
     fn log(&self, record: &log::Record) {
+        let target = product_target(record.target());
+        let record = &log::Record::builder()
+            .args(*record.args())
+            .level(record.level())
+            .target(&target)
+            .module_path(record.module_path())
+            .file(record.file())
+            .line(record.line())
+            .build();
         if !self.0.matches(record) {
             return;
         }
@@ -735,6 +760,105 @@ impl log::Log for UiRoutedLogger {
 #[cfg(test)]
 mod logger_tests {
     use super::*;
+    use log::Log as _;
+
+    static ROUTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// Keeps every routed line that carries this module's marker.
+    fn keep(line: String) -> bool {
+        if line.contains("target-probe") {
+            ROUTED.lock().unwrap_or_else(|p| p.into_inner()).push(line);
+        }
+        true
+    }
+
+    /// The `[level target]` heads of the lines a logger under `filters` routes for `targets`, each logged at WARN.
+    fn routed_heads(filters: &str, targets: &[&str]) -> Vec<String> {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        let logger = UiRoutedLogger(
+            env_logger::Builder::new().parse_filters(filters).build(),
+            keep,
+        );
+        ROUTED.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        for target in targets {
+            logger.log(
+                &log::Record::builder()
+                    .level(log::Level::Warn)
+                    .target(target)
+                    .args(format_args!("target-probe"))
+                    .build(),
+            );
+        }
+        let lines = ROUTED.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        lines
+            .iter()
+            .map(|l| {
+                let head = l.split(']').next().unwrap_or_default();
+                head.split_once(' ').map_or(head, |(_, h)| h).to_string()
+            })
+            .collect()
+    }
+
+    /// A line logged from a workspace crate carries the target the one-crate binary gave it; the binary's own and a dependency's are unchanged.
+    #[test]
+    fn a_workspace_crate_line_is_logged_under_the_binary_target() {
+        assert_eq!(
+            routed_heads(
+                "warn",
+                &[
+                    "rivet_core::resource",
+                    "rivet_source_pg::source::postgres::cdc",
+                    "rivet_core",
+                    "rivet::pipeline::job",
+                    "rivet",
+                    "hyper::client",
+                    "rivetx::m",
+                ],
+            ),
+            [
+                "WARN rivet::resource",
+                "WARN rivet::source::postgres::cdc",
+                "WARN rivet",
+                "WARN rivet::pipeline::job",
+                "WARN rivet",
+                "WARN hyper::client",
+                "WARN rivetx::m",
+            ]
+        );
+    }
+
+    /// A `RUST_LOG` directive that names a module by its binary path selects the lines a workspace crate logs from it, and no other.
+    #[test]
+    fn a_filter_by_the_binary_path_selects_a_workspace_crate_line() {
+        assert_eq!(
+            routed_heads(
+                "error,rivet::resource=warn",
+                &[
+                    "rivet_core::resource",
+                    "rivet_core::workers",
+                    "rivet::resource"
+                ],
+            ),
+            ["WARN rivet::resource", "WARN rivet::resource"]
+        );
+        let logger = UiRoutedLogger(
+            env_logger::Builder::new()
+                .parse_filters("error,rivet::resource=warn")
+                .build(),
+            keep,
+        );
+        let asks = |target: &str| {
+            logger.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Warn)
+                    .target(target)
+                    .build(),
+            )
+        };
+        assert!(asks("rivet_core::resource"));
+        assert!(!asks("rivet_core::workers"));
+    }
 
     /// A registered secret is masked wherever it sits in text, raw or percent-encoded; short values, unregistered text and keyed query pairs are untouched.
     #[test]
