@@ -215,7 +215,7 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
 
 impl SqlEngine {
     /// The source engine this driver opens.
-    fn source_type(self) -> SourceType {
+    pub fn source_type(self) -> SourceType {
         match self {
             SqlEngine::Mysql => SourceType::Mysql,
             SqlEngine::Pg => SourceType::Postgres,
@@ -239,6 +239,14 @@ impl SqlEngine {
     pub fn alive_with<N: need::Needs>(self) -> N::Held {
         self.drove();
         need::needs_source::<N>(self.source_type())
+    }
+
+    /// [`SqlEngine::alive`] of a cell that opens a [`SqlEngine::second_database`]: the service that database lives in is declared beside the engine's own entry.
+    pub fn alive_with_second_database(self) {
+        self.drove();
+        let mut sources = vec![need::source_entry(self.source_type())];
+        sources.extend(self.second_service().map(|(s, _)| need::service_entry(s)));
+        need::needs_beside::<()>(&sources);
     }
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).

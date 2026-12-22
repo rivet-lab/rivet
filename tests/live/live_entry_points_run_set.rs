@@ -825,29 +825,33 @@ fn backfilled(rig: Rig, table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("ck_decl", "id BIGINT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("ck_decl", "id BIGINT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mssql() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let scn = CdcScenario::mssql_with("ck_decl", "id INT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     let mut scn = CdcScenario::mongo_with("ck_decl", backfilled);
     scn.insert(1);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
@@ -855,16 +859,18 @@ fn check_and_doctor_describe_the_declared_exports_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_oracle() {
+    let _oracle = needs::<Oracle>();
     let scn = CdcScenario::oracle_with("ck_decl", backfilled_oracle);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 /// The `--target` note counts the columns of the tables the load creates: one table, one refused column, one count.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_target_note_counts_a_refused_column_once_per_loaded_table_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with(
         "ck_tally",
         "id BIGINT PRIMARY KEY, big NUMERIC(50,0)",

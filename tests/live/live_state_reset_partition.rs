@@ -5,6 +5,7 @@
 //! Oracles: the ids the next run adds to an empty destination, against the rows inserted in the source,
 //! and the `export_state` / `export_progression` rows the state database holds, read with SQLite directly.
 
+use crate::common::need::PostgresState;
 use crate::common::*;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rivet::config::SourceType;
@@ -285,6 +286,16 @@ fn partition_reset_plain(kind: SourceType) {
 const FEW_FILES: u64 = 256;
 const CLONES: usize = 300;
 
+/// Declare `engine`'s source, and the Postgres state server where `tag` names a scratch state on it.
+fn alive_on(engine: SqlEngine, tag: Option<&str>) {
+    match tag {
+        Some(_) => {
+            engine.alive_with::<PostgresState>();
+        }
+        None => engine.alive(),
+    }
+}
+
 /// The rig on the scratch Postgres state `tag` names, or on the SQLite state beside its config.
 fn on_state(rig: Rig, tag: Option<&str>) -> (Rig, Option<ScratchStateDb>) {
     match tag {
@@ -391,7 +402,7 @@ fn text_of(out: &std::process::Output) -> String {
 
 /// A reset of a family larger than the files one process may hold open clears every member, and the next run delivers every row.
 fn reset_of_a_family_larger_than_the_open_file_limit(engine: SqlEngine, state: Option<&str>) {
-    engine.alive();
+    alive_on(engine, state);
     let (table, _guard) = three_days(engine);
     let dest = tempfile::tempdir().unwrap();
     let (rig, _state) = on_state(
@@ -493,7 +504,7 @@ fn partition_reset_cross_source(kind: SourceType) {
 
 /// A run holding the lease of one partition stops a reset of the export: at once by code, after `--lock-wait` by its timeout code, and never half done; a wait that outlasts the run clears every partition.
 fn reset_beside_a_run_of_one_partition(engine: SqlEngine, state: Option<&str>) {
-    engine.alive();
+    alive_on(engine, state);
     let (table, _guard) = three_days(engine);
     let dest = tempfile::tempdir().unwrap();
     let (rig, _state) = on_state(
@@ -568,7 +579,7 @@ fn at_granularity(engine: SqlEngine, rig: Rig, granularity: &str) -> Rig {
 
 /// After `partition_granularity` changed day to month and a run, a reset of the export clears the partitions of both granularities, the inspect commands show the old ones, and the next run into an empty destination delivers every row.
 fn reset_after_a_granularity_change_takes_every_partition(engine: SqlEngine, state: Option<&str>) {
-    engine.alive();
+    alive_on(engine, state);
     let (table, _guard) = three_days(engine);
     let dest = tempfile::tempdir().unwrap();
     let (rig, _state) = on_state(

@@ -2,6 +2,7 @@
 //! (`row_group_strategy: auto`, #307): parquet flushes bytes only when a row group
 //! closes, so an auto-sized ~128 MB group kept every part whole. The cap must hold.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const ROWS: i64 = 20_000;
@@ -24,6 +25,7 @@ fn seed() -> PgTable {
 #[test]
 #[ignore = "live: requires docker compose postgres + the rivet-duckdb oracle"]
 fn max_file_size_holds_under_auto_sized_row_groups() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = seed();
     let rig = Rig::pg_batch(t.name())
         .duckdb_oracle()
@@ -47,8 +49,9 @@ fn max_file_size_holds_under_auto_sized_row_groups() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_row_group_row_count_under_auto_is_said_to_be_ignored() {
+    let _postgres = needs::<Postgres>();
     let t = seed();
     let rig = Rig::pg_batch(t.name()).export_line("parquet: { row_group_rows: 500 }");
     let said = rig.run_ok_capture();

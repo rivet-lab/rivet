@@ -1,5 +1,6 @@
 //! A json override over a column whose delivered text can be JSON stays delivered on a stream-only export, as it was before the override table graded the CDC stream.
 
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -72,8 +73,9 @@ fn postgres_scenario(tag: &str, ty: &str) -> CdcScenario {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_json_text_is_delivered_on_the_stream_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_json_override_over_json_text_is_delivered_on_the_stream(
         "postgres",
         postgres_scenario,
@@ -91,8 +93,9 @@ fn a_json_override_over_json_text_is_delivered_on_the_stream_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (checked, ran, got) = stream_json(
         &postgres_scenario,
         "arr",
@@ -117,8 +120,9 @@ fn an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_json_text_is_delivered_on_the_stream_mssql() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     a_json_override_over_json_text_is_delivered_on_the_stream(
         "mssql",
@@ -144,8 +148,9 @@ fn a_json_override_over_json_text_is_delivered_on_the_stream_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_json_text_is_delivered_on_the_stream_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     a_json_override_over_json_text_is_delivered_on_the_stream(
         "oracle",

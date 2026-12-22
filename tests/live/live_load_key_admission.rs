@@ -28,7 +28,7 @@ fn rebaseline(rig: &Rig) {
 #[cfg(feature = "oracle")]
 fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadm") else {
         return;
     };
@@ -103,7 +103,7 @@ fn oracle_neighbour_cursor_is_admitted(
     want: i64,
 ) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmn") else {
         return;
     };
@@ -133,7 +133,7 @@ fn oracle_neighbour_cursor_is_admitted(
 /// An MSSQL `datetime2(7)` primary-key column with no declaration lands at nanoseconds, so the load is admitted and keeps both rows that differ below a microsecond; declared as microsecond `timestamp` the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows that differ below a microsecond, read back by the second client (the rig oracle reads the source at microseconds).
 fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: bool) {
     let e = SqlEngine::Mssql;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmk") else {
         return;
     };
@@ -255,7 +255,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
 #[cfg(feature = "oracle")]
 fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     let e = SqlEngine::Oracle;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmo") else {
         return;
     };
@@ -328,7 +328,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
 /// An MSSQL primary-key column at or under a microsecond loads as it did before the admission, one view row per source row.
 fn mssql_exact_key_is_admitted(kind: WarehouseKind) {
     let e = SqlEngine::Mssql;
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmx") else {
         return;
     };

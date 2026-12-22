@@ -6,14 +6,10 @@
 use std::net::TcpStream;
 use std::process::Command;
 
-use super::env::{
-    AZURITE_CONN_STRING, LiveService, MINIO_ACCESS_KEY, MINIO_ENDPOINT, MINIO_SECRET_KEY,
-    require_alive,
-};
+use super::env::{AZURITE_CONN_STRING, MINIO_ACCESS_KEY, MINIO_ENDPOINT, MINIO_SECRET_KEY};
 
 /// Idempotently create `bucket` in the local MinIO; an existing bucket is success.
 pub fn ensure_minio_bucket(bucket: &str) {
-    require_alive(LiveService::Minio);
     let out = minio_mc(&format!("mc mb --ignore-existing local/{bucket}"))
         .output()
         .expect("spawn `docker exec` — live S3/MinIO tests need the docker CLI on PATH");
@@ -82,7 +78,6 @@ pub fn minio_mc(mc: &str) -> Command {
 /// Idempotently create `bucket` in the fake-gcs server via its HTTP API.
 /// The server exposes a create-bucket endpoint that does not require auth.
 pub fn ensure_gcs_bucket(bucket: &str) {
-    require_alive(LiveService::FakeGcs);
     use std::io::{Read, Write};
     let mut s = TcpStream::connect("127.0.0.1:4443").expect("connect fake-gcs");
     let body = format!(r#"{{"name":"{bucket}"}}"#);
@@ -239,7 +234,6 @@ pub fn fake_gcs_parquet_total_rows(bucket: &str, prefix: &str) -> usize {
 /// the XML that blob list/download return; an anonymous reqwest GET sidesteps
 /// the CLI entirely for the read path.
 pub fn ensure_azure_container(container: &str) {
-    require_alive(LiveService::Azurite);
     let out = Command::new("az")
         .args([
             "storage",

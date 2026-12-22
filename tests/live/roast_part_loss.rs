@@ -58,7 +58,7 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // 2000 rows × ~1KB payload ≈ 2MB of CSV.  chunk_size 1000 → 2 range
     // chunks; batch_size 250 → each batch writes ~250KB, far above the 64KB
@@ -122,7 +122,7 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     // VARCHAR PK → chunked mode auto-selects keyset (no integer chunk column).
     // 1000 rows × ~1KB payload; chunk_size 500 → 2 keyset pages; batch_size
@@ -207,7 +207,7 @@ fn roast_keyset_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_parquet_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     const N: usize = 1_000;
     let table = unique_name("roast_keyset_pq");
