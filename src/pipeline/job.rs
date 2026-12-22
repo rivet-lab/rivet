@@ -4791,6 +4791,71 @@ mod harm_bracket_tests {
         ) -> crate::error::Result<()> {
             NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
         }
+
+        fn cdc_baseline_reads(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            export: &str,
+            tables: &[String],
+            capture_instance: Option<&str>,
+        ) -> crate::error::Result<HashMap<String, String>> {
+            NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
+        }
+
+        fn cdc_slot_exists(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<bool> {
+            NOTHING.cdc_slot_exists(url, slot, tls)
+        }
+
+        fn drop_cdc_slot(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<()> {
+            NOTHING.drop_cdc_slot(url, slot, tls)
+        }
+
+        fn cdc_keyed_tables(
+            &self,
+            config: &crate::config::Config,
+            export: &crate::config::ExportConfig,
+        ) -> Vec<String> {
+            NOTHING.cdc_keyed_tables(config, export)
+        }
+
+        fn recorded_cdc_key_types(
+            &self,
+            checkpoint: Option<&Path>,
+            keyed: &[String],
+        ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
+            NOTHING.recorded_cdc_key_types(checkpoint, keyed)
+        }
+
+        fn collection_incarnation(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            collection: &str,
+        ) -> crate::error::Result<Option<String>> {
+            NOTHING.collection_incarnation(url, tls, collection)
+        }
+
+        fn split_key_ranges(
+            &self,
+            url: &str,
+            source: &crate::config::SourceConfig,
+            collection: &str,
+            incarnation: Option<&str>,
+            parallel: usize,
+        ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
+            NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
+        }
     }
 
     /// The bracket reads the source before and after the window and WARNs the spills between them.
