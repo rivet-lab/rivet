@@ -186,18 +186,13 @@ mod tests {
 
     #[test]
     fn the_sql_engines_are_exactly_the_sql_source_types() {
-        for source in [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-            SourceType::Mongo,
-        ] {
-            let engine = SqlEngine::try_from(source);
-            assert_eq!(engine.is_ok(), source.is_sql(), "{source:?}");
-            if let Ok(engine) = engine {
-                assert_eq!(engine.source_type(), source);
-            }
+        let sql: Vec<SourceType> = SourceType::ALL
+            .into_iter()
+            .filter(|s| SqlEngine::try_from(*s).is_ok())
+            .collect();
+        assert_eq!(sql, SqlEngine::ALL.map(SqlEngine::source_type));
+        for engine in SqlEngine::ALL {
+            assert_eq!(SqlEngine::try_from(engine.source_type()).ok(), Some(engine));
         }
         assert_eq!(
             SqlEngine::try_from(SourceType::Mongo)
