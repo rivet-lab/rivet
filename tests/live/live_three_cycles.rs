@@ -10,7 +10,7 @@ use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
 
 /// Rows at the source before the first cycle.
-const FIRST: i64 = 20;
+pub(crate) const FIRST: i64 = 20;
 /// The rows the third cycle adds.
 const DELTA: std::ops::RangeInclusive<i64> = 21..=25;
 
@@ -65,12 +65,12 @@ impl Batch {
 }
 
 /// What a load with nothing new says.
-fn loaded_nothing(said: &str) -> bool {
+pub(crate) fn loaded_nothing(said: &str) -> bool {
     said.contains("up to date") || said.contains("nothing to load")
 }
 
 /// The newest ledger row of `table` must be a success of `rows` rows.
-fn last_load_is(cfg: &std::path::Path, table: &str, rows: i64, step: &str) {
+pub(crate) fn last_load_is(cfg: &std::path::Path, table: &str, rows: i64, step: &str) {
     let loads = ledger_loads(cfg, table);
     assert_eq!(
         loads.last(),
@@ -247,7 +247,7 @@ fn seeded(mut scn: CdcScenario) -> CdcScenario {
 }
 
 /// `kind`'s CDC scenario shaped by `shape`, with `1..=FIRST` at the source before anything is anchored.
-fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenario {
+pub(crate) fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenario {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             CdcScenario::pg_seeded_with("cyc_cdc", CDC_COLS, 1..=FIRST, |r, _| shape(r, "id"))

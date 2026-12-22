@@ -512,6 +512,14 @@ scenarios:
     varies: none
     cell: { test: pg_cdc_a_relation_name_holding_colon_space_is_delivered_not_dropped }
 
+  - id: cdc_bucket_cleanup_keeps_the_baseline
+    what: "`initial: snapshot` into ClickHouse: with every staged object gone after the load (`cleanup_source`, then the whole prefix deleted) an idle run stages nothing under `snapshot/`, and the run after an insert, an update and a delete stages and loads those three changes alone; the view equals the source."
+    needs: [mode_cdc, cdc_load]
+    postgres: { test: cdc_bucket_cleanup_keeps_the_baseline_postgres }
+    mysql: { test: cdc_bucket_cleanup_keeps_the_baseline_mysql }
+    mssql: { test: cdc_bucket_cleanup_keeps_the_baseline_mssql }
+    mongo: { test: cdc_bucket_cleanup_keeps_the_baseline_mongo }
+
   - id: cdc_steady_state_source_connections
     what: "a steady-state CDC run opens at most two source connections, the run's own and the change stream's (MongoDB at most six)."
     needs: [mode_cdc]
