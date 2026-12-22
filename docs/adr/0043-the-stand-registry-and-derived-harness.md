@@ -496,10 +496,12 @@ Amended 2026-12-22 (owner): H15 is accepted and its PR 1 (the registry and its t
 - **One declaration, all servers.** Each cell names every entry it connects to in one call, as its first statement: the form H5 takes its file locks from.
 - **Stream source.** `needs_stream::<N>(engine)` declares the entry a stream of the engine reads (`Stand::stream_source`) and `N`; it is `needs_source` for CDC bodies. `an_engine_value_names_the_marker_of_its_stream_source` holds the registry to the markers.
 - **Warehouse values.** `WarehouseKind::needs_source` and `needs_stream` add ClickHouse and fake-gcs for the ClickHouse kind. 24 cells into ClickHouse listed only their source before. The five cells of `property_no_debris_after_stop.rs` list their stores.
+- **Cells behind a skip.** 83 cells that skip without a credential or a variable declared nothing once it was set; each declares right after its skip. `needs_streams::<N>(engines)` declares the stream source of each engine of a list, for the bodies that drive several at once.
+- **DuckDB.** 96 cells, most of them of earlier PRs, read through the `rivet-duckdb` container and did not name it; they do now.
 - **Removed.** `require_alive`, `LiveService`, `live()` and `live_addr()`. The guard over the `LiveService` names is replaced by `every_live_name_is_the_need_marker_of_its_entry` over the registry's `live:` names.
 - **Statement-seam stands.** `RIVET_TEST_MYSQL_STMT_STAND` names a service (`mysql-stmt-80`, `mysql-stmt-84`, `mysql-stmt-84-lctn1`) in place of a URL, so the cells declare it.
 - **Verdict contract.** Two proptest cells became `#[test]` functions, so a server that is down stops them once, ahead of the strategy. The ClickHouse leg of `live_cdc_oracle.rs` is mandatory: it skipped when the port was closed.
-- **Check.** Every cell whose list changed ran under `strace` on a stand of its own; the servers it contacted were compared with the servers it declares.
+- **Check.** Every cell whose list changed and whose servers and credentials the stand has ran under `strace` on a stand of its own; the servers it contacted were compared with the servers it declares.
 - **Census.** `require_alive` 12 to 0 (count and pin deleted), ignore reasons that name a service 2340 to 1768, port literals 682 to 673, DSN literals 426 to 424, `CREATE TABLE` 1020 to 1016, `INSERT` 1478 to 1474, DuckDB helper sites 610 to 600 and `copied_lines` 3737 to 3703.
 - **Next.** H4 and H5.
 
