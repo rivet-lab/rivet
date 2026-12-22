@@ -251,7 +251,10 @@ jobs:
         if: failure()
         run: |
           for s in $(docker compose --profile replica --profile shard ps -a --services | grep '^mongo'); do
-            echo "::group::$s"; docker compose logs --no-color "$s" | tail -100; echo "::endgroup::"
+            echo "::group::$s"
+            docker compose ps -aq "$s" | xargs -r docker inspect -f '{{json .State}} restarts={{.RestartCount}}'
+            docker compose logs --no-color "$s" | grep -vE '"c":"(NETWORK|ACCESS)"' | tail -300
+            echo "::endgroup::"
           done
 
       - name: Stop services
