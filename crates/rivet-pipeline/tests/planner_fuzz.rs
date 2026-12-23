@@ -3,16 +3,18 @@
 //! QA backlog Task 4A.2. Adversarial identifiers, base queries, and window
 //! parameters drive the two publicly-reachable shaping surfaces:
 //!
-//!   * `rivet::pipeline::for_tests::build_time_window_query`
-//!   * `rivet::pipeline::for_tests::generate_chunks` (correctness grid lives as a unit
+//!   * `rivet_pipeline::facade::pipeline::for_tests::build_time_window_query`
+//!   * `rivet_pipeline::facade::pipeline::for_tests::generate_chunks` (correctness grid lives as a unit
 //!     test in `crates/rivet-pipeline/src/pipeline/chunked/math.rs`; this file adds the fuzz-like
 //!     boundary sweep)
 //!
 //! Acceptance: no panic on any input.  Correctness beyond panic-safety is
 //! covered by the property grid in the unit-test module.
 
-use rivet::config::{SourceType, TimeColumnType};
-use rivet::pipeline::for_tests::{build_time_window_query, generate_chunks};
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_config::facade::config::{SourceType, TimeColumnType};
+use rivet_pipeline::facade::pipeline::for_tests::{build_time_window_query, generate_chunks};
 
 #[test]
 fn generate_chunks_does_not_panic_on_extreme_boundary_combinations() {
