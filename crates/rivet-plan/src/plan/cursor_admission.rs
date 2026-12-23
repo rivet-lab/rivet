@@ -4,6 +4,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 use std::path::Path;
 
+use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
 use crate::source::Source;
@@ -132,7 +133,12 @@ pub(crate) fn admission(
     query: &str,
     column: &str,
 ) -> Result<Admission> {
-    if config.source.source_type == SourceType::Mongo {
+    if config
+        .source
+        .source_type
+        .refusal(Capability::Mode(ExportMode::Incremental))
+        .is_some()
+    {
         return Ok(Admission::Admitted);
     }
     let mut owned: Box<dyn Source>;

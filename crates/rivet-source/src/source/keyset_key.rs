@@ -1,6 +1,7 @@
 //! The keyset key admission seam: which delivered column types the keyset cursor can advance.
 
 use crate::config::SourceType;
+use crate::config::capability::EngineCapabilities as _;
 use crate::types::{Delivery, RivetType, TextForm, TimeUnit, TypeMapping};
 
 /// The fractional-second digits a microsecond timestamp keeps.
@@ -33,7 +34,8 @@ pub fn keyset_key_refusal(
     wider: Option<Wider>,
     shape: KeyShape,
 ) -> Option<&'static str> {
-    if source == SourceType::Oracle
+    let rules = source.keyset_rules();
+    if rules.catalog_fact_binds
         && seeded!(
             "keyset-key-oracle-override-lifts-the-catalog-fact",
             matches!(mapping.delivery, Delivery::Text(_)),
@@ -51,35 +53,29 @@ pub fn keyset_key_refusal(
             _ => {}
         }
     }
-    let exact_number_text = source == SourceType::Oracle
+    let exact_number_text = rules.exact_number_text_keys
         && seeded!("keyset-key-oracle-exact-number-refused", false, true)
         && matches!(mapping.delivery, Delivery::Text(TextForm::DecimalPlain));
     if !exact_number_text && !matches!(mapping.delivery, Delivery::Native) {
         return Some("is delivered as text, which does not sort as the stored value");
     }
     match &mapping.rivet_type {
-        RivetType::Float32 | RivetType::Float64 if source == SourceType::Oracle => {
-            Some("is a binary float, which is not a keyset key on Oracle")
-        }
+        RivetType::Float32 | RivetType::Float64 => rules.binary_float_refusal,
         RivetType::Int16
         | RivetType::Int32
         | RivetType::Int64
         | RivetType::UInt64
-        | RivetType::Float32
-        | RivetType::Float64
         | RivetType::Date
         | RivetType::String
         | RivetType::Text
         | RivetType::Uuid => None,
-        RivetType::Decimal { scale: 0, .. } if source == SourceType::Oracle => None,
+        RivetType::Decimal { scale: 0, .. } if rules.whole_decimal_keys => None,
         RivetType::Decimal { .. } => {
             Some("is a decimal, which the cursor cannot advance past exactly")
         }
         RivetType::Timestamp {
             timezone: Some(_), ..
-        } if source == SourceType::Oracle => {
-            Some("is a timestamp with a time zone, which is not a keyset key on Oracle")
-        }
+        } if rules.zoned_timestamp_refusal.is_some() => rules.zoned_timestamp_refusal,
         RivetType::Timestamp {
             unit: TimeUnit::Microsecond,
             ..
@@ -95,10 +91,7 @@ pub fn keyset_key_refusal(
             ..
         } => None,
         RivetType::Timestamp { .. } => Some("is a timestamp unit the cursor cannot render"),
-        RivetType::Enum if source == SourceType::Mysql => Some(
-            "is an ENUM or SET, which sorts by member position, not by the label the cursor binds",
-        ),
-        RivetType::Enum => None,
+        RivetType::Enum => rules.enum_refusal,
         RivetType::Bool | RivetType::Time { .. } | RivetType::Binary
             if seeded!("keyset-key-type-unchecked", true, false) =>
         {
@@ -108,7 +101,7 @@ pub fn keyset_key_refusal(
         RivetType::Time { .. } => Some("is a time of day, which the cursor cannot render"),
         RivetType::Binary => Some("is binary, which the cursor cannot render"),
         RivetType::Json
-            if source == SourceType::Postgres
+            if rules.json_keys
                 && seeded!("keyset-key-refuses-what-main-paged-correctly", false, true) =>
         {
             None
@@ -177,13 +170,37 @@ mod tests {
             unit: TimeUnit::Microsecond,
             timezone: Some("UTC".into()),
         });
+        let seconds = samples::mapping_of(RivetType::Timestamp {
+            unit: TimeUnit::Second,
+            timezone: Some("UTC".into()),
+        });
         for source in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
             assert_eq!(single(source, &zoned), None, "{source:?}");
+            assert_eq!(
+                single(source, &seconds),
+                Some("is a timestamp unit the cursor cannot render"),
+                "{source:?}"
+            );
         }
         assert_eq!(
             single(SourceType::Oracle, &zoned),
             Some("is a timestamp with a time zone, which is not a keyset key on Oracle")
         );
+    }
+
+    /// A binary float keys a seek everywhere except Oracle.
+    #[test]
+    fn a_binary_float_is_refused_on_oracle_alone() {
+        for rivet_type in [RivetType::Float32, RivetType::Float64] {
+            let float = samples::mapping_of(rivet_type);
+            for source in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
+                assert_eq!(single(source, &float), None, "{source:?}");
+            }
+            assert_eq!(
+                single(SourceType::Oracle, &float),
+                Some("is a binary float, which is not a keyset key on Oracle")
+            );
+        }
     }
 
     /// A whole-number decimal keys a seek on Oracle alone; a scaled one never does.
