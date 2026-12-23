@@ -562,7 +562,7 @@ fn pg_temp_bytes_warning(
 }
 
 /// Snapshot the broader source-harm counters for the run's source engine.
-pub(crate) fn harm_snapshot(
+pub fn harm_snapshot(
     engines: crate::source::engine_interface::Engines,
     source: &crate::config::SourceConfig,
 ) -> Option<Vec<(String, i64)>> {
@@ -1773,7 +1773,7 @@ fn stop_around_baseline(
     (stopped, summary)
 }
 
-pub(crate) fn run_export_job_inner(
+pub fn run_export_job_inner(
     config_path: &str,
     config: &Config,
     export: &ExportConfig,

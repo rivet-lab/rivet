@@ -3,10 +3,10 @@
 pub(crate) use crate::sql::strip_simple_projection_from;
 
 /// Hard ceiling on range-window count.
-pub const MAX_CHUNK_WINDOWS: u128 = 50_000_000;
+pub(crate) const MAX_CHUNK_WINDOWS: u128 = 50_000_000;
 
 /// The number of inclusive windows of `window` keys that cover `min..=max`, with no allocation.
-pub fn expected_chunk_count(min: i64, max: i64, window: u128) -> u128 {
+pub(crate) fn expected_chunk_count(min: i64, max: i64, window: u128) -> u128 {
     if max < min || window == 0 {
         return 0;
     }
@@ -16,7 +16,7 @@ pub fn expected_chunk_count(min: i64, max: i64, window: u128) -> u128 {
 }
 
 /// `generate_windows`, but refuses a plan past [`MAX_CHUNK_WINDOWS`] before the `Vec` allocates.
-pub fn generate_chunks_checked(
+pub(crate) fn generate_chunks_checked(
     min: i64,
     max: i64,
     window: u128,
@@ -34,7 +34,7 @@ pub fn generate_chunks_checked(
 }
 
 /// The inclusive windows of `window` keys that cover `min..=max`, in a width a full `i64` range cannot overflow.
-pub fn generate_windows(min: i64, max: i64, window: u128) -> Vec<(i64, i64)> {
+pub(crate) fn generate_windows(min: i64, max: i64, window: u128) -> Vec<(i64, i64)> {
     if max < min || window == 0 {
         return vec![];
     }

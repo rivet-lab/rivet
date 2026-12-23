@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::plan::partition::{self, HIVE_NULL_PARTITION};
 
 /// Replace every `partition_by` export in `selected` with its per-bucket child exports.
-pub fn expand_partitioned_exports(
+pub(crate) fn expand_partitioned_exports(
     engines: crate::source::engine_interface::Engines,
     selected: &[&ExportConfig],
     source: &SourceConfig,
@@ -27,7 +27,7 @@ pub fn expand_partitioned_exports(
 }
 
 /// True when any export in the slice requests partitioning.
-pub fn any_partitioned(selected: &[&ExportConfig]) -> bool {
+pub(crate) fn any_partitioned(selected: &[&ExportConfig]) -> bool {
     selected.iter().any(|e| e.partition_by.is_some())
 }
 

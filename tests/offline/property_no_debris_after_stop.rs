@@ -283,7 +283,7 @@ fn the_scanner_reads_literals_formats_and_calls_across_lines() {
         "//! | `named_by_variable` | x | y |\n//! | `after_page:{N}` | x | y |\n",
     );
     w(
-        "src/pipeline/keyset.rs",
+        "crates/rivet-pipeline/src/pipeline/keyset.rs",
         "fn f(){ crate::test_hook::maybe_panic_at(&format!(\"after_page:{pages}\"));\n  crate::test_hook::maybe_panic_at_chunk(\n  \"after_x\",\n  i);\n  my_maybe_panic_at(\"not_a_call\"); }",
     );
     w(

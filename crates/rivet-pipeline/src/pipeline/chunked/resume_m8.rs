@@ -13,7 +13,7 @@ use crate::state::StateStore;
 
 /// Aggregate counters from one M8 reconciliation pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct M8Stats {
+pub(crate) struct M8Stats {
     /// Manifest parts whose state row stays `completed` — work the resume run skips entirely.
     pub skipped: usize,
     /// Manifest parts whose state row was reset to `pending` — chunks the resume run will re-export.
@@ -30,7 +30,7 @@ pub struct M8Stats {
 
 impl M8Stats {
     /// Whether this resume actually ADOPTED prior-run state.
-    pub fn adopted_prior_work(&self) -> bool {
+    pub(crate) fn adopted_prior_work(&self) -> bool {
         self.skipped > 0 || self.reset_for_rewrite > 0 || self.reset_for_quarantine > 0
     }
 }

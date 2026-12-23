@@ -156,7 +156,7 @@ fn load_or_build_reconcile(
     }
 }
 
-pub(crate) fn execute_repair(
+pub fn execute_repair(
     engines: crate::source::engine_interface::Engines,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
@@ -633,18 +633,19 @@ fn print_report_pretty(report: &RepairReport) {
     println!();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 /// Fixtures the repair tests share with the tests that grade a repair over the real engines.
-pub(crate) mod test_support {
+pub mod test_support {
     use super::*;
+    use crate::error::Result;
     use crate::pipeline::commit::chunk_part_filename;
 
     /// Write an `(id BIGINT, v TEXT)` parquet part at `dir/name` and return its write-side keyed checksums.
-    pub(crate) fn write_part(
+    pub fn write_part(
         dir: &std::path::Path,
         name: &str,
         ids: std::ops::RangeInclusive<i64>,
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>> {
         use arrow::array::{Int64Array, StringArray};
         use arrow::datatypes::{DataType, Field, Schema};
         let schema = std::sync::Arc::new(Schema::new(vec![
@@ -659,16 +660,17 @@ pub(crate) mod test_support {
                 std::sync::Arc::new(Int64Array::from(ids)),
                 std::sync::Arc::new(StringArray::from(vs)),
             ],
-        )
-        .unwrap();
-        let f = std::fs::File::create(dir.join(name)).unwrap();
-        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None).unwrap();
-        w.write(&batch).unwrap();
-        w.close().unwrap();
-        crate::source::value_checksum::arrow_batch_checksums_keyed(&batch, 0)
+        )?;
+        let f = std::fs::File::create(dir.join(name))?;
+        let mut w = parquet::arrow::ArrowWriter::try_new(f, schema, None)?;
+        w.write(&batch)?;
+        w.close()?;
+        Ok(crate::source::value_checksum::arrow_batch_checksums_keyed(
+            &batch, 0,
+        ))
     }
 
-    pub(crate) fn sum(parts: &[&Vec<u64>]) -> Vec<String> {
+    pub fn sum(parts: &[&Vec<u64>]) -> Vec<String> {
         (0..2)
             .map(|c| {
                 parts
@@ -679,7 +681,7 @@ pub(crate) mod test_support {
             .collect()
     }
 
-    pub(crate) fn mpart(id: u32, path: &str, rows: i64) -> ManifestPart {
+    pub fn mpart(id: u32, path: &str, rows: i64) -> ManifestPart {
         ManifestPart {
             part_id: id,
             path: path.into(),
@@ -692,22 +694,22 @@ pub(crate) mod test_support {
     }
 
     /// A finalized chunked run of `orders` (run `r1`): chunk 0 = ids 1..=3, chunk 1 = ids 4..=5 (id 6 missing).
-    pub(crate) struct Fixture {
-        pub(crate) dir: tempfile::TempDir,
-        pub(crate) chunk0: String,
-        pub(crate) chunk1: String,
-        pub(crate) sums0: Vec<u64>,
+    pub struct Fixture {
+        pub dir: tempfile::TempDir,
+        pub chunk0: String,
+        pub chunk1: String,
+        pub sums0: Vec<u64>,
     }
 
-    pub(crate) fn fixture() -> Fixture {
+    pub fn fixture() -> Result<Fixture> {
         use crate::source::value_checksum::CHECKSUM_RENDER_ID;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir()?;
         let exp = dir.path().join("exp");
-        std::fs::create_dir_all(&exp).unwrap();
+        std::fs::create_dir_all(&exp)?;
         let chunk0 = chunk_part_filename("orders", 0, "parquet");
         let chunk1 = chunk_part_filename("orders", 1, "parquet");
-        let sums0 = write_part(&exp, &chunk0, 1..=3);
-        let sums1 = write_part(&exp, &chunk1, 4..=5);
+        let sums0 = write_part(&exp, &chunk0, 1..=3)?;
+        let sums1 = write_part(&exp, &chunk1, 4..=5)?;
         let m = RunManifest {
             export_name: "orders".into(),
             export_family: "orders".into(),
@@ -728,34 +730,33 @@ pub(crate) mod test_support {
             ..RunManifest::for_test("r1", &[(&chunk0, 3), (&chunk1, 2)])
         };
         crate::pipeline::manifest_writer::write_manifest(
-            &*crate::destination::create_destination(&dest_cfg(&exp)).unwrap(),
+            &*crate::destination::create_destination(&dest_cfg(&exp))?,
             &m,
-        )
-        .unwrap();
-        Fixture {
+        )?;
+        Ok(Fixture {
             dir,
             chunk0,
             chunk1,
             sums0,
-        }
+        })
     }
 
-    pub(crate) fn dest_cfg(exp: &std::path::Path) -> crate::config::DestinationConfig {
+    pub fn dest_cfg(exp: &std::path::Path) -> crate::config::DestinationConfig {
         crate::config::DestinationConfig {
             destination_type: crate::config::DestinationType::Local,
-            path: Some(exp.to_str().unwrap().to_string()),
+            path: Some(exp.to_string_lossy().into_owned()),
             ..Default::default()
         }
     }
 
     impl Fixture {
-        pub(crate) fn exp(&self) -> std::path::PathBuf {
+        pub fn exp(&self) -> std::path::PathBuf {
             self.dir.path().join("exp")
         }
         /// Write the repair part of chunk 1 (ids 4..=6) and record it; returns (its name, its checksums).
-        pub(crate) fn repair(&self, run: &str, name: Option<String>) -> (String, Vec<u64>) {
+        pub fn repair(&self, run: &str, name: Option<String>) -> Result<(String, Vec<u64>)> {
             let name = name.unwrap_or_else(|| chunk_part_filename("orders", 1, "parquet"));
-            let sums = write_part(&self.exp(), &name, 4..=6);
+            let sums = write_part(&self.exp(), &name, 4..=6)?;
             let repair = [("id".to_string(), sums[0]), ("v".to_string(), sums[1])].into();
             record_repair_parts_in_manifest(
                 &dest_cfg(&self.exp()),
@@ -763,32 +764,34 @@ pub(crate) mod test_support {
                 Some(run),
                 &repair,
                 Some("id"),
-            )
-            .unwrap();
-            (name, sums)
+            )?;
+            Ok((name, sums))
         }
-        pub(crate) fn manifest(&self) -> RunManifest {
-            serde_json::from_slice(&std::fs::read(self.exp().join(MANIFEST_FILENAME)).unwrap())
-                .unwrap()
+        pub fn manifest(&self) -> Result<RunManifest> {
+            Ok(serde_json::from_slice(&std::fs::read(
+                self.exp().join(MANIFEST_FILENAME),
+            )?)?)
         }
-        pub(crate) fn status_of(&self, path: &str) -> PartStatus {
-            self.manifest()
+        pub fn status_of(&self, path: &str) -> Result<PartStatus> {
+            self.manifest()?
                 .parts
                 .iter()
                 .find(|p| p.path == path)
-                .unwrap()
-                .status
+                .map(|p| p.status)
+                .ok_or_else(|| {
+                    std::io::Error::other(format!("no part {path} in the manifest")).into()
+                })
         }
     }
 
     /// The test plan with its destination at `prefix` and a state store whose export has a chunk run, finished or not.
-    pub(crate) fn repair_setup(
+    pub fn repair_setup(
         dir: &std::path::Path,
         finished: bool,
-    ) -> (ResolvedRunPlan, StateStore, std::path::PathBuf) {
+    ) -> Result<(ResolvedRunPlan, StateStore, std::path::PathBuf)> {
         let prefix = dir.join("prefix");
-        std::fs::create_dir_all(&prefix).unwrap();
-        let state = StateStore::open_at_path(&dir.join("state.db")).unwrap();
+        std::fs::create_dir_all(&prefix)?;
+        let state = StateStore::open_at_path(&dir.join("state.db"))?;
         let mut plan = crate::plan::test_support::test_plan();
         plan.destination = dest_cfg(&prefix);
         plan.strategy = ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
@@ -800,16 +803,14 @@ pub(crate) mod test_support {
             checkpoint: true,
             max_attempts: 1,
         });
-        state
-            .open_chunk_run(&plan.progress_key(), "run2", "h", 1, &[(1, 10)])
-            .unwrap();
+        state.open_chunk_run(&plan.progress_key(), "run2", "h", 1, &[(1, 10)])?;
         if finished {
-            state.finalize_chunk_run_completed("run2").unwrap();
+            state.finalize_chunk_run_completed("run2")?;
         }
-        (plan, state, prefix)
+        Ok((plan, state, prefix))
     }
 
-    pub(crate) fn one_action(plan: &ResolvedRunPlan, start: &str) -> RepairPlan {
+    pub fn one_action(plan: &ResolvedRunPlan, start: &str) -> RepairPlan {
         RepairPlan {
             rivet_version: String::new(),
             export_name: plan.export_name.clone(),
@@ -1118,12 +1119,12 @@ mod tests {
 
     #[test]
     fn repair_supersedes_the_chunks_original_part_and_keeps_its_file() {
-        let f = fixture();
-        let (repair, repair_sums) = f.repair("r1", None);
-        let m = f.manifest();
-        assert_eq!(f.status_of(&f.chunk1), PartStatus::Superseded);
-        assert_eq!(f.status_of(&f.chunk0), PartStatus::Committed);
-        assert_eq!(f.status_of(&repair), PartStatus::Committed);
+        let f = fixture().unwrap();
+        let (repair, repair_sums) = f.repair("r1", None).unwrap();
+        let m = f.manifest().unwrap();
+        assert_eq!(f.status_of(&f.chunk1).unwrap(), PartStatus::Superseded);
+        assert_eq!(f.status_of(&f.chunk0).unwrap(), PartStatus::Committed);
+        assert_eq!(f.status_of(&repair).unwrap(), PartStatus::Committed);
         assert_eq!(
             (m.row_count, m.part_count),
             (6, 2),
@@ -1154,25 +1155,29 @@ mod tests {
 
     #[test]
     fn repair_drops_the_checksums_when_a_superseded_part_cannot_be_reread() {
-        let f = fixture();
+        let f = fixture().unwrap();
         std::fs::write(f.exp().join(&f.chunk1), b"not parquet").unwrap();
-        f.repair("r1", None);
-        assert_eq!(f.status_of(&f.chunk1), PartStatus::Superseded);
-        assert!(f.manifest().column_checksums.is_none(), "never left stale");
+        f.repair("r1", None).unwrap();
+        assert_eq!(f.status_of(&f.chunk1).unwrap(), PartStatus::Superseded);
+        assert!(
+            f.manifest().unwrap().column_checksums.is_none(),
+            "never left stale"
+        );
     }
 
     #[test]
     fn repair_stays_additive_when_the_mapping_is_ambiguous() {
-        let f = fixture();
-        let (repair, _) = f.repair("r-other", None);
-        assert_eq!(f.status_of(&f.chunk1), PartStatus::Committed);
-        assert_eq!(f.status_of(&repair), PartStatus::Committed);
-        assert_eq!(f.manifest().row_count, 8);
+        let f = fixture().unwrap();
+        let (repair, _) = f.repair("r-other", None).unwrap();
+        assert_eq!(f.status_of(&f.chunk1).unwrap(), PartStatus::Committed);
+        assert_eq!(f.status_of(&repair).unwrap(), PartStatus::Committed);
+        assert_eq!(f.manifest().unwrap().row_count, 8);
 
-        let f = fixture();
-        f.repair("r1", Some(chunk_part_filename("orders", 0, "parquet")));
-        assert_eq!(f.status_of(&f.chunk1), PartStatus::Committed);
-        assert_eq!(f.status_of(&f.chunk0), PartStatus::Committed);
+        let f = fixture().unwrap();
+        f.repair("r1", Some(chunk_part_filename("orders", 0, "parquet")))
+            .unwrap();
+        assert_eq!(f.status_of(&f.chunk1).unwrap(), PartStatus::Committed);
+        assert_eq!(f.status_of(&f.chunk0).unwrap(), PartStatus::Committed);
 
         let m = RunManifest {
             export_name: "orders".into(),
@@ -1202,8 +1207,8 @@ mod tests {
         use crate::destination::gcs::GcsStore;
         use crate::load::reconcile::{fetch_manifests_keyed, gc_orphans, select_load_keys};
 
-        let f = fixture();
-        let (repair, _) = f.repair("r1", None);
+        let f = fixture().unwrap();
+        let (repair, _) = f.repair("r1", None).unwrap();
         let store = GcsStore::open_fs(f.dir.path().to_str().unwrap()).unwrap();
         let keyed = fetch_manifests_keyed(&store, "gs://bucket/exp").unwrap();
         let all: Vec<String> = [&f.chunk0, &f.chunk1, &repair]
@@ -1235,11 +1240,11 @@ mod tests {
 
     #[test]
     fn validate_claims_a_superseded_part_instead_of_calling_it_untracked() {
-        let f = fixture();
-        f.repair("r1", None);
+        let f = fixture().unwrap();
+        f.repair("r1", None).unwrap();
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         let rec = crate::pipeline::manifest_reconcile::reconcile_manifest_against_listing(
-            &f.manifest(),
+            &f.manifest().unwrap(),
             &dest.list_prefix("").unwrap(),
             "",
         );
@@ -1339,7 +1344,7 @@ mod tests {
     fn a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check() {
         for manifest in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let (mut plan, state, prefix) = repair_setup(dir.path(), false);
+            let (mut plan, state, prefix) = repair_setup(dir.path(), false).unwrap();
             if manifest {
                 std::fs::write(prefix.join(MANIFEST_FILENAME), b"{}").unwrap();
             }
@@ -1371,7 +1376,7 @@ mod tests {
     #[test]
     fn a_finished_run_with_no_manifest_is_refused_by_the_manifest_check() {
         let dir = tempfile::tempdir().unwrap();
-        let (plan, state, prefix) = repair_setup(dir.path(), true);
+        let (plan, state, prefix) = repair_setup(dir.path(), true).unwrap();
         let dest = crate::destination::create_destination(&plan.destination).unwrap();
         let err = require_finished_export(&plan, &state, "", &*dest).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);

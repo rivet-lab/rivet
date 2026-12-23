@@ -785,8 +785,8 @@ mod tests {
 
     /// The hook names the env-surface pin list declares for the unit driver under `call`.
     fn pinned_hooks(call: &str) -> BTreeSet<String> {
-        let pins = include_str!("../../tests/offline/harness_env_hygiene_guard.rs");
-        let prefix = format!("\"src/pipeline/unit_driver.rs {call} \\\"");
+        let pins = include_str!("../../../../tests/offline/harness_env_hygiene_guard.rs");
+        let prefix = format!("\"crates/rivet-pipeline/src/pipeline/unit_driver.rs {call} \\\"");
         pins.lines()
             .filter_map(|l| l.trim().strip_prefix(prefix.as_str()))
             .filter_map(|rest| rest.split_once("\\\"").map(|(name, _)| name.to_string()))

@@ -207,6 +207,35 @@ pub(super) fn finalize_manifest(
     end
 }
 
+/// Warn when the run's summary and its manifest disagree, returning the warning; a debug build fails instead.
+fn check_run_integrity(plan: &ResolvedRunPlan, summary: &RunSummary, kind: &str) -> Option<String> {
+    let checked = summary.check_post_run_invariants(plan.resume);
+    debug_assert!(
+        checked.is_ok(),
+        "summary↔manifest coherence violated at finalize_manifest \
+         for {} '{}': {}",
+        kind,
+        summary.export_name,
+        checked
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    );
+    let warning = checked.err().map(|e| {
+        format!(
+            "{} '{}': run-integrity invariant violated — {}. The run's data is \
+             committed, but its integrity records are incomplete; treat this \
+             run's manifest as unverified and report it.",
+            kind, summary.export_name, e
+        )
+    });
+    if let Some(w) = &warning {
+        log::warn!("{w}");
+    }
+    warning
+}
+
 /// The per-column checksums and the cells written as NULL, as the summary holds them.
 fn record_value_checks(
     builder: &mut crate::pipeline::manifest_writer::ManifestBuilder,
@@ -232,23 +261,7 @@ fn write_run_manifest(
     use crate::manifest::ManifestStatus;
     use crate::pipeline::manifest_writer::ManifestBuilder;
 
-    if let Err(e) = summary.check_post_run_invariants(plan.resume) {
-        if cfg!(debug_assertions) {
-            panic!(
-                "summary↔manifest coherence violated at finalize_manifest \
-                 for {} '{}': {}",
-                kind, summary.export_name, e
-            );
-        }
-        log::warn!(
-            "{} '{}': run-integrity invariant violated — {}. The run's data is \
-             committed, but its integrity records are incomplete; treat this \
-             run's manifest as unverified and report it.",
-            kind,
-            summary.export_name,
-            e
-        );
-    }
+    check_run_integrity(plan, summary, kind);
 
     let snapshot = match summary.journal.plan_snapshot() {
         Some(s) => s,
@@ -1488,6 +1501,38 @@ pub(crate) mod tests {
     }
 
     /// A summary that carries everything finalize_manifest is supposed to surface into the manifest.
+    /// A summary that counts a committed file its manifest never recorded.
+    fn incoherent_summary() -> RunSummary {
+        let mut s = RunSummary::stub_for_testing("finrun", "orders");
+        s.files_committed = 1;
+        s
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "summary↔manifest coherence violated at finalize_manifest")]
+    fn a_debug_build_stops_on_a_summary_its_manifest_contradicts() {
+        check_run_integrity(&test_plan(), &incoherent_summary(), "export");
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_release_build_warns_on_a_summary_its_manifest_contradicts_and_goes_on() {
+        let warning = check_run_integrity(&test_plan(), &incoherent_summary(), "export");
+        assert!(
+            warning.is_some_and(|w| w.starts_with(
+                "export 'orders': run-integrity invariant violated — summary.files_committed (1)"
+            )),
+            "a release build must warn and go on"
+        );
+    }
+
+    #[test]
+    fn a_coherent_summary_passes_the_integrity_check_in_every_build() {
+        let s = RunSummary::stub_for_testing("finrun", "orders");
+        assert_eq!(check_run_integrity(&test_plan(), &s, "export"), None);
+    }
+
     fn fin_summary(plan: &crate::plan::ResolvedRunPlan, status: &str) -> RunSummary {
         let mut s = RunSummary::stub_for_testing("finrun", plan.export_name.clone());
         s.status = status.into();

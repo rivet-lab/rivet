@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::source::value_checksum::{Fold, reread_column_checksums};
 
 /// Form B: re-read the exported Parquet parts and recompute the per-column checksum ("side C") BY NAME.
-pub fn validate_recorded_checksums(
+pub(crate) fn validate_recorded_checksums(
     recorded: &[crate::manifest::ColumnChecksum],
     part_paths: &[std::path::PathBuf],
     key_col_name: Option<&str>,
@@ -48,7 +48,7 @@ pub fn validate_recorded_checksums(
 
 /// What a destination-side re-read found wrong, typed so the caller classifies it without sniffing the message.
 #[derive(Debug)]
-pub enum ReadbackFault {
+pub(crate) enum ReadbackFault {
     /// A per-column value digest disagreed: the bytes are not what was written.
     ValueChecksum(String),
     /// A part's declared row count disagreed: the bytes may be fine and the manifest is wrong.
@@ -115,7 +115,7 @@ fn part_row_count_mismatch(
 }
 
 /// Form B at the destination: read the manifest + every part via `dest`, materialise each part to a temp file (a part may be remote), and verify the re-read per-column checksums against the manifest's `column_checksums`.
-pub fn validate_manifest_checksums(
+pub(crate) fn validate_manifest_checksums(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
 ) -> Result<Option<ReadbackFault>> {

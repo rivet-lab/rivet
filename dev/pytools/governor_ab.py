@@ -38,7 +38,7 @@ MYSQL_CONTAINER = "rivet-mysql-1"
 MYSQL_URL = "mysql://rivet:rivet@127.0.0.1:3306/rivet"
 
 # The product's own lines about the governor's health, quoted from
-# src/pipeline/governor.rs. `sheds == 0` is satisfied by a governor that never
+# crates/rivet-pipeline/src/pipeline/governor.rs. `sheds == 0` is satisfied by a governor that never
 # ARMED (`adaptive && parallel > 1` is false: `parallel: 1`, no `parallel:`
 # line, `mode: full`), that could not open its monitoring connection, or whose
 # sampler yields nothing — three states in which the stand grades a run that
@@ -316,7 +316,7 @@ def self_test() -> int:
     plus the two numeric gates, and a single case cannot tell them apart.
 
     The stderr fragments are copied from the product's own format strings
-    (src/pipeline/governor.rs); the live canaries in tests/live/live_governor.rs
+    (crates/rivet-pipeline/src/pipeline/governor.rs); the live canaries in tests/live/live_governor.rs
     assert the same three markers against a REAL run, which is what keeps this
     file's copies honest.
     """

@@ -259,7 +259,7 @@ fn expanded_destination(
 }
 
 /// `--depth source`: read each passed export's delivery back against the source's own counts, or say why it cannot be.
-pub(crate) fn grade_against_source(
+pub fn grade_against_source(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
@@ -355,11 +355,11 @@ fn verdict_fails_exit(v: &ManifestVerification) -> bool {
 }
 
 /// Per-export verdict plus the resolved physical prefix the verifier looked at.
-pub(crate) struct ExportVerdict {
-    pub(crate) name: String,
-    pub(crate) resolved_prefix: String,
-    pub(crate) verification: ManifestVerification,
-    pub(crate) recorded_as: Option<(String, String)>,
+pub struct ExportVerdict {
+    pub name: String,
+    pub resolved_prefix: String,
+    pub verification: ManifestVerification,
+    pub recorded_as: Option<(String, String)>,
 }
 
 /// Render the destination's resolved prefix for human/JSON output.
@@ -687,19 +687,20 @@ fn render_json(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 /// Fixtures the validate tests share with the tests that grade a source read-back over the real engines.
-pub(crate) mod test_support {
+pub mod test_support {
     use super::*;
+    use crate::error::Result;
     use crate::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
         RunManifest,
     };
 
-    pub(crate) fn success_manifest(parts: Vec<ManifestPart>) -> RunManifest {
+    pub fn success_manifest(parts: Vec<ManifestPart>) -> Result<RunManifest> {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
-        let part_count = u32::try_from(parts.len()).unwrap();
-        RunManifest {
+        let part_count = u32::try_from(parts.len())?;
+        Ok(RunManifest {
             split_window: None,
             checksum_render: None,
             row_hash: None,
@@ -730,23 +731,23 @@ pub(crate) mod test_support {
             column_checksums: None,
             checksum_key_column: None,
             nulled_cells: None,
-        }
+        })
     }
 
     /// Land `manifest.json` + `_SUCCESS` at `prefix` via the public writer surface.
-    pub(crate) fn stage_dataset(prefix: &Path, m: &RunManifest) {
-        std::fs::create_dir_all(prefix).unwrap();
+    pub fn stage_dataset(prefix: &Path, m: &RunManifest) -> Result<()> {
+        std::fs::create_dir_all(prefix)?;
         let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
             destination_type: crate::config::DestinationType::Local,
             path: Some(prefix.to_string_lossy().into_owned()),
             ..Default::default()
-        })
-        .unwrap();
-        crate::pipeline::manifest_writer::write_manifest(&*dest, m).unwrap();
+        })?;
+        crate::pipeline::manifest_writer::write_manifest(&*dest, m)?;
+        Ok(())
     }
 
     /// A bare verdict for `export` at `uri`, recorded or not.
-    pub(crate) fn bare_verdict(export: &str, uri: &str, recorded: bool) -> ExportVerdict {
+    pub fn bare_verdict(export: &str, uri: &str, recorded: bool) -> ExportVerdict {
         ExportVerdict {
             name: export.into(),
             resolved_prefix: "out".into(),
@@ -947,7 +948,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
         let manifest_path = prefix.join(crate::manifest::MANIFEST_FILENAME);
@@ -988,7 +989,7 @@ mod tests {
     fn unmeetable_content_verify_is_refused_only_where_the_depth_reads_parts() {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
         let yaml = std::fs::read_to_string(&cfg).unwrap();
         std::fs::write(
@@ -1020,7 +1021,7 @@ mod tests {
     fn untracked_surplus_alone_keeps_exit_zero() {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         std::fs::write(prefix.join("rogue.parquet"), b"XX").unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
@@ -1051,7 +1052,7 @@ mod tests {
     fn json_warnings_array_is_empty_when_no_advisory_failures() {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
         let report = dir.path().join("report.json");
@@ -1080,8 +1081,8 @@ mod tests {
     fn multiplex_cdc_validates_each_table_sub_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("cdc");
-        stage_dataset(&base.join("alpha"), &success_manifest(Vec::new()));
-        stage_dataset(&base.join("beta"), &success_manifest(Vec::new()));
+        stage_dataset(&base.join("alpha"), &success_manifest(Vec::new()).unwrap()).unwrap();
+        stage_dataset(&base.join("beta"), &success_manifest(Vec::new()).unwrap()).unwrap();
         let cfg = write_multiplex_cfg(dir.path(), &base);
 
         let report = dir.path().join("report.json");
@@ -1125,8 +1126,12 @@ mod tests {
     fn single_table_cdc_certifies_snapshot_and_hides_its_untracked() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("cdc");
-        stage_dataset(&base, &success_manifest(Vec::new()));
-        stage_dataset(&base.join("snapshot"), &success_manifest(Vec::new()));
+        stage_dataset(&base, &success_manifest(Vec::new()).unwrap()).unwrap();
+        stage_dataset(
+            &base.join("snapshot"),
+            &success_manifest(Vec::new()).unwrap(),
+        )
+        .unwrap();
         let cfg = write_single_cdc_cfg(dir.path(), &base);
 
         let report = dir.path().join("report.json");
@@ -1184,8 +1189,9 @@ mod tests {
             content_fingerprint: "xxh3:1111111111111111".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
-        }]);
-        stage_dataset(&prefix, &m);
+        }])
+        .unwrap();
+        stage_dataset(&prefix, &m).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
@@ -1207,7 +1213,7 @@ mod tests {
     fn prefix_override_with_real_manifest_passes() {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
@@ -1293,7 +1299,7 @@ mod tests {
         );
 
         let partition = root.join("created_at=2026-03-01");
-        stage_dataset(&partition, &success_manifest(Vec::new()));
+        stage_dataset(&partition, &success_manifest(Vec::new()).unwrap()).unwrap();
         run_validate_command(
             crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
@@ -1339,12 +1345,13 @@ mod tests {
             content_fingerprint: "xxh3:1111111111111111".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
-        }]);
+        }])
+        .unwrap();
         m.column_checksums = Some(vec![crate::manifest::ColumnChecksum {
             name: "id".into(),
             checksum: "0".into(),
         }]);
-        stage_dataset(prefix, &m);
+        stage_dataset(prefix, &m).unwrap();
     }
 
     #[test]
@@ -1411,8 +1418,9 @@ mod tests {
             content_fingerprint: "xxh3:1111111111111111".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
-        }]);
-        stage_dataset(&prefix, &m);
+        }])
+        .unwrap();
+        stage_dataset(&prefix, &m).unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
         let report = dir.path().join("report.json");
@@ -1442,7 +1450,7 @@ mod tests {
     fn json_warning_entry_also_carries_its_code() {
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
-        stage_dataset(&prefix, &success_manifest(Vec::new()));
+        stage_dataset(&prefix, &success_manifest(Vec::new()).unwrap()).unwrap();
         std::fs::write(prefix.join("rogue.parquet"), b"XX").unwrap();
         let cfg = write_cfg(dir.path(), &prefix);
 
@@ -1522,7 +1530,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let prefix = dir.path().join("out");
-            let mut manifest = success_manifest(Vec::new());
+            let mut manifest = success_manifest(Vec::new()).unwrap();
             if keys == full_csv {
                 manifest.format = "csv".into();
             }
@@ -1532,7 +1540,7 @@ mod tests {
             if keys == full {
                 manifest.status = ManifestStatus::Failed;
             }
-            stage_dataset(&prefix, &manifest);
+            stage_dataset(&prefix, &manifest).unwrap();
             if advisory == Some("untracked_object") {
                 std::fs::write(prefix.join("rogue.parquet"), b"XX").unwrap();
             }

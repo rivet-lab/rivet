@@ -15,7 +15,7 @@ use std::path::Path;
 
 #[test]
 fn batch_writers_obtain_destinations_only_through_the_frame() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
     // module -> why it may call create_destination directly
     let allowed: &[(&str, &str)] = &[
         ("frame.rs", "the frame IS the door"),
@@ -69,8 +69,8 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
     // this fails HERE, naming the missing subject, instead of passing over a
     // tree that no longer contains it.
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/frame.rs"),
-        "src/pipeline/frame.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/frame.rs"),
+        "crates/rivet-pipeline/src/pipeline/frame.rs",
         "create_destination(",
         1,
         "If destination creation was renamed or moved off the frame, re-point this gate at \
@@ -81,7 +81,7 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
     let mut scanned = 0usize;
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src/pipeline") {
+        for entry in std::fs::read_dir(&dir).expect("read crates/rivet-pipeline/src/pipeline") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
@@ -109,14 +109,14 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
             }
         }
     }
-    // The walk itself is a subject: `src/pipeline` split into submodules once
+    // The walk itself is a subject: `crates/rivet-pipeline/src/pipeline` split into submodules once
     // already, and a gate that walks a directory which has moved out from under
     // it reports "no offenders" over zero files. 40+ modules today.
     super::nonvacuity::require_enumerated(
         scanned,
         20,
-        "non-allowlisted `.rs` files scanned under src/pipeline",
-        "The runners moved out of src/pipeline — walk wherever they live now.",
+        "non-allowlisted `.rs` files scanned under crates/rivet-pipeline/src/pipeline",
+        "The runners moved out of crates/rivet-pipeline/src/pipeline — walk wherever they live now.",
     );
     assert!(
         offenders.is_empty(),
@@ -144,8 +144,10 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
 /// resulting NUMBER is right; the value-level oracle would be a live pool run.
 #[test]
 fn the_pool_stamps_its_makespan_before_the_harm_snapshot_that_grades_it() {
-    let run_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline/run.rs");
-    let text = std::fs::read_to_string(&run_rs).expect("read src/pipeline/run.rs");
+    let run_rs =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/run.rs");
+    let text =
+        std::fs::read_to_string(&run_rs).expect("read crates/rivet-pipeline/src/pipeline/run.rs");
     let start = text
         .find("pub(crate) fn run_pool(")
         .expect("run_pool must exist — rename it here too if it moved");
@@ -209,8 +211,10 @@ fn the_pool_stamps_its_makespan_before_the_harm_snapshot_that_grades_it() {
 /// path.
 #[test]
 fn every_run_harm_bracket_close_is_preceded_by_its_window_stamp() {
-    let run_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline/run.rs");
-    let text = std::fs::read_to_string(&run_rs).expect("read src/pipeline/run.rs");
+    let run_rs =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/run.rs");
+    let text =
+        std::fs::read_to_string(&run_rs).expect("read crates/rivet-pipeline/src/pipeline/run.rs");
     // Function bodies, so a neighbour's stamp cannot answer for this one.
     let fn_starts: Vec<usize> = text
         .match_indices("\nfn ")
@@ -319,8 +323,10 @@ fn both_job_entry_points_bracket_the_source_harm_window() {
 /// The CDC drain returns before the batch script, so it must bracket its own window.
 #[test]
 fn the_cdc_drain_brackets_the_source_harm_window_and_captures_open_forensics() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline/cdc_job.rs");
-    let text = std::fs::read_to_string(&path).expect("read src/pipeline/cdc_job.rs");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/cdc_job.rs");
+    let text =
+        std::fs::read_to_string(&path).expect("read crates/rivet-pipeline/src/pipeline/cdc_job.rs");
     let start = text
         .find("pub(super) fn run_cdc_export(")
         .expect("run_cdc_export moved or was renamed");
@@ -410,8 +416,10 @@ fn body_of(text: &str, from: usize) -> &str {
 
 /// Assert each `(what, needle)` appears in the body of BOTH job entry points.
 fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
-    let job_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline/job.rs");
-    let text = std::fs::read_to_string(&job_rs).expect("read src/pipeline/job.rs");
+    let job_rs =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/job.rs");
+    let text =
+        std::fs::read_to_string(&job_rs).expect("read crates/rivet-pipeline/src/pipeline/job.rs");
 
     let mut offenders = Vec::new();
     // Since the post-plan script was unified (arch-roast 2026-08-21), an entry
@@ -470,11 +478,11 @@ fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
 /// Every part closes through `ExportSink::finish_writer`, the one path that writes the footer note.
 #[test]
 fn no_runner_closes_a_part_behind_finish_writers_back() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pipeline");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
     let mut offenders = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src/pipeline") {
+        for entry in std::fs::read_dir(&dir).expect("read crates/rivet-pipeline/src/pipeline") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
@@ -493,7 +501,10 @@ fn no_runner_closes_a_part_behind_finish_writers_back() {
             for (i, line) in product.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
                 if code.contains("writer.take()") {
-                    offenders.push(format!("src/pipeline/{rel}:{}", i + 1));
+                    offenders.push(format!(
+                        "crates/rivet-pipeline/src/pipeline/{rel}:{}",
+                        i + 1
+                    ));
                 }
             }
         }

@@ -11,16 +11,16 @@ use super::parent_ui::UiMessage;
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
 #[expect(clippy::expect_used)]
-pub(crate) fn install_in_process_tx(tx: Sender<UiMessage>) {
+pub fn install_in_process_tx(tx: Sender<UiMessage>) {
     *IN_PROCESS_TX.lock().expect("ipc tx mutex poisoned") = Some(tx);
 }
 
-pub(crate) fn clear_in_process_tx() {
+pub fn clear_in_process_tx() {
     *IN_PROCESS_TX.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// Hand a formatted `log` line to the in-process renderer while one owns the screen.
-pub(crate) fn route_log_line(line: String) -> bool {
+pub fn route_log_line(line: String) -> bool {
     let guard = IN_PROCESS_TX.lock().unwrap_or_else(|p| p.into_inner());
     guard
         .as_ref()
@@ -89,7 +89,7 @@ pub enum ChildEvent {
 impl ChildEvent {
     /// Name of the export this event refers to (used by the parent to route the event to the right card).
     #[allow(dead_code)]
-    pub fn export_name(&self) -> &str {
+    pub(crate) fn export_name(&self) -> &str {
         match self {
             ChildEvent::Started { export_name, .. }
             | ChildEvent::ProgressInit { export_name, .. }
@@ -100,7 +100,7 @@ impl ChildEvent {
 }
 
 /// `true` iff `RIVET_IPC_EVENTS` is set to a non-empty value (i.e., this process is a child spawned by a parent that wants events).
-pub fn ipc_events_enabled() -> bool {
+pub(crate) fn ipc_events_enabled() -> bool {
     ipc_events_enabled_from(crate::host_env::EnvVar::IpcEvents.var().ok().as_deref())
 }
 

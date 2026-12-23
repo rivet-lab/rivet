@@ -23,7 +23,7 @@ pub(crate) struct RunStore<'a> {
 
 impl<'a> RunStore<'a> {
     /// Start a finalize batch.
-    pub fn finalize(
+    pub(crate) fn finalize(
         state: &'a StateStore,
         plan: &'a ResolvedRunPlan,
         summary: &'a RunSummary,
@@ -38,19 +38,19 @@ impl<'a> RunStore<'a> {
     }
 
     /// Attach a cursor advance.
-    pub fn with_cursor(mut self, value: String) -> Self {
+    pub(crate) fn with_cursor(mut self, value: String) -> Self {
         self.cursor = Some(value);
         self
     }
 
     /// Attach the progression boundary update.
-    pub fn with_progression(mut self, p: Progression) -> Self {
+    pub(crate) fn with_progression(mut self, p: Progression) -> Self {
         self.progression = Some(p);
         self
     }
 
     /// Apply the batched writes in the canonical order.
-    pub fn commit(self) -> Result<()> {
+    pub(crate) fn commit(self) -> Result<()> {
         if let Some(cursor_val) = self.cursor.as_deref() {
             self.state
                 .update_with_column(&self.plan.progress_key(), cursor_val)?;

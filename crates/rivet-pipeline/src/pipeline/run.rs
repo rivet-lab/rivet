@@ -30,7 +30,7 @@ pub struct RunOptions<'a> {
 
 impl RunOptions<'_> {
     /// The options of an `apply` of a whole config: no validate, reconcile, params, parallel snapshots or strict.
-    pub(crate) fn apply(
+    pub fn apply(
         engines: crate::source::engine_interface::Engines,
         force: bool,
         resume: bool,

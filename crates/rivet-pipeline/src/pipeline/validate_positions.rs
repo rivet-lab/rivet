@@ -17,7 +17,7 @@ pub(crate) struct PositionCheck {
 }
 
 impl PositionCheck {
-    pub fn is_ok(&self) -> bool {
+    pub(crate) fn is_ok(&self) -> bool {
         self.violations.is_empty()
     }
 }
@@ -178,7 +178,7 @@ mod v016_checkpoint_compat {
     use crate::source::cdc::Position;
     use crate::source::cdc::order::{Key, Val};
 
-    const DIR: &str = "tests/fixtures/compat/v0.16";
+    const DIR: &str = "../../tests/fixtures/compat/v0.16";
 
     fn load(name: &str) -> Position {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

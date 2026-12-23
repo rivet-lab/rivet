@@ -41,7 +41,8 @@ mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
 pub(crate) mod retry {
     pub(crate) use crate::error::retry::is_transient;
-    pub use crate::error::retry::{Attempt, RetryClass, classify_error, should_retry};
+    pub(crate) use crate::error::retry::{Attempt, should_retry};
+    pub use crate::error::retry::{RetryClass, classify_error};
     pub(crate) use crate::tuning::retry_backoff_ms;
 }
 pub(crate) mod run;
@@ -152,7 +153,7 @@ pub use run::{RunOptions, run};
 pub(crate) use crate::config::resolve::format_bytes;
 
 /// Strip the trailing recovery-hint portion of a chunked-pipeline error message produced by `pipeline::chunked`.
-pub(crate) fn strip_chunked_recovery_hint(msg: &str) -> (&str, bool) {
+pub fn strip_chunked_recovery_hint(msg: &str) -> (&str, bool) {
     let cut = msg.rfind("`rivet ").and_then(|last| msg[..last].find("; "));
     match cut {
         Some(at) => (&msg[..at], true),

@@ -6,7 +6,7 @@
 //! per-engine URL/Rig constructor — everything else is shared. This closes the
 //! coverage gap the `docs/chunking-matrix.yaml` ledger records: several guards
 //! (sparse bail/warn, NULL-keyed bail) had ZERO engine-level tests, only
-//! unit coverage inside `src/pipeline/chunked/detect.rs`.
+//! unit coverage inside `crates/rivet-pipeline/src/pipeline/chunked/detect.rs`.
 //!
 //! First scenario: the sparse-key guard — the exact footgun that shipped. A key
 //! whose SPAN vastly exceeds its row count makes range chunking explode into

@@ -253,7 +253,7 @@ fn collect_plan_warnings(summary: &RunSummary) -> Vec<PlanWarningEntry> {
 }
 
 /// Render the operator-friendly Markdown form of a [`RunReport`].
-pub fn render_markdown(r: &RunReport) -> String {
+pub(crate) fn render_markdown(r: &RunReport) -> String {
     let mut out = String::with_capacity(1024);
 
     out.push_str(&format!("# Rivet run: `{}`\n\n", r.run_id));

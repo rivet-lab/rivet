@@ -129,7 +129,7 @@ shapes:
     postgres:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
@@ -147,7 +147,7 @@ shapes:
     mssql:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
@@ -155,12 +155,12 @@ shapes:
     mongo:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
         rule itself is engine-agnostic for the same reason. Graded on mysql; see that cell.
-    oracle: { na: "na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`, src/pipeline/cdc/sink.rs), not in the Oracle adapter: no engine can reach a different fold, so it is proven once on the fixture that drives it rather than once per engine" }
+    oracle: { na: "na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`, crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in the Oracle adapter: no engine can reach a different fold, so it is proven once on the fixture that drives it rather than once per engine" }
 
   - id: runs_the_engine_default_configuration
     what: >

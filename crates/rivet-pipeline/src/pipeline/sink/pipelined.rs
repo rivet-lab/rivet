@@ -30,7 +30,7 @@ pub(crate) struct PipelinedSink {
 
 impl PipelinedSink {
     /// Returns `true` when the pipelined write path is requested.
-    pub fn enabled() -> bool {
+    pub(crate) fn enabled() -> bool {
         Self::configured_depth().is_some()
     }
 
@@ -50,7 +50,7 @@ impl PipelinedSink {
     }
 
     /// Spawn the encode worker.
-    pub fn spawn(plan: &ResolvedRunPlan) -> Result<Self> {
+    pub(crate) fn spawn(plan: &ResolvedRunPlan) -> Result<Self> {
         let nulled_cells = std::sync::Arc::clone(&plan.nulled_cells);
         let plan = plan.clone();
         let depth = Self::configured_depth().unwrap_or(DEFAULT_CHANNEL_DEPTH);
@@ -118,7 +118,7 @@ impl PipelinedSink {
     }
 
     /// Close the channel, join the worker, and recover the populated `ExportSink`.
-    pub fn finish(mut self) -> Result<ExportSink> {
+    pub(crate) fn finish(mut self) -> Result<ExportSink> {
         self.tx.take();
         let Some(handle) = self.worker.take() else {
             crate::rivet_bail!(

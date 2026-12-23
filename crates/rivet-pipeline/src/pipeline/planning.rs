@@ -18,7 +18,7 @@ use super::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct PlanFlags {
+pub struct PlanFlags {
     pub validate: bool,
     pub reconcile: bool,
     pub resume: bool,
@@ -38,7 +38,7 @@ impl PlanFlags {
 }
 
 /// One batch export as run would plan it: its plan and the non-refusing diagnostics.
-pub(crate) struct PlannedExport {
+pub struct PlannedExport {
     pub plan: ResolvedRunPlan,
     pub diags: Vec<Diagnostic>,
 }
@@ -292,13 +292,13 @@ pub(crate) fn select_exports(
 }
 
 /// The engine assembly and the shared source connection (or why it failed) one export is planned and admitted against.
-pub(crate) struct Probe<'a> {
-    pub(crate) engines: crate::source::engine_interface::Engines,
-    pub(crate) src: &'a mut std::result::Result<Box<dyn Source>, String>,
+pub struct Probe<'a> {
+    pub engines: crate::source::engine_interface::Engines,
+    pub src: &'a mut std::result::Result<Box<dyn Source>, String>,
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
-pub(crate) fn plan_and_admit(
+pub fn plan_and_admit(
     Probe { engines, src }: Probe<'_>,
     state: Option<&StateStore>,
     config: &Config,
@@ -369,7 +369,7 @@ fn refuse_recorded_unit(
 }
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
-pub(crate) fn plan_run(
+pub fn plan_run(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
@@ -451,7 +451,7 @@ pub(crate) fn plan_run(
 }
 
 /// The stream-side verdict of each CDC export, with any baseline leg it still has pending: the refusal `check` raises and `run` raises when its stream opens.
-pub(crate) fn stream_verdicts(
+pub fn stream_verdicts(
     config: &Config,
     refuse: impl Fn(&ExportConfig, &crate::types::ColumnOverrides) -> Result<()>,
 ) -> Vec<(String, Result<()>)> {
@@ -485,7 +485,7 @@ pub(crate) fn build_plan_coded(
 }
 
 /// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
-pub(crate) fn missing_relation_of(
+pub fn missing_relation_of(
     export: &crate::config::ExportConfig,
 ) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
     move |e| {
@@ -498,46 +498,46 @@ pub(crate) fn missing_relation_of(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 /// Fixtures the planning tests share with the tests that grade planning over the real engines.
-pub(crate) mod test_support {
+pub mod test_support {
     use crate::config::{Config, ExportConfig};
+    use crate::error::Result;
 
-    pub(crate) fn one_export_config(source_type: &str, extra: &str) -> Config {
+    pub fn one_export_config(source_type: &str, extra: &str) -> Result<Config> {
         Config::from_yaml(&format!(
             "source: {{ type: {source_type}, url: \"{source_type}://u:p@127.0.0.1:1/db\"{extra} }}\n\
              exports:\n\
              \x20 - name: e\n    table: t\n    mode: full\n    format: parquet\n\
              \x20   destination: {{ type: local, path: ./out }}\n"
         ))
-        .expect("the fixture config loads")
     }
 
-    pub(crate) fn stream_leg(config: &Config) -> ExportConfig {
+    pub fn stream_leg(config: &Config) -> ExportConfig {
         let mut export = config.exports[0].clone();
         export.snapshot_parent = Some("parent".into());
         export
     }
 
     /// A stream leg of `config` that names `parent` as its snapshot parent.
-    pub(crate) fn named_leg(config: &Config, parent: &str) -> ExportConfig {
+    pub fn named_leg(config: &Config, parent: &str) -> ExportConfig {
         let mut export = stream_leg(config);
         export.snapshot_parent = Some(parent.into());
         export
     }
 
     /// The captured WARN lines that mention the export `parent`.
-    pub(crate) fn warnings_of(parent: &str) -> Vec<String> {
+    pub fn warnings_of(parent: &str) -> Vec<String> {
         crate::test_stub::warn_log::install_warn_capture();
         crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
     }
 
     /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
-    pub(crate) fn declared_text_leg(parent: &str) -> (Config, ExportConfig) {
-        let mut config = one_export_config("postgres", "");
+    pub fn declared_text_leg(parent: &str) -> Result<(Config, ExportConfig)> {
+        let mut config = one_export_config("postgres", "")?;
         config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
         let leg = named_leg(&config, parent);
-        (config, leg)
+        Ok((config, leg))
     }
 }
 
@@ -605,7 +605,7 @@ mod tests {
     /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.
     #[test]
     fn either_validation_flag_makes_the_batch_plan_refuse_an_unmeetable_content_verify() {
-        let mut config = one_export_config("postgres", "");
+        let mut config = one_export_config("postgres", "").unwrap();
         config.exports[0].verify = crate::config::VerifyMode::Content;
         for (validate, reconcile) in [(true, false), (false, true)] {
             let flags = PlanFlags {
@@ -632,7 +632,7 @@ mod tests {
     /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.
     #[test]
     fn admit_columns_refuses_a_lossy_column_only_under_strict() {
-        let config = one_export_config("postgres", "");
+        let config = one_export_config("postgres", "").unwrap();
         let plan = crate::plan::test_support::test_plan();
         let admit = |strict: bool| {
             admit_columns(
@@ -677,7 +677,7 @@ mod tests {
                 },
             )
         };
-        let config = one_export_config("postgres", "");
+        let config = one_export_config("postgres", "").unwrap();
         let admit = |m: TypeMapping, format: FormatType, strict: bool| {
             let mut plan = crate::plan::test_support::test_plan();
             plan.format = format;
@@ -750,7 +750,7 @@ mod tests {
     /// A CDC baseline leg declaring text over a PostgreSQL date is refused by code with the column, the native type and the remedy.
     #[test]
     fn a_baseline_leg_declaring_text_over_a_postgres_date_is_refused_with_the_remedy() {
-        let config = one_export_config("postgres", "");
+        let config = one_export_config("postgres", "").unwrap();
         let err = refuse_text_the_stream_renders_otherwise(
             &config,
             &stream_leg(&config),
@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn an_unreachable_source_leaves_the_text_guard_with_one_masked_warning() {
         crate::test_stub::warn_log::install_warn_capture();
-        let pg = one_export_config("postgres", "");
+        let pg = one_export_config("postgres", "").unwrap();
         let leg = named_leg(&pg, "warn_connect");
         assert!(run(&pg, &leg, &declared_text_plan("d"), unreachable).is_ok());
         let said = warnings_of("warn_connect");
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn a_failed_describe_leaves_the_text_guard_with_one_masked_warning() {
         crate::test_stub::warn_log::install_warn_capture();
-        let pg = one_export_config("postgres", "");
+        let pg = one_export_config("postgres", "").unwrap();
         let leg = named_leg(&pg, "warn_describe");
         let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
             Ok(Box::new(describe_fails()))
@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn the_callers_probe_answers_the_check_without_a_second_connection() {
         crate::test_stub::warn_log::install_warn_capture();
-        let pg = one_export_config("postgres", "");
+        let pg = one_export_config("postgres", "").unwrap();
         let column = crate::types::SourceColumn::simple("d", "date", true);
         let mapping =
             crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Date);
@@ -879,7 +879,7 @@ mod tests {
     /// The caller's probe reaches the text guard through the batch plan: a date declared text is refused on it, with no second connection to fall back on.
     #[test]
     fn the_batch_plan_hands_its_probe_to_the_text_guard() {
-        let (config, leg) = declared_text_leg("planned_probe");
+        let (config, leg) = declared_text_leg("planned_probe").unwrap();
         let err = plan_batch_export(
             crate::pipeline::TEST_ENGINES,
             Some(&mut date_probe()),
@@ -902,8 +902,8 @@ mod tests {
     #[test]
     fn the_inputs_next_to_an_unchecked_leg_stay_silent() {
         crate::test_stub::warn_log::install_warn_capture();
-        let pg = one_export_config("postgres", "");
-        let mysql = one_export_config("mysql", "");
+        let pg = one_export_config("postgres", "").unwrap();
+        let mysql = one_export_config("mysql", "").unwrap();
         let mut int_only = crate::plan::test_support::test_plan();
         int_only.column_overrides = [("d".to_string(), crate::types::RivetType::Int64)].into();
         let cases: [(&str, &Config, ExportConfig, ResolvedRunPlan); 6] = [
@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn the_inputs_next_to_a_refused_baseline_declaration_are_admitted() {
         let date = || connect_to("date", crate::types::RivetType::Date);
-        let pg = one_export_config("postgres", "");
+        let pg = one_export_config("postgres", "").unwrap();
         assert!(
             run(&pg, &pg.exports[0], &declared_text_plan("d"), date()).is_ok(),
             "no snapshot parent"
@@ -1005,7 +1005,7 @@ mod tests {
             .is_ok(),
             "an unreachable source"
         );
-        let mysql = one_export_config("mysql", "");
+        let mysql = one_export_config("mysql", "").unwrap();
         assert!(
             run(
                 &mysql,
@@ -1139,8 +1139,8 @@ mod tests {
     #[test]
     fn the_cdc_baseline_guard_reads_the_catalog_only_where_it_can_refuse() {
         use crate::types::RivetType;
-        let mssql = one_export_config("mssql", "");
-        let pg = one_export_config("postgres", "");
+        let mssql = one_export_config("mssql", "").unwrap();
+        let pg = one_export_config("postgres", "").unwrap();
         assert_eq!(mssql.source.source_type, crate::config::SourceType::Mssql);
         let mut leg = mssql.exports[0].clone();
         leg.snapshot_parent = Some("parent".into());
@@ -1181,7 +1181,7 @@ mod tests {
     fn an_unreadable_sql_server_baseline_leg_warns_unchecked() {
         use crate::types::RivetType;
         crate::test_stub::warn_log::install_warn_capture();
-        let mssql = one_export_config("mssql", "");
+        let mssql = one_export_config("mssql", "").unwrap();
         let mut plan = crate::plan::test_support::test_plan();
         plan.column_overrides = declare(RivetType::Text);
         let leg = named_leg(&mssql, "mssql_no_probe");
@@ -1221,7 +1221,7 @@ mod tests {
     fn a_sql_server_baseline_leg_connects_only_to_check_a_text_declaration() {
         use crate::types::{RivetType, TimeUnit};
         crate::test_stub::warn_log::install_warn_capture();
-        let mssql = one_export_config("mssql", "");
+        let mssql = one_export_config("mssql", "").unwrap();
         let mut plan = crate::plan::test_support::test_plan();
         plan.column_overrides = declare(RivetType::Timestamp {
             unit: TimeUnit::Nanosecond,

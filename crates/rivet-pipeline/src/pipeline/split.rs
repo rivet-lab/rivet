@@ -92,7 +92,7 @@ fn probes_null_keys(giant: &ExportConfig) -> bool {
 }
 
 /// Probe the giant's key span and realize the split into `n` range sub-exports.
-pub(crate) fn probe_and_synthesize(
+pub fn probe_and_synthesize(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     giant: &ExportConfig,

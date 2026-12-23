@@ -12,7 +12,7 @@ pub(crate) use crate::redact::sanitize_terminal;
 
 /// One unit of work for the UI thread.
 #[derive(Debug)]
-pub(crate) enum UiMessage {
+pub enum UiMessage {
     Event(ChildEvent),
     /// A formatted `log` line from this process while the renderer owns the screen.
     Log(String),
@@ -24,7 +24,7 @@ pub(crate) enum UiMessage {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum ChildWaitStatus {
+pub enum ChildWaitStatus {
     Success,
     Failed(String),
 }
@@ -536,8 +536,8 @@ fn fmt_duration_ms(ms: i64) -> String {
 }
 
 /// Serialises the tests that assert on the process-wide `destination::TRANSIENT_RETRIES` counter by DELTA.
-#[cfg(test)]
-pub(crate) fn retry_counter_test_lock() -> &'static std::sync::Mutex<()> {
+#[cfg(any(test, feature = "testkit"))]
+pub fn retry_counter_test_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     &LOCK
 }

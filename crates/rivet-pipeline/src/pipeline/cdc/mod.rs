@@ -9,7 +9,7 @@ use crate::source::cdc::{
 };
 
 /// One table's destination wiring for a capture — see [`CdcCapture::outputs`].
-pub(crate) struct CaptureOutput<'a> {
+pub struct CaptureOutput<'a> {
     pub table: String,
     pub dest: &'a dyn crate::destination::Destination,
     pub dest_uri: String,
@@ -28,7 +28,7 @@ pub(crate) struct CaptureOutput<'a> {
 /// Everything needed to capture a change stream to typed files, assembled once.
 pub(crate) type SchemaGate<'a> = dyn Fn(&str, &[crate::types::TypeMapping]) -> Result<()> + 'a;
 
-pub(crate) struct CdcCapture<'a> {
+pub struct CdcCapture<'a> {
     /// `exports[].name` — recorded into each manifest's `export_family` so the load's shared-prefix guard groups the drain with its snapshot leg by what was WRITTEN, not by re-deriving it from the table string.
     pub export_name: String,
     pub cdc_cfg: CdcConfig,
@@ -51,13 +51,13 @@ pub(crate) struct CdcCapture<'a> {
 }
 
 /// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
-pub(crate) enum CaptureMeta<'a> {
+pub enum CaptureMeta<'a> {
     Lent(&'a mut (dyn crate::source::Source + 'static)),
     Open(&'static dyn crate::source::engine_interface::EngineInterface),
 }
 
 /// The resolver of the `open` stream's schema on the connection `meta` names; every engine judges a denied read.
-pub(crate) fn schema_resolver<'s>(
+pub fn schema_resolver<'s>(
     engines: crate::source::engine_interface::Engines,
     meta: CaptureMeta<'s>,
     open: &'static dyn crate::source::engine_interface::EngineInterface,
@@ -79,7 +79,7 @@ type Probe = (
 );
 
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
-pub(crate) fn run_capture(
+pub fn run_capture(
     engines: crate::source::engine_interface::Engines,
     cap: CdcCapture<'_>,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,

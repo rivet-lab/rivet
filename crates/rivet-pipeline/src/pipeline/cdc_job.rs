@@ -10,7 +10,7 @@ use crate::source::cdc::{CdcConfig, CdcEngineOpts, DrainMode};
 use crate::state::StateStore;
 
 /// The byte-rollover budget one export runs under.
-pub(crate) fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
+pub fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
     mb.map(|mb| mb * 1024 * 1024)
         .or(Some(DEFAULT_CDC_ROLLOVER_MEMORY_BYTES))
 }
@@ -270,7 +270,7 @@ fn file_anchor_of(
 }
 
 /// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
-pub(crate) fn refuse_mixed_id_types(
+pub fn refuse_mixed_id_types(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
@@ -365,7 +365,7 @@ fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
 }
 
 /// Read the account's grants once for a `columns_from: grants` MySQL, PostgreSQL, SQL Server, Oracle or MongoDB CDC run.
-pub(crate) fn resolve_grants(
+pub fn resolve_grants(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
@@ -514,7 +514,7 @@ pub(crate) fn refuse_unmet_prerequisites(
 }
 
 /// The baseline legs `run` would execute, read from the destination's `_SUCCESS` marker alone, with no state opened.
-pub(crate) fn pending_snapshot_legs(
+pub fn pending_snapshot_legs(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
@@ -547,7 +547,7 @@ pub(crate) fn pending_snapshot_legs(
 }
 
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
-pub(crate) fn initial_snapshot_pending(
+pub fn initial_snapshot_pending(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,

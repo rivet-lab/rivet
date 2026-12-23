@@ -383,7 +383,7 @@ impl ExportSink {
         self.checksum_key_col.and(self.cursor_column.clone())
     }
 
-    pub fn new(plan: &ResolvedRunPlan) -> Result<Self> {
+    pub(crate) fn new(plan: &ResolvedRunPlan) -> Result<Self> {
         let tmp = tempfile::NamedTempFile::new()?;
         let exported_at_us = chrono::Utc::now().timestamp_micros();
         #[expect(clippy::wildcard_enum_match_arm)]
@@ -481,7 +481,7 @@ impl ExportSink {
         })
     }
 
-    pub fn maybe_split(&mut self) -> Result<()> {
+    pub(crate) fn maybe_split(&mut self) -> Result<()> {
         let written = self.writer.as_ref().map(|w| w.bytes_written()).unwrap_or(0);
         if seeded!(
             "max-file-size-never-checked",
@@ -547,7 +547,7 @@ impl ExportSink {
         Ok(())
     }
 
-    pub fn track_quality(&mut self, batch: &RecordBatch) -> Result<()> {
+    pub(crate) fn track_quality(&mut self, batch: &RecordBatch) -> Result<()> {
         self.quality.track(batch)
     }
 
@@ -609,7 +609,7 @@ impl ExportSink {
     }
 
     /// Update the running per-column max byte length for string/binary columns.
-    pub fn track_checksum(&mut self, batch: &RecordBatch) {
+    pub(crate) fn track_checksum(&mut self, batch: &RecordBatch) {
         use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
         if self.format_type != FormatType::Parquet {
             return;
@@ -627,7 +627,7 @@ impl ExportSink {
         }
     }
 
-    pub fn track_shape(&mut self, batch: &RecordBatch) {
+    pub(crate) fn track_shape(&mut self, batch: &RecordBatch) {
         use arrow::array::{BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
         use arrow::datatypes::DataType;
 
@@ -672,7 +672,7 @@ impl ExportSink {
 
     /// This sink's own verdict; the product grades the run-wide merge at the finalize seam.
     #[cfg(test)]
-    pub fn run_quality_checks(&self) -> Vec<crate::quality::QualityIssue> {
+    pub(crate) fn run_quality_checks(&self) -> Vec<crate::quality::QualityIssue> {
         self.quality.issues(self.total_rows)
     }
 

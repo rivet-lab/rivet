@@ -197,7 +197,7 @@ impl ManifestBuilder {
 }
 
 /// Compute both part-body hashes in a **single pass** over the file.
-pub fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
+pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
     use base64::Engine as _;
     use md5::{Digest, Md5};
     use xxhash_rust::xxh3::Xxh3;
@@ -220,7 +220,7 @@ pub fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
 }
 
 /// Capture the run's schema fingerprint on the summary.
-pub fn record_run_schema_fingerprint(
+pub(crate) fn record_run_schema_fingerprint(
     summary: &mut crate::pipeline::summary::RunSummary,
     dest_schema: &arrow::datatypes::Schema,
 ) {
@@ -233,7 +233,7 @@ pub fn record_run_schema_fingerprint(
 
 /// What [`record_committed_part_with_fingerprint`] did to the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecordedPart {
+pub(crate) struct RecordedPart {
     /// True iff an existing entry with the same path was refreshed in place.
     pub deduped: bool,
     /// The manifest id of the entry (existing on a dedup, freshly minted else).
@@ -242,7 +242,7 @@ pub struct RecordedPart {
 
 /// Same as [`record_committed_part`] but with a precomputed fingerprint.
 #[must_use]
-pub fn record_committed_part_with_fingerprint(
+pub(crate) fn record_committed_part_with_fingerprint(
     summary: &mut RunSummary,
     relative_path: String,
     rows: i64,

@@ -2060,7 +2060,7 @@ def self_test() -> int:
     assert seam_map_verdict(["docs/a.md", "tests/offline/z.rs"], step, docs, docs, "", here)[0] == "N/A", "a path the map neither names nor sits beside is not graded"
     for graded in ("tests/live/other.rs", "docs/seams.yaml", "src/sql/other.rs", "docs/adr/0044-x.md", "tests/offline_suite.rs"):
         assert seam_map_verdict([graded], step, docs, docs, "", here)[0] == "FAIL", f"{graded} is a path the map names, sits beside or grades"
-    assert seam_map_verdict(["src/pipeline/job.rs"], step, more, more, "", here)[0] == "FAIL", "a map that names a file of src/ grades all of src/"
+    assert seam_map_verdict(["crates/rivet-pipeline/src/pipeline/job.rs"], step, more, more, "", here)[0] == "FAIL", "a map that names a file of src/ grades all of src/"
     assert sm(step, docs, docs, "## Why\n") == "FAIL", "an ADR step on mapped paths that leaves the map and says nothing must fail"
     assert sm(step, docs, docs, None) == "DECLARE", "make pr-ready without --body asks"
     assert sm(step, docs, more) == "PASS", "a changed map row passes"

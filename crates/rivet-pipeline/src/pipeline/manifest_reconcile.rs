@@ -37,7 +37,7 @@ pub enum PartPresence {
 
 /// One committed part's reconciliation outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartCheck {
+pub(crate) struct PartCheck {
     pub part_id: u32,
     pub path: String,
     pub presence: PartPresence,
@@ -45,7 +45,7 @@ pub struct PartCheck {
 
 /// The full outcome of comparing a manifest to a destination listing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Reconciliation {
+pub(crate) struct Reconciliation {
     /// Per committed part, in manifest order.
     pub per_part: Vec<PartCheck>,
     /// Surplus objects under the prefix that no committed part claims and that are not Rivet-internal sidecars (manifest / `_SUCCESS` / doctor probe / quarantine).
@@ -53,7 +53,7 @@ pub struct Reconciliation {
 }
 
 /// Compare `manifest` against the destination `listing` (keys joined under `manifest_dir`).
-pub fn reconcile_manifest_against_listing(
+pub(crate) fn reconcile_manifest_against_listing(
     manifest: &RunManifest,
     listing: &[ObjectMeta],
     manifest_dir: &str,
