@@ -277,7 +277,13 @@ to `month`. A whole-table (`OVERWRITE`) load fills a `<table>__rivet_staging` ta
 first and compares its row count with the count the runs declare; a wrong count
 fails the load and leaves `<table>` as it was. Then one
 zero-copy `CLONE` swaps it in, with the description, labels and column
-descriptions `<table>` had; row access policies are not kept. The one
+descriptions `<table>` had, and its row access policies with their filters and
+grantees. A table that has row access policies needs a loading credential that
+may read and create them (`roles/bigquery.dataOwner` on the dataset, or a role
+with `bigquery.rowAccessPolicies.list`, `getIamPolicy`, `create`,
+`setIamPolicy` and `delete`) and that sees every row through them (a policy
+that grants it `FILTER USING (TRUE)`); without either the load fails and
+`<table>` stays as it was. The one
 shape nothing splits is a single file wider than 4,000 partitions (dates
 uncorrelated with the read key): that is refused before any job, naming the
 file and the granularity that fits.
