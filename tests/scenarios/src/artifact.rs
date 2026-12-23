@@ -12,9 +12,9 @@ pub const HEADER: &str = "\
 #
 # dev/pytools/scenario_artifacts.py runs each scenario on each of its `engines`, snapshots every
 # artifact class and compares the snapshot with `expect`: a count, a bound (\">0\", \">=2\"), or
-# `[]`, must be empty. An engine under `gaps:` could run the scenario and has no driver in the
-# runner yet; the runner prints and counts these. An engine under `refused:` is one the product
-# refuses the named capability.
+# `[]`, must be empty. An engine under `gaps:` could run the scenario and is missing from the
+# runner's own tables of stands (`driver_gap`); the runner prints and counts these. An engine under
+# `refused:` is one the product refuses the named capability.
 
 ";
 
@@ -86,19 +86,13 @@ impl Expected {
     }
 }
 
-/// One lifecycle scenario: what it does, what it needs of an engine, the engines the runner cannot drive it on yet, and what it must leave.
+/// One lifecycle scenario: what it does, what it needs of an engine, and what it must leave.
 #[derive(Clone, Copy, Debug)]
 pub struct ArtifactScenario {
     pub id: &'static str,
     pub what: &'static str,
     pub needs: &'static [Capability],
-    pub open: &'static [(SourceType, &'static str)],
     pub expect: &'static [(ArtifactClass, Expected)],
-}
-
-/// Why the runner drives no scenario at all on `engine`, or `None` where it has a seeded source.
-pub fn undriven(engine: SourceType) -> Option<&'static str> {
-    (engine == SourceType::Oracle).then_some("the runner has no Oracle golden-seed mapping")
 }
 
 impl ArtifactScenario {
@@ -110,32 +104,9 @@ impl ArtifactScenario {
             .find(|&n| engine.refusal(n).is_some())
     }
 
-    /// Whether the product runs what the scenario does on `engine`.
-    pub fn admits(&self, engine: SourceType) -> bool {
-        self.refused(engine).is_none()
-    }
-
-    /// Why an admitted `engine` is not run yet, or `None` when the runner drives it.
-    fn gap(&self, engine: SourceType) -> Option<&'static str> {
-        let own = self.open.iter().find(|(e, _)| *e == engine);
-        own.map(|(_, why)| *why).or_else(|| undriven(engine))
-    }
-
-    /// The engines the runner drives the scenario on.
-    pub fn engines(&self) -> Vec<SourceType> {
-        SourceType::ALL
-            .into_iter()
-            .filter(|&e| self.admits(e) && self.gap(e).is_none())
-            .collect()
-    }
-
-    /// The admitted engines the runner does not drive yet, each with the reason.
-    pub fn gaps(&self) -> Vec<(SourceType, &'static str)> {
-        SourceType::ALL
-            .into_iter()
-            .filter(|&e| self.admits(e))
-            .filter_map(|e| self.gap(e).map(|why| (e, why)))
-            .collect()
+    /// Whether the scenario reads the change stream, which the runner drives through the CDC stands.
+    pub fn streams(&self) -> bool {
+        self.needs.contains(&Capability::Mode(ExportMode::Cdc))
     }
 }
 
@@ -146,24 +117,12 @@ const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 /// What a scenario that loads a change stream needs.
 const CDC_LOADED: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcLoad];
 
-/// The runner's change-stream drivers speak SQL to the CDC stands.
-const MONGO_STREAM: (SourceType, &str) = (
-    SourceType::Mongo,
-    "the runner has no MongoDB change-stream driver",
-);
-/// The keyset scenarios on SQL Server.
-const MSSQL_KEYSET: (SourceType, &str) = (
-    SourceType::Mssql,
-    "the runner's keyset key is not wired for the SQL Server seed table",
-);
-
 /// Every scenario, in matrix order.
 pub const SCENARIOS: &[ArtifactScenario] = &[
     ArtifactScenario {
         id: "clean_full",
         what: "a plain `mode: full` export against the golden seed, no checkpoint, no load.",
         needs: &[],
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::RunStatusTerminal, Expected::Exactly(1)),
@@ -180,7 +139,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "clean_chunked",
         what: "range-chunked export over the seed's integer PK, no checkpoint.",
         needs: CHUNKED,
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::PartsOnDisk, Expected::AtLeast(1)),
@@ -195,7 +153,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "clean_chunked_checkpoint",
         what: "chunk-checkpoint export, clean. The checkpoint plan is recorded and every task completes.",
         needs: CHUNKED,
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::ChunkRunRows, Expected::Exactly(1)),
@@ -209,10 +166,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "crash_then_resume",
         what: "crash mid-chunk (`RIVET_TEST_PANIC_AT=after_chunk_file:0`), then `run --resume`. THE scenario that caught the ledger leak: the resume opens a row under a fresh id, adopts the prior one, and must close BOTH.",
         needs: CHUNKED,
-        open: &[(
-            SourceType::Mssql,
-            "the crash and resume is not wired for SQL Server in the runner",
-        )],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::ChunkTaskRunning, Expected::Empty),
@@ -224,7 +177,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "keyset_parallel_clean",
         what: "parallel keyset over the seed's unique key.",
         needs: CHUNKED,
-        open: &[MSSQL_KEYSET],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::PartsOnDisk, Expected::AtLeast(1)),
@@ -238,13 +190,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "keyset_parallel_worker_error",
         what: "one worker errors (`RIVET_TEST_ERROR_AT=keyset_parallel_worker:2`). The successful ranges' parts are durable and MUST be counted — the retry guard reads files_committed and nothing else.",
         needs: CHUNKED,
-        open: &[
-            (
-                SourceType::Mysql,
-                "the injected worker error is wired for PostgreSQL only",
-            ),
-            MSSQL_KEYSET,
-        ],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::PartsOnDisk, Expected::AtLeast(1)),
@@ -257,7 +202,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "incremental_twice",
         what: "two incremental runs over a cursor column, the second after new rows.",
         needs: &[],
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::ExportMetricsRows, Expected::Exactly(2)),
@@ -269,7 +213,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "cdc_until_current_twice",
         what: "two bounded CDC cycles into one prefix. Both runs' parts must survive — the sink names parts run-uniquely so cycle 2 cannot clobber cycle 1.",
         needs: CDC,
-        open: &[MONGO_STREAM],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::CheckpointFile, Expected::Exactly(1)),
@@ -281,7 +224,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "cdc_initial_snapshot",
         what: "`initial: snapshot` — the synthesized leg plus the drain, sharing a prefix by design. The leg's family must be its PARENT export, or the load refuses rivet's own output.",
         needs: CDC,
-        open: &[MONGO_STREAM],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::CheckpointFile, Expected::Exactly(1)),
@@ -292,7 +234,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "load_full_replace",
         what: "export then load into the warehouse, replace semantics. Warehouse-bound: BigQuery credentials, else a named skip.",
         needs: &[],
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::LoadRunRows, Expected::Exactly(1)),
@@ -303,7 +244,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "load_cdc_append_twice",
         what: "two CDC load cycles. Each terminal source run is recorded consumed exactly once — the second load must not re-append the first cycle. `loaded_source_run_ids` is a bound because the first, anchoring run captures nothing on SQL Server, and a run with no files is not recorded as consumed. Warehouse-bound: BigQuery credentials, else a named skip.",
         needs: CDC_LOADED,
-        open: &[MONGO_STREAM],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::LoadRunRows, Expected::Exactly(2)),
@@ -314,7 +254,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "load_racing_an_active_run",
         what: "a load fired while a source run is still `running` on the prefix. The in-flight run must NOT enter the skip set — its manifest can still grow, and recording it strands every part written afterwards. Warehouse-bound: BigQuery credentials, else a named skip.",
         needs: CDC_LOADED,
-        open: &[MONGO_STREAM],
         expect: &[
             (ArtifactClass::LoadedSourceRunIds, Expected::Exactly(0)),
             (ArtifactClass::LoadRunRows, Expected::Exactly(1)),
@@ -324,7 +263,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "load_after_a_failed_run",
         what: "a Failed manifest sits under the prefix beside successful runs. The successful ones must still load — nothing ever deletes a terminal manifest, so a blocking check is a permanent stall. MUST be driven in an APPEND mode: in `full` the loader takes `latest_full` (the newest manifest only), so the Failed one never reaches `reconcile` and the scenario grades nothing — verified by re-introducing the defect against a `full` fixture and watching the cell stay GREEN. The aborted export runs twice, and the first of the two loads creates the append target. Warehouse-bound: BigQuery credentials, else a named skip.",
         needs: &[],
-        open: &[],
         expect: &[
             (ArtifactClass::ManifestsNonSuccess, Expected::AtLeast(1)),
             (ArtifactClass::LoadRunRows, Expected::Exactly(2)),
@@ -335,7 +273,6 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         id: "gc_orphans_after_crash",
         what: "gc with a crash orphan and a live run present: the orphan goes, the live run's parts stay. Warehouse-bound: BigQuery credentials, else a named skip.",
         needs: &[],
-        open: &[],
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
             (ArtifactClass::ManifestsSuccess, Expected::AtLeast(1)),

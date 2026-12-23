@@ -60,7 +60,7 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
 }
 
-/// The scenario-artifact matrix as the generator reads it: the classes and every scenario with its engines, gaps and expectations.
+/// The scenario-artifact matrix as the generator reads it: the classes and every scenario with the engines it is refused on, whether it streams, and its expectations.
 fn artifacts() -> serde_json::Value {
     let classes: Vec<serde_json::Value> = ArtifactClass::ALL
         .iter()
@@ -69,14 +69,12 @@ fn artifacts() -> serde_json::Value {
     let rows: Vec<serde_json::Value> = SCENARIOS
         .iter()
         .map(|s| {
-            let engines: Vec<&str> = s.engines().iter().map(|e| e.label()).collect();
-            let gaps: Vec<(&str, &str)> = s.gaps().iter().map(|(e, why)| (e.label(), *why)).collect();
             let refused: Vec<(&str, String)> = SourceType::ALL
                 .iter()
                 .filter_map(|&e| s.refused(e).map(|n| (e.label(), cell(e, n).capability)))
                 .collect();
             let expect: Vec<(&str, String)> = s.expect.iter().map(|(c, n)| (c.id(), n.spelling())).collect();
-            serde_json::json!({ "id": s.id, "what": s.what, "refused": refused, "engines": engines, "gaps": gaps, "expect": expect })
+            serde_json::json!({ "id": s.id, "what": s.what, "refused": refused, "streams": s.streams(), "expect": expect })
         })
         .collect();
     let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();

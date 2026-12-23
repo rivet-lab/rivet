@@ -64,13 +64,18 @@ def artifact_text(artifacts: dict) -> str:
         out.append(f"  - id: {c['id']}\n    what: {json.dumps(c['what'], ensure_ascii=False)}\n")
     out.append("\nscenarios:\n")
     for row in artifacts["rows"]:
+        refused = {engine for engine, _ in row["refused"]}
+        gaps = {e: scenario_artifacts.driver_gap(e, row["streams"]) for e in artifacts["engines"] if e not in refused}
+        driven = [e for e, why in gaps.items() if why is None]
+        if not driven:
+            raise AxisError(f"{row['id']}: the runner drives it on no engine")
         out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
-        out.append(f"    engines: [{', '.join(row['engines'])}]\n")
+        out.append(f"    engines: [{', '.join(driven)}]\n")
         if row["refused"]:
             out.append(f"    refused: {{ {', '.join(f'{engine}: {need}' for engine, need in row['refused'])} }}\n")
-        if row["gaps"]:
+        if len(driven) < len(gaps):
             out.append("    gaps:\n")
-            out.extend(f"      {engine}: {json.dumps(why, ensure_ascii=False)}\n" for engine, why in row["gaps"])
+            out.extend(f"      {e}: {json.dumps(why)}\n" for e, why in gaps.items() if why is not None)
         out.append("    expect:\n")
         out.extend(f"      {key}: {value}\n" for key, value in row["expect"])
         out.append("\n")
@@ -313,11 +318,11 @@ def live_self_test() -> None:
 
 ARTIFACT_FIXTURE = {
     "header": "# header\n\n",
-    "engines": ["postgres", "oracle"],
+    "engines": ["postgres", "mongo"],
     "classes": [{"id": "parts_on_disk", "what": "the parts"}, {"id": "success_marker", "what": "the marker"}],
     "rows": [
-        {"id": "a_clean", "what": "one: \"run\"", "refused": [], "engines": ["postgres"], "gaps": [["oracle", "no: driver"]], "expect": [["parts_on_disk", '">0"'], ["success_marker", "1"]]},
-        {"id": "a_needing", "what": "a refused engine", "refused": [["oracle", "cdc_load"]], "engines": ["postgres"], "gaps": [], "expect": [["parts_on_disk", "[]"]]},
+        {"id": "a_clean", "what": "one: \"run\"", "refused": [], "streams": True, "expect": [["parts_on_disk", '">0"'], ["success_marker", "1"]]},
+        {"id": "a_needing", "what": "a refused engine", "refused": [["mongo", "mode_chunked"]], "streams": False, "expect": [["parts_on_disk", "[]"]]},
     ],
 }
 
@@ -326,10 +331,10 @@ def artifact_self_test() -> None:
     """The artifact matrix over a fixture, read back by the runner that executes it."""
     text = artifact_text(ARTIFACT_FIXTURE)
     declared, classes, (clean, needing) = scenario_artifacts.parse_matrix(text)
-    assert (declared, classes) == (["postgres", "oracle"], ["parts_on_disk", "success_marker"]), text
-    assert (clean.engines, clean.gaps, clean.expect) == (["postgres"], {"oracle": "no: driver"}, {"parts_on_disk": ">0", "success_marker": "1"}), clean
+    assert (declared, classes) == (["postgres", "mongo"], ["parts_on_disk", "success_marker"]), text
+    assert (clean.engines, clean.gaps, clean.expect) == (["postgres"], {"mongo": scenario_artifacts.driver_gap("mongo", True)}, {"parts_on_disk": ">0", "success_marker": "1"}), clean
     assert (needing.engines, needing.gaps, needing.expect) == (["postgres"], {}, {"parts_on_disk": "[]"}), needing
-    assert "    engines: [postgres]\n    refused: { oracle: cdc_load }\n    expect:\n" in text, text
+    assert "    engines: [postgres]\n    refused: { mongo: mode_chunked }\n    expect:\n" in text, text
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "docs").mkdir()
@@ -340,6 +345,12 @@ def artifact_self_test() -> None:
         assert stale(root, registry) == [], stale(root, registry)
         (root / ARTIFACTS).write_text(text.replace("success_marker: 1", "success_marker: 0"))
         assert "(row `a_clean`)" in stale(root, registry)[0], stale(root, registry)
+    nowhere = dict(ARTIFACT_FIXTURE, engines=["oracle"], rows=ARTIFACT_FIXTURE["rows"][:1])
+    try:
+        artifact_text(nowhere)
+    except AxisError:
+        return
+    raise AssertionError("a scenario the runner drives nowhere: generated without a refusal")
 
 
 def self_test() -> None:

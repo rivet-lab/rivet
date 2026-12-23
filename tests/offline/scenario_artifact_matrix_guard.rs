@@ -1,50 +1,31 @@
 //! The registry behind `docs/scenario-artifact-matrix.yaml` (tests/scenarios/src/artifact.rs) and its runner.
-//! Which files the matrix makes is `scenario_matrix_guard`'s; here: no row that grades nothing, no gap on an
-//! engine the product refuses, and the engines the runner cannot drive are the ones it has no seeded source for.
+//! Which files the matrix makes, and on which engines a scenario runs, is `scenario_matrix_guard`'s; here: no
+//! row that grades nothing.
 
-use rivet::config::SourceType;
-use rivet_scenarios::artifact::{ArtifactScenario, SCENARIOS, undriven};
+use rivet_scenarios::artifact::{ArtifactScenario, SCENARIOS};
 use std::collections::BTreeSet;
 
-/// What is wrong with one row: nothing to run or to expect, a class expected twice, or a gap with no reason, declared twice or on an engine the product refuses.
+/// What is wrong with one row: nothing to expect, or a class expected twice.
 fn row_problems(s: &ArtifactScenario) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut says = |bad: bool, why: String| {
-        if bad {
-            found.push(format!("{}: {why}", s.id));
-        }
-    };
     let classes: BTreeSet<&str> = s.expect.iter().map(|(c, _)| c.id()).collect();
-    says(s.expect.is_empty(), "expects nothing".into());
-    says(
-        classes.len() != s.expect.len(),
-        "expects a class twice".into(),
-    );
-    says(s.engines().is_empty(), "runs on no engine".into());
-    for (i, (engine, why)) in s.open.iter().enumerate() {
-        let engine = *engine;
-        says(
-            why.trim().is_empty(),
-            format!("no reason for the {engine:?} gap"),
-        );
-        says(
-            !s.admits(engine),
-            format!("a gap on {engine:?}, which the product refuses"),
-        );
-        says(
-            undriven(engine).is_some(),
-            format!("a gap on {engine:?}, which no scenario runs on"),
-        );
-        says(
-            s.open[..i].iter().any(|(e, _)| *e == engine),
-            format!("two gaps on {engine:?}"),
-        );
-    }
-    found
+    [
+        (s.expect.is_empty(), "expects nothing"),
+        (classes.len() != s.expect.len(), "expects a class twice"),
+    ]
+    .into_iter()
+    .filter(|(bad, _)| *bad)
+    .map(|(_, why)| format!("{}: {why}", s.id))
+    .collect()
 }
 
 #[test]
-fn every_artifact_scenario_grades_something_and_explains_its_gaps() {
+fn every_artifact_scenario_grades_something() {
+    super::nonvacuity::require_enumerated(
+        SCENARIOS.len(),
+        8,
+        "scenarios in tests/scenarios/src/artifact.rs",
+        "A lifecycle scenario is dropped only with the product path it drives.",
+    );
     let ids: BTreeSet<&str> = SCENARIOS.iter().map(|s| s.id).collect();
     assert_eq!(
         ids.len(),
@@ -56,32 +37,16 @@ fn every_artifact_scenario_grades_something_and_explains_its_gaps() {
 }
 
 #[test]
-fn a_row_that_grades_nothing_and_a_gap_on_a_refused_engine_are_named() {
-    let row = SCENARIOS.iter().find(|s| !s.admits(SourceType::Mongo));
-    let mut row = *row.expect("a scenario MongoDB refuses");
+fn a_row_that_grades_nothing_or_a_class_twice_is_named() {
+    let mut row = SCENARIOS[0];
     row.expect = &[];
-    row.open = &[(SourceType::Mongo, "")];
-    let found = row_problems(&row);
-    assert_eq!(found.len(), 3, "{found:?}");
-    for part in ["expects nothing", "no reason", "the product refuses"] {
-        assert!(found.iter().any(|f| f.contains(part)), "{part}: {found:?}");
-    }
-}
-
-/// An engine is undriven exactly while the runner has no seeded source for it.
-#[test]
-fn the_undriven_engines_are_the_ones_the_runner_has_no_source_for() {
-    let (code, out) = python(
-        "from dev.pytools import scenario_artifacts as s; print('\\n'.join(sorted(s.GOLDEN)))",
+    assert_eq!(row_problems(&row), [format!("{}: expects nothing", row.id)]);
+    let twice = [SCENARIOS[0].expect[0]; 2];
+    row.expect = Box::leak(Box::new(twice));
+    assert_eq!(
+        row_problems(&row),
+        [format!("{}: expects a class twice", row.id)]
     );
-    assert_eq!(code, 0, "{out}");
-    let driven: BTreeSet<&str> = out.lines().collect();
-    let declared: BTreeSet<&str> = SourceType::ALL
-        .iter()
-        .filter(|e| undriven(**e).is_none())
-        .map(|e| e.label())
-        .collect();
-    assert_eq!(driven, declared);
 }
 
 /// Run `code` with python3 from the repository root; (exit code, stdout+stderr).
