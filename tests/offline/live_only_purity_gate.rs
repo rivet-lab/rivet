@@ -10,11 +10,11 @@
 //! whose mutant is now excluded too, and no unit test is asked for it.
 //!
 //! Measured this session, and the reason this gate exists: five decisions were
-//! pulled out of `execute_resolved_plan` (`src/pipeline/job.rs`) BY HAND —
+//! pulled out of `execute_resolved_plan` (`crates/rivet-pipeline/src/pipeline/job.rs`) BY HAND —
 //! `should_reconcile`, `plan_rejection_error`, `resume_success_gate_applies`,
 //! `rerun_warning_applies`, `dispatches_to_cdc_runner` — each time only because
 //! the mutation gate pointed at that exact operator and someone had to argue it
-//! out one at a time. `fold_failures` (`src/pipeline/run.rs`) came out of the
+//! out one at a time. `fold_failures` (`crates/rivet-pipeline/src/pipeline/run.rs`) came out of the
 //! same pass and was a REAL gap, not a triage: the fold had no unit oracle at
 //! all. Six extractions, six ad-hoc arguments, and nothing to stop the seventh
 //! from being written inline tomorrow.
@@ -158,8 +158,20 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // is dense with pagination/plan arithmetic. These are the ceilings most
     // worth spending: the runner-bypass class in the process rules is precisely a
     // per-runner decision that no offline test grades.
-    ("src/pipeline/keyset.rs::run_keyset", 3, 0, 1, 0),
-    ("src/pipeline/keyset.rs::run_keyset_parallel", 3, 0, 1, 2),
+    (
+        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset",
+        3,
+        0,
+        1,
+        0,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/keyset.rs::run_keyset_parallel",
+        3,
+        0,
+        1,
+        2,
+    ),
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
@@ -204,7 +216,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
     ),
     (
-        "src/pipeline/mongo_parallel.rs::run_mongo_parallel",
+        "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs::run_mongo_parallel",
         0,
         0,
         0,
@@ -223,8 +235,20 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // waiting to be written.
     // 1→0 `and` (2026-10-08): the per-unit skip condition (`split && resume`) moved out to the pure
     // `per_unit_skip_applies`, where the in-diff gate grades its `&&`.
-    ("src/pipeline/run.rs::run_pool", 0, 0, 0, 0),
-    ("src/pipeline/run.rs::pool_worker", 0, 0, 2, 0),
+    (
+        "crates/rivet-pipeline/src/pipeline/run.rs::run_pool",
+        0,
+        0,
+        0,
+        0,
+    ),
+    (
+        "crates/rivet-pipeline/src/pipeline/run.rs::pool_worker",
+        0,
+        0,
+        2,
+        0,
+    ),
     // ── the orchestration scripts ────────────────────────────────────────
     // execute_resolved_plan's row is GONE because its whole-function exclusion
     // was LIFTED (2026-08-29): a critic measured 66% of that body executing
@@ -264,8 +288,20 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
-    ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
+    (
+        "crates/rivet-source-mysql/src/mysql/init.rs::density_probe",
+        0,
+        0,
+        1,
+        1,
+    ),
+    (
+        "crates/rivet-source-pg/src/source/postgres/init.rs::density_probe",
+        0,
+        0,
+        1,
+        0,
+    ),
     (
         "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
@@ -283,14 +319,14 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
     (
-        "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
+        "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
         0,
         0,
         2,
         0,
     ),
     (
-        "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint",
+        "crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint",
         1,
         0,
         3,
@@ -1000,7 +1036,7 @@ fn live_only_bodies_decide_only_through_named_predicates() {
 /// rule and same failure shape as `rig_adoption_guard`'s downward test.
 ///
 /// RED-proven with the extraction this ledger exists to bank: deleting the `!`
-/// in `src/init/postgres.rs::density_probe` (the shape of moving a negation
+/// in `crates/rivet-source-pg/src/source/postgres/init.rs::density_probe` (the shape of moving a negation
 /// into `probe_trustworthy`'s caller) without lowering the row fails with
 /// `actual … not=0 < ceiling … not=1 — lower it`. It also fired for real
 /// while this gate was being written: four rows carried a `move ||` closure

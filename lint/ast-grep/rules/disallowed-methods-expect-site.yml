@@ -29,10 +29,10 @@ ignores:
   - "crates/rivet-source-oracle/src/source/oracle/cdc.rs"
   - "crates/rivet-state/src/state/row.rs"
   - "src/load_tests/orchestrate.rs"
-  - "src/pipeline/chunked/mod.rs"
-  - "src/pipeline/fan_in.rs"
-  - "src/pipeline/governor.rs"
-  - "src/pipeline/run.rs"
+  - "crates/rivet-pipeline/src/pipeline/chunked/mod.rs"
+  - "crates/rivet-pipeline/src/pipeline/fan_in.rs"
+  - "crates/rivet-pipeline/src/pipeline/governor.rs"
+  - "crates/rivet-pipeline/src/pipeline/run.rs"
 utils:
   trivia:
     any:

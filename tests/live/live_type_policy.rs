@@ -46,8 +46,7 @@ fn oracle_ts9_table() -> OracleTable {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestamp_delivers_the_row()
 {
-    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let t = OracleTable::create("tp_cts9", "id NUMBER(10) PRIMARY KEY, ts9 TIMESTAMP(9)");
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",

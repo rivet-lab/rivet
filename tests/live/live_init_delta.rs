@@ -1151,7 +1151,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mssql() {
     let Some(bq) = BqLive::from_env("init_cdc_ms") else {
         return;
     };
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("init_cdc_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
@@ -1233,7 +1233,6 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 /// warehouse named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
 pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",
         "id NUMBER(18) PRIMARY KEY, name VARCHAR2(64) NOT NULL",
@@ -1670,8 +1669,7 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_mssql());
 }
 
@@ -1679,8 +1677,7 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     two_existing_configs_on_one_checkpoint_the_first_claims_it(two_configs_oracle());
 }
 
@@ -1701,7 +1698,7 @@ fn two_init_configs_in_one_dir_keep_their_streams_apart_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_mssql());
 }
 
@@ -1709,8 +1706,7 @@ fn two_init_configs_in_one_dir_keep_their_streams_apart_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn two_init_configs_in_one_dir_keep_their_streams_apart_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     two_init_configs_in_one_dir_keep_their_streams_apart(two_configs_oracle());
 }
 
@@ -1982,8 +1978,7 @@ fn two_cdc_configs_of_one_cluster_name_their_own_stream_objects() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let blob = crate::live_cdc_oracledb::cdc_table(
         "init_ora_blob",
         "id NUMBER(18) PRIMARY KEY, body BLOB",
@@ -2058,8 +2053,7 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let blob = crate::live_cdc_oracledb::cdc_table(
         "init_ora_all_blob",
         "id NUMBER(18) PRIMARY KEY, body BLOB",

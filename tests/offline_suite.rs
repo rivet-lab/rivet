@@ -243,6 +243,11 @@ mod stand;
 mod stand_census_ratchet;
 #[path = "offline/stand_database_owner_guard.rs"]
 mod stand_database_owner_guard;
+#[allow(dead_code)]
+#[path = "common/stand_lock.rs"]
+mod stand_lock;
+#[path = "offline/stand_lock_guard.rs"]
+mod stand_lock_guard;
 #[path = "offline/stand_needs_guard.rs"]
 mod stand_needs_guard;
 #[path = "offline/stand_readiness_guard.rs"]

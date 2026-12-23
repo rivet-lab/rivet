@@ -1594,47 +1594,32 @@ fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then) {
     );
 }
 
-/// The CDC stream of the source `kind` a checkpoint row walks, `initial: snapshot` from its first run, and the stand lock its engine's CDC needs (dropped after the stream).
-fn checkpoint_stream(kind: SourceType, tag: &str) -> (Box<dyn std::any::Any>, CdcScenario) {
+/// The CDC stream of the source `kind` a checkpoint row walks, `initial: snapshot` from its first run.
+fn checkpoint_stream(kind: SourceType, tag: &str) -> CdcScenario {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => (
-            Box::new(()),
-            CdcScenario::pg_with(tag, COLS, |r, _| {
-                let ckpt = r.checkpoint();
-                r.cdc("initial: snapshot").checkpoint_path(ckpt)
-            }),
-        ),
-        LiveSource::Sql(SqlEngine::Mysql) => (
-            Box::new(()),
-            CdcScenario::mysql_with(tag, COLS, |r, _| r.cdc("initial: snapshot")),
-        ),
+        LiveSource::Sql(SqlEngine::Pg) => CdcScenario::pg_with(tag, COLS, |r, _| {
+            let ckpt = r.checkpoint();
+            r.cdc("initial: snapshot").checkpoint_path(ckpt)
+        }),
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            CdcScenario::mysql_with(tag, COLS, |r, _| r.cdc("initial: snapshot"))
+        }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            let serial = cross_process_serial("mssql_cdc");
-            (
-                Box::new(serial),
-                CdcScenario::mssql_with(tag, COLS, |r, _| r.cdc("initial: snapshot")),
-            )
+            CdcScenario::mssql_with(tag, COLS, |r, _| r.cdc("initial: snapshot"))
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let serial = cross_process_serial("oracle_cdc");
-            (
-                Box::new(serial),
-                CdcScenario::oracle_with(tag, |r, _| r.cdc("initial: snapshot")),
-            )
+            CdcScenario::oracle_with(tag, |r, _| r.cdc("initial: snapshot"))
         }
-        LiveSource::Mongo => (
-            Box::new(()),
-            CdcScenario::mongo_with(tag, |r, _| r.cdc("initial: snapshot")),
-        ),
+        LiveSource::Mongo => CdcScenario::mongo_with(tag, |r, _| r.cdc("initial: snapshot")),
     }
 }
 
 /// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
     needs_stream::<()>(kind);
-    let (_serial, mut s) = checkpoint_stream(kind, "oc_ckshare");
+    let mut s = checkpoint_stream(kind, "oc_ckshare");
     s.insert(1);
     s.settle();
     let config = s.rig.config_path();
@@ -1755,7 +1740,6 @@ fn rivet_cdc_is_refused_the_checkpoint_an_export_owns(kind: SourceType) {
             ));
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            let _serial = cross_process_serial("mssql_cdc");
             cdc_command_is_refused_an_export_checkpoint(CdcScenario::mssql_with(
                 "oc_ckcmd",
                 "id BIGINT PRIMARY KEY, v BIGINT",
@@ -1764,7 +1748,6 @@ fn rivet_cdc_is_refused_the_checkpoint_an_export_owns(kind: SourceType) {
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let _serial = cross_process_serial("oracle_cdc");
             cdc_command_is_refused_an_export_checkpoint(CdcScenario::oracle_with(
                 "oc_ckcmd",
                 |r, _| r.cdc("initial: snapshot"),
@@ -2845,7 +2828,6 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            let _serial = cross_process_serial("mssql_cdc");
             corrupt_checkpoint_is_refused_by_code(
                 CdcScenario::mssql_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
                     r.cdc("initial: snapshot")
@@ -2855,7 +2837,6 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let _serial = cross_process_serial("oracle_cdc");
             corrupt_checkpoint_is_refused_by_code(
                 CdcScenario::oracle_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
                 Then::Refuses(CHECKPOINT_INVALID),
@@ -2925,7 +2906,6 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
         LiveSource::Sql(SqlEngine::Mssql) => no_cell(kind),
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let _serial = cross_process_serial("oracle_cdc");
             let s = CdcScenario::oracle_with("oc_trunc", |r, _| r);
             truncate_is_refused_by_code(s, |_| {});
         }
@@ -2944,13 +2924,11 @@ fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code(kin
             pg_dropped_slot_is_refused_by_code(false);
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
-            needs::<(MysqlPrimary, MysqlReplica)>();
-            let _serial = cross_process_serial("mysql_replica");
+            needs::<(Alone<MysqlPrimary>, MysqlReplica)>();
             mysql_binlogs_purged_past_the_checkpoint(false);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             needs_stream::<()>(kind);
-            let _serial = cross_process_serial("mssql_cdc");
             mssql_cleanup_past_the_checkpoint(false);
         }
         #[cfg(feature = "oracle")]
@@ -3101,7 +3079,6 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mysql() {
 }
 
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("oc_rel");
     let ci = format!("dbo_{table}");
     mssql_cdc_exec(&format!(
@@ -3147,7 +3124,6 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
 
 #[cfg(feature = "oracle")]
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
     let t = OracleTable::create("oc_rel", "id NUMBER(18) PRIMARY KEY, dt DATE");
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
@@ -3220,7 +3196,6 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mysql() {
 /// The Oracle twin of RESULTS 15: a first CDC run refused for a table without all-column logging leaves no checkpoint, and adding the logging then runs.
 #[cfg(feature = "oracle")]
 fn a_refused_cdc_run_leaves_no_checkpoint_on_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
     let t = OracleTable::create("oc_nolckpt", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
     let name = t.name().to_string();
@@ -3253,12 +3228,11 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
             doctor_agrees_on_a_server_without_logical_wal();
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
-            needs::<(MysqlPrimary, MysqlReplicaNolog)>();
+            needs::<(Alone<MysqlPrimary>, MysqlReplicaNolog)>();
             doctor_is_not_green_where_the_cdc_run_refuses_on_mysql()
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             needs_stream::<()>(kind);
-            let _serial = cross_process_serial("mssql_cdc");
             let table = unique_name("oc_nocap");
             mssql_cdc_exec(&format!(
                 "CREATE TABLE dbo.{table} (id BIGINT PRIMARY KEY, v BIGINT)"
@@ -3275,7 +3249,6 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             needs_stream::<()>(kind);
-            let _serial = cross_process_serial("oracle_cdc");
             let t = OracleTable::create("oc_nolog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
             ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
             doctor_agrees_where_the_stream_is_refused(Rig::oracle_cdc(t.name()));
@@ -3597,13 +3570,11 @@ fn retained_changes_removed_after_a_changes_run_are_refused_by_code(kind: Source
             pg_dropped_slot_is_refused_by_code(true);
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
-            needs::<(MysqlPrimary, MysqlReplica)>();
-            let _serial = cross_process_serial("mysql_replica");
+            needs::<(Alone<MysqlPrimary>, MysqlReplica)>();
             mysql_binlogs_purged_past_the_checkpoint(true);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             needs_stream::<()>(kind);
-            let _serial = cross_process_serial("mssql_cdc");
             mssql_cleanup_past_the_checkpoint(true);
         }
         #[cfg(feature = "oracle")]
@@ -3645,12 +3616,11 @@ fn oracle_walk_out_of(mut s: CdcScenario, code: &'static str) {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn a_nameless_backlog_is_refused_by_code_mysql() {
-    let _mysql = needs::<Mysql>();
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable as _;
-    let _serial = quiet_window_guard();
     let (root_url, mut c, t) = crate::live_cdc::row_metadata_fixture("oc_nameless");
     let table = t.1.clone();
-    let _meta = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+    let _meta = crate::live_cdc::RowMetadata::set(&mysql, &root_url, "FULL");
     c.query_drop(format!("INSERT INTO {table} VALUES (1,'AAA','BBB')"))
         .unwrap();
     let mut rig = Rig::mysql_cdc(&table)
@@ -4217,7 +4187,7 @@ fn a_checkpoint_of_another_server_is_refused_by_code(kind: SourceType) {
     let Some((field, foreign)) = checkpoint_identity(kind) else {
         no_cell(kind)
     };
-    let (_serial, mut s) = checkpoint_stream(kind, "oc_foreign");
+    let mut s = checkpoint_stream(kind, "oc_foreign");
     s.insert(1);
     s.settle();
     s.rig.run_ok();
@@ -4243,8 +4213,7 @@ fn a_checkpoint_of_another_server_is_refused_by_code(kind: SourceType) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let s = oracle_stream_with_a_change_waiting("oc_ogap", |r| r);
     rewrite_checkpoint(&s.rig.checkpoint(), |v| v["low_water"] = "1".into());
     oracle_walk_out_of(s, "RIVET_SOURCE_CDC_LOG_GAP");
@@ -4255,8 +4224,7 @@ fn a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_change_older_than_an_alter_is_refused_by_code_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let s = oracle_stream_with_a_change_waiting("oc_oalt", |r| r);
     ora_exec(&format!("ALTER TABLE {} ADD (w NUMBER(18))", s.table));
     oracle_walk_out_of(s, "RIVET_SOURCE_CDC_UNDECODABLE");
@@ -4264,7 +4232,6 @@ fn a_change_older_than_an_alter_is_refused_by_code_oracle() {
 
 fn doctor_is_not_green_where_the_cdc_run_refuses_on_mysql() {
     use mysql::prelude::Queryable as _;
-    let _serial = cross_process_serial("mysql_replica");
     let table = unique_name("oc_nolog");
     let _table = ReplicatedTable(table.clone());
     mysql::Conn::new(REPLICA_PRIMARY)
@@ -4298,7 +4265,6 @@ fn cdc_to_stdout_emits_each_change_once(kind: SourceType) {
             ));
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            let _serial = cross_process_serial("mssql_cdc");
             cdc_stdout_emits_each_change_once(CdcScenario::mssql_with(
                 "oc_ndjson",
                 "id BIGINT PRIMARY KEY, v BIGINT",
@@ -4307,7 +4273,6 @@ fn cdc_to_stdout_emits_each_change_once(kind: SourceType) {
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let _serial = cross_process_serial("oracle_cdc");
             cdc_stdout_emits_each_change_once(CdcScenario::oracle_with("oc_ndjson", |r, _| r));
         }
         LiveSource::Mongo => {
@@ -4631,7 +4596,6 @@ fn mssql_stdout_table(tag: &str, captured: Option<&str>) -> (String, String, Mss
 
 /// `rivet cdc` to stdout over a capture instance that omits a column is refused `RIVET_SOURCE_CDC_PREREQUISITE` with and without `--table` and prints no line; over a whole instance both forms print the same lines, the source rows.
 fn cdc_to_stdout_refuses_a_partial_image_on_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     let (table, ci, _guard) = mssql_stdout_table("oc_ndjson_part", Some("id,keep,last"));
     let rig = Rig::mssql_cdc(&table, &ci);
     for (form, out) in [
@@ -4737,7 +4701,6 @@ fn the_config_init_writes_runs_cdc(kind: SourceType) {
 }
 
 fn the_config_init_writes_runs_cdc_on_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("oc_initc");
     let ci = format!("ci_{table}");
     mssql_cdc_exec(&format!(

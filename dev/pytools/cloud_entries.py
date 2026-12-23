@@ -37,6 +37,7 @@ ENTRIES: dict[str, str] = {
     "dev/pytools/cloud_exports.py": "switch: the real-GCS export refuses unless RIVET_WAREHOUSE_LIVE names bigquery; MinIO and fake-gcs stay local",
     "dev/pytools/devbox_load.py": "inert: its phase 6 runs make sweep-test-db sweep-test-cloud, which the switch gates",
     "dev/pytools/fix.py": "inert: permission list for agents, no run",
+    "dev/pytools/nextest_groups.py": "inert: placeholder values and a placeholder token, so a warehouse cell lists its needs and ends before it dials",
     "dev/pytools/render_gifs.py": "switch: the real-GCS scenario needs GCS_DEMO_BUCKET or RIVET_TEST_GCS_BUCKET, no registry bucket",
     "dev/pytools/same_name.py": "switch: the BigQuery leg needs BQ_ORACLE_PROJECT and BQ_ORACLE_BUCKET, else a printed SKIP",
     "dev/pytools/satellite.py": "gate: a gate satellite fills the cloud env through warehouse_env with RIVET_WAREHOUSE_LIVE named on its cell",

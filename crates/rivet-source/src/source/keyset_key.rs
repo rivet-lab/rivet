@@ -121,7 +121,7 @@ pub fn keyset_key_refusal(
 }
 
 /// The cause `column`, as the engine delivers it in `mappings`, cannot key a keyset seek; `None` when it can.
-pub fn column_refusal(
+pub(crate) fn column_refusal(
     source: SourceType,
     mappings: &[TypeMapping],
     declared_wider: &[(String, Wider)],

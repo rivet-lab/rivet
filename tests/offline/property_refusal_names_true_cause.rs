@@ -1936,7 +1936,10 @@ const CLASSIFIERS: &[(&str, &str)] = &[
         "crates/rivet-core/src/error/source_verdict.rs",
         "categorize_source_error",
     ),
-    ("src/pipeline/job.rs", "classify_error_message"),
+    (
+        "crates/rivet-pipeline/src/pipeline/job.rs",
+        "classify_error_message",
+    ),
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 

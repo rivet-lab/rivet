@@ -438,10 +438,9 @@ fn soak_spill_mysql() {
 #[test]
 #[ignore = "soak: requires docker compose mssql with SQL Server Agent + CDC"]
 fn soak_spill_mssql() {
-    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let (cycles, rows) = (soak_cycles(), soak_rows());
 
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("soak_spill_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));

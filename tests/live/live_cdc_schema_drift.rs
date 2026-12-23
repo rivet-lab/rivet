@@ -129,8 +129,7 @@ fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
-    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("cdc_drift_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -252,8 +251,7 @@ fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("cdc_keep_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -843,8 +841,7 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut scn = CdcScenario::mssql_with("hot_add_ms", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         r.cdc("until_current: true")
             .cdc("rollover: 1")

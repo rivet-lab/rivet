@@ -60,6 +60,7 @@ pub mod without_oracle {
     use crate::source::engine_interface::{
         CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
     };
+    use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
@@ -68,6 +69,10 @@ pub mod without_oracle {
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
             SourceType::Oracle
+        }
+
+        fn init(&self) -> InitEngine {
+            crate::source::init::oracle_without_driver()
         }
 
         fn connect(
@@ -410,6 +415,127 @@ mod denial_breadth_tests {
             );
         }
         assert_eq!(super::all().len(), SourceType::ALL.len());
+    }
+}
+
+#[cfg(test)]
+mod init_answers_tests {
+    use crate::config::SourceType;
+    use crate::error::Result;
+    use crate::source::init::{ScanRequest, TableFilter, TableInfo};
+
+    fn table(schema: &str, name: &str) -> TableInfo {
+        TableInfo {
+            cdc_capture_instance: None,
+            cdc_unmineable: None,
+            density: None,
+            schema: schema.into(),
+            table: name.into(),
+            row_estimate: 0,
+            total_bytes: None,
+            columns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_engine_names_its_discovery_scope_in_its_own_words() {
+        let info = table("sales", "orders");
+        for engine in SourceType::ALL {
+            let (url, named, defaulted, one) = match engine {
+                SourceType::Postgres => (
+                    "postgresql://u:p@h/d",
+                    "PostgreSQL schema \"sales\"",
+                    "PostgreSQL schema \"public\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mysql => (
+                    "mysql://u:p@h/shop",
+                    "MySQL database \"sales\"",
+                    "MySQL database \"shop\"",
+                    "table `orders`",
+                ),
+                SourceType::Mssql => (
+                    "sqlserver://u:p@h/db",
+                    "SQL Server schema \"sales\"",
+                    "SQL Server schema \"dbo\"",
+                    "table [sales].[orders]",
+                ),
+                SourceType::Oracle => (
+                    "oracle://u:p@h/ORCL",
+                    "Oracle schema \"sales\"",
+                    "Oracle schema \"(current schema)\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mongo => (
+                    "mongodb://u:p@h/appdb?x=1",
+                    "MongoDB database \"appdb\"",
+                    "MongoDB database \"appdb\"",
+                    "collection orders",
+                ),
+            };
+            let answers = super::of(engine).init();
+            assert_eq!(
+                (answers.schema_scope)(url, Some(" sales ")).unwrap(),
+                named,
+                "{engine:?}"
+            );
+            assert_eq!(
+                (answers.schema_scope)(url, Some("  ")).unwrap(),
+                defaulted,
+                "{engine:?}"
+            );
+            assert_eq!((answers.table_scope)(&info), one, "{engine:?}");
+        }
+        assert_eq!(
+            (super::of(SourceType::Mongo).init().schema_scope)("mongodb+srv://u:p@h", None)
+                .unwrap(),
+            "MongoDB database \"(default)\""
+        );
+    }
+
+    fn scan(engine: SourceType, url: &str, schema: Option<&str>) -> Result<Vec<TableInfo>> {
+        let filter = TableFilter::default();
+        let request = ScanRequest {
+            tls: None,
+            url,
+            schema,
+            filter: &filter,
+            cdc: false,
+        };
+        (super::of(engine).init().scan)(&request, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_schema_scan_of_a_server_that_does_not_answer_is_an_error_not_an_empty_list() {
+        for (engine, url) in [
+            (SourceType::Postgres, "postgresql://u:p@127.0.0.1:1/d"),
+            (SourceType::Mysql, "mysql://u:p@127.0.0.1:1/shop"),
+            (SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/db"),
+        ] {
+            let got = scan(engine, url, Some("  "));
+            assert!(got.is_err(), "{engine:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_mysql_schema_scan_refuses_a_schema_that_is_not_the_urls_database_before_it_connects() {
+        let url = "mysql://u:p@127.0.0.1:1/shop";
+        let other = scan(SourceType::Mysql, url, Some(" other ")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&other),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{other:#}"
+        );
+        assert!(
+            format!("{other:#}").contains("--schema 'other'"),
+            "{other:#}"
+        );
+        let same = scan(SourceType::Mysql, url, Some("shop")).unwrap_err();
+        assert_ne!(
+            crate::error::code_of(&same),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{same:#}"
+        );
     }
 }
 
