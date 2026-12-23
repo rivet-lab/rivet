@@ -1720,7 +1720,7 @@ impl ChangeStream for OracleChangeStream {
 }
 
 /// Doctor's view of the prerequisites: `(check, Ok(detail) | Err(problem))` per item.
-pub fn prerequisites(
+pub(crate) fn prerequisites(
     url: &str,
     tls: Option<&TlsConfig>,
     tables: &[String],
@@ -1756,7 +1756,7 @@ pub fn prerequisites(
 }
 
 /// Whether a checkpoint file carries a usable resume position (doctor's check).
-pub fn checkpoint_problem(pos: &Position, path: &str) -> Option<String> {
+pub(crate) fn checkpoint_problem(pos: &Position, path: &str) -> Option<String> {
     Scns::from_position(pos, path).err().map(|e| e.to_string())
 }
 
@@ -2883,10 +2883,7 @@ mod engine_interface_tests {
                 checkpoint: Some(ckpt.clone()),
                 drain,
                 tls: None,
-                engine: CdcEngineOpts::Oracle {
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
+                opts: CdcOpts::of(crate::config::SourceType::Oracle, Vec::new()),
             };
             match create_change_stream(&OracleEngine, &cfg, PeekBound::Unbounded) {
                 Ok(_) => panic!("a corrupt checkpoint never opens a stream"),

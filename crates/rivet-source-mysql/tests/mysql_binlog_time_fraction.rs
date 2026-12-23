@@ -1,5 +1,7 @@
 //! The MySQL binlog TIME2 decoder reads a negative TIME(1)/TIME(2) with a fraction as the server stored it.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use mysql_common::Value;
 use mysql_common::binlog::misc::{my_time_packed_from_binary, time_from_packed};
 

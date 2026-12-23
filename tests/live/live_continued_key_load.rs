@@ -14,6 +14,10 @@ fn a_mongo_resume_export_into_bigquery_accumulates_every_run() {
     };
     let _mongo = needs::<Mongo>();
     let mdb = unique_name("bqmresume");
+    let _db = MongoDbGuard {
+        port: MONGO_PORT,
+        db: mdb.clone(),
+    };
     let m = MongoTest::connect(MONGO_PORT, &mdb);
     m.seed_objectid("t", 2000);
     let rig = Rig::mongo_batch("t")

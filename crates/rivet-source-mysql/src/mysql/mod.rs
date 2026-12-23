@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 mod column_grants;
+mod doctor;
 mod engine_types;
 mod init;
 mod interface;
