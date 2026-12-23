@@ -48,8 +48,10 @@ code does not count.
   - M6's version matrix: only 23ai/26ai Free is gated. 21c XE is amd64-only and stops
     with ORA-00442 under the arm64 stand's Rosetta emulation; 19c has no gvenzl image
     (Oracle's registry image needs a sign-in and license acceptance);
-  - M7: the full mutant run over the Oracle files is still to do; the functions that need an
-    Oracle connection are out of reach of `--lib`;
+  - M7: the full run of 2026-12-23 (831 mutants, unit tests and then the live tests that reach
+    each) leaves 10 that no test tells apart and 16 on lines no test reaches; they have no
+    reviewed exclusion yet, and CI's in-diff run cannot reach a function that needs an Oracle
+    connection;
   - the driver: Oracle has published no stable `oracledb` crate, only betas;
   - M9.
 

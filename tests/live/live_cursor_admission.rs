@@ -227,7 +227,7 @@ fn nullable_cursor_is_refused(engine: SqlEngine) {
 /// A query's nullable cursor is traced to its column by Oracle's own folding: a bare name in upper case, a quoted one as spelled.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nullable_cursor_of_an_oracle_query_is_refused_bare_and_quoted() {
     let _oracle = need::needs::<need::Oracle>();
     let t = OracleTable::create(
