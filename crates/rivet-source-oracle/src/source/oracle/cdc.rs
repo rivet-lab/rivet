@@ -543,27 +543,24 @@ pub(crate) fn row_identity(
     owner: &str,
     table: &str,
 ) -> Result<Option<String>> {
-    if !stable {
+    let named = rowid.filter(|r| {
+        r.get(6..)
+            .is_some_and(|tail| tail.bytes().any(|b| b != b'A'))
+    });
+    if !stable || (unchanged && named.is_none()) {
         return Ok(None);
     }
-    match rowid {
-        Some(r)
-            if !r
-                .get(6..)
-                .is_some_and(|tail| tail.bytes().all(|b| b == b'A')) =>
-        {
-            Ok(Some(r.to_string()))
-        }
-        _ if unchanged => Ok(None),
-        other => crate::rivet_bail!(
+    let Some(r) = named else {
+        crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_UNDECODABLE,
             "oracle cdc: LogMiner gave a change to heap table `{owner}.{table}` no row id ({}). \
              rivet pairs the key moves of one statement by it, so it refuses rather than guess. \
              {}",
-            other.unwrap_or("NULL"),
+            rowid.unwrap_or("NULL"),
             crate::source::cdc::checkpoint_identity::RECOVER
-        ),
-    }
+        );
+    };
+    Ok(Some(r.to_string()))
 }
 
 /// The configured `[owner.]table` split the way routing compares it.
