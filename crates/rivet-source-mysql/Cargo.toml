@@ -1,11 +1,11 @@
 [package]
-name = "rivet-source-mysql"
-version = "0.34.0"
+name = "rivet-cli-source-mysql"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's MySQL source engine: its driver, row loop, decoders, CDC reader and catalog SQL text (ADR-0044)."
+description = "Rivet's MySQL source engine: its driver, row loop, decoders, CDC reader and catalog SQL text. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_source_mysql"
@@ -18,9 +18,9 @@ bigdecimal = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-source = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 simdutf8 = "0.1"
@@ -28,9 +28,9 @@ uuid = "1"
 
 [dev-dependencies]
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]
