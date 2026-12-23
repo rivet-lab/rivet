@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use super::env::MYSQL_URL;
+use super::need::{self, Sole};
 use super::unique_name;
 use rivet::config::SourceType;
 
@@ -115,11 +116,6 @@ impl Drop for MysqlCdcTable {
     }
 }
 
-/// The cross-process lock for tests that flip MySQL server globals or time against the shared server.
-pub fn mysql_globals_guard() -> super::held_lock::HeldLock {
-    super::held_lock::HeldLock::take("rivet_qa_mysql_globals.lock")
-}
-
 /// RAII guard for a MySQL GLOBAL variable — restores the PREVIOUS value on scope
 /// exit, not a hard-coded default.
 ///
@@ -136,7 +132,8 @@ pub struct MysqlGlobal {
 }
 
 impl MysqlGlobal {
-    pub fn set(name: &str, value: &str) -> Self {
+    /// Set the global `name` of the batch server the cell holds alone.
+    pub fn set(_alone: &Sole<need::Mysql>, name: &str, value: &str) -> Self {
         use mysql::prelude::Queryable;
         let mut c = mysql_root_connect();
         let prev: String = c

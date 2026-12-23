@@ -3114,7 +3114,7 @@ fn lexed_case(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_control_byte_after_a_dash_opens_a_comment_that_hides_a_statement_write_mysql() {
-    let _mysql_cdc = needs::<MysqlCdc>();
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let delete = "'DELETE rivet.{u} --', 0x01, '\n, rivet.{t} FROM rivet.{t} JOIN rivet.{u} ON rivet.{t}.id = rivet.{u}.id'";
     let before = [STATEMENT_FORMAT, OTHER_TABLE];
     end_as(
@@ -3393,7 +3393,7 @@ fn multibyte_truncate_case(set: &str, letter: char, bytes: &str, folds: bool) ->
 #[ignore = "live: requires docker compose stand"]
 fn a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_under_the_policy_mysql()
  {
-    let _mysql_cdc = needs::<MysqlCdc>();
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let folds = the_server_folds_names();
     let cases = [
         multibyte_truncate_case("SET NAMES gb18030", 'k', "8136BF32", folds),
@@ -3408,7 +3408,7 @@ fn a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_und
 #[ignore = "live: requires docker compose stand"]
 fn an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_is_met_as_before_mysql()
  {
-    let _mysql_cdc = needs::<MysqlCdc>();
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let mut steps: Vec<&'static str> = vec!["SET NAMES gbk", UPDATED_BEFORE];
     for sql in [
         "'CREATE TABLE rivet.{u}x', 0x8160, 'y (id INT PRIMARY KEY)'",

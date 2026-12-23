@@ -560,13 +560,9 @@ fn parallel_keyset_crash_after_later_range_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
-    let _mysql = needs::<Mysql>();
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_nbs");
-    // :3306 GLOBAL flip — mutually exclude with every other shared-batch-server
-    // GLOBAL mutator (binlog-compression, governor tmp-storage) and the timing
-    // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
-    let _serial = quiet_window_guard();
     let mut c = mysql_connect();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
@@ -574,7 +570,7 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     .unwrap();
     let _g = MysqlTable::adopt(table.clone());
     let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
-    let _mode = MysqlGlobal::set("sql_mode", &mode);
+    let _mode = MysqlGlobal::set(&mysql, "sql_mode", &mode);
     assert!(
         MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
         "the flip landed"

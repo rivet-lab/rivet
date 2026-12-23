@@ -97,9 +97,14 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
                 },
                 Down::Stranger {
                     service: service.clone(),
-                    addr,
+                    addr: addr.clone(),
                     want: entry.identity(),
                     answered: "another server".into(),
+                },
+                Down::Elsewhere {
+                    service: service.clone(),
+                    addr,
+                    why: "no container of this machine publishes it".into(),
                 },
                 Down::Unhealthy {
                     service,
@@ -118,7 +123,7 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
     );
     let unmarked: Vec<&String> = texts
         .iter()
-        .zip(ENTRIES.iter().flat_map(|(_, service)| [service; 4]))
+        .zip(ENTRIES.iter().flat_map(|(_, service)| [service; 5]))
         .filter(|(text, service)| !text.starts_with(&format!("{DOWN_MARK} {service}: ")))
         .map(|(text, _)| text)
         .collect();
@@ -136,7 +141,7 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
     assert_eq!(verdicts.len(), texts.len(), "one verdict per text");
     assert!(
         missed.is_empty(),
-        "the gate's PANIC regex (dev/release_oracle/stand_health.py) no longer reads these down texts as STAND-DOWN, so a down stand would grade FAIL:\n{missed:#?}"
+        "the gate (dev/release_oracle/stand_health.py) no longer reads these down texts as STAND-DOWN, so a down stand would grade FAIL:\n{missed:#?}"
     );
 }
 
@@ -173,7 +178,7 @@ fn the_variable_asks_for_a_list_a_check_or_a_run() {
 /// The child of `check_mode_answers_for_each_named_service`, which declares PostgreSQL and must end before it goes on.
 const CHECK_CHILD: &str = "RIVET_TEST_STAND_CHECK_CHILD";
 
-/// Check mode probes the services the variable names, not the cell's own: UP for the entry that answers, DOWN behind the mark for a closed port and an unknown name.
+/// Check mode probes the services the variable names, not the cell's own: DOWN behind the mark for a server no local container publishes, a closed port and an unknown name; the live stand holds the UP answer.
 #[test]
 fn check_mode_answers_for_each_named_service() {
     if std::env::var_os(CHECK_CHILD).is_some() {
@@ -213,8 +218,13 @@ fn check_mode_answers_for_each_named_service() {
         .filter_map(|l| l.find("RIVET-STAND-").map(|at| &l[at..]))
         .collect();
     assert_eq!(answers.len(), 3, "one answer per named service: {stdout}");
-    assert_eq!(answers[0], answer_line("mysql", None));
-    assert_eq!(answers[0], format!("{UP_MARK} mysql"));
+    assert_eq!(answer_line("mysql", None), format!("{UP_MARK} mysql"));
+    assert!(
+        answers[0].starts_with(&format!("{DOWN_MARK} mysql: "))
+            && answers[0].contains("its stand lock would not reach the server"),
+        "a server that answers and no local container publishes is DOWN: {}",
+        answers[0]
+    );
     assert!(
         answers[1].starts_with(&format!("{DOWN_MARK} mysql-cdc: "))
             && answers[1].contains("up -d mysql-cdc"),
