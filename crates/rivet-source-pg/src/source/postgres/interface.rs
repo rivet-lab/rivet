@@ -8,8 +8,8 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun,
-    opts_of_another_engine, spill_dir_for, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun, spill_dir_for,
+    with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
@@ -100,36 +100,23 @@ impl EngineInterface for PostgresEngine {
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Postgres {
-                slot,
-                configured_tables,
-                resolved_grants,
-            } => {
-                let prior = prior_run(cfg)?;
-                Ok(Box::new(
-                    super::cdc::PgChangeStream::open(
-                        url,
-                        slot,
-                        prior,
-                        cfg.tls.as_ref(),
-                        peek,
-                        cfg.drain,
-                        configured_tables,
-                        spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
-                        cfg.checkpoint.as_deref(),
-                        resolved_grants.clone(),
-                    )
-                    .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
-                ))
-            }
-            other @ (CdcEngineOpts::Mysql { .. }
-            | CdcEngineOpts::Mssql { .. }
-            | CdcEngineOpts::Oracle { .. }
-            | CdcEngineOpts::Mongo { .. }) => {
-                Err(opts_of_another_engine(SourceType::Postgres, other))
-            }
-        }
+        let opts = &cfg.opts;
+        let prior = prior_run(cfg)?;
+        Ok(Box::new(
+            super::cdc::PgChangeStream::open(
+                url,
+                &opts.slot,
+                prior,
+                cfg.tls.as_ref(),
+                peek,
+                cfg.drain,
+                &opts.configured_tables,
+                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
+                cfg.checkpoint.as_deref(),
+                opts.resolved_grants.clone(),
+            )
+            .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,

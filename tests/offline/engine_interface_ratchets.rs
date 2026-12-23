@@ -22,7 +22,6 @@ use crate::source_tree::product_texts;
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SourceType", "crates/rivet-core/src/engine.rs"),
-    ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
     ("SourceEngine", "crates/rivet-load/src/load/cdc.rs"),
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
