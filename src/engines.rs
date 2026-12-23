@@ -57,8 +57,8 @@ pub mod without_oracle {
     };
     use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
     use crate::source::oracle_feature_missing;
-    use crate::types::{EngineTypes, UnreadTypes};
     use crate::source::preflight::{ExportProbe, ProbedSource};
+    use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub struct OracleFeatureMissing;
