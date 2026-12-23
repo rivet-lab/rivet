@@ -131,6 +131,8 @@ What this leaves is a bound, not a defect to close. On wide rows the peak RSS of
 - engine-only type tables (`CommonKind` in ADR-0038 decides the common types; the engine-only types stay in that engine's own table);
 - the catalog SQL text.
 
+Amendment 2026-12-23 (type step T3): `NanosSource` is deleted; each engine converter passes `timestamp_nanos_or_refuse` its own label and text-scope clause, and 5 rows of `tests/offline/ledgers/engine-branches.txt` are gone.
+
 ### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
 
 Every matrix axis comes from a type in the code, never from a hand list (ADR-0040 D2). Three axes are derived:
