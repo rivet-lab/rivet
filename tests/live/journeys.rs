@@ -12,10 +12,14 @@ use rivet::config::SourceType;
 use rivet::error::ExitClass;
 
 use crate::common::*;
-use crate::journey_registry::{
+use registry::{
     Cmd, ConfigEdit, Exit, Journey, Mutation, REGISTRY, Slot, SourceChange, Start, Step, Unhappy,
     filled, read,
 };
+
+#[allow(dead_code)]
+#[path = "../common/journey/registry.rs"]
+mod registry;
 
 /// The variable every walked config takes its source URL from, as docs/getting-started.md exports it.
 const URL_VAR: &str = "DATABASE_URL";

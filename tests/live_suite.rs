@@ -22,9 +22,6 @@
 #![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 mod common;
-#[allow(dead_code)]
-#[path = "common/journey/registry.rs"]
-mod journey_registry;
 
 #[path = "live/audit_cli_dispatch.rs"]
 mod audit_cli_dispatch;
