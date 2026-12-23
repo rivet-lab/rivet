@@ -650,11 +650,11 @@ impl SqlEngine {
     }
 
     /// A login other than the stand's own under which the bare name `table` reads the same table; its password can be rotated. Oracle: a user of its own whose sessions take the stand user's schema.
-    pub fn login(self, table: &str) -> Reader {
+    pub fn second_login(self, table: &str) -> Reader {
         self.reader_or_login(table, true)
     }
 
-    /// [`SqlEngine::reader`]; with `own` the engine whose reader is the stand's user gets a user of its own.
+    /// The reader of `table`; with `own` the engine whose reader is the stand's user gets a user of its own.
     fn reader_or_login(self, table: &str, own: bool) -> Reader {
         self.drove();
         let name = unique_name("sab_reader");
@@ -687,7 +687,10 @@ impl SqlEngine {
                     table,
                     "EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = RIVET';",
                 );
-                (user.name().to_string(), user.url(), Some(Box::new(user)))
+                let name = user.name().to_string();
+                let password = super::OracleLogonUser::PASSWORD;
+                let url = ORACLE_URL.replace("rivet:rivet@", &format!("{name}:{password}@"));
+                (name, url, Some(Box::new(user)))
             }
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string(), None),

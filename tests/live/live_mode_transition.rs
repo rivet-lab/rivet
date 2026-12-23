@@ -743,7 +743,7 @@ fn ran_once(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
 /// The password of the source login rotated, then another login that reads the same table: the cursor is kept under both, and the old password is refused by the server.
 fn incremental_source_credentials_changed(e: SqlEngine) {
     let (table, _guard, dest, rig) = ran_once(e);
-    let mut login = e.login(&table);
+    let mut login = e.second_login(&table);
     let rig = rig.source_url(login.url());
     rig.run_ok();
     assert_eq!(
@@ -764,7 +764,7 @@ fn incremental_source_credentials_changed(e: SqlEngine) {
     delivers_only(e, &rig, &dest, [11, 12, 13], "a rotated password");
 
     e.insert(&table, 14..=16, 170, Some(10));
-    let other = e.login(&table);
+    let other = e.second_login(&table);
     let rig = rig.source_url(other.url());
     delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
 }

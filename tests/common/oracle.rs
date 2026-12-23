@@ -154,7 +154,7 @@ pub fn seed_oracle_numeric_table(rows: i64) -> OracleTable {
 pub struct OracleLogonUser(String);
 
 impl OracleLogonUser {
-    const PASSWORD: &'static str = "Odd_passw0rd1";
+    pub const PASSWORD: &'static str = "Odd_passw0rd1";
 
     pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
         let name = super::unique_name(prefix).to_uppercase();
