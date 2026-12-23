@@ -14,33 +14,30 @@
 pub(crate) mod dialect;
 
 use dialect::SqlEngine;
-pub use dialect::{alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at};
+pub use dialect::{
+    alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at, row_estimate_sql,
+};
 
 /// `COUNT` of the rows (`None`) or of the rows holding a value in `col`, for every column type the server stores.
 pub fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {
-    let count = match engine {
-        SqlEngine::Mssql => "COUNT_BIG",
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => "COUNT",
-    };
+    let (count, through_case) = engine.count_form();
     let Some(col) = col else {
         return format!("{count}(*)");
     };
     let q = quote_ident(engine, col);
-    match engine {
-        SqlEngine::Mssql | SqlEngine::Oracle => {
-            format!("{count}(CASE WHEN {q} IS NULL THEN NULL ELSE 1 END)")
-        }
-        SqlEngine::Postgres | SqlEngine::Mysql => format!("{count}({q})"),
+    if through_case {
+        format!("{count}(CASE WHEN {q} IS NULL THEN NULL ELSE 1 END)")
+    } else {
+        format!("{count}({q})")
     }
 }
 
 /// `SELECT <items> FROM (<query>) <alias>`; a SQL Server query with a bare outer `ORDER BY` gets the `OFFSET 0 ROWS` a derived table requires.
 pub fn select_over(engine: SqlEngine, items: &str, query: &str, alias: &str) -> String {
-    let offset = if engine == SqlEngine::Mssql && bare_order_by(query) {
-        "\nOFFSET 0 ROWS"
-    } else {
-        ""
-    };
+    let offset = engine
+        .derived_order_offset()
+        .filter(|_| bare_order_by(query))
+        .unwrap_or("");
     format!(
         "SELECT {items} FROM ({query}{offset}) {}",
         derived(engine, alias)
@@ -209,15 +206,7 @@ pub fn aggregate_sql(engine: SqlEngine, agg: &str, col: &str, base_query: &str) 
 /// `SELECT COUNT(*)` over at most `cap` rows of `table_ident`: the read stops at `cap`, so its cost never grows with the table.
 pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> String {
     let alias = derived(engine, "_rivet_bounded");
-    let inner = match engine {
-        SqlEngine::Mssql => format!("SELECT TOP ({cap}) 1 AS one FROM {table_ident}"),
-        SqlEngine::Postgres | SqlEngine::Mysql => {
-            format!("SELECT 1 AS one FROM {table_ident} LIMIT {cap}")
-        }
-        SqlEngine::Oracle => {
-            format!("SELECT 1 AS one FROM {table_ident} FETCH FIRST {cap} ROWS ONLY")
-        }
-    };
+    let inner = engine.select_first(cap, true, &format!("1 AS one FROM {table_ident}"));
     format!("SELECT COUNT(*) FROM ({inner}) {alias}")
 }
 
@@ -229,70 +218,15 @@ pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> St
 /// zero NULLs still yields no row, preserving the "detect on live data" intent.
 ///
 /// Same bare-table-vs-wrap shape as [`aggregate_sql`]; `col` is dialect-quoted
-/// here. MSSQL uses `TOP 1` — the keyset `OFFSET/FETCH` limit form needs an
-/// `ORDER BY` this presence probe has no use for.
+/// here. The probe is unordered ([`SqlEngine::select_first`]): the keyset
+/// `OFFSET/FETCH` limit form needs an `ORDER BY` it has no use for.
 pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &str) -> String {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
         None => format!("({base_query}) {}", derived(engine, "_rivet_nullprobe")),
     };
     let q = quote_ident(engine, col);
-    match engine {
-        SqlEngine::Mssql => format!("SELECT TOP 1 1 FROM {from} WHERE {q} IS NULL"),
-        SqlEngine::Postgres | SqlEngine::Mysql => {
-            format!("SELECT 1 FROM {from} WHERE {q} IS NULL LIMIT 1")
-        }
-        SqlEngine::Oracle => {
-            format!("SELECT 1 FROM {from} WHERE {q} IS NULL FETCH FIRST 1 ROWS ONLY")
-        }
-    }
-}
-
-/// Scan-free row **estimate** for the chunk-sparsity diagnostic — reads catalog /
-/// optimizer statistics, never a `COUNT(*)`. A full count on a large production
-/// table is exactly the source-harm rivet exists to avoid (we measured ~12 min of
-/// silent `COUNT(*)` before the first chunk on a 484M-row table), and the sparsity
-/// heuristic only needs an order-of-magnitude figure.
-///
-/// `None` means "no trustworthy scan-free count for this dialect" — the caller
-/// then logs boundaries without a density line rather than fall back to a scan.
-/// Defined only for the `table:` shortcut: `table_ident` is the clean, validated
-/// `[schema.]table` identifier from [`strip_select_star_from`] (ASCII
-/// alphanumeric/underscore, ≤1 dot), so it is safe to interpolate. The caller also
-/// treats a NULL / error / non-positive query result as "unknown" and skips.
-pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> {
-    match engine {
-        // `reltuples` is the planner's live estimate (kept fresh by ANALYZE /
-        // autovacuum, usually within a few %); `-1` (never analysed) and any
-        // negative are clamped to 0 so the caller's `> 0` guard skips it.
-        SqlEngine::Postgres => Some(format!(
-            "SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = '{table_ident}'::regclass"
-        )),
-        // MySQL has NO reliable scan-free row count. `information_schema.TABLE_ROWS`
-        // — and the optimizer's `EXPLAIN` estimate, which shares the same InnoDB
-        // random-index-dive statistics — routinely err by 30-50%+ and read 0 on a
-        // freshly-loaded table. Rather than drive a precise-looking density % off
-        // an untrustworthy figure, skip the sparsity diagnostic on MySQL entirely;
-        // the chunk boundaries come from min/max regardless. (An exact count would
-        // need a full `COUNT(*)` scan — the very source-harm this function avoids.)
-        SqlEngine::Mysql => None,
-        // `sys.partitions.rows` is a maintained running row count (effectively
-        // exact), not a sampled estimate, readable without VIEW DATABASE STATE — the same probe the SQL Server
-        // preflight uses, over the heap/clustered index (index_id 0/1).
-        SqlEngine::Mssql => Some(format!(
-            "SELECT SUM(p.rows) FROM sys.partitions p \
-             WHERE p.object_id = OBJECT_ID('{table_ident}') AND p.index_id IN (0,1)"
-        )),
-        // `ALL_TABLES.NUM_ROWS` is the optimizer statistic (NULL until DBMS_STATS
-        // has run — the caller's `> 0` guard then skips the density line). The
-        // `table:` shortcut ident is unquoted, so Oracle resolved it upper-cased.
-        SqlEngine::Oracle => {
-            let (owner, table) = oracle_catalog_preds(table_ident);
-            Some(format!(
-                "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
-            ))
-        }
-    }
+    engine.select_first(1, false, &format!("1 FROM {from} WHERE {q} IS NULL"))
 }
 
 /// The catalog name Oracle resolves one identifier part to: unquoted folds upper-case, double-quoted stays verbatim.
