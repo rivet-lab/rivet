@@ -238,7 +238,7 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first incremental pass lands a table, not a view"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
@@ -971,7 +971,7 @@ fn cdc_warehouse_chain(src: CdcSource, bq: &BqLive) {
     rivet_ok(&["load", "-c", cfg], &[]);
     assert_eq!(
         bq.read_bq_table_type(&export).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the first run's baseline lands as the base"
     );
     assert_eq!(bq.read_bq_count(&export), "10");
