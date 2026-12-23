@@ -924,6 +924,60 @@ fn oracle_cdc_two_tables_share_one_window_and_resume() {
 }
 
 /// A writer commits through run 1.
+/// One block that inserts row `id` and ends it with `commit`.
+fn committed_row(table: &str, id: &str, commit: &str) -> String {
+    format!("BEGIN INSERT INTO {table} VALUES ({id}, {id}); {commit}; END;")
+}
+
+/// Commits whose redo is still in the server's memory at a run's bound are delivered, not skipped.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let out = d.path().join("out");
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &out);
+    rig.run_ok();
+    let mut writers: Vec<_> = (0..4)
+        .map(|w| {
+            let row = committed_row(t.name(), "k", "COMMIT WRITE BATCH NOWAIT");
+            BgWriter::spawn(move |stop| {
+                let conn = ora_conn();
+                let mut from = w;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let burst = format!(
+                        "DECLARE k NUMBER := {from}; BEGIN FOR j IN 1..20 LOOP {row} k := k + 4; \
+                         END LOOP; END;"
+                    );
+                    conn.execute(&burst, &[]).unwrap();
+                    from += 80;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        })
+        .collect();
+    for _ in 0..8 {
+        rig.run_ok();
+    }
+    writers.iter_mut().for_each(BgWriter::stop);
+    rig.run_ok();
+    let mut got: Vec<i64> = cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
+    got.sort_unstable();
+    let source: Vec<i64> =
+        ora_text_rows(&format!("SELECT TO_CHAR(id) FROM {} ORDER BY id", t.name()))
+            .into_iter()
+            .map(|r| r[0].as_deref().unwrap().parse().unwrap())
+            .collect();
+    assert!(source.len() > 100, "fixture: the writers committed");
+    assert!(
+        got == source,
+        "source {} rows, delivered {}",
+        source.len(),
+        got.len()
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
@@ -941,9 +995,8 @@ fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
         let conn = ora_conn();
         let mut i = 10_000i64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            conn.execute(&format!("INSERT INTO {table} VALUES ({i}, {i})"), &[])
+            conn.execute(&committed_row(&table, &i.to_string(), "COMMIT"), &[])
                 .unwrap();
-            conn.commit().unwrap();
             i += 1;
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1246,6 +1299,23 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
     rewrite_checkpoint(&ckpt, |v| v["dbid"] = "1".into());
     let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
     assert!(err.contains("written against another database"), "{err}");
+}
+
+/// The capture account reads the PDB's incarnation, and a checkpoint from an earlier one is refused.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let ckpt = d.path().join("cdc.ckpt");
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    rewrite_checkpoint(&ckpt, |v| {
+        assert!(v["pdb_incarnation"].is_string(), "{v}");
+        v["pdb_incarnation"] = "1".into();
+    });
+    let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
+    assert!(err.contains("was rewound"), "{err}");
 }
 
 #[test]

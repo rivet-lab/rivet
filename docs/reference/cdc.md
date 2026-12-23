@@ -689,7 +689,8 @@ CREATE USER c##rivetcdc IDENTIFIED BY … CONTAINER = ALL;
 GRANT CREATE SESSION, SET CONTAINER, LOGMINING TO c##rivetcdc CONTAINER = ALL;
 GRANT EXECUTE_CATALOG_ROLE TO c##rivetcdc CONTAINER = ALL;
 GRANT SELECT ON v_$database TO c##rivetcdc CONTAINER = ALL;   -- and the same for
---   v_$archived_log, v_$log, v_$logfile, v_$logmnr_contents, v_$logmnr_logs, v_$transaction
+--   v_$archived_log, v_$log, v_$logfile, v_$logmnr_contents, v_$logmnr_logs, v_$transaction,
+--   v_$pdb_incarnation
 
 -- PER CAPTURED TABLE (its owner or a DBA), in the pluggable database:
 ALTER TABLE app.orders ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
@@ -707,6 +708,9 @@ Notes:
 - **Tables the preview refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
   INTERVAL, BOOLEAN, VECTOR, ROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
+- **Each run commits one empty transaction** (no table is written) and waits for the
+  log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.
+  It calls `DBMS_TRANSACTION`, which Oracle grants to `PUBLIC`.
 - **Retention is the DBA's**, as with the binlog: nothing pins archived logs for
   rivet. If the checkpoint needs a log that was deleted, the run fails with a
   data-loss error (see *Failure modes*).
@@ -1184,6 +1188,11 @@ Restore the archived log, or [re-baseline](cdc-failure-modes.md#the-shape-of-eve
 A checkpoint written against another database (a different `DBID`, a `RESETLOGS`
 since, or another pluggable database) is refused the same way: an SCN means nothing
 outside the database that issued it.
+
+So is a checkpoint written before the pluggable database was rewound (flashback or
+point-in-time recovery): the destination holds changes the database no longer has.
+Without `SELECT` on `v_$pdb_incarnation` rivet cannot see the rewind; every run and
+`rivet doctor` then print the missing grant.
 
 ### Copying a CDC config (staging beside production)
 

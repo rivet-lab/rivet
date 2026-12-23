@@ -190,6 +190,8 @@ pub(crate) struct OraIdentity {
     pub(crate) resetlogs: String,
     pub(crate) con_name: String,
     pub(crate) con_dbid: String,
+    /// Where the PDB's own incarnation starts; `None` when the account may not read it.
+    pub(crate) pdb_incarnation: Option<String>,
 }
 
 impl OraIdentity {
@@ -201,8 +203,19 @@ impl OraIdentity {
             resetlogs: get("resetlogs_change")?,
             con_name: get("con_name").unwrap_or_default(),
             con_dbid: get("con_dbid").unwrap_or_default(),
+            pdb_incarnation: get("pdb_incarnation"),
         })
     }
+}
+
+/// Why a rewind of the pluggable database goes unseen, and the grant that shows it.
+fn rewind_unseen(con_name: &str) -> String {
+    format!(
+        "oracle cdc: this account cannot read V$PDB_INCARNATION, so rivet cannot see a flashback or \
+         point-in-time recovery of the pluggable database {con_name}, after which the destination \
+         keeps changes the database no longer has. As SYSDBA in CDB$ROOT: GRANT SELECT ON \
+         v_$pdb_incarnation TO the capture user CONTAINER = ALL"
+    )
 }
 
 /// Judge a resume: a checkpoint from another database, incarnation or PDB is foreign.
@@ -240,7 +253,24 @@ pub(crate) fn identity_verdict(
             c.con_name, c.con_dbid, server.con_name, server.con_dbid
         ));
     }
-    IdentityVerdict::Ok
+    match (&c.pdb_incarnation, &server.pdb_incarnation) {
+        (Some(was), Some(now)) if was != now => IdentityVerdict::Foreign(format!(
+            "oracle cdc: the pluggable database {} was rewound (flashback or point-in-time \
+             recovery) since this checkpoint was written (incarnation SCN {was} is now {now}). \
+             The destination may hold changes the database no longer has.",
+            server.con_name
+        )),
+        (_, None) if !server.con_name.is_empty() => {
+            IdentityVerdict::Unverifiable(rewind_unseen(&server.con_name))
+        }
+        (None, Some(_)) => IdentityVerdict::Unverifiable(format!(
+            "oracle cdc: this checkpoint does not record the incarnation of the pluggable \
+             database {}, so this run cannot tell whether it was rewound since; the next \
+             checkpoint records it",
+            server.con_name
+        )),
+        _ => IdentityVerdict::Ok,
+    }
 }
 
 /// A resume position: mine from `low_water`, deliver only commits after `commit_scn`.
@@ -303,6 +333,9 @@ fn with_identity(position: &Position, id: &OraIdentity) -> Position {
         o.insert("resetlogs_change".into(), id.resetlogs.clone().into());
         o.insert("con_name".into(), id.con_name.clone().into());
         o.insert("con_dbid".into(), id.con_dbid.clone().into());
+        if let Some(at) = &id.pdb_incarnation {
+            o.insert("pdb_incarnation".into(), at.clone().into());
+        }
     }
     Position::new(v)
 }
@@ -879,9 +912,24 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
     Ok(None)
 }
 
+/// The SCN the current incarnation of the connected PDB was opened at; `None` without the grant.
+fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
+    let read = scalar(
+        conn,
+        "SELECT TO_CHAR(MAX(end_resetlogs_scn)) FROM v$pdb_incarnation \
+          WHERE status = 'CURRENT' AND con_id = SYS_CONTEXT('USERENV','CON_ID')",
+    );
+    match read {
+        Err(e) if super::privilege_denied(&format!("{e:#}")) => Ok(None),
+        other => other,
+    }
+}
+
 /// Switch to the root and read the database identity; refuse a source that cannot be mined.
 fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Result<OraIdentity> {
+    let mut incarnation = None;
     if !con_name.is_empty() {
+        incarnation = pdb_incarnation(conn)?;
         conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[])
             .ora()
             .map_err(|e| {
@@ -921,6 +969,7 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
         resetlogs: cell(2),
         con_name,
         con_dbid,
+        pdb_incarnation: incarnation,
     })
 }
 
@@ -958,9 +1007,27 @@ fn low_water_of(current: u64, starts: &[u64]) -> u64 {
         .fold(current, u64::min)
 }
 
+/// Commit an empty transaction and wait for the log writer, so every commit up to now is in the redo files LogMiner reads.
+fn flush_redo(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DECLARE id VARCHAR2(200); BEGIN id := DBMS_TRANSACTION.LOCAL_TRANSACTION_ID(TRUE); \
+         COMMIT WRITE IMMEDIATE WAIT; END;",
+        &[],
+    )
+    .ora()
+    .map(drop)
+    .map_err(|e| {
+        e.context(
+            "oracle cdc: could not make the server write its redo to disk before mining; without \
+             that, commits still in memory would be skipped",
+        )
+    })
+}
+
 /// `(low_water, bound)`: the low-water mark read first (in the PDB), then the current SCN.
 fn pin_frontier(conn: &Connection, low_water: u64) -> Result<Scns> {
     let commit_scn = scn(conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
+    flush_redo(conn)?;
     Ok(Scns {
         low_water,
         commit_scn,
@@ -1735,10 +1802,16 @@ pub fn prerequisites(
         "CDC redo mining",
         root_identity(&conn, con_name, con_dbid)
             .map(|id| {
-                format!(
+                let mined = format!(
                     "ARCHIVELOG + minimal supplemental logging (DBID {})",
                     id.dbid
-                )
+                );
+                match id.pdb_incarnation {
+                    None if !id.con_name.is_empty() => {
+                        format!("{mined}; {}", rewind_unseen(&id.con_name))
+                    }
+                    _ => mined,
+                }
             })
             .map_err(|e| format!("{e:#}")),
     ));
@@ -2370,6 +2443,7 @@ mod tests {
             resetlogs: rl.into(),
             con_name: "PDB".into(),
             con_dbid: con.into(),
+            pdb_incarnation: Some("10".into()),
         }
     }
 
@@ -2391,6 +2465,34 @@ mod tests {
                 "{e}"
             );
         }
+        let at = |scn: Option<&str>| OraIdentity {
+            pdb_incarnation: scn.map(str::to_string),
+            ..id("1", "10", "7")
+        };
+        let rewound = identity_verdict(Some(&at(Some("9"))), &server);
+        assert!(
+            matches!(&rewound, IdentityVerdict::Foreign(why) if why.contains("was rewound")),
+            "{rewound:?}"
+        );
+        for (was, now, needle) in [
+            (Some("10"), None, "v_$pdb_incarnation"),
+            (None, None, "v_$pdb_incarnation"),
+            (None, Some("10"), "does not record the incarnation"),
+        ] {
+            let v = identity_verdict(Some(&at(was)), &at(now));
+            assert!(
+                matches!(&v, IdentityVerdict::Unverifiable(why) if why.contains(needle)),
+                "{v:?}"
+            );
+        }
+        let non_cdb = OraIdentity {
+            con_name: String::new(),
+            ..at(None)
+        };
+        assert_eq!(
+            identity_verdict(Some(&non_cdb), &non_cdb),
+            IdentityVerdict::Ok
+        );
         assert!(matches!(
             identity_verdict(None, &server),
             IdentityVerdict::Unverifiable(_)
