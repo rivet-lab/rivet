@@ -442,14 +442,14 @@ fn an_mssql_sub_microsecond_query_key_lands_at_its_precision_into_clickhouse() {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse() {
-    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
-    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
 }
 

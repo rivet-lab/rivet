@@ -2184,8 +2184,7 @@ fn mysql_cdc_delivers_values_as_batch_does() {
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + duckdb"]
 fn mssql_cdc_delivers_values_as_batch_does() {
     let ((_mssql_cdc, _duckdb), (_clickhouse, _gcs)) =
-        needs::<((MssqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
-    let _serial = cross_process_serial("mssql_cdc");
+        needs::<((InTurn<MssqlCdc>, DuckDb), (ClickHouse, FakeGcs))>();
     let lg = ledger("mssql");
     let table = unique_name("ledger_ms");
     let ci = format!("dbo_{table}");
@@ -2229,8 +2228,7 @@ fn mssql_cdc_delivers_values_as_batch_does() {
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + duckdb"]
 fn oracle_cdc_delivers_values_as_batch_does() {
     let ((_oracle, _duckdb), (_clickhouse, _gcs)) =
-        needs::<((Oracle, DuckDb), (ClickHouse, FakeGcs))>();
-    let _serial = cross_process_serial("oracle_cdc");
+        needs::<((InTurn<Oracle>, DuckDb), (ClickHouse, FakeGcs))>();
     const DECLARED: &str = "TIMESTAMP(9)";
     let mut lg = ledger("oracle");
     let declared_at = lg.rows.len();

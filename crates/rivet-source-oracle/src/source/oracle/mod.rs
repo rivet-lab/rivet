@@ -4,6 +4,7 @@ mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod engine_types;
+mod init;
 mod interface;
 mod preflight;
 pub use interface::OracleEngine;

@@ -20,8 +20,7 @@ pub type CdcCase<'a> = (
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_cdc_time_override_is_graded_as_the_batch_override() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let cases: &[CdcCase] = &[
         (
             "nso_cor9",

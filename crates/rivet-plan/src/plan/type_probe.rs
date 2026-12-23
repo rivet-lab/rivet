@@ -1,8 +1,10 @@
 //! The type probe of one export: its resolver units and their mappings, read on an open source connection.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::source;
+use crate::source::catalog::primary_key_of;
+use crate::source::engine_interface::EngineInterface;
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 
@@ -145,8 +147,280 @@ fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
     m.with_refusal(reason)
 }
 
+/// What to do when a CDC capture instance cannot be resolved to its relation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnUnresolvedCapture {
+    /// Type the configured relation and warn — the preflight's stance.
+    Degrade,
+    /// Refuse: a wrong warehouse schema is worse than no answer.
+    Fail,
+}
+
+/// Why a capture instance did not resolve — the input to WHICH repair to name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unresolved {
+    Resolved,
+    /// The catalog was readable and holds no row for this instance.
+    NoRow,
+    /// The catalog itself could not be read.
+    Unreadable,
+}
+
+/// Can the configured `table:` name its relation WITHOUT the catalog?
+fn degrade_is_unambiguous(configured: Option<&str>) -> bool {
+    configured.is_some_and(|t| t.contains('.'))
+}
+
+/// Must an unresolvable capture instance REFUSE, rather than degrade?
+fn unresolved_capture_is_fatal(
+    on_unresolved: OnUnresolvedCapture,
+    configured: Option<&str>,
+) -> bool {
+    on_unresolved == OnUnresolvedCapture::Fail && !degrade_is_unambiguous(configured)
+}
+
+/// One resolver unit: the report's table, its probe query, and the relation that holds its primary key.
+pub struct ReportUnit {
+    pub table: Option<String>,
+    pub query: String,
+    pub relation: Option<String>,
+}
+
+/// The export's resolver units, a SQL Server capture instance resolved to the relation it captures.
+pub fn resolved_units(
+    reach: SourceReach<'_>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+    on_unresolved: OnUnresolvedCapture,
+) -> Result<Vec<ReportUnit>> {
+    let SourceReach { engines, url, tls } = reach;
+    let mut units: Vec<ReportUnit> = report_units(export, config_dir, params)?
+        .into_iter()
+        .map(|(table, query)| ReportUnit {
+            relation: table.clone().or_else(|| export.table.clone()),
+            table,
+            query,
+        })
+        .collect();
+
+    if let Some(cdc) = &export.cdc
+        && let Some(ci) = &cdc.capture_instance
+        && let Some(resolved) =
+            engines(config.source.source_type).capture_instance_relation(url, tls, ci)
+    {
+        let resolved_kind = match &resolved {
+            Ok(Some(_)) => Unresolved::Resolved,
+            Ok(None) => Unresolved::NoRow,
+            Err(_) => Unresolved::Unreadable,
+        };
+        let why = match &resolved {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(format!(
+                "capture instance '{ci}' is not in cdc.change_tables (CDC not enabled \
+                 yet, disabled since, or a typo)"
+            )),
+            Err(e) => Some(format!(
+                "could not read cdc.change_tables for '{ci}': {e:#}"
+            )),
+        };
+        match (resolved, why) {
+            (Ok(Some(relation)), _) => {
+                for unit in units.iter_mut().filter(|u| u.table.is_none()) {
+                    unit.query = format!("SELECT * FROM {relation}");
+                    unit.relation = Some(relation.clone());
+                }
+            }
+            (_, Some(why)) => {
+                let configured = export.table.as_deref();
+                if unresolved_capture_is_fatal(on_unresolved, configured) {
+                    let remedy = if matches!(resolved_kind, Unresolved::NoRow) {
+                        "Enable capture on the table (`sys.sp_cdc_enable_table`) or \
+                         correct `capture_instance:`"
+                    } else {
+                        "Restore this login's SELECT on the cdc schema"
+                    };
+                    crate::rivet_bail!(
+                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                        "mssql: {why}, and `table: {}` is a BARE name — which relation it \
+                         means depends on the connection's default schema, so rivet cannot \
+                         say what these artifacts hold. The warehouse schema is planned \
+                         from this report, so guessing would create the load table with \
+                         one relation's columns and feed it another's parquet, with every \
+                         name matching and every count agreeing. {remedy}. Qualifying \
+                         `table:` as `schema.table` also works, but change it knowingly: \
+                         the warehouse table name is derived from it (a dot folds to an \
+                         underscore), so the load would start writing to a DIFFERENT, \
+                         empty table and leave the current one behind.",
+                        configured.unwrap_or("<none>")
+                    );
+                }
+                log::warn!(
+                    target: "rivet::preflight::type_report",
+                    "mssql: {why} — typing `{}` as the connection resolves it. {}",
+                    configured.unwrap_or("the export"),
+                    if degrade_is_unambiguous(configured) {
+                        "The name is schema-qualified, so it means one relation on any \
+                         connection — but rivet could not confirm it is the one the \
+                         capture instance emits; `rivet run` checks that against the \
+                         catalog and will refuse if they disagree."
+                    } else {
+                        "The name is BARE, so this is whatever the connection's default \
+                         schema resolves it to — qualify it as `schema.table` if the \
+                         captured relation lives elsewhere (note that changes the \
+                         warehouse table name, which is derived from it)."
+                    }
+                );
+            }
+            (Err(_), None) | (Ok(None), None) => unreachable!("every non-resolution has a reason"),
+        }
+    }
+    if config.source.columns_from_grants() {
+        let tables: Vec<String> = units.iter().filter_map(|u| u.relation.clone()).collect();
+        let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
+        for unit in &mut units {
+            if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
+                unit.query = r.select.clone();
+            }
+        }
+    }
+    Ok(units)
+}
+
+/// Open the configured source for scan-free probes.
+pub fn connect_source(reach: SourceReach<'_>, config: &Config) -> Result<Box<dyn source::Source>> {
+    (reach.engines)(config.source.source_type).connect(
+        reach.url,
+        reach.tls,
+        config.source.mongo.as_ref(),
+    )
+}
+
+/// Where a probe reaches its source: the engine assembly, the resolved URL and the TLS settings.
+#[derive(Clone, Copy)]
+pub struct SourceReach<'a> {
+    pub engines: fn(SourceType) -> &'static dyn EngineInterface,
+    pub url: &'a str,
+    pub tls: Option<&'a crate::config::TlsConfig>,
+}
+
+/// What a successful run records for the load about one unit.
+pub struct CapturedUnit {
+    pub table: Option<String>,
+    pub mappings: Vec<crate::types::TypeMapping>,
+    pub primary_key: Option<Vec<String>>,
+    pub finer_than_microsecond: Vec<String>,
+}
+
+/// Capture from the source, at run time, everything `rivet load` later plans from without it.
+pub fn capture_load_units(
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    config: &Config,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Vec<CapturedUnit>> {
+    let url = config.source.resolve_url()?;
+    let url = url.expose();
+    let tls = config.source.tls.as_ref();
+    let reach = SourceReach { engines, url, tls };
+    let units = resolved_units(
+        reach,
+        config,
+        export,
+        config_dir,
+        params,
+        OnUnresolvedCapture::Fail,
+    )?;
+    let mut src = connect_source(reach, config)?;
+    let stream = is_stream(export);
+    units
+        .into_iter()
+        .map(|unit| captured_unit(src.as_mut(), stream, export, column_overrides, unit))
+        .collect()
+}
+
+/// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
+fn captured_unit(
+    src: &mut dyn source::Source,
+    stream: bool,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    unit: ReportUnit,
+) -> Result<CapturedUnit> {
+    let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
+    let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+    let primary_key = match unit.relation.as_deref() {
+        Some(relation) => primary_key_of(src.catalog(), &export.name, relation),
+        None => None,
+    };
+    let finer_than_microsecond =
+        finer_than_microsecond_of(src, unit.relation.as_deref(), &unit.query, &export.name);
+    Ok(CapturedUnit {
+        table: unit.table,
+        mappings,
+        primary_key,
+        finer_than_microsecond,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
+    #[test]
+    fn the_load_capture_records_the_catalog_key_of_the_units_relation() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::types::ColumnOverrides;
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/d\" }\nexports:\n  - { name: e, query: \"SELECT 1\", mode: full, format: parquet, destination: { type: local, path: ./out } }\n",
+        )
+        .unwrap();
+        let capture = |relation: Option<&str>| {
+            let mut src = ScriptedSource::over(
+                ScriptedCatalog::default().key_with(|table| Ok(Some(vec![format!("{table}_id")]))),
+            )
+            .exports_nothing();
+            let unit = super::ReportUnit {
+                table: None,
+                query: "q".into(),
+                relation: relation.map(str::to_string),
+            };
+            super::captured_unit(
+                &mut src,
+                false,
+                &config.exports[0],
+                &ColumnOverrides::new(),
+                unit,
+            )
+            .unwrap()
+            .primary_key
+        };
+        assert_eq!(capture(Some("T")), Some(vec!["T_id".to_string()]));
+        assert_eq!(capture(None), None);
+    }
+
+    /// The two callers must DIVERGE, and only where divergence is warranted.
+    #[test]
+    fn only_a_bare_name_makes_an_unresolvable_capture_fatal_and_only_for_the_load() {
+        use super::{
+            OnUnresolvedCapture as On, degrade_is_unambiguous, unresolved_capture_is_fatal,
+        };
+
+        assert!(unresolved_capture_is_fatal(On::Fail, Some("orders")));
+        assert!(!unresolved_capture_is_fatal(On::Fail, Some("dbo.orders")));
+
+        assert!(!unresolved_capture_is_fatal(On::Degrade, Some("orders")));
+        assert!(!unresolved_capture_is_fatal(
+            On::Degrade,
+            Some("dbo.orders")
+        ));
+
+        assert!(unresolved_capture_is_fatal(On::Fail, None));
+        assert!(!degrade_is_unambiguous(None));
+    }
+
     /// A batch column with no Arrow type is refused under every policy, with its reason; the rest is untouched.
     #[test]
     fn an_unmapped_batch_column_is_refused_under_every_policy_and_nothing_else_is() {

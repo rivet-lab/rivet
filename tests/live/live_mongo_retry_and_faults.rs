@@ -17,7 +17,7 @@
 //! Reads cross Toxiproxy (`:27019` → `mongo:27017`); the collection is seeded
 //! over the DIRECT `:27017` driver so the fault only ever hits rivet's reads.
 
-use crate::common::need::{DuckDb, Mongo, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Mongo, Toxiproxy, needs};
 use crate::common::*;
 use std::time::Duration;
 
@@ -34,8 +34,7 @@ fn rig_through_toxi(front: &Front, db: &str) -> Rig {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_export_survives_transient_latency_added_via_toxiproxy() {
-    let _g = toxiproxy_guard();
-    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Toxiproxy)>();
+    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_lat");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 8000);
@@ -64,8 +63,7 @@ fn mongo_export_survives_transient_latency_added_via_toxiproxy() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
-    let _g = toxiproxy_guard();
-    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Toxiproxy)>();
+    let (mongo, _duckdb, toxi) = needs::<(Mongo, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_mid");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 100_000);
@@ -115,8 +113,7 @@ fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_export_fails_cleanly_when_proxy_is_disabled_before_run() {
-    let _g = toxiproxy_guard();
-    let (mongo, toxi) = needs::<(Mongo, Toxiproxy)>();
+    let (mongo, toxi) = needs::<(Mongo, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mongo);
     let db = unique_name("rt_dead");
     MongoTest::connect(DIRECT_PORT, &db).seed_int_id("t", 100);

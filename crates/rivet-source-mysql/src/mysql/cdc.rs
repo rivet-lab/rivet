@@ -273,7 +273,7 @@ impl MysqlChangeStream {
     }
 
     /// The relation each configured name reads for its baseline.
-    pub fn baseline_reads(
+    pub(crate) fn baseline_reads(
         url: &str,
         tls: Option<&TlsConfig>,
         configured: &[String],
