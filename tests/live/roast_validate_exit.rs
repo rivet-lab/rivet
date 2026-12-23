@@ -1,6 +1,6 @@
 //! RED test for the `rivet validate` exit gate (cluster: live-validate-exit).
 //!
-//! `rivet validate`'s doc contract (src/pipeline/validate_cmd.rs header)
+//! `rivet validate`'s doc contract (crates/rivet-pipeline/src/pipeline/validate_cmd.rs header)
 //! promises a non-zero exit on **any explicit failure**.  But the exit gate
 //! is `manifest_found && !passed`, and `verify_at_destination` reports a
 //! manifest read I/O error as `{manifest_found: false, passed: false,

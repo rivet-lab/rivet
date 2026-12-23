@@ -665,7 +665,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 
 /// THE SEAM the retry guard reads. `decide_export_retry` bails with
 /// `BailDuplicateGuard` only when `summary.files_committed > 0`
-/// (`src/pipeline/single.rs`), and `record_part` is the sole production site
+/// (`crates/rivet-pipeline/src/pipeline/single.rs`), and `record_part` is the sole production site
 /// that raises it. Parallel keyset used to `bail!` on a worker error ABOVE that
 /// drain, so the guard read ZERO while ranges were already durable — a TRANSIENT
 /// worker failure then retried the whole export over parts on disk.

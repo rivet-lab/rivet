@@ -45,12 +45,12 @@ pub use rivet_delivery::facade::format;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::facade::journal;
-pub use rivet_delivery::facade::manifest;
-pub use rivet_load::facade::load;
-pub mod pipeline;
 pub use rivet_config::facade::tuning;
 pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
+pub use rivet_delivery::facade::manifest;
+pub use rivet_load::facade::load;
+pub use rivet_pipeline::facade::pipeline;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::facade::source::*;
@@ -137,7 +137,6 @@ pub mod google_auth {
 pub mod cli;
 pub use rivet_config::facade::enrich;
 pub(crate) mod init;
-pub(crate) mod notify;
 pub use rivet_core::facade::redact;
 pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
@@ -147,15 +146,9 @@ pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::facade::test_budget;
-pub(crate) use rivet_core::facade::test_hook;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::test_num;
-#[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
-#[cfg(test)]
-pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_env::facade::host_env;
+pub(crate) use rivet_pipeline::facade::notify;
 pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only).
@@ -167,10 +160,7 @@ pub(crate) use rivet_plan::facade::plan;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) use rivet_config::facade::quality;
-pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
-pub(crate) use rivet_core::facade::workers;
 #[cfg(test)]
 mod load_tests;
 #[cfg(test)]

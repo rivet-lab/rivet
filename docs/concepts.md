@@ -71,12 +71,12 @@ If you want to track a concept from this glossary back to the implementation:
 
 - `Source` trait + `ExportRequest` — `crates/rivet-source/src/source/mod.rs`
 - Cursor / incremental — `crates/rivet-source/src/source/query.rs` (predicate builder) + `crates/rivet-state/src/state/cursor.rs`
-- Chunked / checkpoint — `src/pipeline/chunked/{mod, sequential_checkpoint, parallel_checkpoint}.rs` + `crates/rivet-state/src/state/checkpoint.rs`
+- Chunked / checkpoint — `crates/rivet-pipeline/src/pipeline/chunked/{mod, sequential_checkpoint, parallel_checkpoint}.rs` + `crates/rivet-state/src/state/checkpoint.rs`
 - File log + Metrics — `crates/rivet-state/src/state/{file_log, metrics}.rs`
 - Journal — `crates/rivet-config/src/journal.rs` (top-level) + `crates/rivet-state/src/state/journal_store.rs`
 - Progression — `crates/rivet-state/src/state/progression.rs` ([ADR-0008](adr/0008-export-progression.md))
-- Validate / reconcile (CLI) — `src/pipeline/{validate, reconcile_cmd}.rs`
-- Plan / apply — `src/pipeline/{plan_cmd, apply_cmd}.rs` + `crates/rivet-plan/src/plan/`
+- Validate / reconcile (CLI) — `crates/rivet-pipeline/src/pipeline/{validate, reconcile_cmd}.rs`
+- Plan / apply — `crates/rivet-pipeline/src/pipeline/{plan_cmd, apply_cmd}.rs` + `crates/rivet-plan/src/plan/`
 
 ## Where to go next
 

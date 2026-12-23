@@ -4,6 +4,7 @@ pub(crate) mod cdc;
 pub(crate) mod column_grants;
 pub(crate) mod cursor_plan;
 pub(crate) mod engine_interface;
+pub(crate) mod init;
 pub(crate) mod interval_iso;
 pub(crate) mod json_text;
 pub(crate) mod key_landing;

@@ -170,6 +170,11 @@ impl Rig {
         self.invoke(&self.cli_argv(args), envs)
     }
 
+    /// `rivet <argv…>` word for word, the config path among the words: a command line taken from a page.
+    pub fn cli_as_written(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Output {
+        self.invoke(argv, envs)
+    }
+
     /// `rivet plan --export <this rig's export> --format json --output <out>`,
     /// plus `extra` args (`--param k=v`, `--annotate-waves`, …).
     ///

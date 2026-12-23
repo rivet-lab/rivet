@@ -257,6 +257,19 @@ Amended 2026-12-22 (owner): H15 is accepted and its PR 1 (the registry and its t
 - **What PR 1 does not grade:** the order of the steps, their exits and the codes of the unhappy paths, beyond that each exists. The live walks do.
 - **Oracle is owed J07** (owner 2026-12-22: Oracle CDC must load, ClickHouse included). The capability seam refuses `cdc_load` on Oracle, so a derived axis would drop it without a word; the `owed:` entry names it, and the guard fails once the seam supports it and the entry is still there. The product change waits for the ADR-0044 crate split.
 
+H15 PR 2 as built (the live walks of J01-J05). What it settles differently from the text below:
+
+- **The cells live in `live_suite`** (module `journeys`, `tests/live/journeys.rs`), not in a test target of their own: `tests/offline/suite_completeness.rs` holds every file of `tests/live/` in that suite, and the rig's default oracle is on there. PR 5 selects them with `test(/^journeys::/)` where the text below says `binary(journey_suite)`; until then they run with the other live cells.
+- **The cells are generated in Rust,** by `journey_registry_guard.rs` from the registry and the capability seam (`RIVET_JOURNEY_CELLS_WRITE=1 cargo test --test offline_suite journey_registry`), not by `contract_cells.py`: a second reader of the registry in Python would be a second copy. The same test is decision 2's "Every journey has its cells". `Journey::start()` names the journeys that have a walk; the others get none until PR 3.
+- **Every command runs as its page writes it,** through `Rig::cli_as_written`, and `init` in a directory of its own. The builders `plan_json_env`, `apply_env` and `InitConfig::generate` choose flags themselves, so a walk through them would not run the page's words.
+- **The source is the walk's own small table** (`id`, `v`, `name`), not `rivet_type_matrix`: the clone helper of H14 step 4 does not exist yet, and J04 has to add rows.
+- **An optional flag set (`with:`) is walked on a source and a state of its own,** so a finished prefix of one set cannot stand in for the next. After a sequence of `apply` the state must name the schedule the flags ask for (`run_aggregate.parallel_mode`).
+- **`apply --pool 2 --split` is graded for what it delivers, not for the split:** a split needs a history in which one export dominates, which a first run does not have. The pool-split scenario matrix grades the split itself.
+- **J04 has no MongoDB cell,** because the capability seam refuses `mode_incremental` there. J01-J05 are 24 cells.
+- **After `state reset` the walk clears the destination** before the next full pass, as the run's own warning says; without it the prefix holds both passes.
+- **The typed `Reference` waits for PR 4,** its only reader. Both unhappy paths of J04 are walked: the edited query (a branch) and the changed cursor column.
+- **The state backend** is SQLite, and PostgreSQL when `RIVET_GATE_STATE_URL` is set; it is not an axis of the cells before J12 (PR 3).
+
 #### H15 operator journeys (owner 2026-12-18)
 
 - **Facts** (measured at `origin/main` 1595516c5).

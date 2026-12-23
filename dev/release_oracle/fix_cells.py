@@ -130,7 +130,7 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     ),
     "25b76fd9": (
         "a_store_error_in_a_failure_detail_never_carries_a_registered_credential",
-        "2026-11-25: #1065 lib test in src/pipeline/validate_manifest.rs, no live cell; closes when a live store cell masks a credential in a failure detail or the baseline moves past 0.33.0",
+        "2026-11-25: #1065 lib test in crates/rivet-pipeline/src/pipeline/validate_manifest.rs, no live cell; closes when a live store cell masks a credential in a failure detail or the baseline moves past 0.33.0",
     ),
     "696d5b20": (
         "a_columns_override_on_the_blob_columns_is_refused_or_read_never_ignored",

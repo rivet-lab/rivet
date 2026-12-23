@@ -131,7 +131,7 @@ _RUNID_RE = re.compile(rb"[0-9]{8}T[0-9]{6}\.[0-9]+(?:_[0-9]+)?")
 _TS_RE = re.compile(rb"[0-9]{8}_[0-9]{6}(?:_[0-9]{3}(?:_[0-9]+_[0-9a-f]{16})?)?")
 # The CHUNK nonce, erased while the chunk NUMBER is kept — the number is the
 # contract `p03` pins, the nonce is `rand::rng().random::<u64>()` formatted
-# `{:016x}` (src/pipeline/chunked/mod.rs::chunk_part_filename), so it differs on
+# `{:016x}` (crates/rivet-pipeline/src/pipeline/chunked/mod.rs::chunk_part_filename), so it differs on
 # every write by design: it is what makes a repair re-export land ALONGSIDE the
 # original instead of overwriting it. Anchored to `_chunk<N>_` so it can only
 # match this construction, never an arbitrary hex-looking path segment.
