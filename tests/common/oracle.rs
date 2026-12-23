@@ -26,6 +26,10 @@ pub fn ora_conn_to(url: &str) -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let conn = ora(oracledb::connect(cfg), "connect");
     ora(
@@ -45,6 +49,10 @@ pub fn ora_system_conn() -> oracledb::Connection {
             .set_connect_string(target),
         "config",
     );
+    #[expect(
+        deprecated,
+        reason = "one crypto provider for every engine; ring stays"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     ora(oracledb::connect(cfg), "connect as system")
 }

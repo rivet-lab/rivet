@@ -48,16 +48,17 @@ code does not count.
   - M6's version matrix: only 23ai/26ai Free is gated. 21c XE is amd64-only and stops
     with ORA-00442 under the arm64 stand's Rosetta emulation; 19c has no gvenzl image
     (Oracle's registry image needs a sign-in and license acceptance);
-  - M7: a partial `--lib` run over the Oracle files (65 of 361 mutants) missed 36, all
-    in functions that need an Oracle connection except `budget_spent`, `unique_alias`
-    and `native_type`'s decision, which now have unit tests; the full and in-diff runs
-    are still to do;
-  - M8's driven run;
+  - M7: the full mutant run over the Oracle files is still to do; the functions that need an
+    Oracle connection are out of reach of `--lib`;
+  - the driver: Oracle has published no stable `oracledb` crate, only betas;
   - M9.
 
 ### Oracle source, CDC through LogMiner — Preview (#324, ADR-0037)
 
 - **Met:**
+  - M8: a driven run on 2026-12-23 followed the reference page and the CDC section with new
+    accounts holding only the listed grants: init, doctor, check, run, load into ClickHouse and an
+    insert/update/delete cycle, and the documented refusals;
   - M1 (preview types: NUMBER, FLOAT, BINARY_*, DATE, TIMESTAMP in every form, character types, RAW; everything else is refused by name);
   - M2;
   - M3 (crash before ack, a large transaction crashed mid-flush);

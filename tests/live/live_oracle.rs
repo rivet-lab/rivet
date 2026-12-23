@@ -1278,6 +1278,25 @@ fn a_statement_timeout_stops_a_long_query_on_the_server() {
     );
 }
 
+/// A query the server fails while its rows are being read ends in the server's own error.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_fails_mid_read_reports_the_server_error() {
+    let _oracle = needs::<Oracle>();
+    let failing = "1/(5000-LEVEL) AS b FROM dual CONNECT BY LEVEL < 9000";
+    for query in [
+        format!("SELECT {failing}"),
+        format!("SELECT LEVEL AS a, {failing}"),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let err = Rig::oracle_batch("ORDERS")
+            .query(&query)
+            .dest_path(out.path().to_path_buf())
+            .run_expect_fail();
+        assert!(err.contains("oracle: ORA-01476"), "{query}\n{err}");
+    }
+}
+
 /// Schema-wide `rivet init` on Oracle discovers a table and scaffolds an Oracle source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
