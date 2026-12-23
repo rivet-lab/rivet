@@ -2092,6 +2092,30 @@ define_scenarios! {
             stem: "refusal_load_lost_part_keyset_incremental",
         }),
     };
+    RefusalLoadShortPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__full",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_short_part",
+            stem: "refusal_load_short_part_full",
+        }),
+    };
+    RefusalLoadShortPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__chunked",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_short_part",
+            stem: "refusal_load_short_part_chunked",
+        }),
+    };
     RefusalLoadKeyColumnLandsInexact => {
         matrix: FailLoud,
         also: &[Matrix::OperatorContract],

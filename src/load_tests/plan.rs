@@ -965,28 +965,34 @@ load:
         );
     }
 
-    /// `<table>__staging` is a warehouse name a load CREATES, so it is reserved too.
+    /// `<table>__rivet_staging` is a warehouse name a load CREATES, so it is reserved too.
     #[test]
     fn reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode() {
         use LoadMode::Full;
         for mode in LoadMode::ALL {
-            let err =
-                reject_duplicate_target_tables(&[("orders", mode), ("orders__staging", Full)])
-                    .unwrap_err()
-                    .to_string();
+            let err = reject_duplicate_target_tables(&[
+                ("orders", mode),
+                ("orders__rivet_staging", Full),
+            ])
+            .unwrap_err()
+            .to_string();
             assert!(
-                err.contains("orders__staging"),
+                err.contains("orders__rivet_staging"),
                 "{mode:?}: the staging name a load creates must collide with an export \
                  that targets it: {err}"
             );
             assert!(
-                reject_duplicate_target_tables(&[("orders__staging", Full), ("orders", mode)])
-                    .is_err(),
+                reject_duplicate_target_tables(&[
+                    ("orders__rivet_staging", Full),
+                    ("orders", mode)
+                ])
+                .is_err(),
                 "{mode:?}: order-independent"
             );
         }
         assert!(
-            reject_duplicate_target_tables(&[("orders", Full), ("events__staging", Full)]).is_ok()
+            reject_duplicate_target_tables(&[("orders", Full), ("events__rivet_staging", Full)])
+                .is_ok()
         );
     }
 
