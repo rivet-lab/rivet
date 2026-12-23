@@ -2,7 +2,7 @@
 """Structure checks of the nightly workflows, read from the workflows and the Makefile and never from a list kept here.
 
     nightly_structure.py check          exit 1 when a nightly-gate part re-runs live_suite cells that live-full already grades
-    nightly_structure.py left-out       print the nextest term that narrows live-full to the tests the hosted gate does not run in release
+    nightly_structure.py narrow         set the default filter of .config/nextest.toml to the tests the hosted gate does not run in release
     nightly_structure.py --self-test
 
 A nightly-gate part whose make recipe selects live_suite tests by `test(/^MODULE::/)` is graded a second time:
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 GATE = ".github/workflows/nightly-gate.yml"
 LIVE = ".github/workflows/nightly-live.yml"
+NEXTEST = ".config/nextest.toml"
 LIVE_FULL_JOB, LIVE_FULL_STEP = "live-full", "Run FULL live suite"
 MODULE = re.compile(r"test\(/\^(\w+)::/\)")
 EXCLUDED = re.compile(r"test\((\w+)\)")
@@ -81,14 +82,21 @@ def hosted_rows() -> set[tuple[str, str]]:
 
 
 def left_out() -> str:
-    """The term appended to live-full's filter on a weeknight: every other test binary, and each live_suite test the hosted gate half runs nowhere."""
+    """The default filter that nextest intersects with live-full's own on a weeknight: every other test binary, and each live_suite test the hosted gate half runs nowhere."""
     from dev.release_oracle import live_modules
 
     by_module: dict[str, list[str]] = {}
     for module, name in sorted({(m, n) for m, n, _ in live_modules.live_test_table()} - hosted_rows()):
         by_module.setdefault(module, []).append(re.escape(name))
     cells = " or ".join(f"test(/^{m}::(.*::)?({'|'.join(names)})$/)" for m, names in by_module.items())
-    return f" and (not binary(live_suite) or {cells})"
+    return f"not binary(live_suite) or {cells}"
+
+
+def narrowed(config: str, term: str) -> str:
+    """The nextest config with `term` as the default filter of the default profile."""
+    head = "[profile.default]\n"
+    assert config.count(head) == 1 and "default-filter" not in config and "'" not in term, "the default profile takes one default filter"
+    return config.replace(head, f"{head}default-filter = '{term}'\n")
 
 
 def check() -> int:
@@ -120,6 +128,8 @@ def self_test() -> int:
     assert "a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta" in term, "a cell of a devbox-half stage is kept too"
     assert "live_partition_footer" not in term, "a module a hosted stage runs whole stays out"
     assert "no_debris_and_an_equal_rerun_after_every_stop_mysql" not in term, "a cell the hosted half runs stays out of the weeknight run"
+    import tomllib
+    assert tomllib.loads(narrowed((ROOT / NEXTEST).read_text(), term))["profile"]["default"]["default-filter"] == term
     print("self-test ok: no nightly-gate part re-runs a live-full module; a planted part is doubled, an excluded module is not")
     return 0
 
@@ -130,8 +140,10 @@ def main(argv: list[str]) -> int:
         return self_test()
     if argv == ["check"]:
         return check()
-    if argv == ["left-out"]:
-        print(left_out())
+    if argv == ["narrow"]:
+        config = ROOT / NEXTEST
+        config.write_text(narrowed(config.read_text(), left_out()))
+        print(f"{NEXTEST}: the default filter is what the hosted gate half leaves out")
         return 0
     print(__doc__, file=sys.stderr)
     return 2
