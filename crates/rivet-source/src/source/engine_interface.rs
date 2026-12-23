@@ -10,10 +10,10 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 use crate::types::EngineTypes;
 #[cfg(any(test, feature = "testkit"))]
 use crate::types::UnreadTypes;
-use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
