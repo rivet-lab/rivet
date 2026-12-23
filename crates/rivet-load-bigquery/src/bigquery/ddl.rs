@@ -220,6 +220,24 @@ pub(super) fn build_file_schema(specs: &[TargetColumnSpec], renames: &[Rename]) 
     build_schema(&file_specs)
 }
 
+/// [`build_file_schema`] where each column keeps the description `kept` has under its warehouse name.
+pub(super) fn build_kept_file_schema(
+    specs: &[TargetColumnSpec],
+    renames: &[Rename],
+    kept: &TableProps,
+) -> String {
+    let column = |s: &TargetColumnSpec| {
+        let options = kept
+            .column_descriptions
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&s.column_name))
+            .map(|(_, d)| format!(" OPTIONS(description = {})", sql_string(d)))
+            .unwrap_or_default();
+        build_file_schema(std::slice::from_ref(s), renames) + &options
+    };
+    specs.iter().map(column).collect::<Vec<_>>().join(",\n")
+}
+
 /// One metadata-only statement renaming each file-named column to its warehouse name.
 pub(super) fn build_rename_columns_sql(fqtn: &str, renames: &[Rename]) -> Option<String> {
     let clauses = renames
@@ -227,11 +245,6 @@ pub(super) fn build_rename_columns_sql(fqtn: &str, renames: &[Rename]) -> Option
         .map(|(file, latin)| format!("RENAME COLUMN `{file}` TO `{latin}`"))
         .collect::<Vec<_>>();
     (!clauses.is_empty()).then(|| format!("ALTER TABLE `{fqtn}` {};", clauses.join(", ")))
-}
-
-/// Whether a load goes straight into its target: nothing to rename and at most one job.
-pub(super) fn loads_directly(renames: &[Rename], batches: &[Vec<String>]) -> bool {
-    renames.is_empty() && batches.len() <= 1
 }
 
 /// The free statement that leaves `fqtn` empty: `TRUNCATE` when it exists, else `CREATE` with the load's shape.

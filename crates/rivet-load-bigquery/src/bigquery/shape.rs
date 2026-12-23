@@ -105,6 +105,8 @@ pub(super) struct TableProps {
     /// `expirationTime` — the whole table's expiry, in Unix milliseconds.
     pub(super) expiration_ms: Option<i64>,
     pub(super) kms_key_name: Option<String>,
+    /// The top-level columns that have a description, by name.
+    pub(super) column_descriptions: Vec<(String, String)>,
     /// Columns carrying policy tags: a copy loses them.
     pub(super) policy_tagged: Vec<String>,
 }
@@ -123,6 +125,16 @@ pub(super) fn parse_table_props(meta: &serde_json::Value) -> TableProps {
         })
         .unwrap_or_default();
     labels.sort();
+    let column_descriptions = meta
+        .pointer("/schema/fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let text = |key: &str| f.get(key).and_then(Value::as_str).map(String::from);
+            text("name").zip(text("description").filter(|d| !d.is_empty()))
+        })
+        .collect();
     let policy_tagged = meta
         .pointer("/schema/fields")
         .and_then(Value::as_array)
@@ -148,6 +160,7 @@ pub(super) fn parse_table_props(meta: &serde_json::Value) -> TableProps {
             .pointer("/encryptionConfiguration/kmsKeyName")
             .and_then(Value::as_str)
             .map(String::from),
+        column_descriptions,
         policy_tagged,
     }
 }
