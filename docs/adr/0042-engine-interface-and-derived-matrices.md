@@ -247,7 +247,7 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
   9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
   10. One ladder spec emits both migration ladders.
-  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row). Delivered in `crates/rivet-core/src/runner.rs`; the answers that need the config model are `RunnerCapabilities` beside `EngineCapabilities`.
   12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
   13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
 
@@ -266,7 +266,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
 | R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
 
-**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
+**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs`) over `Capability`, listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs`); for a runner, `RunnerCapabilities::runs_on` and `needs()` (`crates/rivet-config/src/config/capability.rs`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
 
 **Per matrix.**
 
@@ -287,18 +287,18 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
-| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`src/pipeline/unit_driver.rs:45`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`crates/rivet-core/src/runner.rs`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
-| load-mode | S | scenario attribute | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`), replacing the hand `full`, `incremental`, `cdc` keys | `Capability::CdcLoad` | none |
+| load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
 | load-spec | A | `PartitionKind::ALL` x `Granularity::ALL` (to add; `PartitionForm`, `crates/rivet-config/src/config/load.rs:641`, carries data; `Granularity`, `load.rs:579`, has no `ALL`) | `LoadTargetKind::ALL` (`load.rs:145`) | an exhaustive `LoadTargetKind` answer for a partition kind (to add beside `PartitionKind`) | none |
 | mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
 | operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer | none |
 | perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
-| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`unit_driver.rs:76`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
+| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |

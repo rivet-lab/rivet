@@ -5,6 +5,7 @@
 //! ```
 
 use crate::check_override_wire_cdc::a_refused_baseline_may_leave_its_schema_and_checkpoint;
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_pg_server_text::PG_TYPED_TEXT;
 use std::collections::BTreeSet;
@@ -60,7 +61,7 @@ fn put(scn: &mut CdcScenario, literal: &str) {
     scn.settle();
 }
 
-fn oracle() -> postgres::Client {
+fn source_client() -> postgres::Client {
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
     c.batch_execute("SET TimeZone = 'UTC'").unwrap();
     c
@@ -169,7 +170,7 @@ fn remove_declaration(rig: &mut Rig) {
 }
 
 fn delivers_every_source_row(scn: &CdcScenario, label: &str) {
-    let source: i64 = oracle()
+    let source: i64 = source_client()
         .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
         .unwrap()
         .get(0);
@@ -240,7 +241,7 @@ fn typed_columns_the_stream_spells_otherwise_are_refused_on_the_baseline() {
 }
 
 fn source_text_of_every_value(table: &str) -> BTreeSet<String> {
-    oracle()
+    source_client()
         .query_one(
             &format!("SELECT array_agg(DISTINCT v::text) FROM {table}"),
             &[],
@@ -310,7 +311,7 @@ fn stream_only_text_is_the_servers_text() {
 
 /// A baseline leg and the stream deliver one spelling of each value declared `text`.
 fn both_legs_deliver_one_spelling() {
-    oracle()
+    source_client()
         .batch_execute(
             "DO $$ BEGIN CREATE DOMAIN rivet_posint AS int CHECK (VALUE > 0); EXCEPTION WHEN duplicate_object THEN NULL; END $$",
         )
@@ -328,9 +329,10 @@ fn both_legs_deliver_one_spelling() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     every_case(
         SERVER_TEXT,
         |c| c.0.to_string(),
@@ -353,7 +355,7 @@ fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is
             );
             remove_declaration(&mut scn.rig);
             scn.rig.run_ok();
-            let source: i64 = oracle()
+            let source: i64 = source_client()
                 .query_one(&format!("SELECT count(*) FROM {}", scn.table), &[])
                 .unwrap()
                 .get(0);
@@ -368,13 +370,14 @@ fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut scn = scenario("vrt_cdc_done", "DATE", |r| r);
     put(&mut scn, "'2024-03-15'");
     scn.rig.run_ok();
-    let want: String = oracle()
+    let want: String = source_client()
         .query_one(&format!("SELECT v::text FROM {}", scn.table), &[])
         .unwrap()
         .get(0);
@@ -396,9 +399,10 @@ fn a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pendi
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     every_case(
         &[
             ("numeric", "NUMERIC(10,2)", "12.50"),
@@ -411,7 +415,7 @@ fn a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spe
             let name = scn.rig.export_name().to_string();
             both_check_spellings_accept(&scn.rig, &name);
             scn.rig.run_ok();
-            let want: String = oracle()
+            let want: String = source_client()
                 .query_one(&format!("SELECT v::text FROM {}", scn.table), &[])
                 .unwrap()
                 .get(0);

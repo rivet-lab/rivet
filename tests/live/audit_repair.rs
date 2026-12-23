@@ -22,7 +22,7 @@
 //! repair file) and are expected to FAIL until the repair path updates state
 //! and the manifest.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
@@ -300,7 +300,7 @@ fn validate_full(rig: &Rig, export: &str) -> (Option<i32>, String) {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn repaired_prefix_passes_validate_full_value_checksum() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (table, rig) = seed_gap_run_insert_repair();
 
     // Independent oracle: the DISTINCT (id, v) set of the declared parts equals the source, both ways.
@@ -367,7 +367,7 @@ fn repaired_prefix_passes_validate_full_value_checksum() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn the_load_resolver_reads_a_repaired_prefix_without_duplicates() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (_table, rig) = seed_gap_run_insert_repair();
     let out = rig.out_dir();
     let m: rivet::manifest::RunManifest =
@@ -392,7 +392,7 @@ fn the_load_resolver_reads_a_repaired_prefix_without_duplicates() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn repair_stays_additive_when_an_original_part_has_no_chunk_index() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let (table, rig) = seed_gap_run_insert();
     let out = rig.out_dir();
 

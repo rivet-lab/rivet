@@ -17,11 +17,13 @@ pub mod config {
         resolve_vars, source_state_key, unset_vars,
     };
     pub mod capability {
-        pub use crate::config::capability::{Answer, Capability, EngineCapabilities, KeysetFanOut};
+        pub use crate::config::capability::{
+            Answer, Capability, EngineCapabilities, KeysetFanOut, RunnerCapabilities,
+        };
     }
     pub mod capability_cells {
         pub use crate::config::capability_cells::{
-            CapabilityCell, CellRefusal, capability_cells, cell,
+            CapabilityCell, CellRefusal, capability_cells, cell, runner_cells,
         };
     }
     pub mod credential_file {

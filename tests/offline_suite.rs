@@ -35,6 +35,8 @@ mod contract_cells_guard;
 mod cycle_matrix_guard;
 #[path = "offline/dead_upstream.rs"]
 mod dead_upstream;
+#[path = "offline/env_table_guard.rs"]
+mod env_table_guard;
 #[path = "offline/field_state_guard.rs"]
 mod field_state_guard;
 #[path = "offline/fix_cells_guard.rs"]
@@ -95,8 +97,6 @@ mod cli_contract;
 mod config_fuzz;
 #[path = "offline/config_parse_errors.rs"]
 mod config_parse_errors;
-#[path = "offline/cross_crate_pub_guard.rs"]
-mod cross_crate_pub_guard;
 #[path = "offline/cross_crate_source_scans.rs"]
 mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]

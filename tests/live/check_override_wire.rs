@@ -1,6 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
-use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs, needs_source};
+use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -1201,8 +1201,9 @@ fn check_probes_a_partitioned_export_named_like_a_partition_child_declared_first
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_probes_a_declared_export_named_like_a_baseline_leg_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut scn = CdcScenario::pg_with(
         "cdcw_leg_pg",
         "id BIGINT PRIMARY KEY, v DOUBLE PRECISION",

@@ -295,10 +295,10 @@ fn a_missing_env_var_returns_through_skip_live() {
                 continue;
             }
             let src = std::fs::read_to_string(&p).expect("read a source file");
-            let mut from = 0usize;
-            while let Some(rel) = src[from..].find("std::env::var(") {
-                let at = from + rel;
-                from = at + 1;
+            let reads = ["std::env::var(", "EnvVar::"]
+                .into_iter()
+                .flat_map(|n| src.match_indices(n).map(|(at, _)| at));
+            for at in reads {
                 let line_start = src[..at].rfind('\n').map_or(0, |i| i + 1);
                 let head = src[line_start..at].trim_start();
                 if !(head.starts_with("let Ok(") || head.starts_with("let Some(")) {

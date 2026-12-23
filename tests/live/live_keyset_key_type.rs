@@ -5,6 +5,7 @@
 //! Oracles: the exit and `Error:` line of the real binary, the parts under the destination, and the
 //! ids the destination holds against the ids the source holds.
 
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
@@ -656,29 +657,33 @@ fn keyset_key_is_refused_on_a_one_chunk_table_mssql_datetime2_7_key() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_mssql_alias_type_over_datetime2_7() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_pages", "DATETIME2(7)");
     refused_over_several_pages(SqlEngine::Mssql, alias_dt2_7("dbo.rivet_ks_ts7_pages"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_one", "DATETIME2(7)");
     refused_on_a_table_that_fits_one_chunk(SqlEngine::Mssql, alias_dt2_7("dbo.rivet_ks_ts7_one"));
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_key_is_refused_postgres_domain_over_bytea() {
+    let _postgres = needs::<Postgres>();
     let _alias = AliasType::create(SqlEngine::Pg, "rivet_ks_bytea", "BYTEA");
     refused_over_several_pages(SqlEngine::Pg, PG_DOMAIN_BYTEA);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_alias_type_over_datetime2_6_keyset_key_delivers_the_seeded_ids_once_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts6", "DATETIME2(6)");
     key_types_the_cursor_reads_deliver_the_seeded_ids(
         SqlEngine::Mssql,
@@ -691,8 +696,9 @@ fn an_alias_type_over_datetime2_6_keyset_key_delivers_the_seeded_ids_once_mssql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_domain_over_text_keyset_key_delivers_the_seeded_ids_once_postgres() {
+    let _postgres = needs::<Postgres>();
     let _alias = AliasType::create(SqlEngine::Pg, "rivet_ks_text", "TEXT");
     key_types_the_cursor_reads_deliver_the_seeded_ids(
         SqlEngine::Pg,
@@ -801,8 +807,9 @@ fn init_scaffolds_a_keyset_key_for_a_datetime2_6_primary_key_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_init", "DATETIME2(7)");
     init_scaffolds_a_keyset_key_exactly_when_the_planner_admits_it(
         SqlEngine::Mssql,
@@ -1308,8 +1315,9 @@ fn a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn an_alias_type_over_datetime2_7_keyset_key_delivers_the_seeded_ids_once_mssql() {
+    let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_dflt", "DATETIME2(7)");
     a_fine_key_delivers_the_seeded_ids_once(Case {
         overrides: None,

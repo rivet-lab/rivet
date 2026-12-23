@@ -16,7 +16,7 @@
 //! matches the manifest — so the assertions accept either and only fail on the
 //! silent-doubling that the live audit observed.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 use std::path::Path;
@@ -137,7 +137,7 @@ fn audit_full_rerun_does_not_orphan_parts() {
 #[ignore = "live: requires docker compose stand"]
 fn audit_chunked_rerun_does_not_double() {
     // AUDIT-RED rerun-accumulation: a chunked re-run to the same prefix (no --resume) accumulates a fresh nonce-named part set, so a glob over the prefix counts 2x source rows. Asserts CORRECT behavior; expected to FAIL until fixed.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     const ROWS: i64 = 150;
     const CHUNK_SIZE: i64 = 50; // 3 chunks per run
@@ -228,7 +228,7 @@ fn audit_chunked_rerun_does_not_double() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn audit_a_healthy_noop_run_does_not_invalidate_the_prefix() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -290,7 +290,7 @@ fn audit_a_healthy_noop_run_does_not_invalidate_the_prefix() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn audit_a_healthy_noop_keyset_run_does_not_invalidate_the_prefix() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();

@@ -8,7 +8,7 @@ const UNGRADED: &str = "the rig oracle reads a warehouse table that has `__is_de
 
 /// An incremental export of `e` whose source has a column called `column`: its run succeeds, its load is refused twice with the warehouse untouched, and `mode: full` then delivers it.
 fn reserved_column_is_refused(e: SqlEngine, kind: WarehouseKind, column: &str) {
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "rsv") else {
         return;
     };
@@ -72,7 +72,7 @@ fn reserved_rig(w: &Warehouse, e: SqlEngine, table: &str, base: bool) -> Rig {
 
 /// A source gains a column called `column` after its first good load: the next `rivet compact` is refused by code and the warehouse is unchanged.
 fn reserved_column_is_refused_by_compact(e: SqlEngine, kind: WarehouseKind, column: &str) {
-    e.alive();
+    kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "rsvc") else {
         return;
     };

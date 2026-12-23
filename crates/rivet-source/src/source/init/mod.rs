@@ -3,7 +3,7 @@
 use crate::config::TlsConfig;
 use crate::error::Result;
 
-pub mod density;
+pub(crate) mod density;
 mod table;
 
 pub use table::*;

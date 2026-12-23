@@ -1,7 +1,7 @@
 //! Cell needs (ADR-0043 S2): a live cell names the stand entries it needs once, and the handle it gets back is its only way to their DSNs.
 
 use super::stand::readiness::{Down, Readiness};
-use super::stand::{Entry, Stand, stand};
+use super::stand::{Entry, Stand, StandError, stand};
 use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
@@ -229,10 +229,24 @@ fn probe_entry(name: &str, service: &str) -> &'static Entry {
 
 /// The (name, service) of the entry a batch cell of `engine` reads: its primary source.
 pub fn source_entry(engine: SourceType) -> (&'static str, &'static str) {
-    let service = match stand().primary_source(engine) {
-        Ok(entry) => entry.service.as_str(),
+    named(stand().primary_source(engine))
+}
+
+/// The (name, service) of the entry a stream cell of `engine` reads: its cdc source, or its primary source where it has none.
+pub fn stream_entry(engine: SourceType) -> (&'static str, &'static str) {
+    named(stand().stream_source(engine))
+}
+
+/// The marker name and the service of `entry`.
+fn named(entry: Result<&Entry, StandError>) -> (&'static str, &'static str) {
+    match entry {
+        Ok(entry) => service_entry(&entry.service),
         Err(e) => panic!("{e}"),
-    };
+    }
+}
+
+/// The (name, service) of the entry `service`.
+pub fn service_entry(service: &str) -> (&'static str, &'static str) {
     match ENTRIES.iter().find(|(_, s)| *s == service) {
         Some(found) => *found,
         None => panic!("{service}: no marker names the stand entry"),
@@ -241,9 +255,26 @@ pub fn source_entry(engine: SourceType) -> (&'static str, &'static str) {
 
 /// [`needs`] of a body that takes its engine as a value: the engine's primary source, then `N`, in one declaration.
 pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
-    let (name, service) = source_entry(engine);
-    list_and_end(&[vec![(name, service)], N::entries()].concat());
-    probe_entry(name, service);
+    needs_beside::<N>(&[source_entry(engine)])
+}
+
+/// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
+pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
+    needs_beside::<N>(&[stream_entry(engine)])
+}
+
+/// [`needs`] of a body over the streams of several engines: the stream source of each of `engines`, then `N`, in one declaration.
+pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
+    let sources: Vec<_> = engines.iter().map(|e| stream_entry(*e)).collect();
+    needs_beside::<N>(&sources)
+}
+
+/// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
+pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
+    list_and_end(&[sources.to_vec(), N::entries()].concat());
+    for (name, service) in sources {
+        probe_entry(name, service);
+    }
     N::hold()
 }
 

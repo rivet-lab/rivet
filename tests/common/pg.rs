@@ -9,7 +9,7 @@ use super::unique_name;
 use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
-/// failure with the driver's message — callers should call `require_alive`
+/// failure with the driver's message — callers declare `needs::<Postgres>()`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
     super::drove(SourceType::Postgres);

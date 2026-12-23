@@ -110,10 +110,6 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
 }
 
 /// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the unreachable-target marker carries its own Code"
-)]
 pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> anyhow::Error {
     let text = format!("{err:#}").to_ascii_lowercase();
     let (host, port) = url_host_port(url);
@@ -158,11 +154,13 @@ pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> 
         codes::SOURCE_CONNECT_FAILED,
         surface.unreachable_code()
     );
-    anyhow::Error::msg(UnreachableTarget::new(
-        format!("{hint} (driver: {err:#})"),
-        kind,
-        code,
-    ))
+    let marker = UnreachableTarget::new(format!("{hint} (driver: {err:#})"), kind, code);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the unreachable-target marker carries its own Code"
+    )]
+    let uncoded = anyhow::Error::msg(marker);
+    uncoded
 }
 
 /// The `(host, port)` of a connection URL; the port is empty when the URL has none.

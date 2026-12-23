@@ -5,7 +5,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_pg_server_text::/)'
 //! ```
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, StringArray};
 
@@ -345,24 +345,28 @@ fn the_table_of_unmapped_types_is_delivered_as_server_text(mode: &str) {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_full_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("full");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_keyset_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("keyset");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_range_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("range");
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_table_of_every_unmapped_type_is_delivered_as_server_text_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     the_table_of_unmapped_types_is_delivered_as_server_text("incremental");
 }
 
@@ -370,6 +374,7 @@ fn a_table_of_every_unmapped_type_is_delivered_as_server_text_incremental_postgr
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_tsvector_under_a_text_override_is_the_servers_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create("tsv_ovr", "id BIGINT PRIMARY KEY, t tsvector");
     ENGINE.exec(&format!(
         "INSERT INTO {table} (id, t) VALUES (1, 'a:1 b:2'::tsvector), (2, 'a b c'), \
@@ -397,6 +402,7 @@ fn a_tsvector_under_a_text_override_is_the_servers_text_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_numeric_the_catalog_types_keeps_its_decimal_and_a_bare_one_is_server_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create(
         "num_typed",
         "id BIGINT PRIMARY KEY, hinted NUMERIC(10,2), bare NUMERIC",
@@ -434,6 +440,7 @@ const NUMERIC_SCALES: &str = "(1, 1.50), (2, 2.5000000000), (3, 0.00), (4, 100),
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create("num_scale_text", "id BIGINT PRIMARY KEY, n NUMERIC");
     ENGINE.exec(&format!("INSERT INTO {table} VALUES {NUMERIC_SCALES}"));
     let rig = ENGINE.rig(&table).export_line("columns: {n: text}");
@@ -459,6 +466,7 @@ fn a_bare_numeric_under_a_text_override_keeps_its_display_scale_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_typed_numeric_under_a_text_override_is_the_servers_text_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create("num_typed_text", "id BIGINT PRIMARY KEY, n NUMERIC(18,4)");
     ENGINE.exec(&format!(
         "INSERT INTO {table} VALUES (1, 1.50), (2, 0), (3, -99999999999999.9999), (4, NULL)"
@@ -481,6 +489,7 @@ fn a_typed_numeric_under_a_text_override_is_the_servers_text_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn a_typed_numeric_read_as_a_decimal_is_the_value_at_the_column_scale_postgres() {
+    let _postgres = needs::<Postgres>();
     let (table, _guard) = ENGINE.create(
         "num_dec_ovr",
         "id BIGINT PRIMARY KEY, n NUMERIC(18,4), m NUMERIC(18,4)",
@@ -597,24 +606,28 @@ fn a_baseline_a_refused_run_left_is_taken_without_drift(mode: &str, policy_line:
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_full_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("full", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_keyset_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("keyset", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_range_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("range", Some("on_schema_drift: fail"));
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_incremental_export_under_fail_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift(
         "incremental",
         Some("on_schema_drift: fail"),
@@ -624,12 +637,14 @@ fn an_upgraded_incremental_export_under_fail_reads_no_drift_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_range_export_under_the_default_policy_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("range", None);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_upgraded_incremental_export_under_the_default_policy_reads_no_drift_postgres() {
+    let _postgres = needs::<Postgres>();
     a_baseline_a_refused_run_left_is_taken_without_drift("incremental", None);
 }
 
@@ -685,12 +700,14 @@ fn a_column_added_after_the_baseline_is_drift(
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("full", Some("on_schema_drift: fail"), "inet", true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_tsvector_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "full",
         Some("on_schema_drift: fail"),
@@ -702,6 +719,7 @@ fn an_added_tsvector_column_is_drift_under_fail_full_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_bare_numeric_column_is_drift_under_fail_full_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "full",
         Some("on_schema_drift: fail"),
@@ -713,6 +731,7 @@ fn an_added_bare_numeric_column_is_drift_under_fail_full_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_keyset_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "keyset",
         Some("on_schema_drift: fail"),
@@ -724,6 +743,7 @@ fn an_added_inet_column_is_drift_under_fail_keyset_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_range_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "range",
         Some("on_schema_drift: fail"),
@@ -735,6 +755,7 @@ fn an_added_inet_column_is_drift_under_fail_range_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_drift_under_fail_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift(
         "incremental",
         Some("on_schema_drift: fail"),
@@ -746,18 +767,21 @@ fn an_added_inet_column_is_drift_under_fail_incremental_postgres() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_inet_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "inet", false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_tsvector_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "tsvector", false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
 fn an_added_bare_numeric_column_is_reported_under_the_default_policy_incremental_postgres() {
+    let _postgres = needs::<Postgres>();
     a_column_added_after_the_baseline_is_drift("incremental", None, "numeric", false);
 }
 

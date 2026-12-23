@@ -18,7 +18,7 @@ pub(crate) mod frame;
 mod governor;
 mod incarnation;
 pub(crate) mod ipc;
-mod job;
+pub(crate) mod job;
 mod key_space;
 mod keyset;
 mod load_spec;
@@ -35,7 +35,7 @@ mod prefix_gate;
 mod prefix_verdict;
 pub(crate) mod progress;
 mod reconcile_cmd;
-mod repair_cmd;
+pub(crate) mod repair_cmd;
 pub(crate) mod report;
 mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
@@ -53,9 +53,9 @@ mod sink;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
-pub use unit_driver::{BatchRunner, UnitPhase, runner_cells};
+pub use rivet_core::facade::runner::{BatchRunner, UnitPhase};
 pub(crate) mod validate;
-mod validate_cmd;
+pub(crate) mod validate_cmd;
 pub(crate) mod validate_manifest;
 mod validate_positions;
 pub(crate) mod validate_source;
@@ -101,6 +101,49 @@ pub mod for_tests {
         Failure as ManifestVerificationFailure, ManifestVerification, verify_at_destination,
     };
     pub use crate::plan::build_time_window_query;
+}
+
+/// The engine assembly of a pipeline unit test: every engine answers its identity and refuses every read.
+#[cfg(test)]
+pub(crate) const TEST_ENGINES: crate::source::engine_interface::Engines =
+    crate::source::engine_interface::Engines {
+        of: test_engine,
+        all: test_engines,
+    };
+
+/// The test engine that answers for `source_type`.
+#[cfg(test)]
+fn test_engine(
+    source_type: crate::config::SourceType,
+) -> &'static dyn crate::source::engine_interface::EngineInterface {
+    use crate::config::SourceType;
+    use crate::source::engine_interface::ReadsNothing;
+    static POSTGRES: ReadsNothing = ReadsNothing(SourceType::Postgres);
+    static MYSQL: ReadsNothing = ReadsNothing(SourceType::Mysql);
+    static MSSQL: ReadsNothing = ReadsNothing(SourceType::Mssql);
+    static ORACLE: ReadsNothing = ReadsNothing(SourceType::Oracle);
+    static MONGO: ReadsNothing = ReadsNothing(SourceType::Mongo);
+    match source_type {
+        SourceType::Postgres => &POSTGRES,
+        SourceType::Mysql => &MYSQL,
+        SourceType::Mssql => &MSSQL,
+        SourceType::Oracle => &ORACLE,
+        SourceType::Mongo => &MONGO,
+    }
+}
+
+/// Every test engine, in `SourceType::ALL` order.
+#[cfg(test)]
+fn test_engines() -> &'static [&'static dyn crate::source::engine_interface::EngineInterface] {
+    static ALL: std::sync::LazyLock<
+        Vec<&'static dyn crate::source::engine_interface::EngineInterface>,
+    > = std::sync::LazyLock::new(|| {
+        crate::config::SourceType::ALL
+            .into_iter()
+            .map(test_engine)
+            .collect()
+    });
+    &ALL
 }
 
 pub(crate) use run::multi_export_mode;

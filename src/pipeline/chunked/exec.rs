@@ -325,7 +325,7 @@ mod tests {
         let progress = state.claim(plan.progress_key()).expect("claim");
         crate::pipeline::single::run_export(
             crate::pipeline::single::Reader {
-                engines: crate::engines::ENGINES,
+                engines: crate::pipeline::TEST_ENGINES,
                 src: &mut src,
             },
             &state,
@@ -511,7 +511,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let state = StateStore::open_in_memory().unwrap();
         run_chunked_parallel(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &state,
             &plan,
             &mut summary,

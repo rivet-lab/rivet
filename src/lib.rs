@@ -35,7 +35,7 @@ pub use rivet_core::facade::error;
 /// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
 pub(crate) mod connect {
     #[cfg(test)]
-    pub(crate) use rivet_source::connect::*;
+    pub(crate) use rivet_source::facade::connect::*;
     pub(crate) use rivet_source_pg::facade::connect::*;
 }
 pub mod engines;
@@ -53,7 +53,7 @@ pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
-    pub use rivet_source::source::*;
+    pub use rivet_source::facade::source::*;
     pub use rivet_source_mongo::facade::source::mongo;
     pub use rivet_source_mssql::facade::mssql;
     pub use rivet_source_mysql::facade::mysql;
@@ -95,8 +95,9 @@ pub mod cli_for_tests {
 /// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
 #[doc(hidden)]
 pub mod capability_for_tests {
-    pub use crate::config::capability_cells::{CapabilityCell, CellRefusal, capability_cells};
-    pub use crate::pipeline::runner_cells;
+    pub use crate::config::capability_cells::{
+        CapabilityCell, CellRefusal, capability_cells, runner_cells,
+    };
 }
 // Public since §5h: the auditor recomputes `_rivet_row_hash` over re-extracted
 // sample rows, and it must do so with THIS function. A reimplementation on the
@@ -137,7 +138,6 @@ pub mod cli;
 pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
-pub(crate) use rivet_core::facade::host_env;
 pub use rivet_core::facade::redact;
 pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
@@ -155,10 +155,10 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_env::facade::host_env;
 pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
-// from `src/cli/dispatch.rs` (binary-only) and the internal
-// `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
+// from `src/cli/dispatch.rs` (binary-only).
 //
 // We expose this as `pub mod` rather than `pub(crate) mod` so dead-code
 // analysis sees the entry points as part of the crate's public API. Without
@@ -173,6 +173,8 @@ pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::workers;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod pipeline_tests;
 pub(crate) mod targets;
 pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
 pub(crate) use rivet_load_clickhouse::facade::clickhouse;

@@ -98,7 +98,7 @@ jobs:
         # manifest may not.
         # `-w` (whole word) is used deliberately: a plain substring match
         # false-positives on identifiers like `_rivet_probe` (an SQL alias in
-        # src/preflight/mssql.rs). `git grep -E` does NOT support `\b` portably,
+        # crates/rivet-source-mssql/src/mssql/preflight.rs). `git grep -E` does NOT support `\b` portably,
         # so `-w` is the portable word-boundary. It still matches both real
         # forms — `rivet_pro` (Rust) and `rivet-pro` (Cargo/repo).
         run: |
@@ -152,6 +152,22 @@ jobs:
         run: |
           python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep
           make lint-ast AST_GREP="$RUNNER_TEMP/ast-grep/ast-grep"
+
+  check-macos:
+    name: Check (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: check-macos
+      - run: cargo check --workspace --all-targets --locked
 
   # Main moves through the merge queue, which has tested this very tree. A tree with no green queue run is tested here in full.
   queue-tested:
