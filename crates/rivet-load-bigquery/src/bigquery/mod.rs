@@ -303,14 +303,16 @@ impl TargetLoader for BigQueryLoader {
     ) -> Result<u64> {
         self.check_cluster_by()?;
         let target = self.fqtn(table);
-        let schema = build_file_schema(specs, &self.renames);
-
-        let existing = self.existing_shape(table)?;
-        let options = creation_options(existing.is_none(), self.partition.as_ref());
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let existing = meta.as_ref().map(parse_table_shape);
+        let before = meta.as_ref().map(parse_table_props);
+        let kept = before.clone().unwrap_or_default();
+        let schema = build_kept_file_schema(specs, &self.renames, &kept);
         let cluster = table_clustering(&self.clustering, existing.as_ref());
         check_cluster_columns(cluster)?;
         if uris.is_empty() {
             eprintln!("{}", empty_run_note(&target, existing.is_some()));
+            let options = creation_options(existing.is_none(), self.partition.as_ref());
             let sql = build_empty_table_sql(
                 &target,
                 existing.is_some(),
@@ -336,11 +338,7 @@ impl TargetLoader for BigQueryLoader {
             "load",
             table,
         )?;
-        let unexpiring = self.partition.clone().map(|p| TablePartition {
-            expiration_days: None,
-            ..p
-        });
-        let fresh = creation_options(true, unexpiring.as_ref());
+        let fresh = staging_options(self.partition.as_ref(), &kept);
         if let Some((first, rest)) = batches.split_first() {
             let sql = build_load_data_sql(
                 &staging_fqtn,
@@ -368,32 +366,21 @@ impl TargetLoader for BigQueryLoader {
                 log::warn!(target: "rivet::load::bigquery", "could not drop the staging table `{staging_fqtn}`: {e:#}; the next load of the table replaces it");
             }
         })?;
-        if loads_directly(&self.renames, &batches) {
-            self.run_sql(&drop_staging, "load", table)?;
-            let sql = build_load_data_sql(
-                &target,
-                true,
-                &schema,
-                self.partition_expr(),
-                cluster,
-                options.as_deref(),
-                uris,
-            );
-            self.run_sql(&sql, "load", table)?;
-            if let Some(alter) = options_drift(&target, existing.as_ref(), self.partition.as_ref())
-            {
-                self.run_sql(&alter, "load", table)?;
-                eprintln!("  note: `{target}` partition options changed: {alter}");
-            }
-            return self.count_rows(table);
-        }
-        self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
+        let clone = build_clone_sql(&target, &staging_fqtn, kept.expiration_ms);
+        self.run_sql(&clone, "load", table)?;
         self.run_sql(&drop_staging, "load", table)?;
-        let cloned = self.existing_shape(table)?;
-        if let Some(alter) = options_drift(&target, cloned.as_ref(), self.partition.as_ref()) {
-            self.run_sql(&alter, "load", table)?;
+        let rows = self.count_rows(table)?;
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let cloned = meta.as_ref().map(parse_table_shape);
+        let given = meta.as_ref().map(parse_table_props).unwrap_or_default();
+        let alters = [
+            unwanted_expiry(&target, before.as_ref(), &given),
+            options_drift(&target, cloned.as_ref(), self.partition.as_ref()),
+        ];
+        for alter in alters.iter().flatten() {
+            self.run_sql(alter, "load", table)?;
         }
-        self.count_rows(table)
+        Ok(rows)
     }
 
     fn append_changelog(

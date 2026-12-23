@@ -275,9 +275,9 @@ autoincrement key (whose files are date-local because `id` grows with time)
 loads eleven years of daily partitions in three or four jobs, never coarsened
 to `month`. A whole-table (`OVERWRITE`) load fills a `<table>__rivet_staging` table
 first and compares its row count with the count the runs declare; a wrong count
-fails the load and leaves `<table>` as it was. A load of one job then loads the
-same files into `<table>`; one that needs several jobs swaps the staging table
-in with one zero-copy `CLONE`. The one
+fails the load and leaves `<table>` as it was. Then one
+zero-copy `CLONE` swaps it in, with the description, labels and column
+descriptions `<table>` had; row access policies are not kept. The one
 shape nothing splits is a single file wider than 4,000 partitions (dates
 uncorrelated with the read key): that is refused before any job, naming the
 file and the granularity that fits.
