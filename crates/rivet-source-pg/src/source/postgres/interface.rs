@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun,
     opts_of_another_engine, spill_dir_for, with_setup_hint,
@@ -193,6 +194,25 @@ impl EngineInterface for PostgresEngine {
     ) -> Result<()> {
         Ok(())
     }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut client = super::connect_client(url, tls)?;
+        super::column_grants::readable_columns_of(&mut client, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
 }
 
 /// What a PostgreSQL stream finds already recorded for this run: a checkpoint or not.
@@ -205,4 +225,24 @@ fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
         checkpoint,
         snapshot: false,
     })
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            PostgresEngine
+                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            PostgresEngine
+                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
 }

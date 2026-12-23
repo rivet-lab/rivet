@@ -319,7 +319,6 @@ pub(crate) struct LogFile {
 }
 
 /// The files that cover `[start, end]` — archived copies preferred, one per (thread, sequence).
-#[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
 pub(crate) fn plan_logs(
     archived: &[LogFile],
     online: &[LogFile],
@@ -340,7 +339,9 @@ pub(crate) fn plan_logs(
     }
     let log_gap = |why: String| {
         if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            anyhow::Error::msg(why)
+            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
+            let uncoded = anyhow::Error::msg(why);
+            uncoded
         } else {
             crate::source::cdc::checkpoint_identity::log_gap(why)
         }

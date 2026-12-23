@@ -357,7 +357,6 @@ pub(crate) fn claim_export_progress_saying<'s>(
 }
 
 /// Hold the export's run lease for the whole run, whatever its mode.
-#[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
 pub(crate) fn claim_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
@@ -383,7 +382,9 @@ pub(crate) fn claim_run<'s>(
         plan.strategy.is_resumable(),
     );
     if seeded!("live-run-refusal-without-a-code", true, false) {
-        return Err(anyhow::Error::msg(refusal));
+        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
+        let uncoded = anyhow::Error::msg(refusal);
+        return Err(uncoded);
     }
     crate::rivet_bail!(crate::error::codes::STATE_RUN_IN_PROGRESS, "{}", refusal)
 }
@@ -1459,7 +1460,7 @@ mod tests {
     fn a_connection_given_back_is_taken_again_without_a_new_dial() {
         let mut cfg = make_plan("orders").source;
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        let idle = IdleSources::new(crate::engines::ENGINES);
+        let idle = IdleSources::new(crate::pipeline::TEST_ENGINES);
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");

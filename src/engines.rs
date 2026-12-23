@@ -46,6 +46,7 @@ pub fn connect(
 
 /// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
 pub mod without_oracle {
+    use crate::source::cdc::ReadableColumns;
     use crate::source::preflight::{ExportProbe, ProbedSource};
     use std::collections::HashMap;
     use std::path::Path;
@@ -203,6 +204,24 @@ pub mod without_oracle {
         ) -> Result<()> {
             Err(oracle_feature_missing())
         }
+
+        fn readable_columns(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<HashMap<String, ReadableColumns>> {
+            Ok(HashMap::new())
+        }
+
+        fn capture_instance_relation(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _capture_instance: &str,
+        ) -> Option<Result<Option<String>>> {
+            None
+        }
     }
 }
 
@@ -260,6 +279,20 @@ mod without_oracle_tests {
             .err()
             .expect("a build without oracle refuses a key split");
         crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+    }
+
+    /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
+    #[test]
+    fn the_load_probe_answers_of_an_oracle_less_build_are_empty() {
+        let readable = OracleFeatureMissing
+            .readable_columns(URL, None, &["t".to_string()])
+            .expect("readable columns");
+        assert!(readable.is_empty(), "{readable:?}");
+        assert!(
+            OracleFeatureMissing
+                .capture_instance_relation(URL, None, "ci")
+                .is_none()
+        );
     }
 
     /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.

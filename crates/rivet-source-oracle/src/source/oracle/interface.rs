@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
@@ -179,6 +180,25 @@ impl EngineInterface for OracleEngine {
         }
         super::cdc::refuse_uncapturable_tables(url, tls, tables)
     }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut src = super::OracleSource::connect_with_tls(url, tls)?;
+        crate::source::column_grants::readable_through_source(&mut src, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +216,26 @@ mod capture_vetting_tests {
         assert!(
             format!("{err:#}").to_lowercase().contains("oracle"),
             "{err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            OracleEngine
+                .readable_columns("oracle://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            OracleEngine
+                .capture_instance_relation("oracle://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
         );
     }
 }

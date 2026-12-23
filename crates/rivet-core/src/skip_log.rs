@@ -8,14 +8,12 @@ pub fn skip_live(why: &str) {
         .to_string();
     let line = format!("RIVET-SKIP {who} — {why}");
     eprintln!("{line}");
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
+    let path = crate::host_env::EnvVar::SkipLog.var().unwrap_or_else(|_| {
         format!(
             "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../target"
-            )
-            .into())
+            crate::host_env::EnvVar::CargoTargetDir
+                .var()
+                .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target").into())
         )
     });
     if let Some(dir) = std::path::Path::new(&path).parent() {
