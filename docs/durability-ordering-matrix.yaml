@@ -60,7 +60,7 @@ scenarios:
 
   - id: run_unique_sidecar_survives_shared_prefix
     what: "repeated runs into ONE destination prefix (the until_current scheduler / rapid-incremental model) each keep their immutable run-unique manifest copy — the sidecar is never clobbered by the next run."
-    single: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
+    single: { test: rapid_incremental_runs_keep_every_part_postgres }
     chunked_sequential: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
     chunked_parallel: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }
     chunked_sequential_checkpoint: { na: "chunked parts carry a random nonce (ADR-0009 RR5) and the run-unique manifest copy is written through the same write_manifest seam the incremental + cdc cells exercise" }

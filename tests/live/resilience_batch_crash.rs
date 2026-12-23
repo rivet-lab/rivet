@@ -8,8 +8,8 @@ use mysql::prelude::Queryable;
 use rivet::config::capability::RunnerCapabilities as _;
 use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
-use rivet_scenarios::leftover;
 use rivet_scenarios::{Destination, Row, Stand, UnitPhase, grade, guarantees};
+use rivet_scenarios::{crash, leftover};
 
 const PANIC_ENV: &str = "RIVET_TEST_PANIC_AT";
 const INJECTED: &str = "rivet test-hook: injected";
@@ -740,6 +740,12 @@ fn runner_is_refused(runner: &'static Runner, phase: UnitPhase, kind: SourceType
 
 /// One live cell: the refusal where the engine lacks the runner, the silent check where the runner never reaches the phase, else the phase's body.
 fn cell(runner: &'static Runner, phase: UnitPhase, kind: SourceType) {
+    assert_eq!(
+        runner.mode,
+        crash::mode_of(kind, runner.kind),
+        "{}: the matrix derives this cell for another mode",
+        runner.name
+    );
     println!("guarantees at stake in this cell: {:?}", guarantees(phase));
     if !runner.kind.runs_on(kind) {
         runner_is_refused(runner, phase, kind);
@@ -769,34 +775,21 @@ fn the_generated_cells_are_every_phase_by_every_built_runner() {
         .filter(|k| is_built(**k))
         .flat_map(|k| runners_of(*k).iter().copied())
         .collect();
-    let mut expected = vec![
-        "postgres",
-        "postgres_chunked_sequential",
-        "postgres_chunked_parallel",
-        "mysql",
-        "mysql_chunked_sequential",
-        "mysql_chunked_parallel",
-        "mssql",
-        "mssql_chunked_sequential",
-        "mssql_chunked_parallel",
-        "mongo",
-        "mongo_single",
-        "mongo_chunked_sequential",
-        "mongo_chunked_parallel",
-    ];
-    if cfg!(feature = "oracle") {
-        expected.extend([
-            "oracle",
-            "oracle_chunked_sequential",
-            "oracle_chunked_parallel",
-        ]);
-    }
+    let mut expected: Vec<String> = SourceType::ALL
+        .iter()
+        .filter(|k| is_built(**k))
+        .flat_map(|&k| {
+            crash::runners_of(k)
+                .into_iter()
+                .map(move |r| crash::cell_name(k, r))
+        })
+        .collect();
     let mut sorted = axis.clone();
     sorted.sort_unstable();
     expected.sort_unstable();
     assert_eq!(
         sorted, expected,
-        "the runner axis is exactly these runners; a runner dropped from or added to cells! is a decision"
+        "the runners of cells! are the ones the crash rows of the resilience matrix are derived from"
     );
     let built: Vec<SourceType> = KINDS.iter().copied().filter(|k| is_built(*k)).collect();
     for kind in &built {
