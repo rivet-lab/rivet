@@ -268,6 +268,18 @@ H15 PR 2 as built (the live walks of J01-J05). What it settles differently from 
 - **The typed `Reference` waits for PR 4,** its only reader. Both unhappy paths of J04 are walked: the edited query (a branch) and the changed cursor column.
 - **The state backend** is SQLite, and PostgreSQL when `RIVET_GATE_STATE_URL` is set; it is not an axis of the cells before J12 (PR 3).
 
+H15 PR 3 as built (the live walks of J06-J10 and J12-J16). What it settles differently from the text below:
+
+- **Every journey has a walk now:** 67 generated cells, 43 of them new. A journey `Journey::start()` does not name stops the generator. J16 reads no source and is one cell without an engine; J12 has no MongoDB cell (`mode_incremental`), J09 none (`mode_chunked`), J07 no Oracle cell (`cdc_load`, the `owed:` entry).
+- **The warehouse axis is ClickHouse alone** (J06, J07): the one warehouse the compose stand runs without a credential. A BigQuery and a Snowflake leg need a machine that holds both credentials; they join with the release-gate stage of PR 5.
+- **J07 edits the config `rivet init` wrote** (`edit: warehouse`): init's config delivers to a local directory and has no `load:` block, so the operator points it at the bucket and adds the block, as docs/cdc-full-cycle.md shows.
+- **On ClickHouse `compact` has nothing to do** (the change log collapses by itself), so J07 grades that it changes neither the state nor the table's rows. The merge itself is graded by the BigQuery and Snowflake load cells.
+- **J08 is graded per engine and flag set,** because `rivet cdc` differs there: PostgreSQL goes on from its slot, `--checkpoint` from the file; MySQL and MongoDB without one start at the log's end on every run, and stay up with `--stream` until they are stopped; SQL Server reads all its capture instance retains and refuses to start without one; Oracle refuses to start without a checkpoint, and refuses `--stream`. The commands name no `--slot`, so the PostgreSQL cell takes the server in turn for the default slot.
+- **J09 kills with SIGKILL** once one part is committed and the next one staged. Its reconcile finds every range matching, so `repair --execute` has to write nothing; a repair of a flagged range stays with `live_reconcile_repair.rs`.
+- **J12 pins its state to SQLite** whatever backend is graded, and reads the PostgreSQL copy from the last run on.
+- **The unhappy paths of J07, J09, J13 and J15 wait for the injectors of PR 4;** only J04's are walked.
+- **The walked table has a timestamp without zone** (`seen`), read back from ClickHouse to the microsecond in J06: the type a load most easily gets wrong.
+
 #### H15 operator journeys (owner 2026-12-18)
 
 - **Facts** (measured at `origin/main` 1595516c5).

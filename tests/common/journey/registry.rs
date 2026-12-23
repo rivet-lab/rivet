@@ -185,6 +185,7 @@ pub enum SourceChange {
 #[serde(rename_all = "snake_case")]
 pub enum ConfigEdit {
     QueryFilter,
+    Warehouse,
 }
 
 /// How an unhappy path is reached: the step is refused with a code, or it is killed.
@@ -252,18 +253,40 @@ pub enum Start {
     Full,
     /// One `mode: incremental` export of a filtered query.
     Incremental,
+    /// [`Start::Incremental`] whose state is SQLite beside the config, whatever backend is graded.
+    LocalState,
     /// Three snapshot exports, one of them far larger than the others and chunked where the engine can.
     Several,
+    /// One checkpointed export of key ranges.
+    Chunked,
+    /// One `mode: full` export with a `load:` block.
+    Warehouse,
+    /// None over a stream source: its first step has `rivet init --mode cdc` write one.
+    InitStream,
+    /// None at all over a stream source: every command names its source itself.
+    Stream,
+    /// None and no source: the commands read the binary alone.
+    Nothing,
 }
 
 impl Journey {
-    /// The config this journey's live walk starts from, or `None` while it has no walk (ADR-0043 H15 PR 3).
+    /// The config this journey's live walk starts from, or `None` for a journey without a walk.
     pub fn start(&self) -> Option<Start> {
         match self.id.as_str() {
-            "j01_quickstart" => Some(Start::Init),
-            "j02_readiness" | "j03_observe" => Some(Start::Full),
+            "j01_quickstart" | "j14_airflow" => Some(Start::Init),
+            "j02_readiness"
+            | "j03_observe"
+            | "j10_verify_with_duckdb"
+            | "j13_state_refusals"
+            | "j15_type_report" => Some(Start::Full),
             "j04_incremental" => Some(Start::Incremental),
             "j05_plan_apply" => Some(Start::Several),
+            "j06_warehouse_batch" => Some(Start::Warehouse),
+            "j07_cdc_cycle" => Some(Start::InitStream),
+            "j08_cdc_direct" => Some(Start::Stream),
+            "j09_interrupted_run" => Some(Start::Chunked),
+            "j12_state_copy" => Some(Start::LocalState),
+            "j16_tooling" => Some(Start::Nothing),
             _ => None,
         }
     }

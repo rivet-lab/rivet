@@ -119,17 +119,6 @@ fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> S
 
 // ── the warehouse half: init → run → load → compact, per engine ──────────
 
-/// A timestamp type init scores as a cursor candidate, spelled per engine.
-fn ts_type(e: SqlEngine) -> &'static str {
-    match e {
-        SqlEngine::Pg => "TIMESTAMP",
-        SqlEngine::Mysql => "DATETIME(6)",
-        SqlEngine::Mssql => "DATETIME2(6)",
-        #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => "TIMESTAMP(6)",
-    }
-}
-
 /// `ids` as rows `(id, 'r<id>', id*10, created, now)` — a VALUES list, since only
 /// PostgreSQL has `generate_series`; `created_days_ago` backdates the business date.
 fn insert_rows(
@@ -185,7 +174,7 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
         return;
     };
     e.alive();
-    let ts = ts_type(e);
+    let ts = e.timestamp();
     let (table, _table_guard) = e.create(
         label,
         &format!(
