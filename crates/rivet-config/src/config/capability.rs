@@ -3,8 +3,10 @@
 use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
-use crate::error::{Code, codes};
+use crate::error::{Code, ConnectHints, codes};
 use crate::runner::{BatchRunner, UnitPhase};
+use rivet_core::facade::change_order;
+use rivet_core::facade::sql::dialect::quote_for_source;
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
@@ -63,12 +65,13 @@ pub enum ProgressIdentity {
     Incarnation,
 }
 
-/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, and the port a URL that names none means.
+/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, the port a URL that names none means, and whether its `options` can set a `search_path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UrlForm {
     pub(crate) scheme: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) default_port: u16,
+    pub(crate) sets_search_path: bool,
 }
 
 /// How an engine cuts one keyset export for `parallel` workers.
@@ -220,29 +223,37 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
             scheme: "postgresql",
             aliases: &["postgres"],
             default_port: 5432,
+            sets_search_path: true,
         },
         SourceType::Mysql => UrlForm {
             scheme: "mysql",
             aliases: &[],
             default_port: 3306,
+            sets_search_path: false,
         },
         SourceType::Mssql => UrlForm {
             scheme: "sqlserver",
             aliases: &["mssql"],
             default_port: 1433,
+            sets_search_path: false,
         },
         SourceType::Oracle => UrlForm {
             scheme: "oracle",
             aliases: &[],
             default_port: 1521,
+            sets_search_path: false,
         },
         SourceType::Mongo => UrlForm {
             scheme: "mongodb",
             aliases: &["mongodb+srv"],
             default_port: 27017,
+            sets_search_path: false,
         },
     }
 }
+
+/// The TLS hint of an engine that encrypts only when asked.
+const SQL_TLS_HINT: &str = "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only).";
 
 /// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
 pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
@@ -341,6 +352,21 @@ pub trait EngineCapabilities {
 
     /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
     fn partition_move_without_old_value(self) -> Answer;
+
+    /// How this engine's change positions order.
+    fn change_order(self) -> &'static change_order::Row;
+
+    /// The statement that renames `file` to `latin` on the source, or the alias for a query export; `cdc_recovery` closes the text of an engine whose capture must be re-enabled.
+    fn rename_column_remedy(
+        self,
+        table: Option<&str>,
+        file: &str,
+        latin: &str,
+        cdc_recovery: &str,
+    ) -> String;
+
+    /// What to tell the operator when a connect to this engine fails.
+    fn connect_hints(self) -> ConnectHints;
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
@@ -672,6 +698,78 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn change_order(self) -> &'static change_order::Row {
+        match self {
+            SourceType::Postgres => &change_order::POSTGRES,
+            SourceType::Mysql => &change_order::MYSQL,
+            SourceType::Mssql => &change_order::SQL_SERVER,
+            SourceType::Oracle => &change_order::ORACLE,
+            SourceType::Mongo => &change_order::MONGO,
+        }
+    }
+
+    fn rename_column_remedy(
+        self,
+        table: Option<&str>,
+        file: &str,
+        latin: &str,
+        cdc_recovery: &str,
+    ) -> String {
+        let marks = quote_for_source(self, "");
+        let (open, close) = marks.split_at(1);
+        let quote = |id: &str| format!("{open}{id}{close}");
+        let Some(table) = table else {
+            return format!("alias it in the export's query: {} AS {latin}", quote(file));
+        };
+        let qualified = table.split('.').map(quote).collect::<Vec<_>>().join(".");
+        match self {
+            SourceType::Postgres | SourceType::Oracle => format!(
+                "ALTER TABLE {qualified} RENAME COLUMN {} TO {};",
+                quote(file),
+                quote(latin)
+            ),
+            SourceType::Mysql => format!(
+                "ALTER TABLE {qualified} RENAME COLUMN {f} TO {l}; (MySQL 8.0.3+; on 5.7: ALTER \
+                 TABLE {qualified} CHANGE {f} {l} <its full column definition>;)",
+                f = quote(file),
+                l = quote(latin)
+            ),
+            SourceType::Mssql => format!(
+                "EXEC sp_rename N'{table}.{file}', N'{latin}', N'COLUMN'; (on a table enabled for \
+                 change data capture: let `rivet run` drain the stream first — disabling the \
+                 capture instance drops its change table — then rename and re-enable. {cdc_recovery})"
+            ),
+            SourceType::Mongo => {
+                format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
+            }
+        }
+    }
+
+    fn connect_hints(self) -> ConnectHints {
+        match self {
+            SourceType::Postgres => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema.",
+            },
+            SourceType::Mysql => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`.",
+            },
+            SourceType::Mssql => ConnectHints {
+                tls: "TLS handshake failed. SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently.",
+            },
+            SourceType::Oracle => ConnectHints {
+                tls: "TLS handshake failed. Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet).",
+                auth: "Verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant.",
+            },
+            SourceType::Mongo => ConnectHints {
+                tls: "TLS handshake failed. If the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database.",
+            },
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -999,6 +1097,69 @@ mod tests {
         }
     }
 
+    /// Every engine orders its own change log, under the name the CDC load's progress line prints.
+    #[test]
+    fn every_engine_orders_its_own_change_log() {
+        let names: Vec<_> = SourceType::ALL
+            .into_iter()
+            .map(|e| (e, e.change_order().name))
+            .collect();
+        let want = [
+            (SourceType::Postgres, "Postgres"),
+            (SourceType::Mysql, "MySql"),
+            (SourceType::Mssql, "SqlServer"),
+            (SourceType::Mongo, "Mongo"),
+            (SourceType::Oracle, "Oracle"),
+        ];
+        assert_eq!(names.len(), want.len());
+        for pair in want {
+            assert!(names.contains(&pair), "{pair:?} not in {names:?}");
+        }
+    }
+
+    /// Each engine's rename reads in its own SQL, a dotted table is quoted per part and no name is escaped.
+    #[test]
+    fn a_rename_remedy_is_the_statement_each_engine_runs() {
+        let act = |e: SourceType, table| e.rename_column_remedy(table, "\u{441}]\"`d", "cd", "GO");
+        for (engine, want, alias) in [
+            (
+                SourceType::Postgres,
+                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
+                "\"\u{441}]\"`d\"",
+            ),
+            (
+                SourceType::Oracle,
+                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
+                "\"\u{441}]\"`d\"",
+            ),
+            (
+                SourceType::Mysql,
+                "ALTER TABLE `s`.`t` RENAME COLUMN `\u{441}]\"`d` TO `cd`; (MySQL 8.0.3+; on 5.7: \
+                 ALTER TABLE `s`.`t` CHANGE `\u{441}]\"`d` `cd` <its full column definition>;)",
+                "`\u{441}]\"`d`",
+            ),
+            (
+                SourceType::Mssql,
+                "EXEC sp_rename N's.t.\u{441}]\"`d', N'cd', N'COLUMN'; (on a table enabled for \
+                 change data capture: let `rivet run` drain the stream first — disabling the \
+                 capture instance drops its change table — then rename and re-enable. GO)",
+                "[\u{441}]\"`d]",
+            ),
+            (
+                SourceType::Mongo,
+                "db.s.t.updateMany({}, {$rename: {\"\u{441}]\"`d\": \"cd\"}})",
+                "\"\u{441}]\"`d\"",
+            ),
+        ] {
+            assert_eq!(act(engine, Some("s.t")), want, "{engine:?}");
+            assert_eq!(
+                act(engine, None),
+                format!("alias it in the export's query: {alias} AS cd"),
+                "{engine:?}"
+            );
+        }
+    }
+
     /// Each keyset fact and engine-only wording belongs to exactly the engines the product has always given it to.
     #[test]
     fn each_keyset_fact_holds_on_exactly_its_engines() {
@@ -1037,6 +1198,32 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
+    }
+
+    /// Each engine's connect hints name what that engine alone needs; PostgreSQL and MySQL share the TLS one.
+    #[test]
+    fn each_engine_answers_a_failed_connect_with_its_own_hints() {
+        let [pg, mysql, mssql, oracle, mongo] = SourceType::ALL.map(SourceType::connect_hints);
+        for (hint, says) in [
+            (
+                pg.tls,
+                "or `tls.mode: require` to encrypt without verifying",
+            ),
+            (mssql.tls, "SQL Server forces TLS on the login handshake"),
+            (
+                oracle.tls,
+                "public CA in the bundle compiled into the driver (not the system trust store",
+            ),
+            (mongo.tls, "If the MongoDB server has no TLS"),
+            (pg.auth, "pg_hba.conf"),
+            (mysql.auth, "FLUSH PRIVILEGES"),
+            (mssql.auth, "GRANT SELECT ON dbo.tbl"),
+            (oracle.auth, "SELECT_CATALOG_ROLE"),
+            (mongo.auth, "?authSource=admin"),
+        ] {
+            assert!(hint.contains(says), "{says}: {hint}");
+        }
+        assert_eq!(pg.tls, mysql.tls);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use super::RunSummary;
 use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
 use super::unit_driver::runner_of;
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
@@ -373,7 +374,8 @@ pub(crate) fn attach_connect_hint(
     source: &crate::config::SourceConfig,
 ) -> anyhow::Error {
     let category = crate::error::categorize_source_error(&e);
-    match crate::error::source_error_hint(category, &e, &source.source_type) {
+    let hints = source.source_type.connect_hints();
+    match crate::error::source_error_hint(category, &e, hints) {
         Some(hint) => e.context(format!("{category} — {hint}")),
         None => e,
     }

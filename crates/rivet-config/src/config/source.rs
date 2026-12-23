@@ -417,15 +417,12 @@ impl SourceConfig {
 
     /// The `search_path` this source's URL sets, which decides the schema an unqualified name is read from.
     pub fn search_path(&self) -> String {
-        match self.source_type {
-            SourceType::Postgres => self
-                .resolve_url()
-                .map(|u| url_search_path(u.expose()))
-                .unwrap_or_default(),
-            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-                String::new()
-            }
+        if !url_form(self.source_type).sets_search_path {
+            return String::new();
         }
+        self.resolve_url()
+            .map(|u| url_search_path(u.expose()))
+            .unwrap_or_default()
     }
 
     /// Refuse a URL whose scheme names another engine than `source.type`.

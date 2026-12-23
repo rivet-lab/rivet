@@ -1649,7 +1649,7 @@ mod load_ledger_tests {
                                 cleanup: None,
                                 ownership: inputs.ownership,
                             },
-                            load::cdc::SourceEngine::MySql,
+                            crate::config::SourceType::Mysql,
                             false,
                         )?
                         .rows_appended

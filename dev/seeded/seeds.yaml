@@ -2878,7 +2878,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
       oracle:
-        na: "SourceEngine, which orders a change log for the compaction, has no Oracle variant, so no Oracle change log is ordered or compacted by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ordered or compacted by this path"
       lib:
         cells: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
 
@@ -5745,7 +5745,7 @@ seeds:
       mongo:
         cells: [a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake]
       oracle:
-        na: "SourceEngine, which orders a change log for a warehouse, has no Oracle variant, so no Oracle change log is ranked by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ranked by this path"
       lib:
         cells: ["lib:a_mongo_position_orders_by_cluster_time_then_ordinal_then_token", "lib:mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id"]
 
@@ -6161,7 +6161,7 @@ seeds:
       oracle:
         cells: [check_refuses_a_timestamp_with_a_time_declared_date_oracle]
       mongo:
-        na: "a document source has no declared column wire type: the probe returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no declared column wire type: the probe returns before it reads a row (the source has no SQL dialect)"
 
   - name: check-reprobes-an-admitted-override
     class: "rivet check sends the first-row probe of a `columns:` override again in the preflight for an export its plan already admitted, on a second connection, so one overridden export costs two probes and four source connections instead of one probe and two"
@@ -6178,7 +6178,7 @@ seeds:
       oracle:
         cells: [check_reads_the_first_row_of_an_overridden_export_once_oracle]
       mongo:
-        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (the source has no SQL dialect)"
 
   - name: check-plans-a-name-a-refused-plan-shares
     class: "rivet check treats a declared export as admitted by its plan when a partition_by child of another export holds an Ok plan under the declared export's name (plain, or a declared partition_by export whose own refused plans sit under a longer name), so the preflight skips the export's own first-row probe and prints the advisory Verdicts block, Rejected and note[values-unread] before the refusal the run raises"
@@ -6195,7 +6195,7 @@ seeds:
       oracle:
         cells: [check_probes_a_declared_export_named_like_a_partition_child_oracle, check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle, check_probes_a_partitioned_export_named_like_a_partition_child_oracle, check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle]
       mongo:
-        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (the source has no SQL dialect)"
 
   - name: stop-class
     class: "an environment stop (a code of kind Environment, or a wrapper over a driver error) exits by the word its message holds, not by its declaration and the typed verdict of its cause: a relation named login_timeouts or deadlock_log exits 2 retryable for good, a blocked read past its lock timeout exits 1, and a retryable stop recoded by an outer layer loses its verdict"

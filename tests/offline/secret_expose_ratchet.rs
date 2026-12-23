@@ -37,7 +37,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-plan/src/plan/type_probe.rs", 1),
     ("src/preflight/cdc_health.rs", 1),
     // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
-    ("src/preflight/doctor.rs", 3),
+    ("src/preflight/doctor.rs", 2),
     ("src/preflight/type_report.rs", 2),
     // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
     ("crates/rivet-source/src/source/mod.rs", 2),

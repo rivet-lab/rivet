@@ -622,6 +622,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::config::capability::EngineCapabilities as _;
     use crate::config::{
         DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType, SourceType,
     };
@@ -1654,7 +1655,7 @@ mod tests {
     fn src_hint(msg: &str, st: SourceType) -> Option<&'static str> {
         let err = test_anyhow!("{}", msg);
         let cat = categorize_source_error(&err);
-        source_error_hint(cat, &err, &st)
+        source_error_hint(cat, &err, st.connect_hints())
     }
 
     fn dest_hint(msg: &str, dt: DestinationType) -> Option<&'static str> {
