@@ -41,7 +41,6 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
 fn server_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
     use crate::source::cdc::value::RivetValue;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bytes(b) => match <[u8; 16]>::try_from(b.as_slice()) {
             Ok(u) => seeded!(
@@ -51,7 +50,15 @@ fn server_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::
             ),
             Err(_) => RivetValue::Bytes(b),
         },
-        v => v,
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_)) => v,
     }
 }
 

@@ -43,7 +43,6 @@ fn is_stamp_type(native: &str) -> bool {
 /// A date or timestamp as the batch export's text of it, every other cell untouched.
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
     use crate::source::cdc::value::RivetValue;
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => {
             seeded!(
@@ -52,7 +51,15 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
                 RivetValue::Bytes(crate::types::oracle_timestamp_text(d).into_bytes())
             )
         }
-        v => v,
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
     }
 }
 

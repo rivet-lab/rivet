@@ -44,7 +44,6 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
     use crate::source::cdc::value::RivetValue;
     use chrono::{Datelike, Timelike};
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => {
             seeded!(
@@ -60,7 +59,15 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
                 )
             )
         }
-        v => v,
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
     }
 }
 

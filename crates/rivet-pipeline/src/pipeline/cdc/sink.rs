@@ -1297,13 +1297,13 @@ mod tests {
         );
     }
 
-    /// A fake stream that yields a fixed list of changes and records every `ack`, so the test can assert the durable sequence ran once per committed part.
     /// The rules that apply the MySQL wire fixes, for the drives over a MySQL config.
     const FIXED: value::CellRules = value::CellRules {
         fix: value::mysql_cell_fix,
         ..value::CellRules::AS_READ
     };
 
+    /// Fails the test once a stream is polled past any finite drive.
     fn runaway_fuse() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         assert!(
@@ -1313,6 +1313,7 @@ mod tests {
         );
     }
 
+    /// A fake stream that yields a fixed list of changes and records every `ack`, so the test can assert the durable sequence ran once per committed part.
     struct FakeStream {
         events: VecDeque<ChangeEvent>,
         acked: Vec<Position>,
