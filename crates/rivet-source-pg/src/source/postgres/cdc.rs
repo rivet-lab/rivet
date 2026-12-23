@@ -30,6 +30,38 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
                   re-spilled) on the next pass.",
     };
 
+/// What a PostgreSQL change stream does to a captured cell: a uuid in a text column printed as the server prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: |_| None,
+        reprints: |native| native.eq_ignore_ascii_case("uuid"),
+        text: server_text,
+    };
+
+/// The 16 bytes of a uuid as the server prints them, every other cell untouched.
+fn server_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    match v {
+        RivetValue::Bytes(b) => match <[u8; 16]>::try_from(b.as_slice()) {
+            Ok(u) => seeded!(
+                "cdc-uuid-text-one-spelling",
+                RivetValue::Bytes(b),
+                RivetValue::Bytes(crate::types::uuid36(&u).into_bytes())
+            ),
+            Err(_) => RivetValue::Bytes(b),
+        },
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::DateTime(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Array(_)) => v,
+    }
+}
+
 /// The type a column holds now: its label, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnNow {

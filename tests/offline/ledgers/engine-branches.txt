@@ -1,9 +1,0 @@
-crates/rivet-source/src/source/cdc/identity.rs::table_matches: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::mysql_cell_fix: compare SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::prints_stamp_text: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::prints_stamp_text: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::prints_stamp_text: arm SourceType::Mysql|SourceType::Mssql|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::stamp_text: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::stamp_text: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::stamp_text: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-source/src/source/cdc/value.rs::stamp_text: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
