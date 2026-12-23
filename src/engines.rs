@@ -79,7 +79,6 @@ pub mod without_oracle {
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
-    use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
@@ -498,6 +497,7 @@ mod doctor_answers_tests {
     }
 }
 
+#[cfg(test)]
 #[cfg(feature = "oracle")]
 mod override_table_tests;
 
