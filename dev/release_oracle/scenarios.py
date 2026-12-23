@@ -43,7 +43,6 @@ import time
 import shutil
 import sys
 import tempfile
-import urllib.parse
 from pathlib import Path
 from tempfile import mkdtemp
 
@@ -1451,7 +1450,8 @@ def verify_state_migrations(led: Ledger) -> None:
     the Postgres run → the parity assert fails → NOT RELEASABLE.
 
     Needs a Postgres STATE db (RIVET_TEST_STATE_URL), the source Postgres on
-    :5432, and cargo; SKIP — never a silent pass — when any is absent.
+    :5432, and cargo; SKIP with no state URL or cargo, refused before the first cell
+    when a server is down.
     """
     state_url = os.environ.get("RIVET_TEST_STATE_URL", "")
     if not state_url:
@@ -1473,30 +1473,8 @@ def verify_state_migrations(led: Ledger) -> None:
             cause=SkipCause.ENV,
         )
         return
-    # The docstring promises a SKIP when the state db is absent, but a URL string
-    # is not a reachable server: without this probe a stopped stand turns the
-    # documented SKIP into a hard gate FAIL, and "the stand is down" reads as
-    # "the release is broken". Probe what the URL actually points at.
-    _su = urllib.parse.urlsplit(state_url)
-    if not readiness.reach_tcp(_su.hostname or "127.0.0.1", _su.port or 5432):
-        _skipped(
-            led, "state", "migrations", "parity", "-",
-            f"state-migration parity: state Postgres {_su.hostname or '127.0.0.1'}:"
-            f"{_su.port or 5432} unreachable (is the dev stand up?)",
-            "state pg down",
-            cause=SkipCause.ENV, target=readiness.tcp_target(_su.hostname or "127.0.0.1", _su.port or 5432),
-        )
-        return
     if not have("cargo"):
         _skipped(led, "state", "migrations", "parity", "-", "state-migration parity: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    # The parity fixtures seed a source table on :5432.
-    if not readiness.reach_tcp("127.0.0.1", 5432):
-        _skipped(
-            led, "state", "migrations", "parity", "-",
-            "state-migration parity: source Postgres :5432 down", "no source pg",
-            cause=SkipCause.ENV, target=readiness.tcp_target("127.0.0.1", 5432),
-        )
         return
     led.phase("State-migration parity (SQLite vs Postgres state, RED-proven, release binary)")
     # The test binary itself is debug (fast to build) and only ORCHESTRATES — the
@@ -1624,17 +1602,9 @@ def verify_network_faults(led: Ledger) -> None:
     dead proxy is refused by the recorded cause, a Postgres connection reset mid-stream is
     retried to an exact result, a MongoDB scan cut before its first part is retried to an
     exact result, and the CDC binlog cut fails loud then recovers without a gap, end-to-end
-    through the release binary. MySQL mid-stream retry is not in this row. SKIP (never silent) when toxiproxy's admin port is down."""
+    through the release binary. MySQL mid-stream retry is not in this row."""
     if not have("cargo"):
         _skipped(led, "infra", "network", "faults", "-", "network-faults: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    if not readiness.reach_tcp("127.0.0.1", 8474):
-        _skipped(
-            led, "infra", "network", "faults", "-",
-            "network-faults: toxiproxy admin :8474 unreachable (docker compose up -d toxiproxy)",
-            "toxiproxy down",
-            cause=SkipCause.ENV, target=readiness.tcp_target("127.0.0.1", 8474),
-        )
         return
     _drive_live_tests(
         led, "infra", "network", "faults",
@@ -1668,11 +1638,6 @@ def verify_tls_required(led: Ledger) -> None:
     if not have("cargo"):
         _skipped(led, "infra", "tls", "policy", "-", "tls-policy: cargo absent", "no cargo", cause=SkipCause.ENV)
         return
-    if not readiness.reach_tcp("127.0.0.1", 5432):
-        _skipped(led, "infra", "tls", "policy", "-",
-                 "tls-policy: source Postgres :5432 down", "no source pg", cause=SkipCause.ENV,
-                 target=readiness.tcp_target("127.0.0.1", 5432))
-        return
     _drive_live_tests(
         led, "infra", "tls", "policy",
         "TLS policy (remote plaintext loud, loopback allowed, enforced not overridden)",
@@ -1693,17 +1658,6 @@ def verify_auth(led: Ledger) -> None:
     zero parquet written. x509 cert auth stays the named residual."""
     if not have("cargo"):
         _skipped(led, "infra", "mongo", "auth", "-", "mongo-auth: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    from ..pytools import registry
-
-    port = urllib.parse.urlparse(registry.gate_profiles()["mongo-auth"]["url"]).port
-    if not readiness.reach_tcp("127.0.0.1", port):
-        _skipped(
-            led, "infra", "mongo", "auth", "-",
-            f"mongo-auth: :{port} unreachable (docker compose up -d mongo-auth)",
-            "mongo-auth down",
-            cause=SkipCause.ENV, target=readiness.tcp_target("127.0.0.1", port),
-        )
         return
     _drive_live_tests(
         led, "infra", "mongo", "auth",
@@ -2054,18 +2008,10 @@ def verify_pool_e2e(led: Ledger) -> None:
     splitting one ~0.25 MB/s tunnel), so this is the honest shape to gate the
     LPT model in — not an uncontended localhost.
 
-    Needs toxiproxy (:8474) and the main postgres (:5432); SKIP when down.
+    Needs toxiproxy (:8474) and the main postgres (:5432).
     """
     if not have("cargo"):
         _skipped(led, "pool", "e2e", "-", "-", "pool e2e: cargo absent", "no cargo", cause=SkipCause.ENV)
-        return
-    if not readiness.reach_tcp("127.0.0.1", 8474):
-        _skipped(
-            led, "pool", "e2e", "-", "-",
-            "pool e2e: no toxiproxy :8474 (docker compose up -d toxiproxy)",
-            "no toxiproxy",
-            cause=SkipCause.ENV, target=readiness.tcp_target("127.0.0.1", 8474),
-        )
         return
     _run_pool_module(
         led,
@@ -2230,17 +2176,11 @@ def verify_pool_split(led: Ledger) -> None:
 
     Separate from `verify_pool_e2e` so the split coverage is a NAMED matrix cell,
     not bundled invisibly into the pool cell. Needs toxiproxy (:8474) + postgres
-    (:5432); SKIP when down.
+    (:5432).
     """
     if not have("cargo"):
         _skipped(led, "pool", "split", "-", "-", "pool split: cargo absent", "no cargo", cause=SkipCause.ENV)
         return
-    for port, what in ((8474, "toxiproxy"), (5432, "source postgres")):
-        if not readiness.reach_tcp("127.0.0.1", port):
-            _skipped(led, "pool", "split", "-", "-",
-                     f"pool split: no {what} :{port} (docker compose up -d)", f"no {what}", cause=SkipCause.ENV,
-                     target=readiness.tcp_target("127.0.0.1", port))
-            return
     _run_pool_module(
         led,
         test_filter="live_pool_toxiproxy::pool_split",

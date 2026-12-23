@@ -210,6 +210,16 @@ impl Slot {
         Self::on(super::env::postgres_cdc_url(), name)
     }
 
+    /// Guard the slot a `rivet cdc` without `--slot` makes on the CDC stand, one name for every such run: a cell takes the server in turn for it, and what a killed one left goes first.
+    pub fn the_default(in_turn: &super::need::Held<super::need::PostgresCdc>) -> Self {
+        let slot = || Self {
+            name: rivet::config::DEFAULT_PG_SLOT.to_string(),
+            url: in_turn.url(),
+        };
+        drop(slot());
+        slot()
+    }
+
     /// Guard `name` on the instance at `url`; panics unless `name` is minted by this process, so a sweep can judge a leaked slot's owner.
     pub fn on(url: &str, name: impl Into<String>) -> Self {
         let name = name.into();

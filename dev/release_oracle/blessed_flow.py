@@ -1587,7 +1587,6 @@ def verify_run_strict(led: Ledger) -> None:
         cell=STRICT_CELLS.__getitem__,
         msg=lambda n: f"run_strict[{STRICT_CELLS[n]}] · {n.replace('_', ' ')}",
         cloud=False,
-        services=(("oracle", 1521),),
     )
 
 

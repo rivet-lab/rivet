@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::config::{
     ExportConfig, ExportMode, FormatType, MetaColumns, RowHash, SourceConfig, SourceType,
 };
@@ -20,8 +21,8 @@ pub(crate) struct Counts {
 
 /// Why this export's delivery cannot be read back against its source; `None` when it can.
 pub(crate) fn not_applicable(export: &ExportConfig, source_type: SourceType) -> Option<String> {
-    if source_type == SourceType::Mongo {
-        return Some("a MongoDB source has no SQL to count with".into());
+    if let Some(gap) = source_type.recount_gap() {
+        return Some(gap.into());
     }
     if export.mode != ExportMode::Full {
         return Some(format!(
@@ -46,21 +47,11 @@ const COUNTS_PER_STATEMENT: usize = 100;
 
 /// One statement answering the row count (`None`) and column non-NULL counts over the export's query as comma-joined text.
 pub(crate) fn count_sql(engine: SqlEngine, base_query: &str, cols: &[Option<&str>]) -> String {
-    let counts = cols.iter().map(|c| crate::sql::count_expr(engine, *c));
-    let item = match engine {
-        SqlEngine::Mysql => format!("CONCAT_WS(',', {})", counts.collect::<Vec<_>>().join(", ")),
-        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
-            let (open, close, plus) = match engine {
-                SqlEngine::Mssql => ("CAST(", " AS varchar(max))", " + ',' + "),
-                SqlEngine::Oracle => ("TO_CHAR(", ")", " || ',' || "),
-                SqlEngine::Postgres | SqlEngine::Mysql => ("", "::text", " || ',' || "),
-            };
-            counts
-                .map(|c| format!("{open}{c}{close}"))
-                .collect::<Vec<_>>()
-                .join(plus)
-        }
-    };
+    let counts: Vec<String> = cols
+        .iter()
+        .map(|c| crate::sql::count_expr(engine, *c))
+        .collect();
+    let item = crate::sql::dialect::comma_joined(engine, &counts);
     crate::sql::select_over(engine, &item, base_query, "_rivet_rb")
 }
 
