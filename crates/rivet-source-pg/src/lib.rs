@@ -19,7 +19,7 @@ mod connect {
 mod source {
     pub(crate) mod postgres;
 
-    pub(crate) use rivet_source::source::*;
+    pub(crate) use rivet_source::facade::source::*;
 }
 
 pub(crate) use rivet_config::facade::config;
