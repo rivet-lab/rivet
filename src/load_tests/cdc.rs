@@ -3,6 +3,8 @@
 #[cfg(test)]
 use crate::config::SourceType;
 #[cfg(test)]
+use crate::config::capability::{Capability, EngineCapabilities as _};
+#[cfg(test)]
 use crate::load::cdc::*;
 use crate::load::target::Warehouse;
 
@@ -34,10 +36,10 @@ mod tests {
         [&crate::bigquery::BigQuery, &crate::snowflake::Snowflake];
 
     /// Every source engine a change log can come from.
-    fn engines() -> impl Iterator<Item = SourceEngine> {
+    fn engines() -> impl Iterator<Item = SourceType> {
         SourceType::ALL
             .into_iter()
-            .filter_map(|engine| SourceEngine::try_from(engine).ok())
+            .filter(|engine| engine.refusal(Capability::CdcLoad).is_none())
     }
 
     #[test]
@@ -77,7 +79,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(sql.contains(
             "CAST(REGEXP_EXTRACT(JSON_VALUE(__pos,'$.file'), r'[0-9]+$') AS INT64) DESC"
@@ -93,7 +95,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(
             sql.contains(
@@ -111,7 +113,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
         );
         assert!(bq.contains("[OFFSET(0)],8,'0')"));
         assert!(bq.contains("[OFFSET(1)],8,'0')"));
@@ -120,7 +122,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
         );
         assert!(sf.contains("SPLIT_PART(PARSE_JSON(__pos):lsn::string,'/',1)"));
         assert!(sf.contains("SPLIT_PART(PARSE_JSON(__pos):lsn::string,'/',2)"));
@@ -133,7 +135,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::SqlServer,
+            crate::config::SourceType::Mssql,
         );
         assert!(bq.contains("JSON_VALUE(__pos,'$.lsn') DESC, __seq DESC"));
         let sf = dedup_view_sql(
@@ -141,7 +143,7 @@ mod tests {
             "v",
             "c",
             &["id"],
-            SourceEngine::SqlServer,
+            crate::config::SourceType::Mssql,
         );
         assert!(sf.contains("PARSE_JSON(__pos):lsn::string DESC, __seq DESC"));
     }
@@ -153,7 +155,7 @@ mod tests {
             "v",
             "c",
             &["_id"],
-            SourceEngine::Mongo,
+            crate::config::SourceType::Mongo,
         );
         assert!(bq.contains(
             "ORDER BY __pos IS NOT NULL DESC, \
@@ -167,7 +169,7 @@ JSON_VALUE(__pos,'$._data') DESC, __seq DESC"
             "v",
             "c",
             &["_id"],
-            SourceEngine::Mongo,
+            crate::config::SourceType::Mongo,
         );
         assert!(sf.contains(
             "ORDER BY __pos IS NOT NULL DESC, \
@@ -180,7 +182,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
     #[test]
     fn mongo_compact_ranks_by_the_same_order_as_the_view() {
-        let order = |w| CompactOrder::Cdc(SourceEngine::Mongo).order_by(w);
+        let order = |w| CompactOrder::Cdc(crate::config::SourceType::Mongo).order_by(w);
         assert_eq!(
             order(&crate::bigquery::BigQuery),
             "COALESCE(CAST(JSON_VALUE(__pos,'$.ct') AS NUMERIC), -1) DESC, \
@@ -232,7 +234,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "p.d.orders",
             "p.d.orders__changes",
             &["id"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(bq.contains("VIEW `p.d.orders` AS"));
         assert!(bq.contains("FROM `p.d.orders__changes`"));
@@ -241,7 +243,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "db.sc.orders",
             "db.sc.orders__changes",
             &["id"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(!sf.contains('`'), "snowflake view must not back-tick: {sf}");
         assert!(sf.contains("VIEW db.sc.orders AS"));
@@ -309,7 +311,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "v",
             "c",
             &["tenant", "id"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(sql.contains("PARTITION BY `tenant`, `id`"));
     }
@@ -333,7 +335,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "v",
             "c",
             &["a", "b"],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
         );
         assert!(cdc.contains("PARTITION BY `a`, `b`"), "{cdc}");
     }
@@ -387,7 +389,7 @@ mod replace_compact_tests {
             "DB.SC.orders__changes__merging",
             &["id", "v"],
             &["id"],
-            &CompactOrder::Cdc(SourceEngine::MySql),
+            &CompactOrder::Cdc(crate::config::SourceType::Mysql),
             deleted_flag,
         )
     }
@@ -466,7 +468,8 @@ mod replace_compact_tests {
             "{s}"
         );
         assert!(!s.contains("QUALIFY"), "{s}");
-        let bq = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery);
+        let bq = CompactOrder::Cdc(crate::config::SourceType::Mysql)
+            .order_by(&crate::bigquery::BigQuery);
         assert!(
             !bq.contains("IS NOT NULL"),
             "BigQuery's order is unchanged: {bq}"
