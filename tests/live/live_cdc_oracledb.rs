@@ -1407,7 +1407,14 @@ fn oracle_cdc_a_lob_column_is_refused_by_name() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
-    let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
+    let checked = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        !checked.status.success() && said.contains("BODY CLOB"),
+        "check names the column before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("BODY CLOB"), "{err}");
 }
 
