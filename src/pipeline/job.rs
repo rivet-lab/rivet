@@ -1628,6 +1628,7 @@ pub(super) fn run_export_job(
 ) -> (Result<()>, RunSummary) {
     if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
         super::load_spec::refuse_recorded_microseconds(
+            opts.engines,
             config,
             export,
             state,
@@ -1644,6 +1645,7 @@ pub(super) fn run_export_job(
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
         super::load_spec::record_after_run(
+            opts.engines,
             config,
             export,
             state,
@@ -4585,6 +4587,7 @@ mod tests {
 mod harm_bracket_tests {
     use super::super::run::{HarmWindow, RunHarmBracket};
     use crate::config::{MongoConfig, SourceType, TlsConfig};
+    use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{
         CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
@@ -4759,6 +4762,24 @@ mod harm_bracket_tests {
             tables: &[String],
         ) -> crate::error::Result<()> {
             NOTHING.refuse_uncapturable_cdc_tables(url, tls, tables)
+        }
+
+        fn readable_columns(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+        ) -> crate::error::Result<HashMap<String, ReadableColumns>> {
+            NOTHING.readable_columns(url, tls, tables)
+        }
+
+        fn capture_instance_relation(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            capture_instance: &str,
+        ) -> Option<crate::error::Result<Option<String>>> {
+            NOTHING.capture_instance_relation(url, tls, capture_instance)
         }
     }
 
