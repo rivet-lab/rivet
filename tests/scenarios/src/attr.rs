@@ -5385,6 +5385,17 @@ define_scenarios! {
             test: "latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating",
         }),
     };
+    LoadModeFullEmptyStagingKeepsTheTable => {
+        matrix: LoadMode,
+        id: "full_empty_staging_keeps_the_table",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was",
+        }),
+    };
     LoadContinuedKeyRunPlansAsAppend => {
         matrix: LoadMode,
         id: "continued_key_run_plans_as_append",

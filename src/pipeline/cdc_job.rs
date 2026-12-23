@@ -575,8 +575,11 @@ pub(crate) fn initial_snapshot_pending(
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
         done_flags.push(
-            state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-                || dest.head("_SUCCESS")?.is_some(),
+            seeded!(
+                "bucket-cleanup-retakes-the-baseline",
+                false,
+                state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
+            ) || dest.head("_SUCCESS")?.is_some(),
         );
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
