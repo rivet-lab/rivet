@@ -468,6 +468,7 @@ The owner's choices for the remaining rows:
 - Per-engine type facts (`crates/rivet-core/src/types/override_table.rs`, `NanosSource`) move to the engines, behind the engine interface; the type module does not become a home.
 - `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates. Delivered 2026-12-22: `EngineInterface::init` returns the engine's `InitEngine`, each engine crate's `init.rs` reads its catalog, `crates/rivet-source/src/source/init/` holds the table facts and the steps every introspection shares, and the scaffold choices (`TableStrategy`) stay in `src/init/mod.rs`; 13 ledger rows deleted.
 - The per-engine preflight probes (`src/preflight/`) move into the engine crates after ADR-0044 extracts them.
+- Amendment 2026-12-23 (doctor): source auth, the harm-metrics advisory and the CDC health checks of `rivet doctor` are answered by each engine crate's `doctor.rs` through `EngineDoctor` (`crates/rivet-source/src/source/preflight.rs`), chosen by `doctor_of()` in `src/engines.rs`; 13 ledger rows deleted. It is a second trait beside `EngineInterface` so that the test `EngineInterface` implementor in `crates/rivet-pipeline/src/pipeline/job.rs` does not change.
 - Step 6 (Mongo parallel onto `run_keyset_parallel`) is a behaviour change, frozen until the ADR-0044 split is done; it is tracked on its own and is not part of this closing condition.
 
 ## Left to the owner

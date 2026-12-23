@@ -263,7 +263,7 @@ CDC change-table retention (the cleanup job removed it). Resuming would silently
 
 /// Connection parameters for a SQL Server CDC poll stream.
 #[derive(Debug)]
-pub struct Resume {
+pub(crate) struct Resume {
     /// Hex LSN to read after, or `None` for "from the change table's min".
     pub from_lsn: Option<String>,
     /// The database identity the checkpoint recorded, when it recorded one.
@@ -356,7 +356,7 @@ fn with_identity(
 }
 
 /// Read a resume position out of a checkpoint that has already PARSED.
-pub fn resume_from_checkpoint(
+pub(crate) fn resume_from_checkpoint(
     pos: Option<&crate::source::cdc::Position>,
     path: &str,
 ) -> Result<Resume> {

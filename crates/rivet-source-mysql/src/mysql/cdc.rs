@@ -45,7 +45,7 @@ const DUMP_WRITE_TIMEOUT_SECS: u32 = 3600;
 #[cfg(feature = "seeded")]
 static GRANTS_SESSION: std::sync::Mutex<Option<Conn>> = std::sync::Mutex::new(None);
 
-pub struct MysqlChangeStream {
+pub(crate) struct MysqlChangeStream {
     stream: BinlogStream,
     /// TABLE_MAP cache: the event (Arc — rows-event decode borrows it) plus the column names parsed from its optional metadata ONCE.
     tables: HashMap<u64, CachedTableMap>,
@@ -154,7 +154,7 @@ impl MysqlChangeStream {
         }
     }
 
-    pub fn resume_from_checkpoint(
+    pub(crate) fn resume_from_checkpoint(
         pos: Option<&crate::source::cdc::Position>,
         path: &str,
     ) -> Result<Option<(String, u64)>> {
@@ -296,7 +296,7 @@ impl MysqlChangeStream {
     }
 
     /// Refusal text unless `@@global.binlog_row_metadata` is FULL (`None`: the server has no such variable).
-    pub fn row_metadata_refusal(metadata: Option<&str>) -> Option<String> {
+    pub(crate) fn row_metadata_refusal(metadata: Option<&str>) -> Option<String> {
         let setting = match metadata {
             Some(m) if m.eq_ignore_ascii_case("FULL") => return None,
             Some(m) => format!("the server has binlog_row_metadata = {m}"),
@@ -337,7 +337,7 @@ impl MysqlChangeStream {
     }
 
     /// The open's refusals (row metadata, compression, replica re-log, routing, row image), asked before any anchor or snapshot part is written.
-    pub fn refuse_unmet_prerequisites(
+    pub(crate) fn refuse_unmet_prerequisites(
         url: &str,
         tls: Option<&TlsConfig>,
         configured_tables: &[String],
@@ -498,7 +498,7 @@ impl MysqlChangeStream {
         Ok(())
     }
 
-    pub fn open(
+    pub(crate) fn open(
         url: &str,
         server_id: u32,
         file: String,
@@ -558,7 +558,7 @@ impl MysqlChangeStream {
     }
 
     /// The grants of a `columns_from: grants` run, read once on one connection before the anchor.
-    pub fn resolve_grants(
+    pub(crate) fn resolve_grants(
         url: &str,
         tls: Option<&TlsConfig>,
         configured: &[String],
@@ -675,7 +675,7 @@ impl MysqlChangeStream {
     }
 
     /// The readable columns of `tables` on a fresh connection: the snapshot legs' read, asked before the anchor.
-    pub fn readable_columns_at(
+    pub(crate) fn readable_columns_at(
         url: &str,
         tls: Option<&TlsConfig>,
         tables: &[String],
@@ -890,7 +890,7 @@ impl MysqlChangeStream {
 
     /// Open a stream from the source's *current* position (`SHOW MASTER STATUS`).
     #[cfg(test)]
-    pub fn open_from_current(
+    pub(crate) fn open_from_current(
         url: &str,
         server_id: u32,
         mode: DrainMode,
