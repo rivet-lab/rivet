@@ -16,6 +16,16 @@ use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
 
+/// How an Oracle commit group buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "oracle",
+        subject: "one commit SCN (one or more transactions)",
+        unit: "commit SCN",
+        label: "oracle-scn",
+        repeats: "",
+    };
+
 /// LogMiner returns names over 30 bytes as `UNSUPPORTED`.
 const MAX_MINED_NAME: usize = 30;
 /// Three select-list entries per column under Oracle's 1000-entry cap.
@@ -1424,7 +1434,7 @@ impl OracleChangeStream {
         let mut group = vec![first];
         loop {
             crate::source::cdc::tx_buffer::check_tx_buffer_caps(
-                crate::config::SourceType::Oracle,
+                &TX_TERMS,
                 group.len(),
                 bytes.bytes(),
                 (
@@ -1975,6 +1985,22 @@ mod tests {
         assert!(
             contents_sql(&one, "PDB1", 7)
                 .contains(" OR (SRC_CON_NAME = 'PDB1' AND COMMIT_SCN > 7 AND ")
+        );
+    }
+
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "oracle",
+                "one commit SCN (one or more transactions)",
+                "commit SCN",
+                "oracle-scn",
+                "",
+            ]
         );
     }
 

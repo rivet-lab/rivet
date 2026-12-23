@@ -20,6 +20,16 @@ use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Positio
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
 
+/// How a SQL Server poll batch buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "mssql",
+        subject: "one poll batch (one or more transactions)",
+        unit: "poll batch",
+        label: "mssql-batch",
+        repeats: "",
+    };
+
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
 fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
     let all = match readable {
@@ -743,10 +753,8 @@ impl MssqlChangeStream {
                 })?
         };
         let mut max_lsn: Option<String> = None;
-        let mut batch = crate::source::cdc::tx_buffer::TxBuffer::new(
-            crate::config::SourceType::Mssql,
-            self.spill_dir.clone(),
-        );
+        let mut batch =
+            crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         for r in &rows {
             let mut op_code = 0i32;
             let mut lsn = String::new();
@@ -1199,6 +1207,22 @@ mod tests {
         assert!(
             anchor > older_event,
             "BigQuery/Snowflake order __pos.lsn as a string: {anchor} vs {older_event}"
+        );
+    }
+
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "mssql",
+                "one poll batch (one or more transactions)",
+                "poll batch",
+                "mssql-batch",
+                "",
+            ]
         );
     }
 
