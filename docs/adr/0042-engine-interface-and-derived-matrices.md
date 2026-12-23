@@ -135,6 +135,8 @@ Amendment 2026-12-22 (type step T1): what the override table asks of an engine i
 
 Amendment 2026-12-23 (type step T3): `NanosSource` is deleted; each engine converter passes `timestamp_nanos_or_refuse` its own label and text-scope clause, and 5 rows of `tests/offline/ledgers/engine-branches.txt` are gone.
 
+Amendment 2026-12-23 (slice D, transaction terms): the words an engine names its transaction buffer by (log tag, refusal subject, unit, spill-file label, repeat note) are a `TxTerms` value each engine states in its own crate and hands to `TxBuffer` and `check_tx_buffer_caps`; the Mongo arm had no caller and is gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`. `stamp_text`, `prints_stamp_text`, `mysql_cell_fix` and `table_matches` in `crates/rivet-source/src/source/cdc/` still branch.
+
 ### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
 
 Every matrix axis comes from a type in the code, never from a hand list (ADR-0040 D2). Three axes are derived:
