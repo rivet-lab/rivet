@@ -44,7 +44,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 /// (PG 17 moved `checkpoints_req` to `pg_stat_checkpointer.num_requested`; a
 /// login losing `VIEW SERVER STATE` does it on MSSQL; a missing
 /// `Innodb_log_waits` does it on MySQL). The product emits a distinct line per
-/// state (`src/pipeline/governor.rs`), so the canaries assert on all three
+/// state (`crates/rivet-pipeline/src/pipeline/governor.rs`), so the canaries assert on all three
 /// rather than on the shed count alone (bughunt 2026-08-13, finding "all four
 /// canaries pass identically when the governor is DEAF").
 fn assert_governor_awake(stderr: &str, engine: &str) {
@@ -453,7 +453,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// spiller is legal there without introspection.
 ///
 /// RED against the old shared-signal bridge: re-point
-/// `impl PressureSource for MonitorPressure` (src/pipeline/governor.rs) back at `sample_pressure` and
+/// `impl PressureSource for MonitorPressure` (crates/rivet-pipeline/src/pipeline/governor.rs) back at `sample_pressure` and
 /// this fails on the `backed off` assertion.
 #[test]
 #[ignore = "live: requires docker compose stand"]

@@ -13,7 +13,7 @@
 # a crash before a boundary must leave recoverable state, never lose or double.
 #
 # BUG this matrix caught + FIXED: the batch full/incremental part-name stamp in
-# src/pipeline/single.rs was SECOND-granularity (%Y%m%d_%H%M%S, no run id) while keyset /
+# crates/rivet-pipeline/src/pipeline/single.rs was SECOND-granularity (%Y%m%d_%H%M%S, no run id) while keyset /
 # mongo_parallel / cdc all used millisecond precision. Two sub-second runs into the same
 # prefix collided → silent overwrite (LocalDestination idempotent_overwrite); an
 # incremental delta's rows were lost. Proven live (roast_rapid_incremental_runs_... lost

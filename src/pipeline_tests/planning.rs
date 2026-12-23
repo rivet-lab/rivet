@@ -32,7 +32,7 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
 #[test]
 fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let dir = Path::new(".");
-    let grants = one_export_config("mysql", ", columns_from: grants");
+    let grants = one_export_config("mysql", ", columns_from: grants").unwrap();
     let err = plan_run(
         crate::engines::ENGINES,
         &grants,
@@ -45,7 +45,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     .err()
     .expect("a grants plan needs its catalog");
     assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
-    let plain = one_export_config("mysql", "");
+    let plain = one_export_config("mysql", "").unwrap();
     let planned = plan_run(
         crate::engines::ENGINES,
         &plain,
@@ -84,7 +84,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
 #[test]
 fn an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect() {
     crate::test_stub::warn_log::install_warn_capture();
-    let (config, leg) = declared_text_leg("agree_unreachable");
+    let (config, leg) = declared_text_leg("agree_unreachable").unwrap();
     let mut src = crate::engines::ENGINES
         .create_source(&config.source)
         .map_err(|e| format!("{e:#}"));
@@ -116,7 +116,7 @@ fn an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refus
 #[test]
 fn an_unreachable_postgres_baseline_leg_with_an_int_override_is_refused_without_a_warning() {
     crate::test_stub::warn_log::install_warn_capture();
-    let mut config = one_export_config("postgres", "");
+    let mut config = one_export_config("postgres", "").unwrap();
     config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
     let leg = named_leg(&config, "agree_int_only");
     let mut src = crate::engines::ENGINES
