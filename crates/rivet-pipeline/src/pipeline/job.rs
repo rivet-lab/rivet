@@ -4671,6 +4671,10 @@ mod harm_bracket_tests {
             NOTHING.ensure_cdc_anchor(anchor)
         }
 
+        fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {
+            NOTHING.cdc_cell_rules()
+        }
+
         fn open_change_stream(
             &self,
             url: &str,

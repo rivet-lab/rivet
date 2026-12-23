@@ -51,6 +51,8 @@ pub(crate) struct SinkConfig<'a> {
     pub export_name: String,
     pub outputs: Vec<TableOutput<'a>>,
     pub engine: SourceType,
+    /// The engine's answers about a captured cell.
+    pub cells: &'static value::CellRules,
     pub format: FormatType,
     pub checkpoint: Option<PathBuf>,
     pub max_events: Option<usize>,
@@ -151,6 +153,7 @@ struct TableSink<'a> {
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
 struct SinkRun<'a> {
     engine: SourceType,
+    cells: &'static value::CellRules,
     format: FormatType,
     export_name: &'a str,
     run_token: &'a str,
@@ -242,7 +245,7 @@ impl TableSink<'_> {
     /// Encode + upload this table's buffered changes as one part per partition-budget slice.
     fn encode_and_upload(
         &self,
-        engine: SourceType,
+        cells: &value::CellRules,
         format: FormatType,
         run_token: &str,
     ) -> FlushedParts {
@@ -255,7 +258,7 @@ impl TableSink<'_> {
             &self.buf,
             sch,
             &self.out.columns,
-            engine,
+            cells,
             &self.out.row_hash,
             self.out.partition.as_ref(),
             &self.out.overridden,
@@ -357,11 +360,8 @@ fn roll_all(
     }
     let uploaded = {
         let view: Vec<&TableSink<'_>> = pending.iter().map(|&i| &sinks[i]).collect();
-        let (engine, format, run_token) = (run.engine, run.format, run.run_token);
-        crate::workers::run_each(
-            &view,
-            |s| Ok(s.encode_and_upload(engine, format, run_token)),
-        )
+        let (cells, format, run_token) = (run.cells, run.format, run.run_token);
+        crate::workers::run_each(&view, |s| Ok(s.encode_and_upload(cells, format, run_token)))
     };
     let mut first_err = None;
     let mut part_counts = Vec::new();
@@ -437,6 +437,7 @@ pub(crate) fn run_to_files(
     let checkpoint = cfg.checkpoint.as_deref();
     let run = SinkRun {
         engine: cfg.engine,
+        cells: cfg.cells,
         format: cfg.format,
         export_name: &cfg.export_name,
         run_token: &run_token,
@@ -537,6 +538,7 @@ pub(crate) fn run_to_files(
                         sink.out.partition_guard.as_ref(),
                         &sink.out.columns,
                         cfg.engine,
+                        run.cells,
                     )?;
                     let routed = match split {
                         Some((delete, mut insert)) => {
@@ -605,7 +607,16 @@ pub(crate) fn run_to_files(
 
     crate::test_hook::maybe_panic_at("cdc_before_manifest");
 
-    let manifests: Vec<RunManifest> = sinks.iter().map(|s| s.manifest(&run)).collect();
+    close_run(&sinks, &run, drain)
+}
+
+/// Write every table's manifest after a clean drain, or close the markers of a failed one.
+fn close_run(
+    sinks: &[TableSink<'_>],
+    run: &SinkRun<'_>,
+    drain: Result<()>,
+) -> (Vec<RunManifest>, Result<()>) {
+    let manifests: Vec<RunManifest> = sinks.iter().map(|s| s.manifest(run)).collect();
     let write_err: Option<anyhow::Error> = if drain.is_ok() {
         let jobs: Vec<(&dyn crate::destination::Destination, &RunManifest)> = sinks
             .iter()
@@ -620,7 +631,7 @@ pub(crate) fn run_to_files(
         .err()
     } else {
         for s in sinks.iter().filter(|s| s.marked && s.manifested_parts == 0) {
-            if let Err(e) = s.close_marker(&run) {
+            if let Err(e) = s.close_marker(run) {
                 log::warn!(
                     "cdc: could not close the running marker of '{}': {e:#}",
                     s.out.table
@@ -778,7 +789,7 @@ fn cut_to_micros(v: RivetValue) -> RivetValue {
 fn column_cells(
     events: &[ChangeEvent],
     (i, m): (usize, &TypeMapping),
-    (engine, dt, declared): (SourceType, &DataType, bool),
+    (cells, dt, declared): (&value::CellRules, &DataType, bool),
     fix: Option<&value::MysqlCellFix>,
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
@@ -791,7 +802,7 @@ fn column_cells(
     if !cut
         && fix.is_none()
         && iso.is_none()
-        && !value::prints_stamp_text(engine, &m.source_native_type, dt)
+        && !value::prints_stamp_text(cells, &m.source_native_type, dt)
     {
         return Ok(None);
     }
@@ -810,7 +821,7 @@ fn column_cells(
                     Ok(match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
                         None if cut => cut_to_micros(fixed),
-                        None => value::stamp_text(engine, dt, fixed),
+                        None => value::stamp_text(cells, dt, fixed),
                     })
                 })
                 .transpose()
@@ -824,7 +835,7 @@ fn flush(
     events: &[ChangeEvent],
     schema: &SchemaRef,
     columns: &[TypeMapping],
-    engine: SourceType,
+    rules: &value::CellRules,
     row_hash: &crate::config::RowHash,
     partition: Option<&crate::plan::rollover::PartitionRollover>,
     overridden: &std::collections::HashSet<String>,
@@ -865,7 +876,7 @@ fn flush(
     let mut nulled_cells: Vec<(String, u64)> = Vec::new();
     for (i, m) in columns.iter().enumerate() {
         let dt = schema.field(arrays.len()).data_type();
-        let fix = value::mysql_cell_fix(engine, &m.source_native_type).filter(|f| {
+        let fix = (rules.fix)(&m.source_native_type).filter(|f| {
             seeded!(
                 "mysql-cdc-time-remedy-names-the-batch-cast",
                 true,
@@ -879,7 +890,7 @@ fn flush(
         let owned = column_cells(
             events,
             (i, m),
-            (engine, dt, overridden.contains(&m.column_name)),
+            (rules, dt, overridden.contains(&m.column_name)),
             fix.as_ref(),
             (&schema_names, memo),
         )
@@ -1286,7 +1297,13 @@ mod tests {
         );
     }
 
-    /// A fake stream that yields a fixed list of changes and records every `ack`, so the test can assert the durable sequence ran once per committed part.
+    /// The rules that apply the MySQL wire fixes, for the drives over a MySQL config.
+    const FIXED: value::CellRules = value::CellRules {
+        fix: value::mysql_cell_fix,
+        ..value::CellRules::AS_READ
+    };
+
+    /// Fails the test once a stream is polled past any finite drive.
     fn runaway_fuse() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         assert!(
@@ -1296,6 +1313,7 @@ mod tests {
         );
     }
 
+    /// A fake stream that yields a fixed list of changes and records every `ack`, so the test can assert the durable sequence ran once per committed part.
     struct FakeStream {
         events: VecDeque<ChangeEvent>,
         acked: Vec<Position>,
@@ -1829,7 +1847,7 @@ mod tests {
             let cells = column_cells(
                 &events,
                 (0, &col(native)),
-                (SourceType::Oracle, &DataType::Utf8, false),
+                (&value::CellRules::AS_READ, &DataType::Utf8, false),
                 None,
                 (&["v"], None),
             )
@@ -1868,7 +1886,7 @@ mod tests {
             column_cells(
                 &events,
                 (0, &col),
-                (SourceType::Mssql, &DataType::Time64(dt), declared),
+                (&value::CellRules::AS_READ, &DataType::Time64(dt), declared),
                 None,
                 (&["v"], None),
             )
@@ -1883,9 +1901,14 @@ mod tests {
         assert_eq!(cells(Nanosecond, true), None);
     }
 
-    /// An Oracle date or timestamp under a text column is handed to the writer as the batch text; every other engine, native type or target is left to the default path.
+    /// A native type the engine reprints reaches the writer as the engine's text; another type, rules that reprint nothing and a typed target take the default path.
     #[test]
-    fn column_cells_rewrites_only_an_oracle_stamp_under_a_text_target() {
+    fn column_cells_rewrites_only_a_type_the_engine_reprints_under_a_text_target() {
+        const STAMPS: value::CellRules = value::CellRules {
+            reprints: |n| n.starts_with("TIMESTAMP"),
+            text: |_| RivetValue::Bytes(b"printed".to_vec()),
+            ..value::CellRules::AS_READ
+        };
         use crate::types::{RivetType, TypeFidelity, TypeMapping};
         use arrow::datatypes::DataType;
         let stamp = chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
@@ -1907,36 +1930,34 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
         };
-        let cells = |engine, native: &str, dt: &DataType| {
+        let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
             column_cells(
                 &events,
                 (0, &col(native)),
-                (engine, dt, false),
+                (rules, dt, false),
                 None,
                 (&["v"], None),
             )
             .expect("no refusal")
         };
         assert_eq!(
-            cells(SourceType::Oracle, "TIMESTAMP(9)", &DataType::Utf8),
-            Some(vec![Some(RivetValue::Bytes(
-                b"2000-01-01T12:00:00.000000001".to_vec()
-            ))]),
-            "an Oracle timestamp in a text column"
+            cells(&STAMPS, "TIMESTAMP(9)", &DataType::Utf8),
+            Some(vec![Some(RivetValue::Bytes(b"printed".to_vec()))]),
+            "a reprinted type in a text column"
         );
         assert_eq!(
-            cells(SourceType::Postgres, "timestamp", &DataType::Utf8),
+            cells(&value::CellRules::AS_READ, "TIMESTAMP(9)", &DataType::Utf8),
             None,
-            "another engine"
+            "rules that reprint nothing"
         );
         assert_eq!(
-            cells(SourceType::Oracle, "VARCHAR2", &DataType::Utf8),
+            cells(&STAMPS, "VARCHAR2", &DataType::Utf8),
             None,
-            "a non-date native type"
+            "a type the rules do not reprint"
         );
         assert_eq!(
             cells(
-                SourceType::Oracle,
+                &STAMPS,
                 "TIMESTAMP(9)",
                 &DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None)
             ),
@@ -2202,7 +2223,7 @@ mod tests {
                 std::slice::from_ref(&ev),
                 &sch,
                 &cols,
-                crate::config::SourceType::Postgres,
+                &value::CellRules::AS_READ,
                 &crate::config::RowHash::default(),
                 None,
                 &set,
@@ -2378,7 +2399,7 @@ mod tests {
                 &events,
                 &sch,
                 &cols,
-                crate::config::SourceType::Mysql,
+                &FIXED,
                 &crate::config::RowHash::default(),
                 None,
                 &Default::default(),
@@ -2439,7 +2460,7 @@ mod tests {
                 std::slice::from_ref(&ev),
                 &sch,
                 &cols,
-                crate::config::SourceType::Mysql,
+                &FIXED,
                 &crate::config::RowHash::default(),
                 None,
                 &Default::default(),
@@ -2494,7 +2515,7 @@ mod tests {
             &events,
             &sch,
             &cols,
-            crate::config::SourceType::Mysql,
+            &FIXED,
             &crate::config::RowHash::default(),
             None,
             &Default::default(),
@@ -2583,11 +2604,7 @@ mod tests {
         (SourceType::Oracle, "NUMBER"),
     ];
 
-    fn bool_flush(
-        engine: SourceType,
-        native: &str,
-        cells: Vec<RivetValue>,
-    ) -> Result<Vec<Option<bool>>> {
+    fn bool_flush(native: &str, cells: Vec<RivetValue>) -> Result<Vec<Option<bool>>> {
         use arrow::array::Array;
         let events: Vec<ChangeEvent> = cells
             .into_iter()
@@ -2615,7 +2632,7 @@ mod tests {
             &events,
             &sch,
             &cols,
-            engine,
+            &FIXED,
             &crate::config::RowHash::default(),
             None,
             &overridden,
@@ -2642,7 +2659,7 @@ mod tests {
         ] {
             let mut texts = Vec::new();
             for (engine, native) in BOOL_ENGINES {
-                let err = bool_flush(engine, native, vec![RivetValue::Int(1), bad.clone()])
+                let err = bool_flush(native, vec![RivetValue::Int(1), bad.clone()])
                     .expect_err(&format!("{engine:?} {bad:?} must be refused"));
                 assert_eq!(
                     crate::error::code_of(&err),
@@ -2664,12 +2681,7 @@ mod tests {
     /// The refusal reads as MySQL's always did, row and remedy included; a signed MEDIUMINT names its sign-extended value and a BIT(n>1) is a number, not a flag.
     #[test]
     fn the_flag_refusal_keeps_the_wording_mysql_gave_and_names_the_value_the_column_holds() {
-        let err = bool_flush(
-            SourceType::Mysql,
-            "int",
-            vec![RivetValue::Int(1), RivetValue::Int(2)],
-        )
-        .unwrap_err();
+        let err = bool_flush("int", vec![RivetValue::Int(1), RivetValue::Int(2)]).unwrap_err();
         let want = format!(
             "cdc: column 'v' is Boolean but the captured value \"2\" (row 1) is not a flag: a \
              boolean column carries 0 or 1 only. Declare the column an integer type in `columns:` \
@@ -2678,28 +2690,17 @@ mod tests {
             crate::source::cdc::checkpoint_identity::RECOVER
         );
         assert_eq!(format!("{err:#}"), want);
-        let err = bool_flush(
-            SourceType::Mysql,
-            "mediumint",
-            vec![RivetValue::UInt(16_777_215)],
-        )
-        .unwrap_err();
+        let err = bool_flush("mediumint", vec![RivetValue::UInt(16_777_215)]).unwrap_err();
         assert!(
             format!("{err:#}").contains("captured value \"-1\" (row 0)"),
             "{err:#}"
         );
-        let err = bool_flush(
-            SourceType::Mysql,
-            "bit(8)",
-            vec![RivetValue::Bytes(vec![5])],
-        )
-        .unwrap_err();
+        let err = bool_flush("bit(8)", vec![RivetValue::Bytes(vec![5])]).unwrap_err();
         assert_eq!(
             crate::error::code_of(&err),
             Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE)
         );
         let bits = bool_flush(
-            SourceType::Mysql,
             "bit(1)",
             vec![RivetValue::Bytes(vec![1]), RivetValue::Bytes(vec![0])],
         )
@@ -2712,7 +2713,6 @@ mod tests {
     fn a_bool_override_over_an_integer_delivers_zero_one_and_null_on_every_engine() {
         for (engine, native) in BOOL_ENGINES {
             let got = bool_flush(
-                engine,
                 native,
                 vec![
                     RivetValue::Int(0),
@@ -2741,7 +2741,7 @@ mod tests {
         }
     }
 
-    fn json_flush(engine: SourceType, text: &str, overridden: &[&str]) -> Result<()> {
+    fn json_flush(text: &str, overridden: &[&str]) -> Result<()> {
         let events: Vec<ChangeEvent> = [Some(text), None]
             .into_iter()
             .map(|t| ChangeEvent {
@@ -2770,7 +2770,7 @@ mod tests {
             &events,
             &sch,
             &cols,
-            engine,
+            &FIXED,
             &crate::config::RowHash::default(),
             None,
             &set,
@@ -2783,16 +2783,16 @@ mod tests {
     fn a_json_override_over_text_that_is_not_json_is_refused_on_every_engine() {
         for (engine, _) in BOOL_ENGINES {
             for ok in ["{}", "[1, 2]", "5", r#""x""#, "null"] {
-                json_flush(engine, ok, &["v"]).unwrap_or_else(|e| panic!("{engine:?} {ok}: {e:#}"));
+                json_flush(ok, &["v"]).unwrap_or_else(|e| panic!("{engine:?} {ok}: {e:#}"));
             }
             for bad in ["abc", "", "{'a':1}", r#"{"a":1}x"#] {
-                let err = json_flush(engine, bad, &["v"]).unwrap_err();
+                let err = json_flush(bad, &["v"]).unwrap_err();
                 crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
                 assert!(
                     format!("{err:#}").contains("column `v` is declared `json`"),
                     "{engine:?} {bad:?}: {err:#}"
                 );
-                json_flush(engine, bad, &[]).unwrap_or_else(|e| {
+                json_flush(bad, &[]).unwrap_or_else(|e| {
                     panic!("{engine:?} {bad:?}: a column no override names is not read: {e:#}")
                 });
             }
@@ -3409,6 +3409,7 @@ mod tests {
                 overridden: Default::default(),
             }],
             engine: crate::config::SourceType::Mysql,
+            cells: &FIXED,
             format,
             checkpoint: None,
             max_events: None,
@@ -4734,6 +4735,7 @@ mod tests {
                 },
             ],
             engine: crate::config::SourceType::Mysql,
+            cells: &FIXED,
             format,
             checkpoint: None,
             max_events: None,

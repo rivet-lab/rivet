@@ -7,6 +7,7 @@ use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType,
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun, spill_dir_for,
     with_setup_hint,
@@ -92,6 +93,10 @@ impl EngineInterface for PostgresEngine {
             None,
         )?);
         Ok(())
+    }
+
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &super::cdc::CELL_RULES
     }
 
     fn open_change_stream(

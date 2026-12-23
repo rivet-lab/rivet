@@ -212,6 +212,7 @@ pub fn run_capture(
         export_name: cap.export_name,
         outputs,
         engine,
+        cells: open.cdc_cell_rules(),
         format: cap.format,
         checkpoint,
         max_events: cap.max_events,

@@ -26,6 +26,43 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         repeats: "",
     };
 
+/// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: |_| None,
+        reprints: is_stamp_type,
+        text: batch_text,
+    };
+
+/// Whether the native type is a date or a timestamp.
+fn is_stamp_type(native: &str) -> bool {
+    let n = native.to_ascii_uppercase();
+    n == "DATE" || n.starts_with("TIMESTAMP")
+}
+
+/// A date or timestamp as the batch export's text of it, every other cell untouched.
+fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    match v {
+        RivetValue::DateTime(d) => {
+            seeded!(
+                "cdc-timestamp-text-is-the-batch-text",
+                RivetValue::DateTime(d),
+                RivetValue::Bytes(crate::types::oracle_timestamp_text(d).into_bytes())
+            )
+        }
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
+    }
+}
+
 /// LogMiner returns names over 30 bytes as `UNSUPPORTED`.
 const MAX_MINED_NAME: usize = 30;
 /// Three select-list entries per column under Oracle's 1000-entry cap.
