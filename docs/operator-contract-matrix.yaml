@@ -11,12 +11,6 @@ axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  - id: refusal_load_key_column_lands_inexact
-    what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused (exit 5) on every attempt and by `rivet check`, and touches no warehouse object; declaring the column `int64` under `columns:` and running the export again then delivers the source, ordered as a number, and reloading without that run is refused again. A PostgreSQL, MySQL or SQL Server numeric lands as an integer or a decimal, never as text; the classification is unit-tested at the shared seam (`preflight::key_admission`)"
-    code: [RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT]
-    varies: none
-    cell: { test: an_oracle_number_cursor_is_refused_into_clickhouse }
-
   - id: init_mode_forced_full
     what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written."
     needs: [mode_full]
@@ -217,6 +211,7 @@ scenarios:
 
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
+    code: [RIVET_DEST_ALREADY_COMPLETE]
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
     mysql: { test: resume_force_runs_over_a_complete_prefix_mysql }
     mssql: { test: resume_force_runs_over_a_complete_prefix_mssql }
@@ -288,6 +283,7 @@ scenarios:
 
   - id: corrupt_checkpoint_code
     what: "RESULTS 13: a corrupt CDC checkpoint is refused as RIVET_SOURCE_CDC_CHECKPOINT_INVALID (exit 5); restoring the file or the re-baseline delivers the source, and deleting the file alone is refused again under the same code (PostgreSQL: it runs, the slot is the anchor)"
+    code: [RIVET_SOURCE_CDC_CHECKPOINT_INVALID]
     postgres: { test: a_corrupt_cdc_checkpoint_is_refused_by_code_postgres }
     mysql: { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mysql }
     mssql: { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mssql }
@@ -319,6 +315,7 @@ scenarios:
 
   - id: cdc_truncate_code
     what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server refuses the TRUNCATE of a captured table itself (Msg 4711), so the stream goes on and delivers"
+    code: [RIVET_SOURCE_CDC_TRUNCATED]
     postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }
     mysql: { test: a_cdc_truncate_is_refused_by_code_mysql }
     mssql: { test: a_cdc_truncate_is_refused_by_code_mssql }
@@ -335,6 +332,7 @@ scenarios:
 
   - id: log_gone_after_a_changes_run
     what: "RESULTS 17: retained changes removed past a checkpoint a changes run advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
+    code: [RIVET_SOURCE_CDC_LOG_GAP]
     postgres: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres }
     mysql: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql }
     mssql: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql }

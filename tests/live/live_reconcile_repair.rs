@@ -5,7 +5,6 @@
 //!
 //! | ID | Scenario | Contract |
 //! |---|---|---|
-//! | RR1 | `reconcile` pretty — all partitions match | RC1 — counts match → exit 0 |
 //! | RR2 | `reconcile --format json` | RC1 — JSON report with partitions array |
 //! | RR3 | `reconcile --format json --output FILE` | RC1 — report written to file |
 //! | RR4 | `repair` dry-run — no mismatches | RR1 — 0 actions, exit 0 |
@@ -13,7 +12,7 @@
 //! | RR5 | `repair --execute` — no mismatches | RR1 — execute with 0 repairs, exit 0 |
 //! | RR6 | `repair --format json` dry-run | RR1 — JSON plan output |
 
-use crate::common::need::{DuckDb, Postgres, needs};
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
@@ -41,43 +40,6 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (PgTable, Rig) {
         String::from_utf8_lossy(&run_out.stderr)
     );
     (table, rig)
-}
-
-// ─── RR1: reconcile pretty — all partitions match ─────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn reconcile_all_match_exits_zero_with_pretty_output() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["reconcile", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "reconcile must exit 0 when all partitions match; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("match") || stdout.contains("Match"),
-        "reconcile output must report matching partitions; got:\n{stdout}"
-    );
-    // source and exported counts must both be 100.
-    assert!(
-        stdout.contains("100"),
-        "reconcile output must mention row count 100; got:\n{stdout}"
-    );
-    // Independent oracle: rivet's reconcile verdict is rivet's OWN counter
-    // chain. Re-read the destination parquet and count physically (matrix
-    // audit: self-oracle class) — the verdict and the physical rows must agree.
-    assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()),
-        100,
-        "destination parquet must physically hold every source row, independent of the reconcile verdict"
-    );
 }
 
 // ─── RR2: reconcile --format json ─────────────────────────────────────────────

@@ -328,7 +328,7 @@ mod tests {
         "crates/k/tests/e.rs": "#[test]\nfn borrowed() { rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
-        + generated_regions.CONTRACT
+        + generated_regions.SCENARIO_LIVE
         + "\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }

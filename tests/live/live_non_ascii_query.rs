@@ -6,6 +6,7 @@
 use super::live_planner_zero_rows::{delivered_values, insert_rows, source_values, spelled};
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 
 const ROWS: usize = 250;
@@ -187,45 +188,28 @@ fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_oracle() {
     a_chunked_query_holding_non_ascii_text_delivers_its_rows(SqlEngine::Oracle);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn a_query_opening_with_non_ascii_text_delivers_its_rows_postgres() {
-    a_query_opening_with_non_ascii_text_delivers_its_rows(
-        SqlEngine::Pg,
-        &[comment_first, literal_after_the_star, cte_first],
-    );
+/// The shapes `engine` is asked in; Oracle has no `SELECT *, <expression>`.
+fn opening_shapes(engine: SqlEngine) -> &'static [Shape] {
+    match engine {
+        SqlEngine::Pg | SqlEngine::Mysql => &[comment_first, literal_after_the_star, cte_first],
+        SqlEngine::Mssql => &[comment_first, literal_after_the_star],
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => &[comment_first],
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn a_query_opening_with_non_ascii_text_delivers_its_rows_mysql() {
-    a_query_opening_with_non_ascii_text_delivers_its_rows(
-        SqlEngine::Mysql,
-        &[comment_first, literal_after_the_star, cte_first],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn a_query_opening_with_non_ascii_text_delivers_its_rows_mssql() {
-    a_query_opening_with_non_ascii_text_delivers_its_rows(
-        SqlEngine::Mssql,
-        &[comment_first, literal_after_the_star],
-    );
-}
-
-/// Oracle has no `SELECT *, <expression>`: the comment shape alone opens with non-ASCII text there.
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose up -d oracle"]
-fn a_query_opening_with_non_ascii_text_delivers_its_rows_oracle() {
-    a_query_opening_with_non_ascii_text_delivers_its_rows(SqlEngine::Oracle, &[comment_first]);
+/// A query that opens with non-ASCII text does on the source `kind` what its ASCII spelling does: a SQL engine delivers its rows, MongoDB refuses both.
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            a_query_opening_with_non_ascii_text_delivers_its_rows(e, opening_shapes(e));
+        }
+        LiveSource::Mongo => a_query_is_refused_in_either_spelling(),
+    }
 }
 
 /// MongoDB reads a collection, never a query: a `query:` is refused by name in either spelling, and nothing is written.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo() {
+fn a_query_is_refused_in_either_spelling() {
     let _mongo = needs::<Mongo>();
     let db = unique_name("non_ascii_q");
     for spelling in [&ASCII, &NON_ASCII] {
@@ -248,3 +232,43 @@ fn a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo(
         );
     }
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling(SourceType::Mongo)
+}
+
+// @generated end
