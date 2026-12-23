@@ -47,9 +47,9 @@ fn stage_readable_delivery(prefix: &Path) {
             status: PartStatus::Committed,
         });
     }
-    let mut manifest = success_manifest(parts);
+    let mut manifest = success_manifest(parts).unwrap();
     manifest.nulled_cells = Some([("v".to_string(), 1)].into());
-    stage_dataset(prefix, &manifest);
+    stage_dataset(prefix, &manifest).unwrap();
 }
 
 /// Grade the staged delivery of `orders` against a source answering `answer`, with the passed verdicts named in `names`.

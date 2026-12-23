@@ -32,6 +32,7 @@ rivet-load = { path = "crates/rivet-load", version = "=0.34.0" }
 rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0" }
 rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
 rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0" }
+rivet-pipeline = { path = "crates/rivet-pipeline", version = "=0.34.0" }
 rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0" }
 rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
 rivet-source-mysql = { path = "crates/rivet-source-mysql", version = "=0.34.0" }
@@ -40,11 +41,6 @@ rivet-source-oracle = { path = "crates/rivet-source-oracle", version = "=0.34.0"
 rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0" }
 rivet-source-mongo = { path = "crates/rivet-source-mongo", version = "=0.34.0" }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
-# Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
-# integrity can be verified against the object's listing metadata with no
-# download (both already in the tree transitively).
-base64 = "0.22"
-md-5 = "0.11"
 # `canonical_extension_types` enables Arrow's canonical extension wrappers
 # (`arrow_schema::extension::{Uuid, Json}`) — see Cargo dep on `parquet`
 # below for the writer-side pairing.
@@ -55,16 +51,10 @@ md-5 = "0.11"
 # a real MySQL config lost 63 of 65 exports to it. Offsets and naive timestamps
 # rendered fine, which is why nothing else caught it.
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
-# Direct dep on `arrow-schema` so we can use the `extension` module — the
-# `arrow` facade re-exports `DataType` / `Field` but not the `extension`
-# submodule. Version is pinned to match `arrow`'s transitive choice.
-arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
-csv = "1"
 env_logger = "0.11"
-libc = "0.2"
 log = "0.4"
 # `native-tls` feature wires the same OpenSSL-backed TLS stack the rest of
 # the workspace already vendors (see `native-tls = { ... features = ["vendored"] }`
@@ -89,9 +79,6 @@ mongodb = "3.9.1"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 clap_complete = "4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-rand = "0.10"
-uuid = "1"
-rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -100,22 +87,15 @@ tikv-jemallocator = { version = "0.7", optional = true }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
 # builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# Single reqwest version (0.12) shared with the one reqsign 0.16 / opendal pull
-# in. Keeping one HTTP+TLS stack avoids duplicating rustls / hyper / h2 in the
-# release binary. `rustls-tls` is selected explicitly so it matches the TLS
-# backend opendal already links.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
-indicatif = "0.18"
-console = "0.16"
 # Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
 # The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
 # `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
@@ -130,10 +110,15 @@ rivet-source = ["rivet-env", "rivet-core", "rivet-config"]
 rivet-load = ["rivet-env", "rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source"]
 "rivet-load-*" = ["rivet-env", "rivet-core", "rivet-config", "rivet-source", "rivet-load"]
 rivet-plan = ["rivet-env", "rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source", "rivet-load"]
+rivet-pipeline = ["rivet-env", "rivet-core", "rivet-config", "rivet-state", "rivet-source", "rivet-delivery", "rivet-load", "rivet-plan"]
 rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
 [dev-dependencies]
+arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
+uuid = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 oracledb = "=26.0.0-beta.4"
 simdutf8 = "0.1"
 atoi = "3"
@@ -145,6 +130,7 @@ rivet-load = { path = "crates/rivet-load", version = "=0.34.0", features = ["tes
 rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0", features = ["testkit"] }
 rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0", features = ["testkit"] }
 rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0", features = ["testkit"] }
+rivet-pipeline = { path = "crates/rivet-pipeline", version = "=0.34.0", features = ["testkit"] }
 rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0", features = ["testkit"] }
 rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
 rivet-source-mysql = { path = "crates/rivet-source-mysql", version = "=0.34.0", features = ["testkit"] }
@@ -200,7 +186,7 @@ jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
 oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

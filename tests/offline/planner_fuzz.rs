@@ -5,7 +5,7 @@
 //!
 //!   * `rivet::pipeline::for_tests::build_time_window_query`
 //!   * `rivet::pipeline::for_tests::generate_chunks` (correctness grid lives as a unit
-//!     test in `src/pipeline/chunked/math.rs`; this file adds the fuzz-like
+//!     test in `crates/rivet-pipeline/src/pipeline/chunked/math.rs`; this file adds the fuzz-like
 //!     boundary sweep)
 //!
 //! Acceptance: no panic on any input.  Correctness beyond panic-safety is
