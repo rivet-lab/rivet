@@ -1,6 +1,6 @@
 # ADR-0044: Layered Crates in One Workspace
 
-- **Status:** Accepted (owner 2026-12-12). Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Steps 1 to 7 are implemented (2026-12-23); what is left of step 8 is in *Closing*. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9).
+- **Status:** Implemented (2026-12-23). Accepted by the owner 2026-12-12. Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9).
 - **Date:** 2026-12-12
 - **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
   - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
@@ -255,13 +255,13 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 ## Closing (2026-12-23)
 
-Steps 1 to 6 hold on `main` at 0952ff34 and their rows are removed: the engine crates, the PostgreSQL connect code, the preflight probes, `rivet-plan`, `rivet-pipeline` and the generated layer bans. Step 7 holds since its part 3, which moved the last eight single-crate modules of `tests/offline` (parts 1 and 2 are #1630 and #1653). The status becomes *Implemented* when the row below holds; the PR that closes it deletes the table.
+All eight steps hold on `main`.
 
-| Remaining | What is left | Done when |
-|---|---|---|
-| CI by affected crate (step 8; #1543, #1629 and #1661) | The selector is done: a one-file edit under `src/` of an engine crate selects that crate, `rivet-cli` and `rivet-scenarios`, for nextest and for mutants, on each of the five engines. No merged PR shows it yet, because a file under `docs/`, `changelog.d/` or a crate's `Cargo.toml` selects the whole workspace, and every PR on an engine crate so far edits one | the CI job log of a PR that edits one engine crate shows the narrow selection, and its mutants job schedules mutants of that crate only |
+- Steps 1 to 6 hold at 0952ff34: the engine crates, the PostgreSQL connect code, the preflight probes, `rivet-plan`, `rivet-pipeline` and the generated layer bans.
+- Step 7 (tests per crate) closed with #1630, #1653 and #1752. The union of nextest names is unchanged.
+- Step 8 (CI by affected crate) closed with #1543, #1629, #1661 and #1755. #1755 edits one file of `rivet-source-mysql`: its `Affected crates` job selected `rivet-cli`, `rivet-cli-source-mysql` and `rivet-scenarios` for nextest and for mutants, and all 16 mutants it scheduled are in that file.
 
-**What step 8 narrows and what it does not.** `rivet-cli` is selected by every edit: it depends on every crate, and its offline suite grades the whole tree. An engine or target edit therefore skips the unit tests of the other library crates, not the offline suite. An edit of `rivet-core` selects every crate.
+**What step 8 narrows and what it does not.** `rivet-cli` is selected by every edit: it depends on every crate, and its offline suite grades the whole tree. An engine or target edit therefore skips the unit tests of the other library crates, not the offline suite. An edit of `rivet-core` selects every crate. A file under `docs/`, `changelog.d/` or a crate's `Cargo.toml` selects the whole workspace, so a PR with a changelog fragment is not narrow.
 
 **Final before/after check (2026-12-23).** The release build of 0952ff34 (the end of step 6) was compared with that of efe40825 (the last commit before the split) by `dev/pytools/split_parity.py`, on PostgreSQL, MySQL, SQL Server, Oracle and MongoDB, batch and CDC, with load and compact into ClickHouse. The recorder keeps every rivet call's exit code, output and files.
 
