@@ -1053,6 +1053,23 @@ seeds:
           - "lib:a_stale_buffer_over_rivets_own_base_is_journaled_as_a_refusal_on_every_cycle"
           - "lib:a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign"
           - "lib:a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign"
+  - name: empty-staging-empties-the-table
+    class: "a full load that finds no staged run goes on to its replace with no files, so a cleaned bucket empties the target table"
+    history: "2026-12-22 - never seen in the product; planted because only a lib cell graded the empty selection and no cell loaded over an emptied bucket"
+    scope: source
+    switch: empty-staging-empties-the-table
+    engines:
+      postgres:
+        cells: [a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was]
+      mysql:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      mssql:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      mongo:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      oracle:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+
   - name: empty-baseline-builds-no-base
     class: a base-and-buffer load consumes an empty baseline leg as "nothing to load" and creates no base, so the table's first change can never be compacted
     history: "field 2026-10-06 - tables empty at their CDC baseline had no BigQuery table; from their first change on `rivet compact` failed on each of them every cycle and the command exited non-zero (0.27 to 0.31)"

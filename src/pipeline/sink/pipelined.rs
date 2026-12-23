@@ -36,7 +36,7 @@ impl PipelinedSink {
 
     /// Resolve the encode-worker channel depth.
     fn configured_depth() -> Option<usize> {
-        match std::env::var("RIVET_PIPELINE_WRITES") {
+        match crate::host_env::EnvVar::PipelineWrites.var() {
             Ok(v) if v == "0" => None,
             Ok(v) if v.is_empty() => Some(DEFAULT_CHANNEL_DEPTH),
             Ok(v) => Some(
@@ -151,5 +151,23 @@ impl BatchSink for PipelinedSink {
 
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
         self.send(SinkMsg::Batch(batch.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PipelinedSink;
+
+    /// `RIVET_PIPELINE_WRITES` unset gives the default depth, `0` turns the worker off, a count sets it.
+    #[test]
+    fn the_depth_follows_rivet_pipeline_writes() {
+        let name = crate::host_env::EnvVar::PipelineWrites.name();
+        crate::host_env::remove(name);
+        assert_eq!(PipelinedSink::configured_depth(), Some(3));
+        crate::host_env::set(name, "0");
+        assert_eq!(PipelinedSink::configured_depth(), None);
+        crate::host_env::set(name, "5");
+        assert_eq!(PipelinedSink::configured_depth(), Some(5));
+        crate::host_env::remove(name);
     }
 }

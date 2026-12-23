@@ -924,7 +924,7 @@ define_scenarios! {
         what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
         }),
     };
@@ -944,7 +944,7 @@ define_scenarios! {
         what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
         }),
     };
@@ -5383,6 +5383,17 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-load/src/load/reconcile.rs",
             test: "latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating",
+        }),
+    };
+    LoadModeFullEmptyStagingKeepsTheTable => {
+        matrix: LoadMode,
+        id: "full_empty_staging_keeps_the_table",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was",
         }),
     };
     LoadContinuedKeyRunPlansAsAppend => {

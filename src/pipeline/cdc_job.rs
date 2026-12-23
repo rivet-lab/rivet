@@ -232,26 +232,6 @@ pub(super) fn run_cdc_export(
     (outcome, summary)
 }
 
-/// The anchor half of a first CDC run, run by the orchestrator BEFORE the drain.
-fn capture_instance_mismatch(
-    export: &str,
-    t: &str,
-    ci: &str,
-    schema: &str,
-    table: &str,
-) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
-        format!(
-            "sqlserver cdc: export '{export}' configures `table: {t}` while capture \
-             instance '{ci}' emits changes for `{schema}.{table}` — the two \
-             name different relations, so the snapshot would back up one and \
-             the drain capture the other. Set `table:` to `{schema}.{table}`, \
-             or point `capture_instance:` at the table you meant."
-        ),
-    )
-}
-
 /// Claim the export's `cdc.checkpoint` for the config at `config_path` (none: nothing to claim).
 pub(super) fn claim_checkpoint(config_path: &str, export: &ExportConfig) -> Result<()> {
     let Some(raw) = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
@@ -289,14 +269,16 @@ fn file_anchor_of(
     ))
 }
 
-/// Refuse a MongoDB run whose keyed collection already mixes `_id` types, before any snapshot writes.
-pub(super) fn refuse_mixed_id_types(
+/// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
+pub(crate) fn refuse_mixed_id_types(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
 ) -> Result<()> {
-    let keyed = crate::source::mongo::id_types::keyed_tables(config, export);
-    if config.source.source_type != crate::config::SourceType::Mongo || keyed.is_empty() {
+    let engine = (engines.of)(config.source.source_type);
+    let keyed = engine.cdc_keyed_tables(config, export);
+    if keyed.is_empty() {
         return Ok(());
     }
     let checkpoint = export
@@ -304,18 +286,11 @@ pub(super) fn refuse_mixed_id_types(
         .as_ref()
         .and_then(|c| c.checkpoint.as_deref())
         .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
-    let known = crate::source::mongo::id_types::persisted(checkpoint.as_deref())?;
-    keyed
-        .iter()
-        .try_for_each(|collection| known.refuse_if_mixed(collection))?;
-    let session = crate::source::mongo::MongoSession::connect(
+    let known = engine.recorded_cdc_key_types(checkpoint.as_deref(), &keyed)?;
+    known.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
-    )?;
-    crate::source::mongo::id_types::guard_keyed(known, &keyed, |c| {
-        crate::source::mongo::id_types::id_span_on(&session, c)
-    })
-    .map(|_| ())
+    )
 }
 
 /// Refuse a run whose recorded checkpoint file is gone; writes nothing.
@@ -390,7 +365,7 @@ fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
 }
 
 /// Read the account's grants once for a `columns_from: grants` MySQL, PostgreSQL, SQL Server, Oracle or MongoDB CDC run.
-pub(super) fn resolve_grants(
+pub(crate) fn resolve_grants(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
@@ -454,6 +429,7 @@ fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
 
 /// The relation each baseline leg reads and the destination it writes, resolved from the catalog as a run resolves them.
 fn snapshot_targets(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     tables: &[String],
@@ -462,54 +438,13 @@ fn snapshot_targets(
     let url = config.source.resolve_url()?;
     let tls = config.source.tls.as_ref();
     let cdc = export.cdc.clone().unwrap_or_default();
-    let engine = config.source.source_type;
-    let catalog_read: Option<String> = match (engine, &cdc.capture_instance) {
-        (SourceType::Mssql, Some(ci)) => {
-            let Some((schema, table)) =
-                crate::source::mssql::cdc::source_object_of_capture_instance(
-                    url.expose(),
-                    ci,
-                    tls,
-                )?
-            else {
-                crate::rivet_bail!(
-                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
-                    "sqlserver cdc: export '{}' names capture instance '{ci}', which \
-                     `cdc.change_tables` does not know. Enable CDC on the table \
-                     (`sys.sp_cdc_enable_table`) or fix the name — continuing would \
-                     snapshot whatever `{}` resolves to in the connection's default \
-                     schema and record that as this table's baseline.",
-                    export.name,
-                    tables.first().map(String::as_str).unwrap_or("the table"),
-                );
-            };
-            for t in tables {
-                if crate::source::cdc::sink::table_matches(SourceType::Mssql, t, &schema, &table) {
-                    continue;
-                }
-                return Err(capture_instance_mismatch(
-                    &export.name,
-                    t,
-                    ci,
-                    &schema,
-                    &table,
-                ));
-            }
-            Some(format!("{schema}.{table}"))
-        }
-        (SourceType::Mssql, None)
-        | (SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo, _) => {
-            None
-        }
-    };
-    let mysql_reads = match engine {
-        SourceType::Mysql => {
-            crate::source::mysql::cdc::MysqlChangeStream::baseline_reads(url.expose(), tls, tables)?
-        }
-        SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-            Default::default()
-        }
-    };
+    let reads = (engines.of)(config.source.source_type).cdc_baseline_reads(
+        url.expose(),
+        tls,
+        &export.name,
+        tables,
+        cdc.capture_instance.as_deref(),
+    )?;
     Ok(tables
         .iter()
         .map(|t| {
@@ -520,10 +455,7 @@ fn snapshot_targets(
             };
             SnapshotTarget {
                 label: t.clone(),
-                read: catalog_read
-                    .clone()
-                    .or_else(|| mysql_reads.get(t).cloned())
-                    .unwrap_or_else(|| t.clone()),
+                read: reads.get(t).cloned().unwrap_or_else(|| t.clone()),
                 dcfg: dest_for_table(&table_dcfg, "snapshot"),
             }
         })
@@ -592,7 +524,7 @@ pub(crate) fn pending_snapshot_legs(
         return Ok(Vec::new());
     }
     let (tables, multi) = cdc_tables(export)?;
-    let targets = snapshot_targets(config, export, &tables, multi)?;
+    let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
     let grants = resolve_grants(engines, config, export)?;
@@ -615,7 +547,7 @@ pub(crate) fn pending_snapshot_legs(
 }
 
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
-pub(super) fn initial_snapshot_pending(
+pub(crate) fn initial_snapshot_pending(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -638,7 +570,7 @@ pub(super) fn initial_snapshot_pending(
 
     let (tables, multi) = cdc_tables(export)?;
     let engine = config.source.source_type;
-    let targets = snapshot_targets(config, export, &tables, multi)?;
+    let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
@@ -832,6 +764,7 @@ fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
 
 /// The MongoDB engine options of a CDC run.
 fn mongo_engine_opts(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     configured_tables: Vec<String>,
@@ -844,13 +777,14 @@ fn mongo_engine_opts(
             .as_ref()
             .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
         configured_tables,
-        keyed_tables: crate::source::mongo::id_types::keyed_tables(config, export),
+        keyed_tables: (engines.of)(config.source.source_type).cdc_keyed_tables(config, export),
         resolved_grants,
     }
 }
 
 /// The engine-specific options of a CDC capture, from the config and the tables it routes.
 fn cdc_engine_opts(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     cdc: &crate::config::CdcExportConfig,
@@ -883,7 +817,7 @@ fn cdc_engine_opts(
             resolved_grants: grants,
         },
         crate::config::SourceType::Mongo => {
-            mongo_engine_opts(config, export, configured_tables, grants)
+            mongo_engine_opts(engines, config, export, configured_tables, grants)
         }
     }
 }
@@ -1011,6 +945,7 @@ fn run_cdc_inner(
                 drain: DrainMode::from_until_current(cdc.until_current),
                 tls: config.source.tls.clone(),
                 engine: cdc_engine_opts(
+                    engines,
                     config,
                     export,
                     &cdc,
@@ -1456,136 +1391,6 @@ mod tests {
         assert!(expected.is_some(), "a paired start and completion is timed");
         let row = super::cdc_metric_row(&summary, None, None);
         assert_eq!(row.longest_chunk_ms, expected);
-    }
-
-    /// A capture-instance export resolves its source object before the baseline.
-    #[test]
-    fn a_capture_instance_is_resolved_before_the_snapshot_baseline() {
-        let dir = tempfile::tempdir().unwrap();
-        let yaml = "source:\n  type: mssql\n  url: \"mssql://u:p@127.0.0.1:1/app\"\nexports:\n  - name: o\n    \
-             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: ./cdc/o.ckpt\n      \
-             initial: snapshot\n      capture_instance: dbo_orders\n    destination: { type: local, path: ./out }\n";
-        let path = dir.path().join("rivet.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
-        std::fs::write(dir.path().join("cdc/o.ckpt"), "{}").unwrap();
-        let config = crate::config::Config::load(&path.display().to_string()).unwrap();
-        let export = config.exports[0].clone();
-        let state = StateStore::open_in_memory().unwrap();
-        let table_dest = super::dest_for_table(&export.destination, "orders");
-        let snap_prefix = super::dest_for_table(&table_dest, "snapshot").state_key();
-        state
-            .mark_snapshot_done("o", "orders", &snap_prefix, "run-1")
-            .unwrap();
-        let err = super::initial_snapshot_pending(
-            &config,
-            &export,
-            &state,
-            dir.path(),
-            None,
-            &run_opts(false),
-        )
-        .expect_err("the capture-instance lookup dials the server before the baseline");
-        assert!(format!("{err:#}").contains("TCP connect failed"), "{err:#}");
-    }
-
-    /// The options of a run that validates when `validated`.
-    fn run_opts(validated: bool) -> super::super::RunOptions<'static> {
-        super::super::RunOptions {
-            validate: validated,
-            reconcile: false,
-            resume: false,
-            force: false,
-            params: None,
-            parallel_snapshots: false,
-            strict: false,
-            engines: crate::engines::ENGINES,
-        }
-    }
-
-    fn mongo_baseline_scenario(
-        dir: &tempfile::TempDir,
-    ) -> (crate::config::Config, ExportConfig, StateStore, String) {
-        let out = dir.path().join("out");
-        let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\nexports:\n  - name: o\n    \
-             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: ./cdc/o.ckpt\n      \
-             initial: snapshot\n    destination: {{ type: local, path: \"{}\" }}\n",
-            out.display()
-        );
-        let path = dir.path().join("rivet.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
-        std::fs::write(dir.path().join("cdc/o.ckpt"), "{}").unwrap();
-        let config = crate::config::Config::load(&path.display().to_string()).unwrap();
-        let export = config.exports[0].clone();
-        let key = super::dest_for_table(&export.destination, "snapshot").state_key();
-        std::fs::create_dir_all(out.join("snapshot")).unwrap();
-        (config, export, StateStore::open_in_memory().unwrap(), key)
-    }
-
-    #[test]
-    fn a_baseline_the_state_records_done_is_not_pending_while_its_marker_is_gone() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export, state, key) = mongo_baseline_scenario(&dir);
-        state
-            .mark_snapshot_done("o", "orders", &key, "run-1")
-            .unwrap();
-        let pending = super::initial_snapshot_pending(
-            &config,
-            &export,
-            &state,
-            dir.path(),
-            None,
-            &run_opts(false),
-        )
-        .unwrap();
-        let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(legs, Vec::<&str>::new());
-    }
-
-    #[test]
-    fn a_baseline_whose_marker_is_present_is_not_pending_while_the_state_has_no_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export, state, _) = mongo_baseline_scenario(&dir);
-        let marker = dir.path().join("out").join("snapshot");
-        std::fs::write(marker.join("_SUCCESS"), "{}").unwrap();
-        let pending = super::initial_snapshot_pending(
-            &config,
-            &export,
-            &state,
-            dir.path(),
-            None,
-            &run_opts(false),
-        )
-        .unwrap();
-        let legs: Vec<&str> = pending.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(legs, Vec::<&str>::new());
-    }
-
-    /// Only a validated run refuses the pending baseline; the plain run still takes it.
-    #[test]
-    fn a_validated_run_refuses_an_unmeetable_pending_baseline() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, mut export, state, _) = mongo_baseline_scenario(&dir);
-        export.verify = crate::config::VerifyMode::Content;
-        let pending = |validated| {
-            super::initial_snapshot_pending(
-                &config,
-                &export,
-                &state,
-                dir.path(),
-                None,
-                &run_opts(validated),
-            )
-        };
-        let refused = pending(true).expect_err("a validated baseline `content` cannot pass");
-        assert!(
-            format!("{refused:#}").contains("`verify: content` can never be met"),
-            "{refused:#}"
-        );
-        let legs = pending(false).expect("the plain run is unchanged");
-        assert_eq!(legs.len(), 1);
     }
 
     #[test]
@@ -2043,86 +1848,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
-        let err = capture_instance_mismatch("orders", "dbo.orders", "dbo_sales", "dbo", "sales");
-        crate::error::assert_coded(&err, "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1);
-        assert!(
-            format!("{err}").contains("Set `table:` to `dbo.sales`"),
-            "{err}"
-        );
-    }
-
-    /// A keyed Mongo-or-other `mode: cdc` config in `dir` and its export; the source URL is dead.
-    fn keyed_cdc(
-        dir: &std::path::Path,
-        source_type: &str,
-        url: &str,
-        pk: &str,
-    ) -> (crate::config::Config, ExportConfig) {
-        let yaml = format!(
-            "source:\n  type: {source_type}\n  url: \"{url}\"\nload: {{ target: clickhouse, \
-             url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, {pk} }}\n\
-             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    \
-             cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
-        );
-        let path = dir.join("rivet.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        let mut config = crate::config::Config::load(&path.display().to_string()).unwrap();
-        let export = config.exports.remove(0);
-        (config, export)
-    }
-
-    const DEAD_MONGO: &str = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-
-    /// Write the checkpoint `./o.ckpt` of `dir` holding `json`.
-    fn write_ckpt(dir: &std::path::Path, json: serde_json::Value) {
-        crate::source::cdc::Position::new(json)
-            .save(&dir.join("o.ckpt"))
-            .unwrap();
-    }
-
-    /// A keyed MongoDB export whose checkpoint already holds two `_id` types is refused by code, before the source is read.
-    #[test]
-    fn a_keyed_mongo_export_with_a_mixed_checkpoint_is_refused_by_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
-        write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-        let err = refuse_mixed_id_types(&config, &export, dir.path()).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-    }
-
-    /// A uniform checkpoint is not refused for `_id` types and a keyless export is never asked.
-    #[test]
-    fn a_uniform_or_keyless_mongo_export_is_not_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
-        write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
-        let err = refuse_mixed_id_types(&config, &export, dir.path()).unwrap_err();
-        assert_ne!(
-            crate::error::code_of(&err).map(|c| c.id),
-            Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
-            "{err}"
-        );
-        let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: []");
-        write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-        refuse_mixed_id_types(&config, &export, dir.path()).unwrap();
-    }
-
-    /// A keyed export of another engine is never asked for `_id` types, and never dials a MongoDB.
-    #[test]
-    fn a_keyed_export_of_another_engine_is_not_asked_for_id_types() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export) = keyed_cdc(
-            dir.path(),
-            "mysql",
-            "mysql://u:p@127.0.0.1:1/app",
-            "pk: [id]",
-        );
-        write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-        refuse_mixed_id_types(&config, &export, dir.path()).unwrap();
-    }
-
     /// A `mode: cdc` config of `source_type` at an unreachable `url`, with or without `columns_from: grants`.
     fn grants_config(
         source_type: &str,
@@ -2171,7 +1896,8 @@ mod tests {
     fn no_grants_are_resolved_unless_the_source_asks_for_them() {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, false);
-            let grants = super::resolve_grants(crate::engines::ENGINES, &config, &export).unwrap();
+            let grants =
+                super::resolve_grants(crate::pipeline::TEST_ENGINES, &config, &export).unwrap();
             assert!(grants.is_none(), "{engine}");
         }
     }
@@ -2181,89 +1907,10 @@ mod tests {
     fn grants_are_read_from_the_source_and_an_unreachable_one_stops_the_run() {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, true);
-            let err = super::resolve_grants(crate::engines::ENGINES, &config, &export)
+            let err = super::resolve_grants(crate::pipeline::TEST_ENGINES, &config, &export)
                 .err()
                 .unwrap_or_else(|| panic!("{engine}: grants resolved without a source"));
             assert!(!format!("{err:#}").is_empty(), "{engine}");
         }
-    }
-
-    /// A postgres `mode: cdc` config over `orders` with `cdc_lines` under `cdc:`, writing to `out`.
-    fn pending_config(
-        out: &std::path::Path,
-        cdc_lines: &str,
-    ) -> (crate::config::Config, crate::config::ExportConfig) {
-        let yaml = format!(
-            "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
-             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n{cdc_lines}    \
-             destination: {{ type: local, path: {} }}\n",
-            out.display()
-        );
-        let mut config = crate::config::Config::from_yaml(&yaml).unwrap();
-        let export = config.exports.remove(0);
-        (config, export)
-    }
-
-    /// A pending baseline is one `mode: full` leg named after its table; a done one and a stream-only export have none.
-    #[test]
-    fn the_legs_check_admits_are_the_pending_baselines_and_nothing_else() {
-        let dir = tempfile::tempdir().unwrap();
-        let (config, export) = pending_config(dir.path(), "      initial: snapshot\n");
-        let legs = super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export).unwrap();
-        assert_eq!(legs.len(), 1);
-        assert_eq!(legs[0].name, "o__snapshot_orders");
-        assert_eq!(legs[0].mode, crate::config::ExportMode::Full);
-        let snapshot = dir.path().join("snapshot");
-        std::fs::create_dir_all(&snapshot).unwrap();
-        std::fs::write(snapshot.join("_SUCCESS"), b"{}").unwrap();
-        assert!(
-            super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
-                .unwrap()
-                .is_empty()
-        );
-        let (config, export) = pending_config(dir.path(), "      slot: s\n");
-        assert!(
-            super::pending_snapshot_legs(crate::engines::ENGINES, &config, &export)
-                .unwrap()
-                .is_empty()
-        );
-    }
-}
-
-#[cfg(test)]
-mod grants_tests {
-    use super::resolve_grants;
-
-    /// A `columns_from` CDC config of `source_type` against a server that cannot be reached, and its export.
-    fn dead(
-        source_type: &str,
-        url: &str,
-        columns_from: &str,
-    ) -> (crate::config::Config, crate::config::ExportConfig) {
-        let yaml = format!(
-            "source:\n  type: {source_type}\n  url: \"{url}\"\n{columns_from}exports:\n  - name: o\n    \
-             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: ./o.ckpt\n    \
-             destination: {{ type: local, path: ./out }}\n"
-        );
-        let mut config = crate::config::Config::from_yaml(&yaml).unwrap();
-        let export = config.exports.remove(0);
-        (config, export)
-    }
-
-    const DEAD_MONGO: &str = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-
-    /// A MongoDB run with the policy reads the grants from its own server and fails there, a run without it reads none.
-    #[test]
-    fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy() {
-        let (config, export) = dead("mongo", DEAD_MONGO, "  columns_from: grants\n");
-        let err = resolve_grants(crate::engines::ENGINES, &config, &export).unwrap_err();
-        let said = format!("{err:#}").to_lowercase();
-        assert!(said.contains("server selection"), "{said}");
-        let (config, export) = dead("mongo", DEAD_MONGO, "");
-        assert!(
-            resolve_grants(crate::engines::ENGINES, &config, &export)
-                .unwrap()
-                .is_none()
-        );
     }
 }
