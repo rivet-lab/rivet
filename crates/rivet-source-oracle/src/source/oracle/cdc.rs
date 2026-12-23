@@ -2576,6 +2576,11 @@ mod tests {
         let got = plan_logs(&archived, &online, 250, 350).unwrap();
         let names: Vec<_> = got.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["a2", "o3"]);
+        let from_a_boundary = plan_logs(&archived, &online, 200, 350).unwrap();
+        assert_eq!(
+            from_a_boundary[0].name, "a2",
+            "a log that ends where the window starts holds none of it"
+        );
     }
 
     #[test]

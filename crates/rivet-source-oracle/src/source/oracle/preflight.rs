@@ -382,6 +382,11 @@ mod tests {
         assert!(
             unknown_key_column_detail("UPDATED_AT", Some(&lower)).ends_with("spelled 'updated_at'")
         );
+        assert_eq!(
+            unknown_key_column_detail("ID", Some(&real)),
+            "column 'ID' is not in the export's result",
+            "a name spelled as the catalog holds it is not called misspelled"
+        );
         let hidden = ("K".to_string(), true);
         assert!(unknown_key_column_detail("K", Some(&hidden)).contains("is INVISIBLE"));
         assert_eq!(
