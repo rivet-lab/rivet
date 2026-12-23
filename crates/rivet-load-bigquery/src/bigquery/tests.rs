@@ -21,8 +21,12 @@ fn uris() -> Vec<String> {
 #[test]
 fn the_clone_replaces_the_target_with_the_staging_table() {
     assert_eq!(
-        build_clone_sql("p.d.t", "p.d.t__staging"),
+        build_clone_sql("p.d.t", "p.d.t__staging", None),
         "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging`;"
+    );
+    assert_eq!(
+        build_clone_sql("p.d.t", "p.d.t__staging", Some(7)),
+        "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging` OPTIONS(expiration_timestamp = TIMESTAMP_MILLIS(7));"
     );
 }
 
@@ -156,8 +160,8 @@ fn a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot() {
         "expirationTime": "1800000000000",
         "encryptionConfiguration": { "kmsKeyName": "projects/p/locations/eu/keyRings/r/cryptoKeys/k" },
         "schema": { "fields": [
-            { "name": "id", "type": "INTEGER" },
-            { "name": "email", "type": "STRING", "policyTags": { "names": ["projects/p/taxonomies/1/policyTags/2"] } },
+            { "name": "id", "type": "INTEGER", "description": "" },
+            { "name": "email", "description": "a \"b\"", "type": "STRING", "policyTags": { "names": ["projects/p/taxonomies/1/policyTags/2"] } },
             { "name": "v", "type": "STRING", "policyTags": { "names": [] } }
         ] }
     });
@@ -173,6 +177,7 @@ fn a_rebuild_carries_the_logs_properties_and_refuses_the_policies_it_cannot() {
             ],
             expiration_ms: Some(1_800_000_000_000),
             kms_key_name: Some("projects/p/locations/eu/keyRings/r/cryptoKeys/k".into()),
+            column_descriptions: vec![("email".into(), "a \"b\"".into())],
             policy_tagged: vec!["email".into()],
         }
     );
@@ -1006,6 +1011,73 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
     ));
 }
 
+/// Live: a full load keeps the description, labels, column descriptions and expiry (a set one and none) of the table it replaces.
+#[test]
+#[ignore = "live: needs a BigQuery project + ADC"]
+fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
+    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
+    };
+    let (dataset, bucket) = stand_dataset_and_bucket();
+    let loader = BigQueryLoader::new(project, dataset.clone());
+    let select = "SELECT id FROM UNNEST([10, 11]) AS id";
+    let uri = export_fixture(&loader, &bucket, "keeps_labels", select);
+    for (n, expiry) in [
+        "TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 10 DAY)",
+        "NULL",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let table = format!("rivet_bq_live_keeps_{}_{n}", std::process::id());
+        let created = loader.run_sql(
+            &format!(
+                "CREATE TABLE `{}` (id INT64 OPTIONS(description = 'the key')) \
+             OPTIONS(description = 'kept', labels = [('team', 'data')])",
+                loader.fqtn(&table)
+            ),
+            "fixture",
+            &table,
+        );
+        let expiring = loader.run_sql(
+            &format!(
+                "ALTER TABLE `{}` SET OPTIONS(expiration_timestamp = {expiry})",
+                loader.fqtn(&table)
+            ),
+            "fixture",
+            &table,
+        );
+        let props = || {
+            let meta = loader.api()?.table_metadata(&dataset, &table)?;
+            anyhow::Ok(meta.as_ref().map(parse_table_props))
+        };
+        let before = props();
+        let loaded = crate::load::run_load(
+            &loader,
+            &table,
+            &[typed("id", BqType::Int64)],
+            std::slice::from_ref(&uri),
+            Some(2),
+            None,
+            crate::load::Ownership::Own,
+        );
+        let after = props();
+        let _ = loader.run_sql(
+            &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
+            "cleanup",
+            &table,
+        );
+        created.expect("the table");
+        assert_eq!(loaded.expect("the load").rows_loaded, 2);
+        let before = before.expect("read the table").expect("the table exists");
+        assert_eq!(before.column_descriptions.len(), 1, "{before:?}");
+        assert_eq!(before.labels.len(), 1, "{before:?}");
+        expiring.expect("the expiry");
+        assert_eq!(before.expiration_ms.is_some(), n == 0, "{before:?}");
+        assert_eq!(after.expect("read it again"), Some(before));
+    }
+}
+
 /// THE live proof of the REST transport, needing no GCS fixture.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
@@ -1327,23 +1399,6 @@ fn a_renamed_column_loads_under_its_file_name_then_renames_and_appends_by_name()
         Some("ALTER TABLE `p.d.t__staging` RENAME COLUMN `\u{441}omment` TO `comment`;")
     );
     assert_eq!(build_rename_columns_sql("p.d.t__staging", &[]), None);
-}
-
-#[test]
-fn only_one_job_with_nothing_to_rename_loads_straight_into_the_target() {
-    let one = vec![vec!["gs://b/p0.parquet".to_string()]];
-    let two = vec![one[0].clone(), vec!["gs://b/p1.parquet".to_string()]];
-    let renames = vec![("\u{441}omment".to_string(), "comment".to_string())];
-    assert!(loads_directly(&[], &one));
-    assert!(loads_directly(&[], &[]));
-    assert!(
-        !loads_directly(&[], &two),
-        "several jobs cannot OVERWRITE one table"
-    );
-    assert!(
-        !loads_directly(&renames, &one),
-        "a rename needs the staging table"
-    );
 }
 
 #[test]
@@ -1705,12 +1760,11 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
     assert!(chain.contains("Too many partitions"), "{chain}");
 }
 
-/// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it as its batches and renames ask.
+/// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.
 #[test]
 fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
     const DROP: &str = "DROP TABLE IF EXISTS `p.d.t__rivet_staging`;";
     let (direct, renamed) = (Vec::new(), vec![("i_d".to_string(), "id".to_string())]);
-    let replaced = "LOAD DATA OVERWRITE `p.d.t` (";
     let cloned = "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__rivet_staging`;";
     type Case<'a> = (
         &'a [crate::load::plan::Rename],
@@ -1720,8 +1774,8 @@ fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
     let cases: [Case; 5] = [
         (&direct, Some(3), None),
         (&renamed, Some(3), None),
-        (&direct, Some(2), Some(replaced)),
-        (&direct, None, Some(replaced)),
+        (&direct, Some(2), Some(cloned)),
+        (&direct, None, Some(cloned)),
         (&renamed, Some(2), Some(cloned)),
     ];
     for (renames, expected, replaces) in cases {
@@ -1775,6 +1829,72 @@ fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
                 .is_some_and(|s| s.contains("`p.d.t`"))
         });
         assert!(counted.is_some() && counted < written, "{case}");
+    }
+}
+
+/// The staged copy carries the replaced table's description, labels and column descriptions, so the clone keeps them; a new table has none to keep.
+#[test]
+fn a_full_load_keeps_the_labels_and_descriptions_of_the_table_it_replaces() {
+    const TABLE: &str = r#"{"type":"TABLE","numRows":"2","description":"orders","labels":{"team":"data"},
+        "schema":{"fields":[{"name":"id","type":"INTEGER","description":"the \"key\""},{"name":"gone","type":"INTEGER","description":"x"}]}}"#;
+    const STAGED: &str = r#"{"type":"TABLE","numRows":"2"}"#;
+    let load = |stand: &Stand| {
+        let mut loader = on(stand);
+        loader.renames = vec![("i_d".to_string(), "id".to_string())];
+        let specs = [typed("id", BqType::Int64), typed("v", BqType::String)];
+        loader.materialize("t", &specs, &uris(), Some(2)).unwrap();
+        statements(stand)[1].clone()
+    };
+    let kept = load(&world(
+        &[("t", TABLE), ("t__rivet_staging", STAGED)],
+        |_| Job::Scalar(0),
+    ));
+    assert!(
+        kept.starts_with(
+            "LOAD DATA OVERWRITE `p.d.t__rivet_staging` (\n  `i_d` INT64 OPTIONS(description = \"the \\\"key\\\"\"),\n  `v` STRING\n)\nOPTIONS(description = \"orders\", labels = [(\"team\", \"data\")])\n"
+        ),
+        "{kept}"
+    );
+    let plain = load(&world(
+        &[("t", STAGED), ("t__rivet_staging", STAGED)],
+        |_| Job::Scalar(0),
+    ));
+    assert!(!plain.contains("OPTIONS("), "{plain}");
+}
+
+/// A replaced table's expiry goes on the clone, which does not take it from the staged copy; one that never expired takes off the expiry the dataset gave the clone; a new table keeps it.
+#[test]
+fn a_full_load_leaves_the_table_expiry_as_it_was() {
+    const PLAIN: &str = r#"{"type":"TABLE","numRows":"2"}"#;
+    const EXPIRING: &str = r#"{"type":"TABLE","numRows":"2","expirationTime":"1800000000000"}"#;
+    let stand = world(&[("t", EXPIRING), ("t__rivet_staging", PLAIN)], |_| {
+        Job::Scalar(0)
+    });
+    let specs = [typed("id", BqType::Int64)];
+    on(&stand)
+        .materialize("t", &specs, &uris(), Some(2))
+        .unwrap();
+    let sql = statements(&stand);
+    assert!(!sql[1].contains("expiration"), "{sql:?}");
+    let on_clone = "CLONE `p.d.t__rivet_staging` OPTIONS(expiration_timestamp = TIMESTAMP_MILLIS(1800000000000));";
+    assert!(sql.iter().any(|s| s.ends_with(on_clone)), "{sql:?}");
+    assert!(!sql.iter().any(|s| s.starts_with("ALTER")), "{sql:?}");
+
+    let expiring = TableProps {
+        expiration_ms: Some(1),
+        ..TableProps::default()
+    };
+    let never = TableProps::default();
+    assert_eq!(
+        unwanted_expiry("p.d.t", Some(&never), &expiring).as_deref(),
+        Some("ALTER TABLE `p.d.t` SET OPTIONS(expiration_timestamp = NULL);")
+    );
+    for (before, after) in [
+        (None, &expiring),
+        (Some(&expiring), &expiring),
+        (Some(&never), &never),
+    ] {
+        assert_eq!(unwanted_expiry("p.d.t", before, after), None);
     }
 }
 
