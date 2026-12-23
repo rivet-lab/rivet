@@ -964,7 +964,6 @@ fn oracle_cdc_two_tables_share_one_window_and_resume() {
     );
 }
 
-/// A writer commits through run 1.
 /// One block that inserts row `id` and ends it with `commit`.
 fn committed_row(table: &str, id: &str, commit: &str) -> String {
     format!("BEGIN INSERT INTO {table} VALUES ({id}, {id}); {commit}; END;")
@@ -1019,6 +1018,7 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     );
 }
 
+/// A writer commits through run 1.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
@@ -1401,6 +1401,29 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
+/// A NUMBER infinity in the stream stops the run by code and names its column, on a retry too.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_number_infinity_is_refused_by_code() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let mut s = CdcScenario::oracle_cols_with(
+        "ora_inf",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
+        |rig, _| rig,
+    );
+    s.insert(1);
+    s.rig.run_ok();
+    let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
+    s.sql(&format!("UPDATE {t} SET f = {infinity} WHERE id = 1"));
+    for _ in 0..2 {
+        let err = s.rig.run_expect_fail();
+        assert!(
+            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_lob_column_is_refused_by_name() {
@@ -1485,8 +1508,11 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
         run_rivet_args_bounded_env(&refs, &[], std::time::Duration::from_secs(90))
     };
     assert!(run(&[]).is_some(), "the anchoring run did not terminate");
-    for id in 1..=3 {
-        ora_exec(&format!("INSERT INTO {} VALUES ({id}, {id})", t.name()));
+    for ids in ["1", "2, 3", "4"] {
+        ora_exec(&format!(
+            "INSERT INTO {} SELECT COLUMN_VALUE, COLUMN_VALUE FROM TABLE(SYS.ODCINUMBERLIST({ids}))",
+            t.name()
+        ));
     }
     let a = args(&["--stream"]);
     let refs: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -1512,7 +1538,11 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
             .map(|r| r[0].as_str().unwrap().parse().unwrap())
             .collect()
     };
-    assert_eq!(ids(()), vec![1, 2], "the cap stops after two commits");
+    assert_eq!(
+        ids(()),
+        vec![1, 2, 3],
+        "a cap reached inside a transaction stops after its commit"
+    );
     assert!(
         files_with_extension(&host, "csv").len() >= 2,
         "--rollover 1 cuts a part per commit"
@@ -1520,7 +1550,7 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
     assert!(run(&[]).is_some(), "the resuming run did not terminate");
     assert_eq!(
         ids(()),
-        vec![1, 2, 3],
+        vec![1, 2, 3, 4],
         "the capped-off commit arrives on the next run"
     );
 }
