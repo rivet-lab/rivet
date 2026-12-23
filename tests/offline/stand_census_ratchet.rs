@@ -66,7 +66,8 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 const IGNORE_REASON_PIN: usize = 1766; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
-const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
+// 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.
+const NEXTEST_NAME_PIN: usize = 3; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
 
 /// What the stand's compose files declare: service names, container names and published host ports.
 struct Compose {
@@ -230,6 +231,17 @@ fn port_hits(line: &str, prev: &str, rules: &PortRules, ports: &BTreeSet<u16>) -
         .count()
 }
 
+/// `config` without the groups dev/pytools/nextest_groups.py generates.
+fn hand_written(config: &str) -> String {
+    let (head, rest) = config
+        .split_once("# @generated begin: python3 -m dev.pytools.nextest_groups --write\n")
+        .expect("the generated groups open");
+    let (_, tail) = rest
+        .split_once("# @generated end\n")
+        .expect("the generated groups close");
+    format!("{head}{tail}")
+}
+
 /// The census over the files it is given as `(path, text)` pairs plus the nextest config text.
 fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Counts {
     let rules = port_rules(compose);
@@ -315,7 +327,7 @@ fn the_stand_census_never_grows() {
         "read both files",
     );
     let nextest = super::nonvacuity::subject_text(NEXTEST);
-    let got = measure(&files, &nextest, &compose);
+    let got = measure(&files, &hand_written(&nextest), &compose);
     let rows = [
         ("port literals", got.ports, PORT_LITERAL_PIN),
         (
@@ -392,7 +404,10 @@ fn the_census_counts_what_the_compose_files_declare() {
             "url = 'http://localhost:6000'\nname = 'rivet-duck'\n",
         ),
     ];
-    let got = measure(&files, "filter = 'test(=a::b) or test(/c/)'", &compose);
+    let config = hand_written(
+        "filter = 'test(=a::b) or test(/c/)'\n# @generated begin: python3 -m dev.pytools.nextest_groups --write\ntest(=d::e)\n# @generated end\n",
+    );
+    let got = measure(&files, &config, &compose);
     assert_eq!(
         got,
         Counts {

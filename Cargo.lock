@@ -3903,24 +3903,24 @@ dependencies = [
  "regex",
  "reqsign",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-delivery",
- "rivet-env",
- "rivet-load",
- "rivet-load-bigquery",
- "rivet-load-clickhouse",
- "rivet-load-snowflake",
- "rivet-pipeline",
- "rivet-plan",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-delivery",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-load-bigquery",
+ "rivet-cli-load-clickhouse",
+ "rivet-cli-load-snowflake",
+ "rivet-cli-pipeline",
+ "rivet-cli-plan",
+ "rivet-cli-source",
+ "rivet-cli-source-mongo",
+ "rivet-cli-source-mssql",
+ "rivet-cli-source-mysql",
+ "rivet-cli-source-oracle",
+ "rivet-cli-source-pg",
+ "rivet-cli-state",
  "rivet-scenarios",
- "rivet-source",
- "rivet-source-mongo",
- "rivet-source-mssql",
- "rivet-source-mysql",
- "rivet-source-oracle",
- "rivet-source-pg",
- "rivet-state",
  "rusqlite",
  "rustix",
  "rustls",
@@ -3940,7 +3940,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-config"
+name = "rivet-cli-config"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -3957,8 +3957,8 @@ dependencies = [
  "proptest",
  "reqsign",
  "reqwest",
- "rivet-core",
- "rivet-env",
+ "rivet-cli-core",
+ "rivet-cli-env",
  "schemars",
  "serde",
  "serde_json",
@@ -3969,7 +3969,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-core"
+name = "rivet-cli-core"
 version = "0.34.0"
 dependencies = [
  "aho-corasick",
@@ -3993,7 +3993,7 @@ dependencies = [
  "proptest",
  "reqsign",
  "reqwest",
- "rivet-env",
+ "rivet-cli-env",
  "rsa",
  "rustix",
  "schemars",
@@ -4007,7 +4007,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-delivery"
+name = "rivet-cli-delivery"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4022,10 +4022,10 @@ dependencies = [
  "parquet",
  "reqsign",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-env",
- "rivet-state",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
+ "rivet-cli-state",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4036,11 +4036,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-env"
+name = "rivet-cli-env"
 version = "0.34.0"
 
 [[package]]
-name = "rivet-load"
+name = "rivet-cli-load"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4049,11 +4049,11 @@ dependencies = [
  "chrono",
  "log",
  "parquet",
- "rivet-config",
- "rivet-core",
- "rivet-delivery",
- "rivet-source",
- "rivet-state",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-delivery",
+ "rivet-cli-source",
+ "rivet-cli-state",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4061,25 +4061,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-load-bigquery"
+name = "rivet-cli-load-bigquery"
 version = "0.34.0"
 dependencies = [
  "anyhow",
  "chrono",
  "log",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-env",
- "rivet-load",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-source",
  "serde_json",
  "serde_yaml_ng",
  "xxhash-rust",
 ]
 
 [[package]]
-name = "rivet-load-clickhouse"
+name = "rivet-cli-load-clickhouse"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4089,17 +4089,17 @@ dependencies = [
  "log",
  "parquet",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-env",
- "rivet-load",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-source",
  "serde_yaml_ng",
  "tempfile",
 ]
 
 [[package]]
-name = "rivet-load-snowflake"
+name = "rivet-cli-load-snowflake"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4107,11 +4107,11 @@ dependencies = [
  "jsonwebtoken",
  "rand 0.10.3",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-env",
- "rivet-load",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-source",
  "rsa",
  "serde",
  "serde_json",
@@ -4120,7 +4120,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-pipeline"
+name = "rivet-cli-pipeline"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4140,14 +4140,14 @@ dependencies = [
  "proptest",
  "rand 0.10.3",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-delivery",
- "rivet-env",
- "rivet-load",
- "rivet-plan",
- "rivet-source",
- "rivet-state",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-delivery",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-plan",
+ "rivet-cli-source",
+ "rivet-cli-state",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4158,7 +4158,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-plan"
+name = "rivet-cli-plan"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4168,12 +4168,12 @@ dependencies = [
  "mysql",
  "proptest",
  "rand 0.10.3",
- "rivet-config",
- "rivet-core",
- "rivet-delivery",
- "rivet-load",
- "rivet-source",
- "rivet-state",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-delivery",
+ "rivet-cli-load",
+ "rivet-cli-source",
+ "rivet-cli-state",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4182,14 +4182,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-scenarios"
-version = "0.0.0"
-dependencies = [
- "rivet-cli",
-]
-
-[[package]]
-name = "rivet-source"
+name = "rivet-cli-source"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4207,9 +4200,9 @@ dependencies = [
  "postgres-types",
  "proptest",
  "reqwest",
- "rivet-config",
- "rivet-core",
- "rivet-env",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -4219,7 +4212,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-source-mongo"
+name = "rivet-cli-source-mongo"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4227,16 +4220,16 @@ dependencies = [
  "futures-util",
  "log",
  "mongodb",
- "rivet-config",
- "rivet-core",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
  "serde_json",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
-name = "rivet-source-mssql"
+name = "rivet-cli-source-mssql"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4245,9 +4238,9 @@ dependencies = [
  "chrono",
  "futures-util",
  "log",
- "rivet-config",
- "rivet-core",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
  "serde_json",
  "serde_yaml_ng",
  "tiberius",
@@ -4257,7 +4250,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-source-mysql"
+name = "rivet-cli-source-mysql"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4267,9 +4260,9 @@ dependencies = [
  "log",
  "mysql",
  "mysql_common",
- "rivet-config",
- "rivet-core",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
  "serde",
  "serde_json",
  "simdutf8",
@@ -4278,7 +4271,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-source-oracle"
+name = "rivet-cli-source-oracle"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4286,9 +4279,9 @@ dependencies = [
  "chrono",
  "log",
  "oracledb",
- "rivet-config",
- "rivet-core",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
  "rustls",
  "serde_json",
  "serde_yaml_ng",
@@ -4296,7 +4289,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-source-pg"
+name = "rivet-cli-source-pg"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4308,10 +4301,10 @@ dependencies = [
  "postgres-types",
  "proptest",
  "rand 0.10.3",
- "rivet-config",
- "rivet-core",
- "rivet-env",
- "rivet-source",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
+ "rivet-cli-source",
  "serde_json",
  "simdutf8",
  "tempfile",
@@ -4319,7 +4312,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-state"
+name = "rivet-cli-state"
 version = "0.34.0"
 dependencies = [
  "anyhow",
@@ -4329,14 +4322,21 @@ dependencies = [
  "log",
  "postgres",
  "regex",
- "rivet-config",
- "rivet-core",
- "rivet-env",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-env",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-scenarios"
+version = "0.0.0"
+dependencies = [
+ "rivet-cli",
 ]
 
 [[package]]

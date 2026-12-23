@@ -122,8 +122,7 @@ fn an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_json_text_is_delivered_on_the_stream_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_json_override_over_json_text_is_delivered_on_the_stream(
         "mssql",
         |tag, ty| {
@@ -150,8 +149,7 @@ fn a_json_override_over_json_text_is_delivered_on_the_stream_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_json_text_is_delivered_on_the_stream_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_json_override_over_json_text_is_delivered_on_the_stream(
         "oracle",
         |tag, ty| {

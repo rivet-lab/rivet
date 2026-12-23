@@ -374,6 +374,9 @@ jobs:
       - name: Every test a ledger, seed, gate list or nextest filter names is in the nextest listing
         if: ${{ !cancelled() }}
         run: python3 dev/pytools/named_cells.py
+      - name: The nextest groups are what the live cells' declarations generate
+        if: ${{ !cancelled() }}
+        run: python3 -m dev.pytools.nextest_groups --check
 
   tests-verdict:
     name: Tests

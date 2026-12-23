@@ -133,8 +133,7 @@ fn a_sql_server_cdc_run_opens_at_most_two_source_connections() {
     if not_exclusive() {
         return;
     }
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let logins = || {
         mssql_cdc_query_i64(
             "SELECT CAST(cntr_value AS INT) FROM sys.dm_os_performance_counters \

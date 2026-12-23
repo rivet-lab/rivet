@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub enum Scope {
     /// The cell touches only objects it named itself.
     ObjectsOnly,
+    /// As `ObjectsOnly`, and no other cell in turn runs beside it.
+    InTurn,
     /// The cell changes the server.
     ServerGlobal,
 }
@@ -19,6 +21,7 @@ impl Scope {
     fn word(self) -> &'static str {
         match self {
             Scope::ObjectsOnly => "shared",
+            Scope::InTurn => "in turn",
             Scope::ServerGlobal => "exclusive",
         }
     }
@@ -74,35 +77,31 @@ impl Locks {
 
     /// Hold every container of `wanted`, waiting for each in name order; a container asked for twice takes the stronger scope.
     pub fn take(&mut self, wanted: &[(&str, Scope)]) -> Result<(), Refused> {
-        let mut fresh: BTreeMap<&str, Scope> = BTreeMap::new();
-        for (container, scope) in wanted {
-            match self.held.get(*container) {
-                Some((held, _)) if held >= scope => {}
-                Some(_) => {
-                    return Err(Refused::Raise {
-                        container: container.to_string(),
-                    });
-                }
+        let mut fresh: BTreeMap<String, Scope> = BTreeMap::new();
+        for (container, scope) in wanted.iter().flat_map(|(c, scope)| files_of(c, *scope)) {
+            match self.held.get(&container) {
+                Some((held, _)) if *held >= scope => {}
+                Some(_) => return Err(Refused::Raise { container }),
                 None => {
-                    let kept = fresh.entry(container).or_insert(*scope);
-                    *kept = (*kept).max(*scope);
+                    let kept = fresh.entry(container).or_insert(scope);
+                    *kept = (*kept).max(scope);
                 }
             }
         }
         let last = self.held.keys().next_back().cloned();
         for (container, scope) in fresh {
-            let late = last.as_ref().filter(|last| container < last.as_str());
+            let late = last.as_ref().filter(|last| container < **last);
             let file = match late {
-                None => self.wait(container, scope),
+                None => self.wait(&container, scope),
                 Some(held) if self.one_cell => {
                     return Err(Refused::OutOfOrder {
-                        container: container.to_string(),
+                        container,
                         held: held.clone(),
                     });
                 }
-                Some(_) => self.now(container, scope)?,
+                Some(_) => self.now(&container, scope)?,
             };
-            self.held.insert(container.to_string(), (scope, file));
+            self.held.insert(container, (scope, file));
         }
         Ok(())
     }
@@ -114,9 +113,9 @@ impl Locks {
         }
         let held = std::mem::take(&mut self.held);
         for (container, (scope, file)) in &held {
-            assert_eq!(
+            assert_ne!(
                 *scope,
-                Scope::ObjectsOnly,
+                Scope::ServerGlobal,
                 "`{container}` is held alone: the cell that changes a server keeps it to its end"
             );
             file.unlock()
@@ -174,11 +173,22 @@ impl Drop for Locks {
     }
 }
 
+/// The lock files a cell in `scope` on `container` holds; the file of a turn sorts before every container's, so no cell waits for its turn with a server held.
+fn files_of(container: &str, scope: Scope) -> Vec<(String, Scope)> {
+    match scope {
+        Scope::ObjectsOnly | Scope::ServerGlobal => vec![(container.to_string(), scope)],
+        Scope::InTurn => vec![
+            (format!(".turn-{container}"), Scope::InTurn),
+            (container.to_string(), Scope::ObjectsOnly),
+        ],
+    }
+}
+
 /// Lock `file` in `scope` when it is free now.
 fn try_hold(file: &File, scope: Scope) -> Result<(), TryLockError> {
     match scope {
         Scope::ObjectsOnly => file.try_lock_shared(),
-        Scope::ServerGlobal => file.try_lock(),
+        Scope::InTurn | Scope::ServerGlobal => file.try_lock(),
     }
 }
 
@@ -190,7 +200,7 @@ fn hold(file: &File, scope: Scope, container: &str) {
     let from = std::time::Instant::now();
     let held = match scope {
         Scope::ObjectsOnly => file.lock_shared(),
-        Scope::ServerGlobal => file.lock(),
+        Scope::InTurn | Scope::ServerGlobal => file.lock(),
     };
     held.unwrap_or_else(|e| panic!("flock on {container}: {e}"));
     eprintln!(
