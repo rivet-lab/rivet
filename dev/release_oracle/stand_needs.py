@@ -39,7 +39,7 @@ REPLICA_FUNCTIONS = frozenset({"verify_replica_read", "verify_cdc_standby"})
 
 #: The arguments after the binary selection and the extra env of one `cargo nextest run`, answered with (exit code, output).
 Nextest = Callable[[Sequence[str], dict[str, str]], tuple[int, str]]
-#: A live cell selector: (module or "" for any, the test's name).
+#: A live cell selector: (module, the test's name); "" is a seed or fix cell, which may be an offline test.
 Pick = tuple[str, str]
 
 
@@ -119,7 +119,7 @@ def refusal(down: Mapping[str, str], needs: Mapping[str, Sequence[str]], opened:
     """The text the gate refuses with ("" = start): one line per down service with who needs it, then what could not be asked."""
     if not down and not problems:
         return ""
-    lines = ["STAND-DOWN: the gate did not start."]
+    lines = ["STAND-DOWN: no cell ran."]
     for service in sorted(down):
         cells = needs.get(service, ())
         who = [f"{len(cells)} cell(s) ({', '.join(cells[:3])}{', ...' if len(cells) > 3 else ''})"] if cells else []
@@ -129,16 +129,18 @@ def refusal(down: Mapping[str, str], needs: Mapping[str, Sequence[str]], opened:
 
 @dataclass(frozen=True)
 class Answer:
-    """The stand's answer to one run's needs: the refusal ("" = start), the services needed and the cells that need one."""
+    """The stand's answer to one run's needs: the refusal ("" = start), the services needed, the cells that need one and the cells that declared none."""
 
     refusal: str
     services: tuple[str, ...]
     cells: int
+    silent: int = 0
 
     @property
     def line(self) -> str:
         """The one line of a stand that answered."""
-        return f"stand: {len(self.services)} server(s) needed by {self.cells} cell(s): all up"
+        rest = f"; {self.silent} cell(s) ended before declaring a server (their own SKIP says why)" if self.silent else ""
+        return f"stand: {len(self.services)} server(s) needed by {self.cells} cell(s): all up{rest}"
 
     @property
     def containers(self) -> list[str]:
@@ -153,6 +155,10 @@ def ask(nextest: Nextest, env: dict[str, str], picked: Collection[Pick], opened:
     listing = list_cells(nextest, env, again, only) if picked else Listing()
     problems = list(listing.problems)
     cells = sorted(c for c in listing.needs if any(picks(c, m, n) for m, n in picked))
+    silent = [c for c in listing.silent if any(picks(c, m, n) for m, n in picked)]
+    if picked and not problems:
+        problems += [f"no live cell is named `{m}::{n}`" for m, n in sorted(picked)
+                     if m and not any(picks(c, m, n) for c in (*cells, *silent))]
     needs: dict[str, list[str]] = {}
     for cell in cells:
         for service in listing.needs[cell]:
@@ -179,7 +185,7 @@ def ask(nextest: Nextest, env: dict[str, str], picked: Collection[Pick], opened:
     group = [s for s in services if s in readiness.AG_ROLES and s not in down]
     if group and (why := readiness.settled(lambda: readiness.ag_problem(roles), sleep)):
         down.update(dict.fromkeys(group, why))
-    return Answer(refusal(down, needs, opened, problems), tuple(services), len(cells))
+    return Answer(refusal(down, needs, opened, problems), tuple(services), len(cells), len(silent))
 
 
 def entries_at(*urls: str) -> tuple[str, ...]:
@@ -313,9 +319,14 @@ def _ask_self_test() -> None:
     assert calls[-1][0] == "check:minio,mysql,postgres" and calls[-1][2] == ["live_a::t"], calls[-1]
     assert ok.line == "stand: 3 server(s) needed by 1 cell(s): all up", ok.line
     assert registry.stand_entries()["mysql"]["container"] in ok.containers, ok.containers
+    mum = ask(_fake({**cells, "live_c::v": None}), {}, [("", "t"), ("live_c", "v")], {}, **quiet)
+    assert mum.refusal == "" and mum.silent == 1 and "1 cell(s) ended before declaring a server" in mum.line, mum
+    assert ask(_fake(cells), {}, [("", "t"), ("", "an_offline_seed_cell")], {}, **quiet).refusal == "", "a seed's offline cell needs no server"
+    lost = ask(_fake(cells), {}, [("", "t"), ("live_c", "gone")], {}, **quiet)
+    assert "no live cell is named `live_c::gone`" in lost.refusal, f"a selected cell the listing lacks is read as needing nothing: {lost}"
     calls.clear()
     bad = ask(_fake(cells, down={"mysql", "minio"}, calls=calls), {}, [("", "t")], {"minio": ["object stores"]}, **quiet)
-    assert bad.refusal.startswith("STAND-DOWN: the gate did not start.\n"), bad.refusal
+    assert bad.refusal.startswith("STAND-DOWN: no cell ran.\n"), bad.refusal
     assert "\n  mysql: down words; needed by 1 cell(s) (live_a::t)" in bad.refusal, bad.refusal
     assert "\n  minio: down words; needed by object stores" in bad.refusal and "postgres:" not in bad.refusal, bad.refusal
     assert len(naps) == readiness.RETRIES - 1 and calls[-1][0] == "check:minio,mysql", "only the down ones are asked again"
