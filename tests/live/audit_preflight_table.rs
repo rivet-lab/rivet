@@ -2,7 +2,7 @@
 //!
 //! Bug: for an export that uses the `table:` shortcut (no `query:`) — the
 //! shape `rivet init` emits — preflight reads `export.query` directly
-//! (`src/preflight/postgres.rs:71`: `export.query.as_deref().unwrap_or("SELECT 1")`)
+//! (`crates/rivet-source-pg/src/source/postgres/preflight.rs:71`: `export.query.as_deref().unwrap_or("SELECT 1")`)
 //! INSTEAD of the resolved single-table query (`ExportConfig::resolve_query`
 //! renders `SELECT * FROM <table>`). So preflight EXPLAINs the placeholder
 //! `SELECT 1`, which estimates 1 row regardless of how big the real table is.
@@ -117,7 +117,7 @@ fn audit_table_shortcut_row_estimate_matches_real_table() {
 
     // The `table: orders` shortcut points at a 2500-row table. Preflight must
     // estimate in the thousands, not ~1. Current code reports ~1 because it
-    // EXPLAINs the "SELECT 1" placeholder (src/preflight/postgres.rs:71).
+    // EXPLAINs the "SELECT 1" placeholder (crates/rivet-source-pg/src/source/postgres/preflight.rs:71).
     assert!(
         est >= 1_000,
         "table:-shortcut export must report a row estimate in the thousands \

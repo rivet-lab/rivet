@@ -7,6 +7,7 @@ pub(crate) mod history;
 pub(crate) mod inputs;
 pub(crate) use rivet_load::facade::load_settings;
 pub(crate) mod partition;
+pub(crate) mod preflight;
 pub(crate) mod prioritization;
 pub(crate) mod recommend;
 pub(crate) mod reconcile;

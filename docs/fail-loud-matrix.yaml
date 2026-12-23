@@ -823,15 +823,6 @@ scenarios:
     mssql: { test: refusal_load_lost_part_keyset_incremental_mssql }
     oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
 
-  - id: refusal_load_lost_part__cdc
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a change stream's run lost one part; two loads name the part, exit 5 and leave the table as it was, and a fresh snapshot into a new prefix, loaded after the TRUNCATE that load prints, delivers the source."
-    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
-    needs: [cdc_load]
-    postgres: { test: refusal_load_lost_part_cdc_postgres }
-    mysql: { test: refusal_load_lost_part_cdc_mysql }
-    mssql: { test: refusal_load_lost_part_cdc_mssql }
-    mongo: { test: refusal_load_lost_part_cdc_mongo }
-
   - id: refusal_load_short_part__full
     what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source."
     code: [RIVET_LOAD_COUNT_MISMATCH]

@@ -903,7 +903,7 @@ fn flush(
             if nulled > 0 && seeded!("mysql-zero-date-null-without-warn", false, true) {
                 log::warn!(
                     "{}",
-                    crate::source::mysql::zero_date_warning(&m.column_name, nulled as u64)
+                    crate::source::mysql_wire::zero_date_warning(&m.column_name, nulled as u64)
                 );
             }
         }
@@ -2393,7 +2393,10 @@ mod tests {
                 "zd_nulled_col",
                 vec![zero(), real(), zero(), RivetValue::Null]
             ),
-            vec![crate::source::mysql::zero_date_warning("zd_nulled_col", 2)]
+            vec![crate::source::mysql_wire::zero_date_warning(
+                "zd_nulled_col",
+                2
+            )]
         );
         assert_eq!(
             run("zd_clean_col", vec![real(), RivetValue::Null, real()]),

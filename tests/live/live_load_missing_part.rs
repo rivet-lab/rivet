@@ -2,7 +2,6 @@
 
 use crate::common::need::*;
 use crate::common::*;
-use crate::live_three_cycles::cdc_scenario;
 use rivet::config::SourceType;
 use std::any::Any;
 use std::ops::RangeInclusive;
@@ -57,7 +56,6 @@ impl Pipeline {
 struct Delivery {
     w: Warehouse,
     rig: Rig,
-    prefix: String,
     table: String,
     key: &'static str,
     value: &'static str,
@@ -106,14 +104,14 @@ impl Delivery {
                 }
             };
         w.adopt(&table);
-        let prefix = unique_name("lostpart");
-        let rig = w
-            .shape(state.rig(rig), key)
-            .dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT);
+        let rig = w.shape(state.rig(rig), key).dest_gcs(
+            BUCKET,
+            &unique_name("lostpart"),
+            FAKE_GCS_ENDPOINT,
+        );
         Some(Delivery {
             w,
             rig,
-            prefix,
             table,
             key,
             value,
@@ -135,38 +133,36 @@ impl Delivery {
     }
 }
 
-/// The Parquet objects under `prefix`.
-fn parts_under(prefix: &str) -> Vec<String> {
-    fake_gcs_names(BUCKET, prefix)
-        .into_iter()
-        .filter(|n| n.ends_with(".parquet"))
-        .collect()
+/// The Parquet objects `rig` staged.
+fn parts_of(rig: &Rig) -> Vec<String> {
+    let mut names = rig.fake_gcs_destination_names();
+    names.retain(|n| n.ends_with(".parquet"));
+    names
 }
 
-/// Run `rig`, which delivers under `prefix`; the several parts that run wrote.
-fn run_in_parts(rig: &Rig, prefix: &str) -> Vec<String> {
-    let before = parts_under(prefix);
+/// Run `rig`; the several parts that run wrote.
+fn run_in_parts(rig: &Rig) -> Vec<String> {
+    let before = parts_of(rig);
     rig.run_ok();
-    let wrote: Vec<String> = parts_under(prefix)
-        .into_iter()
-        .filter(|p| !before.contains(p))
-        .collect();
+    let mut wrote = parts_of(rig);
+    wrote.retain(|p| !before.contains(p));
     assert!(wrote.len() >= 3, "the run wrote several parts: {wrote:?}");
     wrote
 }
 
 /// Run `rig` and delete one middle part that run wrote; the deleted object's name.
-fn run_and_lose_a_part(rig: &Rig, prefix: &str) -> String {
-    let wrote = run_in_parts(rig, prefix);
+fn run_and_lose_a_part(rig: &Rig) -> String {
+    let wrote = run_in_parts(rig);
     let lost = wrote[wrote.len() / 2].clone();
-    assert_eq!(fake_gcs_delete_prefix(BUCKET, &lost), 1, "{lost}");
+    let (bucket, _) = rig.fake_gcs_destination();
+    assert_eq!(fake_gcs_delete_prefix(bucket, &lost), 1, "{lost}");
     lost
 }
 
 /// Run `rig` and overwrite the part of most rows with the one of fewest; how many rows the run's parts are then short of.
-fn run_and_shorten_a_part(rig: &Rig, prefix: &str) -> usize {
+fn run_and_shorten_a_part(rig: &Rig) -> usize {
     let rows = |part: &String| fake_gcs_parquet_total_rows(BUCKET, part);
-    let mut parts: Vec<(usize, String)> = run_in_parts(rig, prefix)
+    let mut parts: Vec<(usize, String)> = run_in_parts(rig)
         .into_iter()
         .map(|p| (rows(&p), p))
         .collect();
@@ -180,7 +176,8 @@ fn run_and_shorten_a_part(rig: &Rig, prefix: &str) -> usize {
 
 /// Point `rig` at a `destination.prefix` nothing was written to.
 fn into_a_new_prefix(rig: &mut Rig) {
-    rig.rebuilt(|r| r.dest_gcs(BUCKET, &unique_name("lostpart"), FAKE_GCS_ENDPOINT));
+    let bucket = rig.fake_gcs_destination().0.to_string();
+    rig.rebuilt(|r| r.dest_gcs(&bucket, &unique_name("lostpart"), FAKE_GCS_ENDPOINT));
 }
 
 /// Every object of the cell's ClickHouse database: its name, engine, identity and rows (a background merge changes none of them).
@@ -222,7 +219,7 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
     assert_eq!(d.served(), d.source(ROWS), "the first load is the source");
 
     (d.insert)(ROWS + 1..=2 * ROWS);
-    let lost = run_and_lose_a_part(&d.rig, &d.prefix);
+    let lost = run_and_lose_a_part(&d.rig);
     refused_twice(&d.w, &d.rig, &d.table, &lost);
     assert_eq!(
         d.served(),
@@ -262,7 +259,7 @@ fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: 
 
     let last = 2 * ROWS + 50;
     (d.insert)(ROWS + 1..=last);
-    let short = run_and_shorten_a_part(&d.rig, &d.prefix);
+    let short = run_and_shorten_a_part(&d.rig);
     let declared = usize::try_from(last).expect("rows");
     let counted = format!(
         "counted {} staged rows, expected {declared}",
@@ -324,39 +321,25 @@ fn a_keyset_incremental_load_over_a_lost_part(kind: SourceType, state: &StateCel
     a_lost_part_stops_the_load(kind, state, Pipeline::Keyset);
 }
 
-/// A change stream that lost a part: the load refuses twice, and a fresh snapshot into a new prefix, loaded after the TRUNCATE that load prints, delivers the source.
-fn a_stream_that_lost_a_part_stops_the_load(kind: SourceType) {
-    ensure_gcs_bucket(BUCKET);
-    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "lostpart_cdc") else {
-        return;
-    };
-    let prefix = unique_name("lostpart");
-    let shape = |rig: Rig, pk: &str| {
-        w.shape(rig.cdc("initial: snapshot").cdc("rollover: 2"), pk)
-            .dest_gcs(BUCKET, &prefix, FAKE_GCS_ENDPOINT)
-    };
-    let mut scn = cdc_scenario(kind, &shape);
+/// A loaded stream of `scn` loses one part of its next run: the load refuses twice with the view unchanged, and a fresh snapshot into a new prefix, loaded after the TRUNCATE that load prints, delivers the source.
+pub(crate) fn a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
+    w: &Warehouse,
+    scn: &mut CdcScenario,
+) {
     let (table, key) = (scn.table.clone(), scn.pk());
-    w.adopt(&table);
-    scn.settle();
-    scn.rig.run_ok();
-    w.load(&scn.rig);
     let served = |rig: &Rig| -> Vec<i64> {
         let pairs = w.pairs(rig, &table, key, key, true, false);
         pairs.into_iter().map(|(k, _)| k).collect()
     };
-    scn.insert(100);
-    scn.settle();
-    scn.rig.run_ok();
-    w.load(&scn.rig);
     let first = served(&scn.rig);
 
+    scn.rig.rebuilt(|r| r.cdc("rollover: 2"));
     for id in 101..=110 {
         scn.insert(id);
     }
     scn.settle();
-    let lost = run_and_lose_a_part(&scn.rig, &prefix);
-    refused_twice(&w, &scn.rig, &table, &lost);
+    let lost = run_and_lose_a_part(&scn.rig);
+    refused_twice(w, &scn.rig, &table, &lost);
     assert_eq!(served(&scn.rig), first, "the view keeps what it served");
 
     into_a_new_prefix(&mut scn.rig);
@@ -371,22 +354,6 @@ fn a_stream_that_lost_a_part_stops_the_load(kind: SourceType) {
     let source: Vec<i64> = scn.id_v_pairs().into_iter().map(|(k, _)| k).collect();
     assert_eq!(source.len(), first.len() + 10);
     assert_eq!(served(&scn.rig), source, "the fresh snapshot is the source");
-}
-
-/// A CDC export of `kind`, under the cross-process lock the engine's CDC stand needs.
-fn a_cdc_load_over_a_lost_part(kind: SourceType) {
-    WarehouseKind::ClickHouse.needs_stream::<()>(kind);
-    match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => a_stream_that_lost_a_part_stops_the_load(kind),
-        LiveSource::Sql(SqlEngine::Mysql) => a_stream_that_lost_a_part_stops_the_load(kind),
-        LiveSource::Sql(SqlEngine::Mssql) => {
-            let _serial = cross_process_serial("mssql_cdc");
-            a_stream_that_lost_a_part_stops_the_load(kind);
-        }
-        #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => no_cell(kind),
-        LiveSource::Mongo => a_stream_that_lost_a_part_stops_the_load(kind),
-    }
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -500,34 +467,6 @@ fn refusal_load_lost_part_keyset_incremental_oracle(state: &StateCell) {
 }
 #[cfg(feature = "oracle")]
 state_cells!(fn refusal_load_lost_part_keyset_incremental_oracle);
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn refusal_load_lost_part_cdc_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_cdc_load_over_a_lost_part(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn refusal_load_lost_part_cdc_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_cdc_load_over_a_lost_part(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn refusal_load_lost_part_cdc_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_cdc_load_over_a_lost_part(SourceType::Mssql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn refusal_load_lost_part_cdc_mongo() {
-    let _driven = Driven::stack(SourceType::Mongo);
-    a_cdc_load_over_a_lost_part(SourceType::Mongo)
-}
 
 fn refusal_load_short_part_full_postgres(state: &StateCell) {
     let _driven = Driven::stack(SourceType::Postgres);

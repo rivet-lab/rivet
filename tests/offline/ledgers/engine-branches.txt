@@ -68,16 +68,8 @@ src/pipeline/cdc_job.rs::continuous_shape: arm SourceType::Mysql	2026-12-08 engi
 src/pipeline/cdc_job.rs::continuous_shape: arm SourceType::Postgres|SourceType::Mssql|SourceType::Oracle	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/cdc_job.rs::file_anchor_of: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/cdc_job.rs::mongo_engine_opts: arg CdcEngineOpts::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::refuse_mixed_id_types: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::snapshot_targets: arg SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::snapshot_targets: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::snapshot_targets: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::snapshot_targets: arm SourceType::Mssql|SourceType::Postgres|SourceType::Mysql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_job.rs::snapshot_targets: arm SourceType::Postgres|SourceType::Mssql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/cdc_release.rs::FirstRun::of: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/cdc_release.rs::FirstRun::of: arm SourceType::Mysql|SourceType::Mssql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_release.rs::FirstRun::release_after: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/cdc_release.rs::FirstRun::release_after: arm SourceType::Postgres|SourceType::Mysql|SourceType::Mssql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/finalize.rs::write_run_manifest: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/incarnation.rs::collection_to_bind: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/job.rs::reconcile_source_count: arg SqlEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -99,7 +91,6 @@ src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Oracle	2026-12-08 eng
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Postgres|SqlEngine::Mssql|SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Postgres|SqlEngine::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::not_applicable: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-load/src/load_settings.rs::continued_key: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-plan/src/plan/build.rs::full_strategy: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-plan/src/plan/build.rs::full_strategy: compare SourceType::Mongo #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-plan/src/plan/build.rs::implicit_key: compare SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -135,29 +126,6 @@ crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Oracle #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Postgres|SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Oracle #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::check: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Oracle #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mod.rs::get_export_diagnostic: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mssql.rs::diagnose_mssql: arg SqlEngine::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mssql.rs::diagnose_mssql: arg SqlEngine::Mssql #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mysql.rs::diagnose_mysql: arg SqlEngine::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mysql.rs::diagnose_mysql: arg SqlEngine::Mysql #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/mysql.rs::diagnose_mysql: arg SqlEngine::Mysql #3	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/oracle.rs::diagnose_oracle: arg SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/oracle.rs::diagnose_oracle: arg SqlEngine::Oracle #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/oracle.rs::key_column_fail_oracle: arg SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/postgres.rs::diagnose_pg: arg SqlEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/postgres.rs::diagnose_pg: arg SqlEngine::Postgres #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/postgres.rs::get_cursor_range_pg: arg SqlEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/type_report.rs::readable_by_table: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/type_report.rs::readable_by_table: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/preflight/type_report.rs::readable_by_table: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

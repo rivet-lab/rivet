@@ -456,7 +456,7 @@ pub fn accept_state(
         &source,
         "accept its edited query",
     )?;
-    let bound = super::incarnation::bound_to_collection(&plan)?;
+    let bound = super::incarnation::bound_to_collection(engines, &plan)?;
     let kept = match state.accept(&bound.as_ref().unwrap_or(&plan).progress_key())? {
         crate::state::Accepted::NoProgress => {
             println!(

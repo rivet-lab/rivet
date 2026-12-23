@@ -474,14 +474,26 @@ impl Rig {
         self
     }
 
-    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
-    pub fn empty_fake_gcs_destination(&self) -> usize {
+    /// The bucket and prefix of the primary export's fake-gcs destination.
+    pub fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
-                crate::common::fake_gcs_delete_prefix(bucket, &format!("{prefix}/{}/", self.name))
+                (bucket, format!("{prefix}/{}/", self.name))
             }
-            _ => panic!("empty_fake_gcs_destination: the rig has no fake-gcs destination"),
+            _ => panic!("fake_gcs_destination: the rig has no fake-gcs destination"),
         }
+    }
+
+    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
+    pub fn empty_fake_gcs_destination(&self) -> usize {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_delete_prefix(bucket, &prefix)
+    }
+
+    /// The object names under the fake-gcs destination of the primary export; empty when none.
+    pub fn fake_gcs_destination_names(&self) -> Vec<String> {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_names(bucket, &prefix)
     }
 
     /// The [`Rig::dest_s3`] destination naming `aws_profile: <profile>`, beside its env keys when `keys` is set.
