@@ -318,7 +318,7 @@ pub(crate) fn plan_and_admit(
         params,
     )
     .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
-    .and_then(|p| refuse_recorded_unit(state, config, export, config_dir, params).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
@@ -352,6 +352,7 @@ fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) ->
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
 fn refuse_recorded_unit(
+    engines: crate::source::engine_interface::Engines,
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
@@ -363,7 +364,7 @@ fn refuse_recorded_unit(
     };
     let overrides = super::load_spec::declared_overrides(config, export)?;
     super::load_spec::refuse_recorded_microseconds(
-        config, export, state, config_dir, params, &overrides,
+        engines, config, export, state, config_dir, params, &overrides,
     )
 }
 
@@ -419,7 +420,9 @@ pub(crate) fn plan_run(
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
-        if let Err(e) = refuse_recorded_unit(state.as_ref(), config, export, config_dir, params) {
+        if let Err(e) =
+            refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
+        {
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
@@ -585,8 +588,16 @@ mod tests {
     #[test]
     fn planning_meets_the_recorded_unit_guard_through_the_state() {
         let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
-        let guard =
-            |state| refuse_recorded_unit(state, &config, &config.exports[0], Path::new("."), None);
+        let guard = |state| {
+            refuse_recorded_unit(
+                crate::pipeline::TEST_ENGINES,
+                state,
+                &config,
+                &config.exports[0],
+                Path::new("."),
+                None,
+            )
+        };
         guard(Some(&state)).expect_err("the source is read");
         guard(None).unwrap();
     }

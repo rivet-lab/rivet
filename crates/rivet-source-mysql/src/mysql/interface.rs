@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
@@ -183,5 +184,43 @@ impl EngineInterface for MysqlEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        super::cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            MysqlEngine
+                .readable_columns("mysql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            MysqlEngine
+                .capture_instance_relation("mysql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
     }
 }

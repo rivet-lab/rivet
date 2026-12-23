@@ -203,12 +203,40 @@ pub fn code_a_revoked_column(
     )
 }
 
+/// The readable columns of each named table, as the source's own `readable_columns` answers them.
+pub fn readable_through_source(
+    src: &mut dyn crate::source::Source,
+    tables: &[String],
+) -> Result<HashMap<String, ReadableColumns>> {
+    let mut by_table = HashMap::new();
+    for t in tables {
+        if let Some(r) = src.catalog().readable_columns(t)? {
+            by_table.insert(t.clone(), r);
+        }
+    }
+    Ok(by_table)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Each table's readable columns are its catalog's answer; a table the catalog leaves unanswered is left out.
+    #[test]
+    fn the_readable_columns_through_a_source_keep_the_tables_its_catalog_answers() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        let readable = ReadableColumns {
+            columns: s(&["id"]),
+            select: "SELECT \"id\" FROM \"t\"".into(),
+        };
+        let mut src =
+            ScriptedSource::over(ScriptedCatalog::default().readable("t", readable.clone()));
+        let got = readable_through_source(&mut src, &s(&["t", "u"])).expect("readable columns");
+        assert_eq!(got, HashMap::from([("t".to_string(), readable)]));
     }
 
     #[test]

@@ -31,6 +31,7 @@ impl Recorded {
 
 /// Refuses, before anything is written, a run that delivers nanoseconds for a column an earlier run recorded at microseconds.
 pub(crate) fn refuse_recorded_microseconds(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -49,8 +50,8 @@ pub(crate) fn refuse_recorded_microseconds(
     if recorded.is_empty() {
         return Ok(());
     }
-    let probed = crate::preflight::type_report::capture_load_units(
-        config, export, overrides, config_dir, params,
+    let probed = crate::plan::type_probe::capture_load_units(
+        engines.of, config, export, overrides, config_dir, params,
     )?;
     let changed: Vec<&Recorded> = recorded
         .iter()
@@ -244,6 +245,7 @@ pub(crate) fn declared_overrides(
 
 /// Record what `rivet load` plans from after a successful run of an export in a any run.
 pub(super) fn record_after_run(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -265,7 +267,15 @@ pub(super) fn record_after_run(
             &summary.run_id,
         ),
         None if config.load.is_none() => return,
-        None => capture_and_record(config, export, state, config_dir, params, &summary.run_id),
+        None => capture_and_record(
+            engines,
+            config,
+            export,
+            state,
+            config_dir,
+            params,
+            &summary.run_id,
+        ),
     };
     if let Err(e) = recorded {
         log::warn!(
@@ -305,6 +315,7 @@ fn record_from_run(
 }
 
 fn capture_and_record(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -313,8 +324,8 @@ fn capture_and_record(
     run_id: &str,
 ) -> Result<()> {
     let overrides = declared_overrides(config, export)?;
-    let units = crate::preflight::type_report::capture_load_units(
-        config, export, &overrides, config_dir, params,
+    let units = crate::plan::type_probe::capture_load_units(
+        engines.of, config, export, &overrides, config_dir, params,
     )?;
     for unit in units {
         let columns: Vec<LoadSpecColumn> = unit
@@ -363,6 +374,7 @@ pub(crate) mod tests {
             )]);
             summary.open_primary_key = Some(vec![column.to_string()]);
             record_after_run(
+                crate::pipeline::TEST_ENGINES,
                 &config,
                 &config.exports[0],
                 &state,
@@ -419,6 +431,40 @@ pub(crate) mod tests {
         )
     }
 
+    /// A run without its own mappings probes the source for the load spec only when a load is configured; a failed probe warns.
+    #[test]
+    fn a_run_without_its_mappings_probes_for_the_load_spec_only_under_a_configured_load() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let state = StateStore::open_in_memory().unwrap();
+        for (name, load, probed) in [
+            ("spec_probe_without_load", "", false),
+            (
+                "spec_probe_with_load",
+                "load: { target: bigquery, project: p, dataset: d }\n",
+                true,
+            ),
+        ] {
+            let yaml = yaml_of("postgres", load, "mode: full", "")
+                .replace("name: orders", &format!("name: {name}"));
+            let config = Config::from_yaml(&yaml).unwrap();
+            let summary = RunSummary::stub_for_testing("run-1", name);
+            record_after_run(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                &config.exports[0],
+                &state,
+                Path::new("."),
+                None,
+                &summary,
+            );
+            let warned = captured_warnings_mentioning(&format!(
+                "export '{name}': could not record the load spec"
+            ));
+            assert_eq!(!warned.is_empty(), probed, "{name}: {warned:?}");
+        }
+    }
+
     /// A state holding `columns` as the recorded load spec of `config`'s export `orders`.
     fn state_recording(config: &Config, columns: &[LoadSpecColumn]) -> StateStore {
         let state = StateStore::open_in_memory().unwrap();
@@ -455,7 +501,15 @@ pub(crate) mod tests {
         let state = state_recording(&config, &[column]);
         let overrides = declared_overrides(&config, &config.exports[0])?;
         let export = &config.exports[0];
-        refuse_recorded_microseconds(&config, export, &state, Path::new("."), None, &overrides)
+        refuse_recorded_microseconds(
+            crate::pipeline::TEST_ENGINES,
+            &config,
+            export,
+            &state,
+            Path::new("."),
+            None,
+            &overrides,
+        )
     }
 
     /// Only a recorded, undeclared microsecond column of a SQL Server load into a kept table reaches the source probe.
