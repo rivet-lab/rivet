@@ -19,7 +19,7 @@ mod connect {
 mod source {
     pub(crate) mod postgres;
 
-    pub(crate) use rivet_source::source::*;
+    pub(crate) use rivet_source::facade::source::*;
 }
 
 pub(crate) use rivet_config::facade::config;
@@ -34,3 +34,4 @@ pub(crate) use rivet_core::facade::test_hook;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_env::facade::host_env;

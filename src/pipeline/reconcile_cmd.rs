@@ -359,7 +359,7 @@ mod tests {
         )
         .unwrap();
         let err = run_reconcile_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             path.to_str().unwrap(),
             "absent",
             None,
@@ -582,7 +582,7 @@ mod tests {
     fn reconcile_without_a_recorded_chunk_run_is_refused_by_code() {
         let state = StateStore::open_in_memory().unwrap();
         let err = reconcile_chunked_inner(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &chunked_plan(),
             &state,
             "rivet.yaml",
@@ -605,8 +605,9 @@ mod tests {
         state
             .create_chunk_run("run_1", "orders", &stored, 3)
             .unwrap();
-        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
-            .unwrap_err();
+        let err =
+            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
+                .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
         let said = format!("{err:#}");
         for want in [
@@ -619,8 +620,9 @@ mod tests {
         let same = super::super::chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
         state.create_chunk_run("run_2", "orders", &same, 3).unwrap();
-        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
-            .unwrap_err();
+        let err =
+            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
+                .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_CHUNK_PLAN_CHANGED"),
@@ -643,8 +645,9 @@ mod tests {
         state
             .open_chunk_run(&was.progress_key(), "run_1", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
-            .unwrap_err();
+        let err =
+            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
+                .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_RUN_SHAPE_CHANGED", 5);
         let said = format!("{err:#}");
         assert!(said.contains("`compression`"), "{said}");
@@ -656,8 +659,9 @@ mod tests {
         state
             .open_chunk_run(&plan.progress_key(), "run_2", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
-            .unwrap_err();
+        let err =
+            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
+                .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_RUN_SHAPE_CHANGED"),

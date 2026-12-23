@@ -11,8 +11,9 @@ use crate::error::Result;
 use crate::state::StateStore;
 
 use super::aggregate::ChildReports;
-use super::ipc::{ChildEvent, ENV_IPC_EVENTS};
+use super::ipc::ChildEvent;
 use super::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
+use crate::host_env::EnvVar;
 
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
@@ -132,10 +133,10 @@ pub(super) fn run_exports_as_child_processes(
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env(ENV_IPC_EVENTS, "1")
-            .env(super::run::ENV_PARENT_SELF_CHECK, "1");
-        if exports.len() > 1 {
-            cmd.env(super::run::ENV_CONCURRENT_SIBLINGS, "1");
+            .env(EnvVar::IpcEvents.name(), "1")
+            .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
+        if has_siblings(exports.len()) {
+            cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
         }
         log::debug!("spawning child for export '{}': {:?}", export.name, cmd);
         match cmd.spawn() {
@@ -827,9 +828,23 @@ fn render_child_stderr(
     out
 }
 
+/// Whether a child of a run of `exports` exports shares the server counters with sibling processes.
+fn has_siblings(exports: usize) -> bool {
+    exports > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One export runs alone; two or more run as siblings.
+    #[test]
+    fn a_child_has_siblings_only_beside_another_export() {
+        assert!(!has_siblings(0));
+        assert!(!has_siblings(1));
+        assert!(has_siblings(2));
+        assert!(has_siblings(3));
+    }
 
     fn make_export(name: &str) -> crate::config::ExportConfig {
         let yaml = format!(

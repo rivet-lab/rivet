@@ -26,5 +26,5 @@ pub(crate) use rivet_core::facade::workers;
 pub(crate) use rivet_delivery::facade::destination;
 pub(crate) use rivet_delivery::facade::format;
 pub(crate) use rivet_delivery::facade::manifest;
-pub(crate) use rivet_source::source;
+pub(crate) use rivet_source::facade::source;
 pub(crate) use rivet_state::facade::state;

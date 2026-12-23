@@ -32,6 +32,7 @@
 )]
 
 use clap::Parser;
+use rivet_env::facade::host_env;
 
 #[derive(Parser)]
 #[command(
@@ -45,7 +46,7 @@ struct Args {
     stdio: bool,
 
     /// Postgres connection URL (overrides DATABASE_URL env var).
-    #[arg(long, env = "DATABASE_URL", value_name = "URL")]
+    #[arg(long, env = host_env::EnvVar::DatabaseUrl.name(), value_name = "URL")]
     pg_url: Option<rivet_core::facade::secret::Secret>,
 
     /// MySQL connection URL.
@@ -63,4 +64,25 @@ fn main() -> anyhow::Result<()> {
             .as_ref()
             .map(rivet_core::facade::secret::Secret::expose),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
+    #[test]
+    fn every_clap_env_is_an_env_var() {
+        use clap::CommandFactory;
+        let names: Vec<&str> = host_env::EnvVar::ALL.iter().map(|v| v.name()).collect();
+        let found: Vec<String> = Args::command()
+            .get_arguments()
+            .filter_map(|a| a.get_env())
+            .map(|e| e.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !found.is_empty() && found.iter().all(|n| names.contains(&n.as_str())),
+            "{found:?}"
+        );
+    }
 }

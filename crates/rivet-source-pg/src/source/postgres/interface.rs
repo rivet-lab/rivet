@@ -3,14 +3,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, PG_CDC_HINT, PeekBound, Position, PriorRun,
     opts_of_another_engine, spill_dir_for, with_setup_hint,
 };
-use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::engine_interface::{
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
+};
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The PostgreSQL engine, as the shared source code asks it.
@@ -129,6 +132,56 @@ impl EngineInterface for PostgresEngine {
         Ok(())
     }
 
+    fn cdc_baseline_reads(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _export: &str,
+        _tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        Ok(HashMap::new())
+    }
+
+    fn cdc_slot_exists(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<bool> {
+        super::cdc::slot_exists(url, slot, tls)
+    }
+
+    fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
+        super::cdc::drop_slot(url, slot, tls)
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(Box::new(NoKeyTypes))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
+        Err(no_key_ranges(SourceType::Postgres))
+    }
+
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
         super::preflight::open(source)
     }
@@ -140,6 +193,25 @@ impl EngineInterface for PostgresEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut client = super::connect_client(url, tls)?;
+        super::column_grants::readable_columns_of(&mut client, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
     }
 }
 
@@ -153,4 +225,24 @@ fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
         checkpoint,
         snapshot: false,
     })
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            PostgresEngine
+                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            PostgresEngine
+                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
 }

@@ -3,11 +3,13 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
+use crate::source::mysql_wire::zero_date_warning;
 use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
 use super::RunOptions;
+use super::cdc_job::refuse_mixed_id_types;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
 use super::manifest_writer::Delivery;
@@ -404,7 +406,7 @@ impl<'a> MetaConn<'a> {
     #[cfg(test)]
     pub(super) fn empty(cfg: &'a crate::config::SourceConfig) -> Self {
         Self {
-            engines: crate::engines::ENGINES,
+            engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: None,
         }
@@ -560,7 +562,7 @@ fn pg_temp_bytes_warning(
 }
 
 /// Snapshot the broader source-harm counters for the run's source engine.
-pub(super) fn harm_snapshot(
+pub(crate) fn harm_snapshot(
     engines: crate::source::engine_interface::Engines,
     source: &crate::config::SourceConfig,
 ) -> Option<Vec<(String, i64)>> {
@@ -1303,7 +1305,7 @@ fn dispatches_to_cdc_runner(mode: crate::config::ExportMode) -> bool {
 fn warn_nulled_cells(cells: &[(String, u64)]) {
     for (column, n) in cells {
         if seeded!("mysql-zero-date-null-without-warn", false, true) {
-            log::warn!("{}", crate::source::mysql::zero_date_warning(column, *n));
+            log::warn!("{}", zero_date_warning(column, *n));
         }
     }
 }
@@ -1416,7 +1418,7 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(plan) {
+    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1626,6 +1628,7 @@ pub(super) fn run_export_job(
 ) -> (Result<()>, RunSummary) {
     if let Err(e) = super::load_spec::declared_overrides(config, export).and_then(|overrides| {
         super::load_spec::refuse_recorded_microseconds(
+            opts.engines,
             config,
             export,
             state,
@@ -1642,6 +1645,7 @@ pub(super) fn run_export_job(
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
     if result.is_ok() {
         super::load_spec::record_after_run(
+            opts.engines,
             config,
             export,
             state,
@@ -1769,7 +1773,7 @@ fn stop_around_baseline(
     (stopped, summary)
 }
 
-fn run_export_job_inner(
+pub(crate) fn run_export_job_inner(
     config_path: &str,
     config: &Config,
     export: &ExportConfig,
@@ -1802,9 +1806,7 @@ fn run_export_job_inner(
             let summary = synthetic_failed_summary(&export.name, &e);
             return (Err(e), summary);
         }
-        let cdc_config_dir = std::path::Path::new(config_path)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
+        let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
             Err(e) => {
@@ -1815,6 +1817,7 @@ fn run_export_job_inner(
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
+            opts.engines,
             config,
             export,
             state,
@@ -1839,7 +1842,7 @@ fn run_export_job_inner(
             return (Err(e), summary);
         }
         if !pending.is_empty()
-            && let Err(e) = super::cdc_job::refuse_mixed_id_types(config, export, cdc_config_dir)
+            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
         {
             return stop_around_baseline(config, export, state, first_run, e);
         }
@@ -2092,7 +2095,7 @@ mod snapshot_leg_tests {
                     force: false,
                     cdc_leg: false,
                 },
-                MetaConn::open(crate::engines::ENGINES, &plan.source),
+                MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
             );
             assert_eq!(
                 result.unwrap_err().to_string(),
@@ -2138,7 +2141,7 @@ mod snapshot_leg_tests {
                 force: false,
                 cdc_leg: false,
             },
-            MetaConn::open(crate::engines::ENGINES, &plan.source),
+            MetaConn::open(crate::pipeline::TEST_ENGINES, &plan.source),
         );
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
@@ -2329,92 +2332,6 @@ mod tests {
         );
     }
 
-    /// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
-    fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
-        mongo_cdc_run(dir, "app", "", cdc_block, false, false)
-    }
-
-    /// One run of that config with extra export lines, under the given validation flags.
-    fn mongo_cdc_run(
-        dir: &std::path::Path,
-        database: &str,
-        export_lines: &str,
-        cdc_block: &str,
-        validate: bool,
-        reconcile: bool,
-    ) -> Result<()> {
-        let yaml = format!(
-            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/{database}?serverSelectionTimeoutMS=300\"\n  tls: {{ mode: disable }}\n\
-             load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P, pk: [_id] }}\n\
-             exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n{export_lines}    cdc:\n{cdc_block}      checkpoint: ./o.ckpt\n    \
-             destination: {{ type: local, path: ./out }}\n"
-        );
-        let path = dir.join("a.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        std::fs::write(
-            dir.join("o.ckpt"),
-            "{\"_data\":\"82\",\"idt\":{\"orders\":[0,2]}}",
-        )
-        .unwrap();
-        let config_path = path.display().to_string();
-        let config = crate::config::Config::load(&config_path).unwrap();
-        let state = crate::state::StateStore::open_in_memory().unwrap();
-        let opts = RunOptions {
-            validate,
-            reconcile,
-            resume: false,
-            force: false,
-            params: None,
-            parallel_snapshots: false,
-            strict: false,
-            engines: crate::engines::ENGINES,
-        };
-        run_export_job_inner(
-            &config_path,
-            &config,
-            &config.exports[0],
-            &state,
-            dir,
-            &opts,
-        )
-        .0
-    }
-
-    /// `--validate` alone and `--reconcile` alone each refuse a pending baseline `verify: content` cannot pass.
-    #[test]
-    fn either_validation_flag_refuses_an_unmeetable_pending_baseline() {
-        for (validate, reconcile) in [(true, false), (false, true)] {
-            let dir = tempfile::tempdir().unwrap();
-            let err = mongo_cdc_run(
-                dir.path(),
-                "unmet",
-                "    verify: content\n",
-                "      initial: snapshot\n",
-                validate,
-                reconcile,
-            )
-            .unwrap_err();
-            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
-        }
-    }
-
-    /// A pending baseline snapshot over a mixed `_id` checkpoint is refused by code before any write.
-    #[test]
-    fn a_pending_snapshot_over_mixed_id_types_is_refused_and_a_changes_only_run_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let result = mixed_mongo_run(dir.path(), "      initial: snapshot\n");
-        crate::error::assert_coded(&result.unwrap_err(), "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-        assert!(!dir.path().join("out").exists());
-        let dir = tempfile::tempdir().unwrap();
-        let result = mixed_mongo_run(dir.path(), "");
-        let err = result.unwrap_err();
-        assert_ne!(
-            crate::error::code_of(&err).map(|c| c.id),
-            Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
-            "{err}"
-        );
-    }
-
     /// The recorded-unit guard fails the run before it opens a ledger or a metrics row.
     #[test]
     fn a_recorded_unit_stops_the_run_before_anything_is_recorded() {
@@ -2429,7 +2346,7 @@ mod tests {
             params: None,
             parallel_snapshots: false,
             strict: false,
-            engines: crate::engines::ENGINES,
+            engines: crate::pipeline::TEST_ENGINES,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -4285,7 +4202,7 @@ mod tests {
         src: crate::source::catalog::scripted::ScriptedSource,
     ) -> MetaConn<'_> {
         MetaConn {
-            engines: crate::engines::ENGINES,
+            engines: crate::pipeline::TEST_ENGINES,
             cfg,
             src: Some(Box::new(src)),
         }
@@ -4448,35 +4365,6 @@ mod tests {
         }
     }
 
-    /// The run-level snapshot is the engine's counters under their own names.
-    #[test]
-    fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_connect() {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
-        let (url, _queries) = answering_server(Answer::Int8(vec![11, 12, 13, 14, 15, 16, 17]));
-        let mut source = unreachable_source();
-        assert_eq!(harm_snapshot(crate::engines::ENGINES, &source), None);
-        source.url = Some(url.into());
-        let counters: Vec<(String, i64)> = [
-            ("pg_blks_read", 11),
-            ("pg_blks_hit", 12),
-            ("pg_tup_returned", 13),
-            ("pg_tup_fetched", 14),
-            ("pg_temp_files", 15),
-            ("pg_deadlocks", 16),
-            (crate::source::PG_TEMP_BYTES_KEY, 17),
-            ("pg_slot_spill_txns", 11),
-            ("pg_slot_spill_bytes", 12),
-            ("pg_slot_decoded_bytes", 13),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value))
-        .collect();
-        assert_eq!(
-            harm_snapshot(crate::engines::ENGINES, &source),
-            Some(counters)
-        );
-    }
-
     /// The open probe records the key column's own native type, the server context, the mappings.
     #[test]
     fn the_open_probe_records_the_key_columns_own_native_type() {
@@ -4543,7 +4431,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = MetaConn {
-                engines: crate::engines::ENGINES,
+                engines: crate::pipeline::TEST_ENGINES,
                 cfg: &plan.source,
                 src: Some(Box::new(finer_source())),
             };
@@ -4680,11 +4568,17 @@ mod tests {
         warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_a"),
-            [crate::source::mysql::zero_date_warning("nulled_cells_a", 3)]
+            [crate::source::mysql_wire::zero_date_warning(
+                "nulled_cells_a",
+                3
+            )]
         );
         assert_eq!(
             captured_warnings_mentioning("nulled_cells_b"),
-            [crate::source::mysql::zero_date_warning("nulled_cells_b", 1)]
+            [crate::source::mysql_wire::zero_date_warning(
+                "nulled_cells_b",
+                1
+            )]
         );
     }
 }
@@ -4693,6 +4587,7 @@ mod tests {
 mod harm_bracket_tests {
     use super::super::run::{HarmWindow, RunHarmBracket};
     use crate::config::{MongoConfig, SourceType, TlsConfig};
+    use crate::source::cdc::ReadableColumns;
     use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound};
     use crate::source::engine_interface::{
         CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing,
@@ -4787,6 +4682,72 @@ mod harm_bracket_tests {
             NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
         }
 
+        fn cdc_baseline_reads(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            export: &str,
+            tables: &[String],
+            capture_instance: Option<&str>,
+        ) -> crate::error::Result<HashMap<String, String>> {
+            NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
+        }
+
+        fn cdc_slot_exists(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<bool> {
+            NOTHING.cdc_slot_exists(url, slot, tls)
+        }
+
+        fn drop_cdc_slot(
+            &self,
+            url: &str,
+            slot: &str,
+            tls: Option<&TlsConfig>,
+        ) -> crate::error::Result<()> {
+            NOTHING.drop_cdc_slot(url, slot, tls)
+        }
+
+        fn cdc_keyed_tables(
+            &self,
+            config: &crate::config::Config,
+            export: &crate::config::ExportConfig,
+        ) -> Vec<String> {
+            NOTHING.cdc_keyed_tables(config, export)
+        }
+
+        fn recorded_cdc_key_types(
+            &self,
+            checkpoint: Option<&Path>,
+            keyed: &[String],
+        ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>>
+        {
+            NOTHING.recorded_cdc_key_types(checkpoint, keyed)
+        }
+
+        fn collection_incarnation(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            collection: &str,
+        ) -> crate::error::Result<Option<String>> {
+            NOTHING.collection_incarnation(url, tls, collection)
+        }
+
+        fn split_key_ranges(
+            &self,
+            url: &str,
+            source: &crate::config::SourceConfig,
+            collection: &str,
+            incarnation: Option<&str>,
+            parallel: usize,
+        ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
+            NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
+        }
+
         fn open_export_probe<'a>(
             &self,
             source: ProbedSource<'a>,
@@ -4801,6 +4762,24 @@ mod harm_bracket_tests {
             tables: &[String],
         ) -> crate::error::Result<()> {
             NOTHING.refuse_uncapturable_cdc_tables(url, tls, tables)
+        }
+
+        fn readable_columns(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            tables: &[String],
+        ) -> crate::error::Result<HashMap<String, ReadableColumns>> {
+            NOTHING.readable_columns(url, tls, tables)
+        }
+
+        fn capture_instance_relation(
+            &self,
+            url: &str,
+            tls: Option<&TlsConfig>,
+            capture_instance: &str,
+        ) -> Option<crate::error::Result<Option<String>>> {
+            NOTHING.capture_instance_relation(url, tls, capture_instance)
         }
     }
 

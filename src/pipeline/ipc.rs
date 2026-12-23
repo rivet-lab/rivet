@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::parent_ui::UiMessage;
 
-/// Env var that toggles emitter mode in children.
-pub const ENV_IPC_EVENTS: &str = "RIVET_IPC_EVENTS";
-
 /// In-process event channel.
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
@@ -104,7 +101,7 @@ impl ChildEvent {
 
 /// `true` iff `RIVET_IPC_EVENTS` is set to a non-empty value (i.e., this process is a child spawned by a parent that wants events).
 pub fn ipc_events_enabled() -> bool {
-    ipc_events_enabled_from(std::env::var(ENV_IPC_EVENTS).ok().as_deref())
+    ipc_events_enabled_from(crate::host_env::EnvVar::IpcEvents.var().ok().as_deref())
 }
 
 /// The decision itself, split from the env read so it can be tested.
@@ -147,6 +144,16 @@ pub(crate) fn emit_event(event: &ChildEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child sees events enabled exactly while `RIVET_IPC_EVENTS` holds a value.
+    #[test]
+    fn ipc_events_follow_the_environment() {
+        let name = crate::host_env::EnvVar::IpcEvents.name();
+        crate::host_env::set(name, "1");
+        assert!(ipc_events_enabled());
+        crate::host_env::remove(name);
+        assert!(!ipc_events_enabled());
+    }
 
     #[test]
     fn round_trip_started() {

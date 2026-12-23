@@ -3,14 +3,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
 };
-use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::engine_interface::{
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
+};
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The MySQL engine, as the shared source code asks it.
@@ -120,6 +123,56 @@ impl EngineInterface for MysqlEngine {
         Ok(())
     }
 
+    fn cdc_baseline_reads(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _export: &str,
+        tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        super::cdc::MysqlChangeStream::baseline_reads(url, tls, tables)
+    }
+
+    fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Ok(())
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(Box::new(NoKeyTypes))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
+        Err(no_key_ranges(SourceType::Mysql))
+    }
+
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
         super::preflight::open(source)
     }
@@ -131,5 +184,43 @@ impl EngineInterface for MysqlEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        super::cdc::MysqlChangeStream::readable_columns_at(url, tls, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            MysqlEngine
+                .readable_columns("mysql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            MysqlEngine
+                .capture_instance_relation("mysql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
     }
 }

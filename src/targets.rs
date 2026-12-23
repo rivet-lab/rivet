@@ -81,7 +81,7 @@ pub fn build_loader(
             storage_integration,
         } => {
             let mut l = crate::snowflake::snowflake_login(
-                &|var| crate::host_env::var(var).ok(),
+                &|var| var.var().ok(),
                 account,
                 user,
                 private_key_path,
@@ -171,7 +171,7 @@ fn ask_warehouse(
             ..
         } => {
             let login = crate::snowflake::snowflake_login(
-                &|var| crate::host_env::var(var).ok(),
+                &|var| var.var().ok(),
                 account,
                 user,
                 private_key_path,
