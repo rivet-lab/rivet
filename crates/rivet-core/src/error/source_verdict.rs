@@ -1,6 +1,13 @@
 //! The category and the remedy hint of a failed source connect, shared by `rivet doctor` and the run's connect failure.
 
-use crate::engine::SourceType;
+/// What an engine's operator is told when a connect fails; the capability seam answers it per engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectHints {
+    /// The TLS handshake failed; every `tls.mode` it names must parse as a `TlsMode`.
+    pub tls: &'static str,
+    /// The server refused the login.
+    pub auth: &'static str,
+}
 
 /// The category of a failed source connect or probe, read from its code, its unreachable marker and then its words.
 pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
@@ -47,14 +54,11 @@ pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     }
 }
 
-/// TLS hint for PostgreSQL and MySQL; every `tls.mode` it names must parse as a `TlsMode`.
-const SQL_TLS_HINT: &str = "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only).";
-
-/// Map a categorised source error (+ raw text) to an actionable hint.
+/// Map a categorised source error (+ raw text) to an actionable hint; `hints` are the engine's own.
 pub fn source_error_hint(
     category: &'static str,
     err: &anyhow::Error,
-    source_type: &SourceType,
+    hints: ConnectHints,
 ) -> Option<&'static str> {
     let msg = err.to_string().to_lowercase();
 
@@ -63,18 +67,7 @@ pub fn source_error_hint(
         || msg.contains("certificate")
         || msg.contains("handshake")
     {
-        return Some(match source_type {
-            SourceType::Postgres | SourceType::Mysql => SQL_TLS_HINT,
-            SourceType::Mssql => {
-                "TLS handshake failed. SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert."
-            }
-            SourceType::Oracle => {
-                "TLS handshake failed. Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet)."
-            }
-            SourceType::Mongo => {
-                "TLS handshake failed. If the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert."
-            }
-        });
+        return Some(hints.tls);
     }
 
     match category {
@@ -94,23 +87,7 @@ pub fn source_error_hint(
              cap reached, or still starting up). Retry shortly; if it persists, \
              check max_connections / the pooler, not the credentials.",
         ),
-        "auth error" => Some(match source_type {
-            SourceType::Postgres => {
-                "Verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema."
-            }
-            SourceType::Mysql => {
-                "Verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`."
-            }
-            SourceType::Mssql => {
-                "Verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently."
-            }
-            SourceType::Oracle => {
-                "Verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant."
-            }
-            SourceType::Mongo => {
-                "Verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database."
-            }
-        }),
+        "auth error" => Some(hints.auth),
         "connectivity error" => Some(
             "Verify host/port reachability from this machine. If the DB is behind a bastion or VPN, ensure the tunnel is up before running rivet. `rivet doctor` must run from the same network as `rivet run` will.",
         ),
@@ -120,8 +97,12 @@ pub fn source_error_hint(
 
 #[cfg(test)]
 mod tests {
-    use super::{categorize_source_error, source_error_hint};
-    use crate::engine::SourceType;
+    use super::{ConnectHints, categorize_source_error, source_error_hint};
+
+    const HINTS: ConnectHints = ConnectHints {
+        tls: "the engine's TLS hint",
+        auth: "the engine's login hint",
+    };
 
     #[test]
     fn audit_pg_db_error_is_auth_with_hint() {
@@ -132,31 +113,22 @@ mod tests {
             "Postgres wrong-password surfaces as 'db error'; categorizer returned {:?} instead of 'auth error'",
             cat
         );
-        let hint = source_error_hint(cat, &err, &SourceType::Postgres);
-        assert!(
-            hint.is_some(),
+        let hint = source_error_hint(cat, &err, HINTS);
+        assert_eq!(
+            hint,
+            Some(HINTS.auth),
             "no actionable hint produced for Postgres 'db error' (category {:?}); operator gets no next step",
             cat
         );
     }
 
+    /// A refused plaintext connect is no TLS failure: its text says `TLS required`.
     #[test]
-    fn the_oracle_tls_hint_names_the_compiled_in_bundle_and_skips_the_policy_refusal() {
-        let handshake = test_anyhow!("oracle: TLS handshake failed: invalid peer certificate");
-        let hint = source_error_hint("error", &handshake, &SourceType::Oracle).unwrap();
-        assert!(
-            hint.contains(
-                "public CA in the bundle compiled into the driver (not the system trust store"
-            ),
-            "{hint}"
-        );
+    fn the_tls_policy_refusal_gets_no_tls_hint() {
         let policy = test_anyhow!(
             "source: TLS required — refusing to connect to a remote (non-loopback) host"
         );
-        assert_ne!(
-            source_error_hint("error", &policy, &SourceType::Oracle),
-            Some(hint)
-        );
+        assert_eq!(source_error_hint("error", &policy, HINTS), None);
     }
 
     /// A coded config refusal whose text names a connect needle keeps its own hint.
@@ -236,7 +208,7 @@ mod tests {
              with the listener at host 127.0.0.1 port 1521. (CONNECTION_ID=abc)"
         );
         assert_eq!(categorize_source_error(&service), "unknown service");
-        assert!(source_error_hint("unknown service", &service, &SourceType::Oracle).is_some());
+        assert!(source_error_hint("unknown service", &service, HINTS).is_some());
     }
 
     #[test]
@@ -248,9 +220,10 @@ mod tests {
             "MSSQL bad login surfaces as 'Login failed for user ...'; categorizer returned {:?} instead of 'auth error'",
             cat
         );
-        let hint = source_error_hint(cat, &err, &SourceType::Mssql);
-        assert!(
-            hint.is_some(),
+        let hint = source_error_hint(cat, &err, HINTS);
+        assert_eq!(
+            hint,
+            Some(HINTS.auth),
             "no actionable hint produced for MSSQL 'login failed for user' (category {:?})",
             cat
         );
@@ -265,9 +238,10 @@ mod tests {
             "MySQL 'access denied for user' must stay auth; categorizer returned {:?}",
             cat
         );
-        let hint = source_error_hint(cat, &err, &SourceType::Mysql);
-        assert!(
-            hint.is_some(),
+        let hint = source_error_hint(cat, &err, HINTS);
+        assert_eq!(
+            hint,
+            Some(HINTS.auth),
             "no actionable hint produced for MySQL 'access denied for user' (category {:?})",
             cat
         );
@@ -304,7 +278,7 @@ mod tests {
         }
         for cat in ["unknown database", "transient"] {
             let err = test_anyhow!("probe");
-            let hint = source_error_hint(cat, &err, &SourceType::Postgres)
+            let hint = source_error_hint(cat, &err, HINTS)
                 .unwrap_or_else(|| panic!("category {cat} must carry a hint"));
             assert!(hint.len() > 40, "{cat}: a one-word hint helps nobody");
         }
@@ -327,8 +301,8 @@ mod tests {
             "handshake eof",
         ] {
             assert_eq!(
-                source_error_hint("error", &test_anyhow!("{msg}"), &SourceType::Postgres),
-                Some(super::SQL_TLS_HINT),
+                source_error_hint("error", &test_anyhow!("{msg}"), HINTS),
+                Some(HINTS.tls),
                 "{msg}"
             );
         }

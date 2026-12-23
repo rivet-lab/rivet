@@ -16,7 +16,7 @@ pub mod engine {
 }
 pub mod error {
     pub use crate::error::{
-        Code, CodedError, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
+        Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
         ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,

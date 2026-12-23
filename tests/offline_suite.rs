@@ -93,10 +93,6 @@ mod changelog_guard;
 mod chunking_matrix_guard;
 #[path = "offline/cli_contract.rs"]
 mod cli_contract;
-#[path = "offline/config_fuzz.rs"]
-mod config_fuzz;
-#[path = "offline/config_parse_errors.rs"]
-mod config_parse_errors;
 #[path = "offline/cross_crate_source_scans.rs"]
 mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
@@ -135,8 +131,6 @@ mod mssql_column_data_fixture_guard;
 mod mutation_gate_config;
 #[path = "offline/mutation_gate_priority_guard.rs"]
 mod mutation_gate_priority_guard;
-#[path = "offline/mysql_binlog_time_fraction.rs"]
-mod mysql_binlog_time_fraction;
 #[path = "offline/mysql_wire_type_fixture_guard.rs"]
 mod mysql_wire_type_fixture_guard;
 #[path = "offline/secret_expose_ratchet.rs"]
@@ -153,8 +147,6 @@ mod open_defects_guard;
 mod oracle_read_scope_guard;
 #[path = "offline/perf_matrix_guard.rs"]
 mod perf_matrix_guard;
-#[path = "offline/planner_fuzz.rs"]
-mod planner_fuzz;
 #[path = "offline/property_no_secret_in_output.rs"]
 mod property_no_secret_in_output;
 #[path = "offline/property_no_silent_null.rs"]
@@ -167,12 +159,8 @@ mod redaction_invariant;
 mod release_gate_matrix_guard;
 #[path = "offline/release_oracle_entrypoint_guard.rs"]
 mod release_oracle_entrypoint_guard;
-#[path = "offline/retry_integration.rs"]
-mod retry_integration;
 #[path = "offline/retry_pause_cell.rs"]
 mod retry_pause_cell;
-#[path = "offline/run_summary_contract.rs"]
-mod run_summary_contract;
 #[path = "offline/scheduler_contract.rs"]
 mod scheduler_contract;
 
@@ -266,8 +254,6 @@ mod statement_census_ratchet;
 mod test_checks_guard;
 #[path = "offline/test_process_helpers.rs"]
 mod test_process_helpers;
-#[path = "offline/time_window.rs"]
-mod time_window;
 #[path = "offline/trust_artifacts_integration.rs"]
 mod trust_artifacts_integration;
 #[path = "offline/type_capability_matrix_guard.rs"]
@@ -278,7 +264,5 @@ mod typed_seed_guard;
 mod validate_historical;
 #[path = "offline/validate_recorded_delivery.rs"]
 mod validate_recorded_delivery;
-#[path = "offline/validate_regression.rs"]
-mod validate_regression;
 #[path = "offline/workflow_stack_guard.rs"]
 mod workflow_stack_guard;

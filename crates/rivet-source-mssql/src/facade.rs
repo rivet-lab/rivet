@@ -2,10 +2,9 @@
 
 pub mod mssql {
     pub use crate::mssql::{
-        InstanceState, MssqlCdcProbe, MssqlEngine, MssqlProxyKind, MssqlSource,
-        finer_than_microsecond_columns, sample_view_server_state, single_int_pk_sql,
+        MssqlEngine, MssqlProxyKind, MssqlSource, finer_than_microsecond_columns, single_int_pk_sql,
     };
     pub mod cdc {
-        pub use crate::mssql::cdc::{resume_from_checkpoint, source_object_of_capture_instance};
+        pub use crate::mssql::cdc::source_object_of_capture_instance;
     }
 }

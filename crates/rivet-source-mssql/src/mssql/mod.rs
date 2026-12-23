@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod doctor;
 mod engine_types;
 mod init;
 mod interface;
@@ -1026,7 +1027,7 @@ impl MssqlSource {
         })
     }
 
-    /// One-shot CDC health probe for `rivet doctor` (see `preflight::cdc_health`).
+    /// One-shot CDC health probe for `rivet doctor` (see the `doctor` module).
     pub fn cdc_health(&mut self, capture_instance: Option<&str>) -> Result<MssqlCdcProbe> {
         let Self { rt, client, .. } = self;
         rt.block_on(async {
@@ -1167,7 +1168,7 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
 }
 
 /// Connect and check whether the login has `VIEW SERVER STATE`.
-pub fn sample_view_server_state(url: &str, tls: Option<&TlsConfig>) -> Option<bool> {
+pub(crate) fn sample_view_server_state(url: &str, tls: Option<&TlsConfig>) -> Option<bool> {
     let mut src = MssqlSource::connect_with_tls(url, tls).ok()?;
     src.has_view_server_state()
 }

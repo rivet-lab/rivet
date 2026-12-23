@@ -3892,7 +3892,6 @@ dependencies = [
  "log",
  "mongodb",
  "mysql",
- "mysql_common",
  "openssl",
  "oracledb",
  "parquet",
