@@ -3,7 +3,7 @@
 use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
-use crate::error::{Code, codes};
+use crate::error::{Code, ConnectHints, codes};
 use crate::runner::{BatchRunner, UnitPhase};
 use rivet_core::facade::change_order;
 use rivet_core::facade::sql::dialect::quote_for_source;
@@ -65,12 +65,13 @@ pub enum ProgressIdentity {
     Incarnation,
 }
 
-/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, and the port a URL that names none means.
+/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, the port a URL that names none means, and whether its `options` can set a `search_path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UrlForm {
     pub(crate) scheme: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) default_port: u16,
+    pub(crate) sets_search_path: bool,
 }
 
 /// How an engine cuts one keyset export for `parallel` workers.
@@ -168,29 +169,37 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
             scheme: "postgresql",
             aliases: &["postgres"],
             default_port: 5432,
+            sets_search_path: true,
         },
         SourceType::Mysql => UrlForm {
             scheme: "mysql",
             aliases: &[],
             default_port: 3306,
+            sets_search_path: false,
         },
         SourceType::Mssql => UrlForm {
             scheme: "sqlserver",
             aliases: &["mssql"],
             default_port: 1433,
+            sets_search_path: false,
         },
         SourceType::Oracle => UrlForm {
             scheme: "oracle",
             aliases: &[],
             default_port: 1521,
+            sets_search_path: false,
         },
         SourceType::Mongo => UrlForm {
             scheme: "mongodb",
             aliases: &["mongodb+srv"],
             default_port: 27017,
+            sets_search_path: false,
         },
     }
 }
+
+/// The TLS hint of an engine that encrypts only when asked.
+const SQL_TLS_HINT: &str = "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only).";
 
 /// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
 pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
@@ -298,6 +307,9 @@ pub trait EngineCapabilities {
         latin: &str,
         cdc_recovery: &str,
     ) -> String;
+
+    /// What to tell the operator when a connect to this engine fails.
+    fn connect_hints(self) -> ConnectHints;
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
@@ -589,6 +601,31 @@ impl EngineCapabilities for SourceType {
             SourceType::Mongo => {
                 format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
             }
+        }
+    }
+
+    fn connect_hints(self) -> ConnectHints {
+        match self {
+            SourceType::Postgres => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema.",
+            },
+            SourceType::Mysql => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`.",
+            },
+            SourceType::Mssql => ConnectHints {
+                tls: "TLS handshake failed. SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently.",
+            },
+            SourceType::Oracle => ConnectHints {
+                tls: "TLS handshake failed. Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet).",
+                auth: "Verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant.",
+            },
+            SourceType::Mongo => ConnectHints {
+                tls: "TLS handshake failed. If the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database.",
+            },
         }
     }
 
@@ -993,6 +1030,32 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
+    }
+
+    /// Each engine's connect hints name what that engine alone needs; PostgreSQL and MySQL share the TLS one.
+    #[test]
+    fn each_engine_answers_a_failed_connect_with_its_own_hints() {
+        let [pg, mysql, mssql, oracle, mongo] = SourceType::ALL.map(SourceType::connect_hints);
+        for (hint, says) in [
+            (
+                pg.tls,
+                "or `tls.mode: require` to encrypt without verifying",
+            ),
+            (mssql.tls, "SQL Server forces TLS on the login handshake"),
+            (
+                oracle.tls,
+                "public CA in the bundle compiled into the driver (not the system trust store",
+            ),
+            (mongo.tls, "If the MongoDB server has no TLS"),
+            (pg.auth, "pg_hba.conf"),
+            (mysql.auth, "FLUSH PRIVILEGES"),
+            (mssql.auth, "GRANT SELECT ON dbo.tbl"),
+            (oracle.auth, "SELECT_CATALOG_ROLE"),
+            (mongo.auth, "?authSource=admin"),
+        ] {
+            assert!(hint.contains(says), "{says}: {hint}");
+        }
+        assert_eq!(pg.tls, mysql.tls);
     }
 
     #[test]

@@ -543,13 +543,10 @@ pub fn refuse_override_wire_mismatch(
         }
         log::debug!(target: "rivet::source", "override table probe ended without a verdict: {e:#}");
     }
-    if source_type == crate::config::SourceType::Mongo {
+    let Ok(dialect) = crate::sql::dialect::SqlEngine::try_from(source_type) else {
         return Ok(());
-    }
-    let probe = query::first_row_probe_sql(
-        crate::sql::dialect::SqlEngine::try_from(source_type)?,
-        base_query,
-    );
+    };
+    let probe = query::first_row_probe_sql(dialect, base_query);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
