@@ -222,3 +222,22 @@ impl EngineInterface for MssqlEngine {
         )
     }
 }
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and the capture-instance lookup.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            MssqlEngine
+                .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(matches!(
+            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t"),
+            Some(Err(_))
+        ));
+    }
+}

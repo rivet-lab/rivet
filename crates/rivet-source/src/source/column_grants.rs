@@ -225,6 +225,20 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    /// Each table's readable columns are its catalog's answer; a table the catalog leaves unanswered is left out.
+    #[test]
+    fn the_readable_columns_through_a_source_keep_the_tables_its_catalog_answers() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        let readable = ReadableColumns {
+            columns: s(&["id"]),
+            select: "SELECT \"id\" FROM \"t\"".into(),
+        };
+        let mut src =
+            ScriptedSource::over(ScriptedCatalog::default().readable("t", readable.clone()));
+        let got = readable_through_source(&mut src, &s(&["t", "u"])).expect("readable columns");
+        assert_eq!(got, HashMap::from([("t".to_string(), readable)]));
+    }
+
     #[test]
     fn an_identifier_is_quoted_for_any_text() {
         assert_eq!(quote_ident(SqlEngine::Mysql, "a`b"), "`a``b`");

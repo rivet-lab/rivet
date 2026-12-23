@@ -382,3 +382,24 @@ impl EngineInterface for ReadsNothing {
         None
     }
 }
+
+#[cfg(test)]
+mod reads_nothing_tests {
+    use super::*;
+
+    /// The test engine refuses a grants read and names no capture-instance relation.
+    #[test]
+    fn the_test_engine_answers_the_load_probe_with_nothing() {
+        let engine = ReadsNothing(SourceType::Postgres);
+        assert!(
+            engine
+                .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            engine
+                .capture_instance_relation("postgresql://u@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
+}
