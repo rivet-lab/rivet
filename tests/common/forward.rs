@@ -158,7 +158,7 @@ pub fn respelled_source(url: &str) -> (TcpForward, String) {
 #[test]
 fn a_url_through_a_forwarder_leads_back_to_its_server() {
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let url = format!("mongodb://u:p@{}/db?a=b", server.local_addr().unwrap());
+    let url = format!("scheme://u:p@{}/db?a=b", server.local_addr().unwrap());
     let (_forward, through) = respelled_source(&url);
     assert_ne!(through, url);
     assert_eq!(behind(&through), url);
