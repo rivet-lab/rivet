@@ -1262,11 +1262,14 @@ pub fn base_type(target_type: &TargetType) -> String {
         .to_ascii_uppercase()
 }
 
+/// What a whole-table BigQuery load appends to its table's name for the copy it counts first.
+pub const FULL_LOAD_STAGING: &str = "__rivet_staging";
+
 /// Reject two exports that touch the SAME warehouse object.
 pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
     let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for (t, mode) in plans {
-        let mut objects = vec![t.to_string(), format!("{t}__staging")];
+        let mut objects = vec![t.to_string(), format!("{t}{FULL_LOAD_STAGING}")];
         if !matches!(mode, LoadMode::Full) {
             objects.push(format!("{t}__changes"));
             objects.push(format!("{t}__changes__staging"));

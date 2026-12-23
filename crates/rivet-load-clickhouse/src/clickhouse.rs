@@ -515,8 +515,7 @@ impl TargetLoader for ClickhouseLoader {
             self.role(PartRole::CdcBaseline),
         ))?;
         let target = self.quoted(table);
-        let swap_name = format!("{table}__rivet_swap");
-        let swap = self.quoted(&swap_name);
+        let swap = self.quoted(&format!("{table}__rivet_swap"));
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
             &swap,
@@ -528,7 +527,9 @@ impl TargetLoader for ClickhouseLoader {
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
         let read = PartRead::of(specs, &[]);
         self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
-        let rows = self.row_count(&swap_name)?;
+        let rows = self.number(&format!(
+            "SELECT count() FROM {swap} SETTINGS select_sequential_consistency = 1"
+        ))?;
         crate::load::check_staged_rows(&self.fqtn(table), rows, expected_rows, || {
             if let Err(e) = self.query(&format!("DROP TABLE IF EXISTS {swap}")) {
                 log::warn!(target: "rivet::load::clickhouse", "could not drop the staged table {swap}: {e:#}; the next load of the table replaces it");
@@ -3007,7 +3008,8 @@ J10BsZgn5wxFlM4=
     #[test]
     fn a_full_load_swaps_in_only_a_table_the_server_counted_right() {
         const DROP: &str = "DROP TABLE IF EXISTS `d`.`t__rivet_swap`";
-        const COUNT: &str = "SELECT count() FROM `d`.`t__rivet_swap`";
+        const COUNT: &str =
+            "SELECT count() FROM `d`.`t__rivet_swap` SETTINGS select_sequential_consistency = 1";
         crate::host_env::set("RIVET_CH_SWAP_PASSWORD", "x");
         for (expected, drop_status, swapped) in [
             (Some(3), 200, false),

@@ -984,7 +984,7 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
         crate::load::Ownership::Own,
     );
     let after_miscount = (loader.row_count(&table), policies());
-    let staging = loader.object_kind(&format!("{table}__staging"));
+    let staging = loader.object_kind(&format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING));
     let _ = loader.run_sql(
         &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
         "cleanup",
@@ -1708,10 +1708,10 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it as its batches and renames ask.
 #[test]
 fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
-    const DROP: &str = "DROP TABLE IF EXISTS `p.d.t__staging`;";
+    const DROP: &str = "DROP TABLE IF EXISTS `p.d.t__rivet_staging`;";
     let (direct, renamed) = (Vec::new(), vec![("i_d".to_string(), "id".to_string())]);
     let replaced = "LOAD DATA OVERWRITE `p.d.t` (";
-    let cloned = "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging`;";
+    let cloned = "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__rivet_staging`;";
     type Case<'a> = (
         &'a [crate::load::plan::Rename],
         Option<u64>,
@@ -1728,7 +1728,7 @@ fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
         let stand = world(
             &[
                 ("t", r#"{"type":"TABLE","numRows":"9"}"#),
-                ("t__staging", r#"{"type":"TABLE","numRows":"2"}"#),
+                ("t__rivet_staging", r#"{"type":"TABLE","numRows":"2"}"#),
             ],
             |_| Job::Scalar(0),
         );
@@ -1762,19 +1762,51 @@ fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
         let first = sent.iter().position(names_target).expect("replaced");
         assert!(sent[first].starts_with(replaces), "{case}");
         assert!(
-            sent[1].starts_with("LOAD DATA OVERWRITE `p.d.t__staging` (") && first > 1,
+            sent[1].starts_with("LOAD DATA OVERWRITE `p.d.t__rivet_staging` (") && first > 1,
             "{case}"
         );
         assert_eq!(sent.iter().filter(|s| *s == DROP).count(), 2, "{case}");
         let seen = stand.seen();
         let at = |f: &dyn Fn(&crate::bq_rest::stand::Seen) -> bool| seen.iter().position(f);
-        let counted = at(&|r| r.method == "GET" && r.path.ends_with("/tables/t__staging"));
+        let counted = at(&|r| r.method == "GET" && r.path.ends_with("/tables/t__rivet_staging"));
         let written = at(&|r| {
             r.body["configuration"]["query"]["query"]
                 .as_str()
                 .is_some_and(|s| s.contains("`p.d.t`"))
         });
         assert!(counted.is_some() && counted < written, "{case}");
+    }
+}
+
+/// The staged copy never expires its old partitions, so it counts every row; a cloned table takes the declared expiry afterwards.
+#[test]
+fn a_staged_copy_is_counted_before_any_expiry_applies() {
+    const SHAPE: &str = r#"{"type":"TABLE","numRows":"2","timePartitioning":{"type":"DAY","field":"ts"},"requirePartitionFilter":true}"#;
+    let expiry = "partition_expiration_days = 30";
+    for renames in [vec![], vec![("i_d".to_string(), "id".to_string())]] {
+        let stand = world(&[("t", SHAPE), ("t__rivet_staging", SHAPE)], |_| {
+            Job::Scalar(0)
+        });
+        let mut loader = on(&stand);
+        loader.renames = renames;
+        loader.partition = Some(partition_at(
+            time_key(Some("ts"), Granularity::Day),
+            Some(30),
+            true,
+        ));
+        let specs = [typed("id", BqType::Int64), typed("ts", BqType::Timestamp)];
+        loader.materialize("t", &specs, &uris(), Some(2)).unwrap();
+        let sent = statements(&stand);
+        let staged = |s: &&String| s.contains("__rivet_staging`");
+        assert!(
+            !sent.iter().filter(staged).any(|s| s.contains(expiry)),
+            "{sent:#?}"
+        );
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some("ALTER TABLE `p.d.t` SET OPTIONS(partition_expiration_days = 30);"),
+            "{sent:#?}"
+        );
     }
 }
 

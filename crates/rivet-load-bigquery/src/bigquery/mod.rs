@@ -322,7 +322,7 @@ impl TargetLoader for BigQueryLoader {
             return self.count_rows(table);
         }
         let batches = self.batches(uris, self.partition.as_ref())?;
-        let staging = format!("{table}__staging");
+        let staging = format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING);
         let staging_fqtn = self.fqtn(&staging);
         eprintln!(
             "  {target}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
@@ -335,7 +335,11 @@ impl TargetLoader for BigQueryLoader {
             "load",
             table,
         )?;
-        let fresh = creation_options(true, self.partition.as_ref());
+        let unexpiring = self.partition.clone().map(|p| TablePartition {
+            expiration_days: None,
+            ..p
+        });
+        let fresh = creation_options(true, unexpiring.as_ref());
         if let Some((first, rest)) = batches.split_first() {
             let sql = build_load_data_sql(
                 &staging_fqtn,
@@ -384,6 +388,10 @@ impl TargetLoader for BigQueryLoader {
         }
         self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
         self.run_sql(&drop_staging, "load", table)?;
+        let cloned = self.existing_shape(table)?;
+        if let Some(alter) = options_drift(&target, cloned.as_ref(), self.partition.as_ref()) {
+            self.run_sql(&alter, "load", table)?;
+        }
         self.count_rows(table)
     }
 
