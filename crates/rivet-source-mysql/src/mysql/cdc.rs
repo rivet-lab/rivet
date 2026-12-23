@@ -6003,11 +6003,7 @@ mod engine_interface_tests {
             checkpoint: Some(ckpt),
             drain: DrainMode::BoundedAtOpen,
             tls: None,
-            engine: CdcEngineOpts::Mysql {
-                server_id: 4321,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
+            opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
         };
         let err = match create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) {
             Ok(_) => panic!("a corrupt checkpoint must error, not open a stream"),
@@ -6036,11 +6032,7 @@ mod engine_interface_tests {
                 checkpoint: Some(ckpt.clone()),
                 drain: DrainMode::BoundedAtOpen,
                 tls: None,
-                engine: CdcEngineOpts::Mysql {
-                    server_id: 4321,
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
+                opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
             };
             let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
                 panic!("a hollow checkpoint must be refused, not open a stream");
