@@ -771,8 +771,8 @@ seeds:
           - crashed_parallel_keyset_then_checkpoint_removed_reset_oracle
       mongo:
         cells:
-          - crashed_resume_then_resume_removed_finish_the_run_mongo
-          - crashed_resume_then_resume_removed_reset_mongo
+          - crashed_keyset_then_checkpoint_removed_finish_the_run_mongo
+          - crashed_keyset_then_checkpoint_removed_reset_mongo
       lib:
         cells:
           - "lib:an_interrupted_run_is_refused_for_its_own_mode_without_the_checkpoint_until_finished_or_abandoned"
@@ -1173,7 +1173,7 @@ seeds:
           - keyset_incremental_repointed_at_another_table_oracle
           - parallel_keyset_incremental_repointed_at_another_table_oracle
       mongo:
-        na: "2026-11-05: the stored population of a MongoDB export names the collection incarnation (UUID), so a resume repointed at another collection is refused by the incarnation part even with the rows comparison broken (resume_repointed_at_another_collection_mongo stays green under this seed); that part is graded by mongo-progress-not-bound-to-incarnation, and the rows comparison alone is graded on the SQL engines and in the lib cell"
+        na: "2026-11-05: the stored population of a MongoDB export names the collection incarnation (UUID), so a resume repointed at another collection is refused by the incarnation part even with the rows comparison broken (keyset_incremental_repointed_at_another_table_mongo stays green under this seed); that part is graded by mongo-progress-not-bound-to-incarnation, and the rows comparison alone is graded on the SQL engines and in the lib cell"
       lib:
         cells:
           - "lib:a_stored_cursor_is_refused_for_another_table_every_time_until_a_reset"
@@ -1983,7 +1983,7 @@ seeds:
       mssql:
         cells: [resumed_parallel_keyset_then_incremental_mssql]
       mongo:
-        na: "the parallel `_id`-range reader stores no key: the first `resume` run after it is a full pass (parallel_keyset_then_resume_mongo), so there is no high-water a resume could under-report"
+        na: "the parallel `_id`-range reader stores no key: the first `resume` run after it is a full pass (parallel_keyset_then_incremental_same_key_mongo), so there is no high-water a resume could under-report"
       oracle:
         cells: [resumed_parallel_keyset_then_incremental_oracle]
       lib:
@@ -2002,7 +2002,7 @@ seeds:
       mssql:
         cells: [incremental_query_filter_edited_mssql, incremental_query_filter_edited_is_refused_twice_mssql]
       mongo:
-        na: "a MongoDB export names a collection and has no `query:`: the rows it reads are the collection's, which the stream part compares (resume_repointed_at_another_collection_mongo)"
+        na: "a MongoDB export names a collection and has no `query:`: the rows it reads are the collection's, which the stream part compares (keyset_incremental_repointed_at_another_table_mongo)"
       oracle:
         cells: [incremental_query_filter_edited_oracle, incremental_query_filter_edited_is_refused_twice_oracle]
       lib:

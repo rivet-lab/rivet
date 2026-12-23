@@ -368,7 +368,7 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mssql() {
     let Some(bq) = BqLive::from_env("compact_ms") else {
         return;
     };
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("compact_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         tombstone_shape(r, t, "id", &bq)
     });

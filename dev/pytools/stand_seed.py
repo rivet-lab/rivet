@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,6 +22,8 @@ from dev.pytools import registry
 
 ROOT = registry.ROOT
 READ_BACKS = ("rows",)
+#: Tables counted at once: twice the cores of a hosted runner, since a count is mostly its client starting and the server reading.
+COUNT_WIDTH = 8
 _IDENT = r"(?:`[^`]+`|\"[^\"]+\"|\[[^\]]+\]|[\w$#]+)"
 _LIT = r"'(?:[^']|'')*'"
 _NAME = re.compile(rf"\s*({_IDENT}(?:\s*\.\s*{_IDENT})*)")
@@ -812,10 +815,29 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
     return problems, loaded
 
 
+def whole_counts(rows: Rows, entries: dict[str, dict], running: set[str] | None) -> dict[tuple[str, str], int]:
+    """(url, table) -> count of every seeded table that already holds exactly the rows its seed writes, read `COUNT_WIDTH` at a time; a short, empty or unreadable table is left out, so it is counted again where it is judged."""
+    asked = []
+    for service, seed in seeded_here(entries, running):
+        engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
+        with contextlib.suppress(SeedFault):
+            asked += [(engine, url, name, want) for name, want in expected_rows(seed["files"], engine).values()]
+    with ThreadPoolExecutor(COUNT_WIDTH) as pool:
+        got = list(pool.map(lambda a: rows(*a[:3]), asked))
+    return {(url, name): want for (_, url, name, want), n in zip(asked, got) if n == want}
+
+
 def load_and_grade(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script | None = None, hook: Loader | None = None, sql: Sql | None = None) -> tuple[list[str], list[str]]:
-    """`load_absent`, then `read_back_seeded`: (each problem once, what was loaded)."""
-    problems, loaded = load_absent(load, rows, entries, running, script, hook)
-    return list(dict.fromkeys([*problems, *read_back_seeded(rows, entries, running, sql)[0]])), loaded
+    """`load_absent`, then `read_back_seeded`: (each problem once, what was loaded); a count `whole_counts` read is reused, by the read-back only when nothing was loaded and nothing refused."""
+    entries = registry.stand_entries() if entries is None else entries
+    whole = whole_counts(rows, entries, running)
+
+    def once(engine: str, url: str, table: str) -> int | None:
+        """The count read already when it was the seed's own, else a fresh one."""
+        return whole[url, table] if (url, table) in whole else rows(engine, url, table)
+
+    problems, loaded = load_absent(load, once, entries, running, script, hook)
+    return list(dict.fromkeys([*problems, *read_back_seeded(rows if loaded or problems else once, entries, running, sql)[0]])), loaded
 
 
 def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script, problems: list[str], loaded: list[str]) -> None:
@@ -1103,6 +1125,44 @@ def _latin1_client(text: str) -> str:
     return text.encode("utf-8").decode("latin-1")
 
 
+def self_test_once() -> None:
+    """A whole table is counted once; a short, empty or unreadable one is judged by a fresh count, and after a load every table is."""
+    from dev.release_oracle.red_axes import SourceEngine
+
+    entries = {s: e for s, e in registry.stand_entries().items() if isinstance(e.get("seed"), dict)}
+    wants = {(registry.url_of(e), n): w for e in entries.values() for n, w in expected_rows(e["seed"]["files"], e["subject"]["engine"]).values()}
+    by_engine = {e["subject"]["engine"]: s for s, e in sorted(entries.items()) if e["seed"]["loaded_by"] == INIT and len(e["seed"]["files"]) > 1}
+    counts: list[tuple[str, str]] = []
+
+    def grade(service: str, answer: Callable[[tuple[str, str], int], "int | None"], load: Loader = lambda e, u, p: True) -> tuple[list[str], list[str]]:
+        """`load_and_grade` of one entry against a server whose n-th count of a table is `answer(table, n)`."""
+        counts.clear()
+
+        def rows(engine: str, url: str, table: str) -> int | None:
+            """The planted server's answer to this count."""
+            counts.append((url, table))
+            return answer((url, table), counts.count((url, table)))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return load_and_grade(load, rows, {service: entries[service]}, None, None, lambda e, u, p: True, _text_server())
+
+    assert set(by_engine) >= {e.value for e in SourceEngine}, f"an engine has no entry of several seed files to plant in: {sorted(by_engine)}"
+    for engine, service in sorted(by_engine.items()):
+        mine = sorted(k for k in wants if k[0] == registry.url_of(entries[service]) and wants[k])
+        planted = mine[-1]
+        assert grade(service, lambda k, n: wants[k]) == ([], []) and max(map(counts.count, counts)) == 1, f"{engine}: a whole table is refused or counted twice"
+        for state, held in (("short", wants[planted] - 1), ("empty", 0), ("unreadable", None)):
+            problems, _ = grade(service, lambda k, n, held=held: held if k == planted else wants[k])
+            assert any(planted[1] in p for p in problems), f"RED: {engine}: a {state} table passes: {problems}"
+        problems, _ = grade(service, lambda k, n: wants[k] - 1 if k == planted and n == 1 else wants[k])
+        assert problems == [], f"{engine}: a table whose load ended between the counts is refused: {problems}"
+        absent = {n for n, _ in expected_rows([entries[service]["seed"]["files"][-1]], engine).values()}
+        other = next(k for k in mine if k[1] not in absent)
+        sent: list[Path] = []
+        problems, loaded = grade(service, lambda k, n: 0 if k[1] in absent and not sent else wants[k] - (k == other and bool(sent)), lambda e, u, p: sent.append(p) or True)
+        assert loaded and any(other[1] in p for p in problems), f"RED: {engine}: a load that cost another table a row is graded by the count from before it: {problems}"
+
+
 def self_test_grade() -> None:
     """Grade `--load-absent`'s one read-back on the registry's own entries: the counts and the bytes of every running seeded entry, a fault a line, a partly held file refused with its remedy, and the exit by the grade."""
     import contextlib
@@ -1325,6 +1385,7 @@ def self_test() -> None:
     assert required_tables().get("memory_within_budget") == ("wide_rows",), "the memory cell's requirement is not read"
     self_test_loaders()
     self_test_grade()
+    self_test_once()
     self_test_js()
     print("stand_seed self-test ok")
 

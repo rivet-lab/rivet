@@ -609,7 +609,6 @@ fn same_named_configs_share_a_postgres_state_cdc_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, cdc_shape);
     cdc_cycle(legs, &state);
 }
@@ -623,7 +622,6 @@ fn same_named_configs_share_a_postgres_state_batch_cycle() {
     let Some(state) = pg_state_url() else {
         return;
     };
-    let _serial = cross_process_serial("mssql_cdc");
     let legs = fleet(&bq, batch_shape);
     batch_cycle(legs, &state);
 }

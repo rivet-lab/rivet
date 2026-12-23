@@ -292,24 +292,67 @@ def _parsed(sources: dict[str, str] | None) -> dict[str, ast.Module]:
     return _harness_trees() if sources is None else {name: ast.parse(text) for name, text in sources.items()}
 
 
-def _registrar_strings(trees: dict[str, ast.Module]) -> frozenset[str]:
-    """Every string an argument of a registrar call in `trees` carries, a bare name read as the strings of its module constant."""
+def _consts(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
+    """The strings of every module-level constant of `trees`, by name."""
     consts: dict[str, set[str]] = {}
     for tree in trees.values():
         for n in tree.body:
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 consts.setdefault(n.targets[0].id, set()).update(_strings(n.value, {}))
+    return consts
+
+
+def _call_name(f: ast.expr) -> str:
+    """The bare name of what a call calls."""
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+
+def _registered(node: ast.AST, consts: dict[str, set[str]]) -> set[str]:
+    """Every string an argument of a registrar call under `node` carries, a bare name read as the strings of its module constant."""
     named: set[str] = set()
-    for tree in trees.values():
-        for n in ast.walk(tree):
-            if not isinstance(n, ast.Call):
-                continue
-            f = n.func
-            fname = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
-            registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
-            if fname in REGISTRARS or registry:
-                named |= _strings(n, consts)
-    return frozenset(named)
+    for n in ast.walk(node):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
+        if _call_name(f) in REGISTRARS or registry:
+            named |= _strings(n, consts)
+    return named
+
+
+def _registrar_strings(trees: dict[str, ast.Module]) -> frozenset[str]:
+    """`_registered` over every tree of `trees`."""
+    consts = _consts(trees)
+    return frozenset().union(*(_registered(tree, consts) for tree in trees.values()))
+
+
+def stage_strings(file: str, function: str, sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """(registrar strings, pool test filters) of `function` of harness module `file` and of the functions of that module it names."""
+    trees = _parsed(sources)
+    consts = _consts(trees)
+    defs = {n.name: n for n in trees[file].body if isinstance(n, ast.FunctionDef)} if file in trees else {}
+    todo, seen = [function], set()
+    named: set[str] = set()
+    filters: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in defs:
+            continue
+        seen.add(name)
+        named |= _registered(defs[name], consts)
+        for n in ast.walk(defs[name]):
+            if isinstance(n, ast.Call) and _call_name(n.func) == "_run_pool_module":
+                filters |= {k.value.value for k in n.keywords if k.arg == "test_filter" and isinstance(k.value, ast.Constant)}
+        todo += [n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name) and n.id in defs]
+    return named, filters
+
+
+def stage_rows(file: str, function: str) -> set[tuple[str, str]]:
+    """(module, test) of every live test the stage `function` of `file` runs: its whole modules' hosted tests, its named tests and its pool filters' matches."""
+    named, filters = stage_strings(file, function)
+    modules = {m for m in live_suite_modules() if m in named}
+    return {(m, n) for m, n, devbox in live_test_table()
+            if (m in modules and not devbox) or n in named or any(f in f"{m}::{n}" for f in filters)}
 
 
 @functools.cache
@@ -474,18 +517,35 @@ def plan_matrix(slices: int) -> str:
     return json.dumps({"slice": list(range(slices + 1))})
 
 
-def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> None:
-    """Run the live_suite modules and tests no dedicated cell ran and `part` (hosted or devbox) can run, those of `engines` only when named and of slice `shard` (i, n) only when given; one ledger row per test."""
-    engines = engines or []
+@dataclass(frozen=True)
+class LiveSelection:
+    """What the live-modules stage of one part runs: the engine selection, each module's tests, the modules left and the nextest filter over them."""
+
+    sel: Selection
+    plan: dict[str, list[str]]
+    left: list[str]
+    expr: str
+
+
+def live_selection(engines: list[str], part: str, shard: tuple[int, int] | None = None) -> LiveSelection:
+    """The live-modules stage of `part`, computed once for the run and for the stand preflight."""
     modules = [m for m in live_suite_modules() if m not in EXCLUDED]
     sel = select_modules(engines, modules, live_owners.module_owners(), cfg("engines").split())
-    owners = frozenset(sel.engines)
     table = live_test_table()
-    grade_listing(led, table)
     dedicated_modules, dedicated_tests = dedicated_live()
     gone = set(RAN_LIVE_TESTS) | dedicated_tests
     ran_modules = dedicated_modules | set(RAN_LIVE_MODULES) if part == HOSTED else set()
     plan = part_plan(table, list(sel.run), part, gone, ran_modules, shard)
+    left, expr = derived_filter(list(plan), ran_modules, gone, frozenset(sel.engines))
+    return LiveSelection(sel, plan, left, part_filter(expr, part, table))
+
+
+def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> None:
+    """Run the live_suite modules and tests no dedicated cell ran and `part` (hosted or devbox) can run, those of `engines` only when named and of slice `shard` (i, n) only when given; one ledger row per test."""
+    grade_listing(led, live_test_table())
+    picked = live_selection(engines or [], part, shard)
+    sel, plan, left, expr = picked.sel, picked.plan, picked.left, picked.expr
+    owners = frozenset(sel.engines)
     run_modules = list(plan)
     if sel.narrowed:
         led.skip(sel.line())
@@ -496,8 +556,6 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     if not run_modules:
         led.skipped("-", "-", label, "-", f"{label}: no live test left for this part and slice", cause=SkipCause.DESIGN)
         return
-    left, expr = derived_filter(run_modules, ran_modules, gone, owners)
-    expr = part_filter(expr, part, table)
     excl = [n for n in exclusive_tests(set(run_modules)) if n in {t for names in plan.values() for t in names}]
     env, again = live_modules_env(os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_GATE_STATE_URL") or "")
     _run_live_modules(led, "live" if part == HOSTED else "live_devbox", label,

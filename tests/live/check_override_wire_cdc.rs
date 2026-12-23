@@ -17,6 +17,15 @@ fn declare(rig: Rig, column: &str, declared: &str) -> Rig {
         .export_line(&format!("  {column}: \"{declared}\""))
 }
 
+/// `rig` with `column` declared int64 over an initial snapshot when `snap`, else as it is.
+fn int64_on_the_baseline(rig: Rig, column: &str, snap: bool) -> Rig {
+    if snap {
+        declare(rig.cdc_line("initial: snapshot"), column, "int64")
+    } else {
+        rig
+    }
+}
+
 fn as_csv(rig: Rig, column: &str) -> Rig {
     declare(rig.with_format("csv"), column, "decimal(60,10)")
 }
@@ -209,6 +218,30 @@ fn prerequisite_refused_alike(rig: &Rig, name: &str) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+/// `check`, `doctor` and the anchor run all accept the stream of `rig`.
+fn admitted_by_check_doctor_and_run(rig: &Rig) {
+    both_check_spellings_accept(rig, rig.export_name());
+    assert_eq!(
+        doctor_all_ok(rig),
+        true,
+        "doctor refused what the run reads"
+    );
+    rig.run_ok();
+}
+
+/// A replica-set collection `t` holding `{_id: 1, v: "1", kept: 7}`, its change-stream rig, handle and drop guard.
+pub(crate) fn kept_document(label: &str) -> (Rig, MongoTest, MongoDbGuard) {
+    let (port, db) = (mongo_rs_port(), unique_name(label));
+    let m = MongoTest::connect(port, &db);
+    let guard = MongoDbGuard {
+        port,
+        db: db.clone(),
+    };
+    m.upsert_fields("t", 1, mongodb::bson::doc! { "v": "1", "kept": 7 });
+    let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(port, &db));
+    (rig, m, guard)
+}
+
 fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable) {
     let table = unique_name(label);
     let ci = format!("dbo_{table}");
@@ -230,7 +263,23 @@ fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable
 /// The operator-contract row `check_doctor_run_refuse_a_partial_cdc_row_image` on the source `kind`.
 fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) {
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let _postgres_cdc = needs::<PostgresCdc>();
+            let cols = "id BIGINT PRIMARY KEY, v BIGINT, kept BIGINT DEFAULT 7";
+            let mut scn = CdcScenario::pg_with("cdcw_image_pg", cols, |r, _| r);
+            admitted_by_check_doctor_and_run(&scn.rig);
+            scn.insert(1);
+            scn.rig.run_ok();
+            scn.update(1);
+            scn.rig.run_ok();
+            let read = |col| {
+                let mut values = dir_parquet_i64(&scn.rig.out_dir(), col);
+                values.sort_unstable();
+                values
+            };
+            assert_eq!(read("v"), [1, 99], "the inserted and the updated value");
+            assert_eq!(read("kept"), [7, 7], "the column the update left alone");
+        }
         LiveSource::Sql(SqlEngine::Mysql) => {
             let mysql = needs::<Alone<Mysql>>();
             let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
@@ -250,8 +299,7 @@ fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) 
             assert_doctor_refuses_and_nothing_was_delivered(&rig);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            let _mssql_cdc = needs::<MssqlCdc>();
-            let _serial = cross_process_serial("mssql_cdc");
+            let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
             let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
             let rig = rig.cdc_line("initial: snapshot");
             let name = rig.export_name().to_string();
@@ -260,8 +308,32 @@ fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) 
             assert_doctor_refuses_and_nothing_was_delivered(&rig);
         }
         #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => no_cell(kind),
-        LiveSource::Mongo => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            needs_stream::<()>(kind);
+            let t = OracleTable::create("cdcw_img", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+            ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+            let rig = Rig::oracle_cdc(t.name()).cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(
+                said.contains("SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
+                "{said}"
+            );
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        LiveSource::Mongo => {
+            needs_stream::<()>(kind);
+            let (rig, m, _guard) = kept_document("cdcw_image_mo");
+            admitted_by_check_doctor_and_run(&rig);
+            m.upsert_set("t", 1, "v", "99");
+            rig.run_ok();
+            let update = dir_parquet_display(&rig.out_dir(), "document");
+            assert_eq!(update.len(), 1, "{update:?}");
+            let document = update[0].as_deref().expect("a document");
+            let document: serde_json::Value = serde_json::from_str(document).expect("JSON");
+            assert_eq!(document["v"], "99", "the updated field: {document}");
+            assert_eq!(document["kept"], 7, "the field it left alone: {document}");
+        }
     }
 }
 
@@ -342,7 +414,6 @@ fn doctor_calls_an_instance_in_no_catalog_missing_at_once(table: &str) {
 #[ignore = "live: requires docker compose stand"]
 fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
     let mssql_cdc = needs::<Alone<MssqlCdc>>();
-    let _serial = cross_process_serial("mssql_cdc");
     let _stalled = stall_capture_job(&mssql_cdc);
     let scn = CdcScenario::mssql_with(
         "cdcw_floor_ms",
@@ -374,8 +445,7 @@ fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reache
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (rig, _table) = a_full_capture_instance_then_altered(
         "cdcw_swap_ms",
         &["DROP COLUMN gone", "ADD fresh BIGINT NULL"],
@@ -390,8 +460,7 @@ fn a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_m
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
     a_dropped_column_is_accepted_by_check_doctor_and_run(&rig.cdc_line("initial: snapshot"));
 }
@@ -399,8 +468,7 @@ fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doct
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::mssql_with("cdcw_wire_ms", "id BIGINT PRIMARY KEY, v FLOAT", |r, t| {
             declare(
@@ -416,8 +484,7 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::mssql_with("cdcw_done_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot")
@@ -429,8 +496,7 @@ fn a_done_baseline_is_not_admitted_again_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::mssql_with(
         "cdcw_only_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -442,8 +508,7 @@ fn a_stream_only_export_is_not_admitted_as_a_batch_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_wire_mismatch_is_refused_by_check_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     pending_baseline_is_refused_by_check_like_the_run(
         CdcScenario::oracle_with("cdcw_wire_or", |r, _| {
             declare(r.cdc_line("initial: snapshot"), "V", "decimal(50,2)")
@@ -456,8 +521,7 @@ fn a_pending_baseline_wire_mismatch_is_refused_by_check_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_done_baseline_is_not_admitted_again_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_done_baseline_is_not_admitted_again(
         CdcScenario::oracle_with("cdcw_done_or", |r, _| r.cdc_line("initial: snapshot")),
         "V",
@@ -468,8 +532,7 @@ fn a_done_baseline_is_not_admitted_again_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_is_not_admitted_as_a_batch_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_stream_only_export_is_not_admitted_as_a_batch(CdcScenario::oracle_with(
         "cdcw_only_or",
         |r, _| declare(r, "V", "string"),
@@ -501,8 +564,7 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::mssql_with(
         "cdcw_ok_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -524,8 +586,7 @@ fn a_pending_baseline_over_columns_the_run_writes_is_accepted_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_pending_baseline_over_columns_the_run_writes_is_accepted_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_pending_baseline_over_columns_the_run_writes_is_accepted(CdcScenario::oracle_with(
         "cdcw_ok_or",
         |r, _| r.cdc_line("initial: snapshot"),
@@ -586,13 +647,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_postgres() 
             CdcScenario::pg_with(
                 &format!("cdcn_{tag}_pg"),
                 "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -610,13 +665,7 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_postgres() {
             CdcScenario::pg_with(
                 &format!("cdct_{tag}_pg"),
                 "id BIGINT PRIMARY KEY, v TEXT",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -634,13 +683,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mysql() {
             CdcScenario::mysql_with(
                 &format!("cdcn_{tag}_my"),
                 "id BIGINT PRIMARY KEY, v DECIMAL(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "v", snap),
             )
         },
         "v",
@@ -652,8 +695,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::mssql_with(
@@ -661,11 +703,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
                 "id BIGINT PRIMARY KEY, v NUMERIC(10,2)",
                 move |r, t| {
                     let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
+                    int64_on_the_baseline(r, "v", snap)
                 },
             )
         },
@@ -678,8 +716,7 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::mssql_with(
@@ -687,11 +724,7 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
                 "id BIGINT PRIMARY KEY, v VARCHAR(20)",
                 move |r, t| {
                     let r = r.repoint(&format!("dbo.{t}"));
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "v", "int64")
-                    } else {
-                        r
-                    }
+                    int64_on_the_baseline(r, "v", snap)
                 },
             )
         },
@@ -705,20 +738,13 @@ fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::oracle_cols_with(
                 &format!("cdcn_{tag}_or"),
                 "id NUMBER(18) PRIMARY KEY, v NUMBER(10,2)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "V", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "V", snap),
             )
         },
         "V",
@@ -731,20 +757,13 @@ fn a_numeric_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_text_under_an_integer_override_is_refused_alike_on_every_leg_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     numeric_scenarios(
         |tag, snap| {
             CdcScenario::oracle_cols_with(
                 &format!("cdct_{tag}_or"),
                 "id NUMBER(18) PRIMARY KEY, v VARCHAR2(20)",
-                move |r, _| {
-                    if snap {
-                        declare(r.cdc_line("initial: snapshot"), "V", "int64")
-                    } else {
-                        r
-                    }
-                },
+                move |r, _| int64_on_the_baseline(r, "V", snap),
             )
         },
         "V",
@@ -840,8 +859,7 @@ fn apply_the_remedy(rig: &mut Rig, column: &str, text: bool) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let make = |tag: &str, ty: &str, snap: bool| {
         CdcScenario::mssql_with(
             &format!("cdcj_{tag}_ms"),
@@ -1020,8 +1038,7 @@ impl Drop for CdcPgType {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg(
         |tag, ty, snap| {
             CdcScenario::oracle_cols_with(
@@ -1136,7 +1153,14 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     assert!(left.is_empty(), "a refused run left parts: {left:?}");
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Postgres)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1150,6 +1174,21 @@ fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql() {
 fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mongo)
 }
 
 // @generated end

@@ -107,11 +107,11 @@ exclude_re = [
     # containers read the directory they bind-mount (from a worktree the mysql and
     # mssql legs abort on that guard, so a proof run there covers postgres only —
     # which is what the first pass at this entry wrongly generalised from):
-    #   * parallel  — `parallel_chunked_crash_after_chunk_complete_resume_
-    #     finishes_with_no_duplicates` × {postgres, mysql, mssql}: 3 passed ->
+    #   * parallel  — `parallel_range_crash_resume_checkpoint_<engine>`
+    #     (then one hand test per engine) × {postgres, mysql, mssql}: 3 passed ->
     #     3 FAILED with the body stubbed to `Ok(())`;
-    #   * sequential — `chunked_crash_after_first_chunk_complete_resume_finishes_
-    #     export` × the same three: 3 passed -> 3 FAILED, and 3 passed again on
+    #   * sequential — `range_crash_after_commit_resume_checkpoint_<engine>`
+    #     (the same) × the same three: 3 passed -> 3 FAILED, and 3 passed again on
     #     revert (a clean tree confirmed, so the red is the stub and not drift).
     # The oracle is the destination re-read through DuckDB, not rivet's own exit
     # status or summary — so "success with nothing exported" cannot pass as an

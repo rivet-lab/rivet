@@ -47,6 +47,37 @@ fn a_reader_waits_for_the_cell_that_changes_its_server_only() {
     assert!(reader.recv_timeout(LATE).is_ok());
 }
 
+/// A cell in turn waits for the other one in turn and never for a reader, and holds no server while it waits.
+#[test]
+fn a_cell_in_turn_waits_for_the_turn_and_holds_no_server_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reader = process(dir.path());
+    reader.take(&[("ora", Scope::ObjectsOnly)]).unwrap();
+    let mut first = process(dir.path());
+    first.take(&[("ora", Scope::InTurn)]).unwrap();
+    let second = elsewhere(
+        dir.path(),
+        &[("click", Scope::ObjectsOnly), ("ora", Scope::InTurn)],
+    );
+    assert!(second.recv_timeout(SOON).is_err());
+    let changer = elsewhere(dir.path(), &[("click", Scope::ServerGlobal)]);
+    drop(changer.recv_timeout(LATE).unwrap());
+    drop(first);
+    assert!(second.recv_timeout(LATE).is_ok());
+}
+
+/// A cell that changes a server waits for the one that holds it in turn.
+#[test]
+fn a_changer_waits_for_the_cell_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = process(dir.path());
+    turn.take(&[("ms", Scope::InTurn)]).unwrap();
+    let changer = elsewhere(dir.path(), &[("ms", Scope::ServerGlobal)]);
+    assert!(changer.recv_timeout(SOON).is_err());
+    drop(turn);
+    assert!(changer.recv_timeout(LATE).is_ok());
+}
+
 /// Readers share a server; once an exclusive taker waits, a new reader waits behind it.
 #[test]
 fn a_waiting_exclusive_taker_goes_before_a_later_reader() {

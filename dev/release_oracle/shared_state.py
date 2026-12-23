@@ -27,7 +27,6 @@ import tempfile
 from pathlib import Path
 from collections.abc import Callable
 
-from . import readiness
 from .core import GREEN_CELLS, RAN_LIVE_TESTS, SKIP_ALLOWED, Ledger, SkipCause, self_skipped, ROOT, have, nextest_filter, nextest_passed, rivet_bin, run, test_passed
 
 TESTS = (
@@ -38,13 +37,12 @@ TESTS = (
 
 def run_rig_tests(led: Ledger, scenario: str, tests: tuple[str, ...],
                   cell: Callable[[str], str], msg: Callable[[str], str], *,
-                  cloud: bool = True, services: tuple[tuple[str, int], ...] = (),
+                  cloud: bool = True,
                   extra_env: dict[str, str] | None = None,
                   target: tuple[str, ...] = ("--test", "live_suite")) -> None:
     """Run live tests (the Rig suite, or a cargo `target` such as `--lib`); grade each by cargo's own verdict line.
 
-    `cloud` cells need the BigQuery project, `gcloud` and a Postgres state URL; `services`
-    are local ports the tests need. A missing one is a SKIP naming it, never a FAIL.
+    `cloud` cells need the BigQuery project, `gcloud` and a Postgres state URL: a missing one is a SKIP naming it.
     """
     env = {"RIVET_BIN_OVERRIDE": str(rivet_bin()), **(extra_env or {})}
     checks = [("cargo", have("cargo"))]
@@ -53,7 +51,6 @@ def run_rig_tests(led: Ledger, scenario: str, tests: tuple[str, ...],
         checks += [("gcloud", have("gcloud")), ("Postgres state URL", state.startswith("postgres")),
                    ("a Google credential (BQ_ORACLE_PROJECT)", bool(os.environ.get("BQ_ORACLE_PROJECT")))]
         env["RIVET_TEST_STATE_URL"] = state
-    checks += [(f"{name} (:{port})", readiness.port_up(port)) for name, port in services]
     missing = [w for w, ok in checks if not ok]
     if missing:
         led.skipped("-", scenario, "rig", "postgres",

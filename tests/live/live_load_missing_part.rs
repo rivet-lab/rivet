@@ -154,9 +154,22 @@ fn run_in_parts(rig: &Rig) -> Vec<String> {
 fn run_and_lose_a_part(rig: &Rig) -> String {
     let wrote = run_in_parts(rig);
     let lost = wrote[wrote.len() / 2].clone();
-    let (bucket, _) = rig.fake_gcs_destination();
-    assert_eq!(fake_gcs_delete_prefix(bucket, &lost), 1, "{lost}");
+    lose(rig, &lost);
     lost
+}
+
+/// Delete the staged object `part` of `rig`.
+fn lose(rig: &Rig, part: &str) {
+    let (bucket, _) = rig.fake_gcs_destination();
+    assert_eq!(fake_gcs_delete_prefix(bucket, part), 1, "{part}");
+}
+
+/// One more run of `rig` over a prefix that lacks `lost`, which is there only while the oracle grades the run.
+fn run_past_a_lost_part(rig: &Rig, lost: &str, bytes: &[u8]) {
+    let (bucket, _) = rig.fake_gcs_destination();
+    fake_gcs_put(bucket, lost, bytes);
+    rig.run_ok();
+    lose(rig, lost);
 }
 
 /// Run `rig` and overwrite the part of most rows with the one of fewest; how many rows the run's parts are then short of.
@@ -194,21 +207,21 @@ fn refused_twice(w: &Warehouse, rig: &Rig, table: &str, lost: &str) {
     assert!(!before.is_empty(), "the first load made `{table}`");
     for attempt in 1..=2 {
         let out = rig.load_args_env(&[], &w.load_envs());
+        assert_eq!(
+            objects(table),
+            before,
+            "refused load {attempt} writes nothing to the warehouse"
+        );
         assert_refused(&out, GONE);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(
             said.contains(lost) && said.contains("no row was written to the target"),
             "load {attempt} names the lost part {lost}:\n{said}"
         );
-        assert_eq!(
-            objects(table),
-            before,
-            "refused load {attempt} writes nothing to the warehouse"
-        );
     }
 }
 
-/// Load a whole run, lose one part of the next: the load refuses twice with the table unchanged, and the printed remedy of `pipeline` delivers the source, once more after an idle load.
+/// Load a whole run, lose one part of the next: the load refuses twice with the table unchanged, also after one more run of an export that reads only the rows past the last one, and the printed remedy of `pipeline` delivers the source, once more after an idle load.
 fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
     let Some(mut d) = Delivery::of(kind, state, pipeline) else {
         return;
@@ -219,7 +232,10 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
     assert_eq!(d.served(), d.source(ROWS), "the first load is the source");
 
     (d.insert)(ROWS + 1..=2 * ROWS);
-    let lost = run_and_lose_a_part(&d.rig);
+    let wrote = run_in_parts(&d.rig);
+    let lost = wrote[wrote.len() / 2].clone();
+    let bytes = fake_gcs_bytes(BUCKET, &lost);
+    lose(&d.rig, &lost);
     refused_twice(&d.w, &d.rig, &d.table, &lost);
     assert_eq!(
         d.served(),
@@ -227,7 +243,17 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
         "the table keeps what the last good load served"
     );
 
+    let mut last = 2 * ROWS;
     if pipeline.continues() {
+        (d.insert)(last + 1..=last + ROWS);
+        last += ROWS;
+        run_past_a_lost_part(&d.rig, &lost, &bytes);
+        refused_twice(&d.w, &d.rig, &d.table, &lost);
+        assert_eq!(
+            d.served(),
+            d.source(ROWS),
+            "a run after the lost part does not bring its load past the refusal"
+        );
         into_a_new_prefix(&mut d.rig);
         let reset = d
             .rig
@@ -238,11 +264,11 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
     d.w.load(&d.rig);
     assert_eq!(
         d.served(),
-        d.source(2 * ROWS),
+        d.source(last),
         "the printed remedy delivers the source, one row per key"
     );
     d.w.load(&d.rig);
-    assert_eq!(d.served(), d.source(2 * ROWS), "a load after it adds none");
+    assert_eq!(d.served(), d.source(last), "a load after it adds none");
 }
 
 /// Load a whole run, shorten one part of the next: the load fails twice on the warehouse's own count with the table and its identity unchanged and no staged copy left, and `rivet run`, then load delivers the source.

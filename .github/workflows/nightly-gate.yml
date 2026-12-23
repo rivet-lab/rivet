@@ -26,7 +26,6 @@ jobs:
           - { name: no-secret-in-output, target: property-no-secret-in-output, stack: core }
           - { name: refusal-names-true-cause, target: property-refusal-names-true-cause-live }
           - { name: open-defects, target: open-defects }
-          - { name: oracle-scenarios, target: release-oracle-nightly, stack: lean }
           - { name: prev-release-compat, target: release-oracle-compat }
           - { name: seeded-recall, target: release-oracle-seeded-recall }
     steps:

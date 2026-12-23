@@ -170,6 +170,11 @@ impl Rig {
         self.invoke(&self.cli_argv(args), envs)
     }
 
+    /// `rivet <argv…>` word for word, the config path among the words: a command line taken from a page.
+    pub fn cli_as_written(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Output {
+        self.invoke(argv, envs)
+    }
+
     /// `rivet plan --export <this rig's export> --format json --output <out>`,
     /// plus `extra` args (`--param k=v`, `--annotate-waves`, …).
     ///
@@ -571,6 +576,11 @@ impl Rig {
     /// The source URL this rig's `rivet cdc` argv carries inline.
     pub fn cdc_source_url(&self) -> &str {
         &self.source_url
+    }
+
+    /// The table a `rivet cdc` of this rig names, as its capture user must spell it.
+    pub fn cdc_table(&self) -> &str {
+        &self.tables[0]
     }
 
     /// One bounded `rivet cdc` to stdout over this rig's stream: the NDJSON change lines it printed.

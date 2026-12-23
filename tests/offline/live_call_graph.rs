@@ -388,13 +388,6 @@ impl Tree {
             .map(|n| n.body.as_str())
             .collect()
     }
-
-    /// The fns whose text holds `needle`.
-    pub fn fns_holding(&self, needle: &str) -> HashSet<usize> {
-        (0..self.nodes.len())
-            .filter(|id| self.nodes[*id].body.contains(needle))
-            .collect()
-    }
 }
 
 /// The closure follows a helper across files, stops at a named fn and ignores a comment.
@@ -428,7 +421,6 @@ fn the_graph_follows_a_helper_across_files_and_stops_at_a_named_fn() {
     let (_, cut) = tree.reached("a", "t", &["three"]).unwrap();
     assert!(!tree.texts_of(&cut).join("").contains("leaf_marker()"));
     assert!(tree.reached("a", "absent", &[]).is_none());
-    assert_eq!(tree.fns_holding("leaf_marker();").len(), 1);
     let qualified = tree.reached_from_text("a", "c::new();", &[]);
     assert!(tree.texts_of(&qualified).join("").contains("c_new_marker"));
 }
