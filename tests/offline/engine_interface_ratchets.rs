@@ -27,8 +27,9 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
 
-/// The dialect module, the capability seam and the engine assembly: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+/// The engine identity, the dialect module, the capability seam and the engine assembly: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
 const ENGINE_INTERFACE_HOMES: &[&str] = &[
+    "crates/rivet-core/src/engine.rs",
     "crates/rivet-core/src/sql/dialect.rs",
     "crates/rivet-config/src/config/capability.rs",
     "src/engines.rs",
