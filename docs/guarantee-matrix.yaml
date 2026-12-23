@@ -264,11 +264,11 @@ guarantees:
       - file: README.md
         sentence: "Parts are named per run, so a re-run never overwrites the previous one."
     held_by:
-      postgres: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mysql: { test: mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mssql: { test: mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      postgres: { test: rapid_incremental_runs_keep_every_part_postgres, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      mysql: { test: rapid_incremental_runs_keep_every_part_mysql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      mssql: { test: rapid_incremental_runs_keep_every_part_mssql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
       mongo: { test: snapshot_full_mongo, asserts: "two rapid full runs must each materialise all 100 rows — no clobber" }
-      oracle: { test: rapid_incremental_runs_into_one_prefix_keep_every_part_oracle, asserts: "the run-unique manifest copies sum every run's row" }
+      oracle: { test: rapid_incremental_runs_keep_every_part_oracle, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
 
   - id: settle_holds_a_row_until_it_is_old_enough
     stated:

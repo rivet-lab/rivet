@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 pub mod artifact;
 pub mod attr;
+pub mod crash;
 pub mod leftover;
 pub mod side;
 pub use rivet::pipeline::UnitPhase;
