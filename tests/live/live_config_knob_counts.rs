@@ -414,8 +414,7 @@ fn cdc_rollover_zero_is_refused_on_the_flag_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     cdc_rollover_zero_is_refused_on_the_flag(mssql_stream(plain));
 }
 
@@ -430,8 +429,7 @@ fn cdc_rollover_zero_is_refused_on_the_flag_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_zero_is_refused_on_the_flag_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     cdc_rollover_zero_is_refused_on_the_flag(oracle_stream(plain));
 }
 
@@ -452,8 +450,7 @@ fn cdc_rollover_in_the_config_is_unchanged_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     cdc_rollover_in_the_config_is_unchanged(mssql_stream(rollover_zero));
 }
 
@@ -468,8 +465,7 @@ fn cdc_rollover_in_the_config_is_unchanged_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_rollover_in_the_config_is_unchanged_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     cdc_rollover_in_the_config_is_unchanged(oracle_stream(rollover_zero));
 }
 

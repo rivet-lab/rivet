@@ -27,7 +27,7 @@ checklist is what a maintainer fills out **before** pushing the tag.
       matches the running binary.
 - [ ] `rivet schema config | diff - schemas/rivet.schema.json` — no drift.
 - [ ] All sample configs in `examples/` parse + validate (offline):
-      `cargo test -p rivet-config --test examples_parse`
+      `cargo test -p rivet-cli-config --test examples_parse`
       *(loads every `examples/*.yaml` through `Config::from_yaml`; no DB/network).*
 - [ ] `tests/offline/config_parse_errors.rs` — unknown-field + did-you-mean
       regression suite green.
@@ -127,10 +127,13 @@ For non-major releases:
 - [ ] `release.yml` pushed the formula to
       [`rivet-lab/homebrew-tap`](https://github.com/rivet-lab/homebrew-tap) (the step fails the
       job when it cannot), and `brew install rivet-lab/tap/rivet` installs the new version.
-- [ ] crates.io publish dry-run: `cargo publish --dry-run` — **automated**: the
-      `pre-push` hook runs `cargo publish --locked --dry-run` whenever the branch
-      bumps the crate version vs `main`, so a version-bump push already exercised
-      it (this box is the manual backstop if hooks are bypassed).
+- [ ] crates.io publish dry-run: `python3 -m dev.pytools.publish_crates --check` — **automated**: the
+      `pre-push` hook runs it whenever the branch bumps the version vs `main`, and `release.yml`
+      runs it before it uploads (this box is the manual backstop if hooks are bypassed).
+- [ ] The crates.io token in `CARGO_REGISTRY_TOKEN` has the scopes `publish-new` and `publish-update` and
+      covers `rivet-cli*`: a release that adds a crate creates it.
+- [ ] A release that adds more than 5 crates: `Publish to crates.io` waits about 10 minutes for each further
+      one (the crates.io limit). A failed job is run again as it is; it uploads only what is missing.
 
 ## 8. Satellite pre-flight
 

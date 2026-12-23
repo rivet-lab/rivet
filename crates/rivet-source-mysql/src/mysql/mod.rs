@@ -1,9 +1,9 @@
 //! MySQL `Source` implementation.
 
 mod arrow_convert;
-pub use arrow_convert::{zero_date_counts, zero_date_warning};
 pub(crate) mod cdc;
 mod column_grants;
+mod init;
 mod interface;
 mod preflight;
 pub use interface::MysqlEngine;

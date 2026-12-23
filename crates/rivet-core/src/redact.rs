@@ -667,18 +667,21 @@ pub fn redacted_log_line(timestamp: &str, level: &str, target: &str, message: &s
 /// `route` is that channel, handed in by the layer that owns it.
 pub fn install_logger(route: LogRoute) {
     use std::io::Write as _;
-    let stderr_logger =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-            .format(|buf, record| {
-                let line = redacted_log_line(
-                    &buf.timestamp().to_string(),
-                    record.level().as_str(),
-                    record.target(),
-                    &record.args().to_string(),
-                );
-                writeln!(buf, "{line}")
-            })
-            .build();
+    let stderr_logger = env_logger::Builder::from_env(
+        env_logger::Env::new()
+            .filter_or(crate::host_env::EnvVar::RustLog.name(), "warn")
+            .write_style(crate::host_env::EnvVar::RustLogStyle.name()),
+    )
+    .format(|buf, record| {
+        let line = redacted_log_line(
+            &buf.timestamp().to_string(),
+            record.level().as_str(),
+            record.target(),
+            &record.args().to_string(),
+        );
+        writeln!(buf, "{line}")
+    })
+    .build();
     log::set_max_level(stderr_logger.filter());
     // A second install (a test process that already has a logger) keeps the
     // first; `main` calls this exactly once.

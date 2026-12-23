@@ -264,7 +264,7 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
-  host_env.rs             Env read seam for new reads; under test a process-global overlay replaces set_var
+  (crates/rivet-env)     EnvVar: every env name the product reads; the one crate that calls std::env::var
   test_num.rs             Test-only integer to float conversions
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
@@ -374,7 +374,8 @@ src/
     schema.rs               Schema migrations v1 → v4+
 
   init/                   `rivet init` scaffolding + discovery artifact
-    mod.rs, artifact.rs, candidates.rs, postgres.rs, mysql.rs, yaml_scaffold.rs
+    mod.rs, artifact.rs, candidates.rs, yaml_scaffold.rs
+                              (catalog reads: `init.rs` of each engine crate, shared parts in rivet-source `source/init/`)
 
   bin/
     rivet-mcp.rs            Dedicated MCP stdio binary (Claude Desktop / Claude Code integration)

@@ -12,7 +12,7 @@ pub mod facade;
 
 /// The source layer as the engine sees it: the shared `rivet-source` items and this engine's module.
 mod source {
-    pub(crate) use rivet_source::source::*;
+    pub(crate) use rivet_source::facade::source::*;
 
     pub(crate) mod oracle;
 }

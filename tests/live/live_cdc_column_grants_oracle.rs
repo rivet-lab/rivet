@@ -106,27 +106,52 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-/// The text of every statement the server cached that reads `RIVET.<table>`, asked of `v$sql` as `SYSTEM`.
-fn statements_reading(table: &str) -> Vec<String> {
-    let conn = ora_system_conn();
-    let cursor = conn
-        .query(
-            &format!(
-                "SELECT sql_text FROM v$sql WHERE upper(sql_text) LIKE 'SELECT %' \
-                 AND upper(sql_text) LIKE '%\"RIVET\".\"{table}\"%' \
-                 AND upper(sql_text) NOT LIKE '%V$SQL%'"
-            ),
-            &[],
-        )
-        .unwrap();
-    cursor
-        .map(|row| {
-            row.unwrap()
-                .get::<Option<String>>(0)
-                .unwrap()
-                .unwrap_or_default()
-        })
-        .collect()
+/// An audit policy on every read of `RIVET.<table>`, in place until the value is dropped.
+struct ReadAudit(String);
+
+impl ReadAudit {
+    /// Start auditing the reads of `table`.
+    fn of(table: &str) -> Self {
+        let audit = Self(table.to_string());
+        ora_system_exec(&format!(
+            "CREATE AUDIT POLICY {table}_READS ACTIONS SELECT ON RIVET.{table}"
+        ));
+        ora_system_exec(&format!("AUDIT POLICY {table}_READS"));
+        audit
+    }
+
+    /// The text of every statement by which `rivet` read the table since the audit started; `v$sql` can drop one within a second.
+    fn statements(&self) -> Vec<String> {
+        let conn = ora_system_conn();
+        let cursor = conn
+            .query(
+                &format!(
+                    "SELECT dbms_lob.substr(sql_text, 4000, 1) FROM unified_audit_trail \
+                     WHERE object_schema = 'RIVET' AND object_name = '{}' \
+                     AND action_name = 'SELECT' AND client_program_name = 'rivet'",
+                    self.0
+                ),
+                &[],
+            )
+            .unwrap();
+        cursor
+            .map(|row| {
+                row.unwrap()
+                    .get::<Option<String>>(0)
+                    .unwrap()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+}
+
+impl Drop for ReadAudit {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(|| {
+            ora_system_exec(&format!("NOAUDIT POLICY {}_READS", self.0));
+            ora_system_exec(&format!("DROP AUDIT POLICY {}_READS", self.0));
+        });
+    }
 }
 
 /// A table `RIVET.<name>` the capture user holds `UPDATE (name)` on and no `SELECT`: visible in the catalog, denied on read.
@@ -150,9 +175,9 @@ fn unreadable_table(label: &str) -> OracleTable {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cdc", HIDDEN_PASS);
+    let audit = ReadAudit::of(t.name());
     let d = tempfile::tempdir().unwrap();
     let rig = Rig::oracle_cdc(t.name())
         .checkpoint_path(d.path().join("cdc.ckpt"))
@@ -198,7 +223,7 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
         ],
         "every change is delivered with the readable columns only"
     );
-    let seen = statements_reading(t.name());
+    let seen = audit.statements();
     assert!(
         seen.iter().any(|s| s.contains("\"ID\", \"NAME\" FROM")),
         "the server saw the snapshot read the readable columns by name: {seen:?}"
@@ -212,9 +237,9 @@ fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_bat", HIDDEN_PASS);
+    let audit = ReadAudit::of(t.name());
     for (mode, lines) in [
         ("full", &[][..]),
         ("chunked", &["chunk_by_key: ID", "chunk_size: 1"][..]),
@@ -239,7 +264,7 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
             );
         }
     }
-    let seen = statements_reading(t.name());
+    let seen = audit.statements();
     assert!(
         seen.iter().any(|s| s.contains("\"ID\", \"NAME\" FROM")),
         "the server saw the read name the readable columns: {seen:?}"
@@ -253,8 +278,7 @@ fn an_invisible_column_is_never_read_in_every_batch_mode_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_table_the_account_may_read_whole_is_delivered_whole_under_the_policy_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table(
         "ogr_whole",
         "id NUMBER(18) PRIMARY KEY, name VARCHAR2(20), pass VARCHAR2(20)",
@@ -304,8 +328,7 @@ fn a_table_the_account_may_read_whole_is_delivered_whole_under_the_policy_oracle
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_table_the_account_may_not_read_is_refused_by_code_in_batch_cdc_and_check_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = unreadable_table("ogr_deny");
     let d = tempfile::tempdir().unwrap();
 
@@ -353,8 +376,7 @@ fn a_table_the_account_may_not_read_is_refused_by_code_in_batch_cdc_and_check_or
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table(
         "ogr_key",
         "id NUMBER(18) INVISIBLE PRIMARY KEY, name VARCHAR2(20), pass VARCHAR2(20)",
@@ -378,8 +400,7 @@ fn an_unreadable_key_is_refused_by_code_before_the_anchor_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cur", HIDDEN_PASS);
     for (what, mode, lines) in [
         ("cursor_column", "incremental", &["cursor_column: PASS"][..]),
@@ -407,8 +428,7 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_say", HIDDEN_PASS);
     let d = tempfile::tempdir().unwrap();
     let on = Rig::oracle_cdc(t.name())

@@ -170,7 +170,7 @@ fn an_unmeasured_offline_reach_grades_every_mutant() {
     let list = dir.join("diff-list.txt");
     std::fs::write(
         &list,
-        "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())\n\
+        "crates/rivet-pipeline/src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())\n\
          crates/rivet-delivery/src/manifest.rs:10:5: replace * with + in compute_part_checksums\n\
          crates/rivet-plan/src/plan/waves.rs:109:38: replace && with || in pack\n",
     )

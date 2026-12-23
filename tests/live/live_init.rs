@@ -610,7 +610,7 @@ fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     mssql_cdc_exec(
         "IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'rivet_lowpriv') \
            CREATE LOGIN rivet_lowpriv WITH PASSWORD = N'Low_Passw0rd!', CHECK_POLICY = OFF; \
