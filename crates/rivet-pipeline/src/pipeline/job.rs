@@ -4,7 +4,6 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
 use crate::source::mysql_wire::zero_date_warning;
-use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
@@ -779,7 +778,7 @@ fn reconcile_source_count(
         return None;
     }
 
-    let engine = plan.sql_engine().unwrap_or(SqlEngine::Postgres);
+    let engine = crate::sql::dialect::spelled_dialect(plan.source.source_type);
     let count_sql = crate::sql::select_over(
         engine,
         &crate::sql::count_expr(engine, None),

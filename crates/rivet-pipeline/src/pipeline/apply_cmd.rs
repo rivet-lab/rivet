@@ -421,13 +421,7 @@ fn reject_unrecoverable_inline_url(artifact: &PlanArtifact) -> Result<()> {
          source:\n      type: {}\n      url_env: DATABASE_URL\n  \
          then `export DATABASE_URL=...` before running apply.",
         artifact.export_name,
-        match artifact.resolved_plan.source.source_type {
-            crate::config::SourceType::Postgres => "postgres",
-            crate::config::SourceType::Mysql => "mysql",
-            crate::config::SourceType::Mssql => "mssql",
-            crate::config::SourceType::Oracle => "oracle",
-            crate::config::SourceType::Mongo => "mongo",
-        },
+        artifact.resolved_plan.source.source_type.label(),
     )
 }
 

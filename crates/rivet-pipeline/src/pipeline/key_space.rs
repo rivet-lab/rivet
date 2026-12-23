@@ -39,7 +39,7 @@ impl Axis {
         if seeded!(
             "keyset-mssql-uuid-gets-an-axis",
             false,
-            st == crate::sql::dialect::SqlEngine::Mssql
+            !crate::sql::dialect::orders_uuid_as_text(st)
         ) {
             return None;
         }

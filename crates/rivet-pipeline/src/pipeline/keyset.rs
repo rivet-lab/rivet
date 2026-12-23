@@ -25,7 +25,6 @@ use crate::config::IncrementalCursorMode;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::Source;
-use crate::sql::dialect::SqlEngine;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
 
@@ -271,22 +270,7 @@ enum Recut {
 fn catalog_rows(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Option<i64> {
     let st = plan.sql_engine().ok()?;
     let table = crate::sql::strip_simple_projection_from(&plan.base_query)?;
-    let sql = match st {
-        SqlEngine::Mysql => {
-            let (schema, name) = table
-                .split_once('.')
-                .map_or(("DATABASE()".to_string(), table), |(s, t)| {
-                    (format!("'{s}'"), t)
-                });
-            format!(
-                "SELECT TABLE_ROWS FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
-            )
-        }
-        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
-            crate::sql::row_estimate_sql(st, table)?
-        }
-    };
+    let sql = crate::sql::dialect::sampler_estimate_sql(st, table)?;
     sampler_scalar(src, plan, &sql)
         .ok()
         .flatten()?
@@ -1835,6 +1819,7 @@ mod tests {
     use super::*;
     use crate::config::SourceType;
     use crate::source::catalog::scripted::ScriptedSource;
+    use crate::sql::dialect::SqlEngine;
 
     /// `next_seek` over a full page with the given bounds.
     fn seek(prev: Option<&str>, next: Option<&str>) -> Result<Option<String>> {
