@@ -453,7 +453,10 @@ mod tests {
             [r"E'a\'\\b'", r"'a\'\\b'", r"'a''\b'", r"'a''\b'"]
         );
         let [pg, my, ms, ora] = literal("Zoë");
-        assert_eq!([pg.as_str(), my.as_str(), ora.as_str()], ["E'Zoë'", "'Zoë'", "'Zoë'"]);
+        assert_eq!(
+            [pg.as_str(), my.as_str(), ora.as_str()],
+            ["E'Zoë'", "'Zoë'", "'Zoë'"]
+        );
         assert_eq!(
             ms,
             "ISNULL((SELECT TOP 1 k FROM (SELECT * FROM t) AS _rivet_ty WHERE 1 = 0), N'Zoë')"
