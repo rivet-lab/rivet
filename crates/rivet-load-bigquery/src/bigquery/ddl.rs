@@ -182,9 +182,12 @@ pub(super) fn table_shape_clauses(
     s
 }
 
-/// Replace `target` with a zero-copy clone of `staging`.
-pub(super) fn build_clone_sql(target: &str, staging: &str) -> String {
-    format!("CREATE OR REPLACE TABLE `{target}` CLONE `{staging}`;")
+/// Replace `target` with a zero-copy clone of `staging` that expires at `expiration_ms`, the expiry of the table it replaces.
+pub(super) fn build_clone_sql(target: &str, staging: &str, expiration_ms: Option<i64>) -> String {
+    let expiry = expiration_ms
+        .map(|ms| format!(" OPTIONS(expiration_timestamp = TIMESTAMP_MILLIS({ms}))"))
+        .unwrap_or_default();
+    format!("CREATE OR REPLACE TABLE `{target}` CLONE `{staging}`{expiry};")
 }
 
 /// A `FROM FILES(...)` Parquet source list.

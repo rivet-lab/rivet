@@ -365,6 +365,35 @@ pub(super) fn changelog_options_sql(partition: &TablePartition) -> Option<String
     changelog_expiry(partition).map(|days| format!("partition_expiration_days = {days}"))
 }
 
+/// The options of the copy a full load stages: the partition options without the expiry, and what `kept` carries but the table expiry, which a clone does not take from its base.
+pub(super) fn staging_options(
+    partition: Option<&TablePartition>,
+    kept: &TableProps,
+) -> Option<String> {
+    let unexpiring = partition.cloned().map(|p| TablePartition {
+        expiration_days: None,
+        ..p
+    });
+    let mut options: Vec<String> = creation_options(true, unexpiring.as_ref())
+        .into_iter()
+        .collect();
+    options.extend(table_props_options(&TableProps {
+        expiration_ms: None,
+        ..kept.clone()
+    }));
+    (!options.is_empty()).then(|| options.join(", "))
+}
+
+/// `ALTER TABLE` taking off the expiry the dataset gave a clone whose replaced table (`before`) had none, or `None` when there is nothing to take off.
+pub(super) fn unwanted_expiry(
+    fqtn: &str,
+    before: Option<&TableProps>,
+    after: &TableProps,
+) -> Option<String> {
+    let given = before?.expiration_ms.is_none() && after.expiration_ms.is_some();
+    given.then(|| format!("ALTER TABLE `{fqtn}` SET OPTIONS(expiration_timestamp = NULL);"))
+}
+
 /// `ALTER TABLE … SET OPTIONS(...)` bringing an existing table's partition options to what the load declares, or `None` when they already match (or the table is new).
 pub(super) fn options_drift(
     fqtn: &str,

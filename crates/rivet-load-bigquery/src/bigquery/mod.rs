@@ -304,7 +304,8 @@ impl TargetLoader for BigQueryLoader {
         let target = self.fqtn(table);
         let meta = self.api()?.table_metadata(&self.dataset, table)?;
         let existing = meta.as_ref().map(parse_table_shape);
-        let kept = meta.as_ref().map(parse_table_props).unwrap_or_default();
+        let before = meta.as_ref().map(parse_table_props);
+        let kept = before.clone().unwrap_or_default();
         let schema = build_kept_file_schema(specs, &self.renames, &kept);
         let cluster = table_clustering(&self.clustering, existing.as_ref());
         check_cluster_columns(cluster)?;
@@ -336,15 +337,7 @@ impl TargetLoader for BigQueryLoader {
             "load",
             table,
         )?;
-        let unexpiring = self.partition.clone().map(|p| TablePartition {
-            expiration_days: None,
-            ..p
-        });
-        let mut fresh: Vec<String> = creation_options(true, unexpiring.as_ref())
-            .into_iter()
-            .collect();
-        fresh.extend(table_props_options(&kept));
-        let fresh = (!fresh.is_empty()).then(|| fresh.join(", "));
+        let fresh = staging_options(self.partition.as_ref(), &kept);
         if let Some((first, rest)) = batches.split_first() {
             let sql = build_load_data_sql(
                 &staging_fqtn,
@@ -372,12 +365,19 @@ impl TargetLoader for BigQueryLoader {
                 log::warn!(target: "rivet::load::bigquery", "could not drop the staging table `{staging_fqtn}`: {e:#}; the next load of the table replaces it");
             }
         })?;
-        self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
+        let clone = build_clone_sql(&target, &staging_fqtn, kept.expiration_ms);
+        self.run_sql(&clone, "load", table)?;
         self.run_sql(&drop_staging, "load", table)?;
         let rows = self.count_rows(table)?;
-        let cloned = self.existing_shape(table)?;
-        if let Some(alter) = options_drift(&target, cloned.as_ref(), self.partition.as_ref()) {
-            self.run_sql(&alter, "load", table)?;
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let cloned = meta.as_ref().map(parse_table_shape);
+        let given = meta.as_ref().map(parse_table_props).unwrap_or_default();
+        let alters = [
+            unwanted_expiry(&target, before.as_ref(), &given),
+            options_drift(&target, cloned.as_ref(), self.partition.as_ref()),
+        ];
+        for alter in alters.iter().flatten() {
+            self.run_sql(alter, "load", table)?;
         }
         Ok(rows)
     }

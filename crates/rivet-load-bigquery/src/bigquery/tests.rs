@@ -21,8 +21,12 @@ fn uris() -> Vec<String> {
 #[test]
 fn the_clone_replaces_the_target_with_the_staging_table() {
     assert_eq!(
-        build_clone_sql("p.d.t", "p.d.t__staging"),
+        build_clone_sql("p.d.t", "p.d.t__staging", None),
         "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging`;"
+    );
+    assert_eq!(
+        build_clone_sql("p.d.t", "p.d.t__staging", Some(7)),
+        "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__staging` OPTIONS(expiration_timestamp = TIMESTAMP_MILLIS(7));"
     );
 }
 
@@ -1007,7 +1011,7 @@ fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
     ));
 }
 
-/// Live: a full load keeps the description, labels and column descriptions of the table it replaces.
+/// Live: a full load keeps the description, labels, column descriptions and expiry (a set one and none) of the table it replaces.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
@@ -1015,45 +1019,63 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
-    let table = format!("rivet_bq_live_keeps_{}_0", std::process::id());
     let loader = BigQueryLoader::new(project, dataset.clone());
     let select = "SELECT id FROM UNNEST([10, 11]) AS id";
     let uri = export_fixture(&loader, &bucket, "keeps_labels", select);
-    let created = loader.run_sql(
-        &format!(
-            "CREATE TABLE `{}` (id INT64 OPTIONS(description = 'the key')) \
+    for (n, expiry) in [
+        "TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL 10 DAY)",
+        "NULL",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let table = format!("rivet_bq_live_keeps_{}_{n}", std::process::id());
+        let created = loader.run_sql(
+            &format!(
+                "CREATE TABLE `{}` (id INT64 OPTIONS(description = 'the key')) \
              OPTIONS(description = 'kept', labels = [('team', 'data')])",
-            loader.fqtn(&table)
-        ),
-        "fixture",
-        &table,
-    );
-    let props = || {
-        let meta = loader.api()?.table_metadata(&dataset, &table)?;
-        anyhow::Ok(meta.as_ref().map(parse_table_props))
-    };
-    let before = props();
-    let loaded = crate::load::run_load(
-        &loader,
-        &table,
-        &[typed("id", BqType::Int64)],
-        &[uri],
-        Some(2),
-        None,
-        crate::load::Ownership::Own,
-    );
-    let after = props();
-    let _ = loader.run_sql(
-        &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
-        "cleanup",
-        &table,
-    );
-    created.expect("the table");
-    assert_eq!(loaded.expect("the load").rows_loaded, 2);
-    let before = before.expect("read the table").expect("the table exists");
-    assert_eq!(before.column_descriptions.len(), 1, "{before:?}");
-    assert_eq!(before.labels.len(), 1, "{before:?}");
-    assert_eq!(after.expect("read it again"), Some(before));
+                loader.fqtn(&table)
+            ),
+            "fixture",
+            &table,
+        );
+        let expiring = loader.run_sql(
+            &format!(
+                "ALTER TABLE `{}` SET OPTIONS(expiration_timestamp = {expiry})",
+                loader.fqtn(&table)
+            ),
+            "fixture",
+            &table,
+        );
+        let props = || {
+            let meta = loader.api()?.table_metadata(&dataset, &table)?;
+            anyhow::Ok(meta.as_ref().map(parse_table_props))
+        };
+        let before = props();
+        let loaded = crate::load::run_load(
+            &loader,
+            &table,
+            &[typed("id", BqType::Int64)],
+            std::slice::from_ref(&uri),
+            Some(2),
+            None,
+            crate::load::Ownership::Own,
+        );
+        let after = props();
+        let _ = loader.run_sql(
+            &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
+            "cleanup",
+            &table,
+        );
+        created.expect("the table");
+        assert_eq!(loaded.expect("the load").rows_loaded, 2);
+        let before = before.expect("read the table").expect("the table exists");
+        assert_eq!(before.column_descriptions.len(), 1, "{before:?}");
+        assert_eq!(before.labels.len(), 1, "{before:?}");
+        expiring.expect("the expiry");
+        assert_eq!(before.expiration_ms.is_some(), n == 0, "{before:?}");
+        assert_eq!(after.expect("read it again"), Some(before));
+    }
 }
 
 /// THE live proof of the REST transport, needing no GCS fixture.
@@ -1838,6 +1860,42 @@ fn a_full_load_keeps_the_labels_and_descriptions_of_the_table_it_replaces() {
         |_| Job::Scalar(0),
     ));
     assert!(!plain.contains("OPTIONS("), "{plain}");
+}
+
+/// A replaced table's expiry goes on the clone, which does not take it from the staged copy; one that never expired takes off the expiry the dataset gave the clone; a new table keeps it.
+#[test]
+fn a_full_load_leaves_the_table_expiry_as_it_was() {
+    const PLAIN: &str = r#"{"type":"TABLE","numRows":"2"}"#;
+    const EXPIRING: &str = r#"{"type":"TABLE","numRows":"2","expirationTime":"1800000000000"}"#;
+    let stand = world(&[("t", EXPIRING), ("t__rivet_staging", PLAIN)], |_| {
+        Job::Scalar(0)
+    });
+    let specs = [typed("id", BqType::Int64)];
+    on(&stand)
+        .materialize("t", &specs, &uris(), Some(2))
+        .unwrap();
+    let sql = statements(&stand);
+    assert!(!sql[1].contains("expiration"), "{sql:?}");
+    let on_clone = "CLONE `p.d.t__rivet_staging` OPTIONS(expiration_timestamp = TIMESTAMP_MILLIS(1800000000000));";
+    assert!(sql.iter().any(|s| s.ends_with(on_clone)), "{sql:?}");
+    assert!(!sql.iter().any(|s| s.starts_with("ALTER")), "{sql:?}");
+
+    let expiring = TableProps {
+        expiration_ms: Some(1),
+        ..TableProps::default()
+    };
+    let never = TableProps::default();
+    assert_eq!(
+        unwanted_expiry("p.d.t", Some(&never), &expiring).as_deref(),
+        Some("ALTER TABLE `p.d.t` SET OPTIONS(expiration_timestamp = NULL);")
+    );
+    for (before, after) in [
+        (None, &expiring),
+        (Some(&expiring), &expiring),
+        (Some(&never), &never),
+    ] {
+        assert_eq!(unwanted_expiry("p.d.t", before, after), None);
+    }
 }
 
 /// The staged copy never expires its old partitions, so it counts every row; a cloned table takes the declared expiry afterwards.
