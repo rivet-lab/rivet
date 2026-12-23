@@ -1,5 +1,7 @@
 ruleDirs:
   - lint/ast-grep/rules
+utilDirs:
+  - lint/ast-grep/utils
 testConfigs:
   - testDir: lint/ast-grep/tests
 languageGlobs:

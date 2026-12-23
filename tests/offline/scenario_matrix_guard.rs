@@ -25,7 +25,7 @@ fn registry() -> serde_json::Value {
             let (axis, columns) = matrix_columns(*matrix);
             let rows: Vec<serde_json::Value> = Scenario::ALL
                 .iter()
-                .filter(|s| s.decl().matrix == *matrix)
+                .filter(|s| s.decl().listed_in(*matrix))
                 .map(|s| {
                     let d = s.decl();
                     let cells: Vec<serde_json::Value> = d
@@ -48,7 +48,8 @@ fn registry() -> serde_json::Value {
                         })
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
-                    serde_json::json!({ "id": d.id, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "cells": cells })
+                    let (id, kind) = id_and_kind(*matrix, &d);
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
@@ -56,6 +57,15 @@ fn registry() -> serde_json::Value {
         })
         .collect();
     serde_json::json!({ "matrices": matrices })
+}
+
+/// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
+fn id_and_kind(matrix: Matrix, d: &Decl) -> (&'static str, Option<&'static str>) {
+    match (matrix == Matrix::CliFlag, d.flag) {
+        (true, Some(flag)) => (flag, Some("flag")),
+        (true, None) => (d.id, Some("behaviour")),
+        (false, _) => (d.id, None),
+    }
 }
 
 /// The `needs:` spelling of each capability a row needs, as the seam's cells spell it.
@@ -112,7 +122,8 @@ fn the_scenario_matrices_are_the_generators_output() {
     assert!(ok, "{text}");
     let counts: serde_json::Value =
         serde_json::from_str(text.trim()).expect("the generator prints one JSON object");
-    assert_eq!(counts["rows"], Scenario::ALL.len(), "{counts}");
+    let listings: usize = Scenario::ALL.iter().map(|s| 1 + s.decl().also.len()).sum();
+    assert_eq!(counts["rows"], listings, "{counts}");
     for matrix in Matrix::ALL {
         assert!(
             Scenario::ALL.iter().any(|s| s.decl().matrix == *matrix),
@@ -133,10 +144,35 @@ fn holds_test(file: &str, test: &str) -> bool {
     names.contains(test)
 }
 
+/// The files one `files:` entry names: itself, or the matches of its one `*` among its directory's files.
+fn expanded(entry: &str) -> Vec<String> {
+    let Some((head, tail)) = entry.split_once('*') else {
+        return vec![entry.to_string()];
+    };
+    let (dir, prefix) = head
+        .rsplit_once('/')
+        .expect("a `*` entry names a directory");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found: Vec<String> = std::fs::read_dir(root.join(dir))
+        .unwrap_or_else(|e| panic!("read {dir}: {e}"))
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| {
+            n.len() >= prefix.len() + tail.len() && n.starts_with(prefix) && n.ends_with(tail)
+        })
+        .map(|n| format!("{dir}/{n}"))
+        .collect();
+    found.sort();
+    found
+}
+
 /// What is wrong with the tests a row names outside this crate: one that is no `#[test]` fn of exactly one of its files, or a fn named for a refused column.
 fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
     let misplaced = d.externals().into_iter().filter_map(|(files, test)| {
-        let held = files.iter().filter(|file| holds_test(file, &test)).count();
+        let held = files
+            .iter()
+            .flat_map(|f| expanded(f))
+            .filter(|file| holds_test(file, &test))
+            .count();
         let listed = files.join(" or ");
         match held {
             1 => None,
@@ -150,8 +186,9 @@ fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
     let idle = d
         .externals()
         .into_iter()
-        .filter(|(files, _)| files.len() > 1)
-        .flat_map(|(files, _)| files)
+        .map(|(files, _)| files.into_iter().flat_map(expanded).collect::<Vec<_>>())
+        .filter(|files| files.len() > 1)
+        .flatten()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter(|file| !d.externals().iter().any(|(_, test)| holds_test(file, test)))
@@ -170,6 +207,15 @@ fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
 }
 
 #[test]
+fn a_starred_file_entry_names_every_file_it_matches() {
+    let got = expanded("tests/live/live_cdc_column_grants*.rs");
+    assert!(got.len() >= 5, "{got:?}");
+    assert!(got.contains(&"tests/live/live_cdc_column_grants.rs".to_string()));
+    assert_eq!(expanded("tests/live/no_such*.rs"), Vec::<String>::new());
+    assert_eq!(expanded("tests/live/a.rs"), ["tests/live/a.rs"]);
+}
+
+#[test]
 fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
     let fns = all_fn_names();
     let mut tests = BTreeSet::new();
@@ -185,13 +231,31 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
                 live.body
             );
         }
+        for matrix in std::iter::once(&d.matrix).chain(d.also) {
+            assert!(
+                ids.insert((*matrix, d.id)),
+                "{}: listed twice in one matrix, or a row id declared twice",
+                d.id
+            );
+            assert_eq!(
+                matrix_columns(*matrix).0,
+                matrix_columns(d.matrix).0,
+                "{}: `also:` names a matrix of another axis",
+                d.id
+            );
+        }
         assert!(
-            ids.insert((d.matrix, d.id)),
-            "{}: a row id declared twice",
+            d.flag.is_none() || d.listed_in(Matrix::CliFlag),
+            "{}: `flag:` on a row the flag matrix does not list",
             d.id
         );
         let cells = d.cells();
-        assert!(!cells.is_empty(), "{}: a row with no cell", d.id);
+        assert_eq!(
+            cells.is_empty(),
+            d.open().is_some_and(|why| !why.trim().is_empty()),
+            "{}: a row has a cell or a reason it is open",
+            d.id
+        );
         for cell in &cells {
             assert!(
                 tests.insert(cell.test.clone()),
@@ -208,7 +272,9 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
 fn per_source_row(needs: &'static [Capability]) -> Decl {
     Decl {
         matrix: Matrix::PoolSplit,
+        also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs,
@@ -251,7 +317,7 @@ fn a_per_engine_external_row_drops_exactly_the_columns_the_seam_refuses() {
         assert_eq!(row.externals().len(), supported.len());
         assert_eq!(
             row.refused_externals().len(),
-            SourceType::ALL.len() - supported.len()
+            2 * (SourceType::ALL.len() - supported.len())
         );
         assert_eq!(row.body.run(want[0].0), Ran::NoSuchCell);
     }
@@ -261,6 +327,57 @@ fn a_per_engine_external_row_drops_exactly_the_columns_the_seam_refuses() {
             .any(|s| s.refusal(Capability::RangeSplit).is_some()),
         "no engine refuses the range split: the dropped-column arm graded nothing"
     );
+}
+
+#[test]
+fn an_engine_first_row_names_each_test_after_its_column() {
+    let mut row = per_source_row(&[Capability::CdcMultiTable]);
+    row.body = Body::ExternalSourceFirst(ExternalPerSource {
+        files: &["tests/live/chunking_stand.rs"],
+        stem: "fixture_stem",
+    });
+    let named = |columns: &[SourceType]| -> Vec<String> {
+        columns
+            .iter()
+            .map(|s| format!("{}_fixture_stem", s.label()))
+            .collect()
+    };
+    let (supported, refused): (Vec<_>, Vec<_>) = SourceType::ALL
+        .iter()
+        .copied()
+        .partition(|s| s.refusal(Capability::CdcMultiTable).is_none());
+    assert!(!refused.is_empty(), "no engine refuses: nothing graded");
+    let got: Vec<String> = row.cells().into_iter().map(|c| c.test).collect();
+    assert_eq!(got, named(&supported));
+    let both: Vec<String> = refused
+        .iter()
+        .flat_map(|s| {
+            let label = s.label();
+            [
+                format!("fixture_stem_{label}"),
+                format!("{label}_fixture_stem"),
+            ]
+        })
+        .collect();
+    assert_eq!(row.refused_externals(), both);
+    assert_eq!(row.externals().len(), supported.len());
+}
+
+#[test]
+fn a_row_is_listed_by_its_matrix_and_the_matrices_it_names_and_owes_codes_through_both() {
+    let mut row = per_source_row(&[]);
+    assert!(row.listed_in(Matrix::PoolSplit) && !row.listed_in(Matrix::FailLoud));
+    row.also = &[Matrix::FailLoud];
+    assert!(row.listed_in(Matrix::PoolSplit) && row.listed_in(Matrix::FailLoud));
+    assert!(!row.listed_in(Matrix::Chunking));
+    row.codes = &[codes::STATE_CDC_TABLE_REJOINED];
+    let named = [codes::STATE_CDC_TABLE_REJOINED];
+    assert!(codes_without_a_row(&named, &[row]).is_empty());
+    let mut open = row;
+    open.body = Body::Open("no test yet");
+    assert_eq!(codes_without_a_row(&named, &[open]), [named[0].id]);
+    row.also = &[];
+    assert_eq!(codes_without_a_row(&named, &[row]), [named[0].id]);
 }
 
 #[test]
@@ -343,7 +460,9 @@ fn record_once() {
 fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
     let row = |body| Decl {
         matrix: Matrix::Destination,
+        also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],
@@ -383,7 +502,9 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
 fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
     let row = Decl {
         matrix: Matrix::FailLoud,
+        also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],

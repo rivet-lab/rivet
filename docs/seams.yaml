@@ -3,20 +3,19 @@ seams:
   - id: manifest-census
     owner: crates/rivet-delivery/src/manifest/census.rs::ManifestCensus
     reads: "the run manifests under one prefix: which runs live there, their family, split units, supersession and claimed parts"
-    scope: [src/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/]
     also_in: [crates/rivet-delivery/src/manifest.rs]
     bypass:
       - "is_run_unique_manifest_name ("
       - "read_unit_manifests ("
     exceptions:
       - {at: crates/rivet-load/src/load/reconcile.rs::is_run_unique_manifest, dated: 2026-10-31, reason: "name wrapper feeding is_manifest_key for the GCS lister", closes: "ManifestCensus owns the name test; call it from fetch_manifests_keyed"}
-      - {at: src/pipeline/manifest_reconcile.rs::reconcile_manifest_against_listing, dated: 2026-10-31, reason: "name filter of the untracked-object scan, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
-      - {at: src/pipeline/prefix_verdict.rs::is_control_object, dated: 2026-12-04, reason: "name filter that keeps bookkeeping objects out of the verdict's untracked set, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
+      - {at: crates/rivet-pipeline/src/pipeline/manifest_reconcile.rs::reconcile_manifest_against_listing, dated: 2026-10-31, reason: "name filter of the untracked-object scan, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
+      - {at: crates/rivet-pipeline/src/pipeline/prefix_verdict.rs::is_control_object, dated: 2026-12-04, reason: "name filter that keeps bookkeeping objects out of the verdict's untracked set, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
   - id: prefix-verdict
-    owner: src/pipeline/prefix_verdict.rs::inspect
+    owner: crates/rivet-pipeline/src/pipeline/prefix_verdict.rs::inspect
     reads: "what a destination prefix holds for one export (_SUCCESS, manifest.json, the listing and the state's runs) and what --resume or a skip may do about it (ADR-0041)"
-    scope: [src/pipeline/]
-    also_in: [src/pipeline/prefix_gate.rs]
+    scope: [crates/rivet-pipeline/src/pipeline/]
+    also_in: [crates/rivet-pipeline/src/pipeline/prefix_gate.rs]
     bypass:
       - "head ( SUCCESS_FILENAME )"
       - "head ( \"_SUCCESS\" )"
@@ -24,21 +23,20 @@ seams:
       - "last_run_failed ("
       - "list_prefix ( \"\" )"
     exceptions:
-      - {at: src/pipeline/cdc_job.rs::initial_snapshot_pending, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
-      - {at: src/pipeline/cdc_job.rs::pending_snapshot_legs, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
-      - {at: src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions, dated: 2026-12-04, reason: "chunked resume preamble lists the prefix itself; its unreadable arm still falls back to state", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing and refuses Unreadable"}
-      - {at: src/pipeline/chunked/resume_m8.rs::present_basenames, dated: 2026-12-04, reason: "chunked part probe lists the prefix itself", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing"}
-      - {at: src/pipeline/finalize.rs::destination_has_success, dated: 2026-12-04, reason: "marker probe of the split-marker repair", closes: "ADR-0041 step 2: split asks the verdict"}
-      - {at: src/pipeline/finalize.rs::repair_missing_split_marker, dated: 2026-12-04, reason: "split marker repair reads _SUCCESS", closes: "ADR-0041 step 2: split asks the verdict"}
-      - {at: src/pipeline/finalize.rs::warn_if_prefix_has_completed_run, dated: 2026-12-04, reason: "rerun warning of a plain run, not a --resume decision", closes: "the rerun warning reads the verdict's Untracked and Complete"}
-      - {at: src/pipeline/keyset.rs::rehydrate_keyset_pages_probed, dated: 2026-12-04, reason: "keyset resume preamble lists the prefix itself", closes: "ADR-0041 step 2: the keyset preamble takes the verdict's listing and refuses Unreadable"}
-      - {at: src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
-      - {at: src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::initial_snapshot_pending, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::pending_snapshot_legs, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
+      - {at: crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions, dated: 2026-12-04, reason: "chunked resume preamble lists the prefix itself; its unreadable arm still falls back to state", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing and refuses Unreadable"}
+      - {at: crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::present_basenames, dated: 2026-12-04, reason: "chunked part probe lists the prefix itself", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing"}
+      - {at: crates/rivet-pipeline/src/pipeline/finalize.rs::destination_has_success, dated: 2026-12-04, reason: "marker probe of the split-marker repair", closes: "ADR-0041 step 2: split asks the verdict"}
+      - {at: crates/rivet-pipeline/src/pipeline/finalize.rs::repair_missing_split_marker, dated: 2026-12-04, reason: "split marker repair reads _SUCCESS", closes: "ADR-0041 step 2: split asks the verdict"}
+      - {at: crates/rivet-pipeline/src/pipeline/finalize.rs::warn_if_prefix_has_completed_run, dated: 2026-12-04, reason: "rerun warning of a plain run, not a --resume decision", closes: "the rerun warning reads the verdict's Untracked and Complete"}
+      - {at: crates/rivet-pipeline/src/pipeline/keyset.rs::rehydrate_keyset_pages_probed, dated: 2026-12-04, reason: "keyset resume preamble lists the prefix itself", closes: "ADR-0041 step 2: the keyset preamble takes the verdict's listing and refuses Unreadable"}
+      - {at: crates/rivet-pipeline/src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
+      - {at: crates/rivet-pipeline/src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
   - id: run-set
     owner: crates/rivet-config/src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"
-    scope: [src/pipeline/, src/cli/, src/preflight/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/, crates/rivet-plan/src/plan/]
-    also_in: [src/pipeline/run_set.rs]
+    also_in: [crates/rivet-pipeline/src/pipeline/run_set.rs]
     bypass:
       - "backfill_recipe_names ("
       - "exports . iter ( ) . filter ( | e | e . name == name )"
@@ -74,21 +72,19 @@ seams:
       - "& export . tables , & export . table )"
       - ". table . iter ( ) . chain ("
     exceptions:
-      - {at: src/pipeline/cdc_job.rs::cdc_tables, dated: 2026-10-31, reason: "copy of the table and tables fold plus a multi flag, not reachable", closes: "cdc_captured_tables returns the multi flag after the gate"}
-      - {at: src/pipeline/cdc_job.rs::resolve_grants, dated: 2026-10-31, reason: "copy of the table and tables fold, not reachable", closes: "call cdc_captured_tables after the gate"}
-      - {at: src/pipeline/cdc_job.rs::run_cdc_inner, dated: 2026-10-31, reason: "copy of the table and tables fold plus a multi flag, not reachable", closes: "cdc_captured_tables returns the multi flag after the gate"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::cdc_tables, dated: 2026-10-31, reason: "copy of the table and tables fold plus a multi flag, not reachable", closes: "cdc_captured_tables returns the multi flag after the gate"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::resolve_grants, dated: 2026-10-31, reason: "copy of the table and tables fold, not reachable", closes: "call cdc_captured_tables after the gate"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::run_cdc_inner, dated: 2026-10-31, reason: "copy of the table and tables fold plus a multi flag, not reachable", closes: "cdc_captured_tables returns the multi flag after the gate"}
       - {at: src/preflight/cdc_health.rs::oracle_checks, dated: 2026-10-31, reason: "copy of the table and tables fold, not reachable", closes: "call cdc_captured_tables after the gate"}
   - id: run-closing
-    owner: src/pipeline/job.rs::ledger_begin_run
+    owner: crates/rivet-pipeline/src/pipeline/job.rs::ledger_begin_run
     reads: "the run-status row a run opens before its first write, and the failed or finished outcome every run closes once, with its notification"
-    scope: [src/pipeline/]
     bypass:
       - "begin_run_under_lease ("
     exceptions: []
   - id: run-still-writing
     owner: crates/rivet-load/src/load/staging.rs::bucket_writers
     reads: "which runs may still be writing into an export prefix: ledger rows, running markers, and a CDC run the ledger does not know"
-    scope: [crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/]
     bypass:
       - "ledger_writers ("
       - "active_running_run_ids ("
@@ -121,7 +117,6 @@ seams:
   - id: destination-credential
     owner: crates/rivet-config/src/config/destination_credential.rs::DestinationCredential
     reads: "the one credential a destination names: a GCS key file, S3 env keys or profile, Azure account key or SAS token, or anonymous"
-    scope: [crates/rivet-delivery/src/destination/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/]
     bypass:
       - "config . credentials_file"
       - "config . aws_profile"

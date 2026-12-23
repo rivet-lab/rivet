@@ -54,7 +54,7 @@ pub fn primary_key_or_empty(catalog: &mut dyn Catalog, table: &str) -> Result<Ve
 
 /// The answers of a scriptable catalog: the one fake the offline tests hand a `Source`.
 #[cfg(any(test, feature = "testkit"))]
-pub mod scripted;
+pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {

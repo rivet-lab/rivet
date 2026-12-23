@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::config::SourceType;
+use rivet::config::capability::RunnerCapabilities as _;
 use rivet::pipeline::BatchRunner;
 use rivet_scenarios::leftover;
 use rivet_scenarios::{UnitPhase, guarantees};

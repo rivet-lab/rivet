@@ -20,6 +20,7 @@ log = "0.4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
+rivet-env = { workspace = true }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -29,11 +30,12 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 regex = "1"
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
@@ -49,3 +51,4 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 undocumented_unsafe_blocks = "deny"
+disallowed_methods = "deny"

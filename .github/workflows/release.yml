@@ -39,8 +39,11 @@ jobs:
         run: cargo test --test invariants --test journal_invariants
       - name: Recovery tests
         run: cargo test --test recovery
-      - name: Compatibility matrix tests
-        run: cargo test --lib -- plan::validate::tests
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.138
+      - name: Compatibility matrix tests (red when the filter selects none)
+        run: cargo nextest run --lib --no-tests=fail -E 'test(/^plan::validate::tests::/)'
 
   publish-crate:
     name: Publish to crates.io

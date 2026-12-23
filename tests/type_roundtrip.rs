@@ -27,6 +27,8 @@ mod contract;
 mod csv_load;
 #[path = "type_roundtrip/duckdb_load.rs"]
 mod duckdb_load;
+#[path = "type_roundtrip/edge_bodies.rs"]
+mod edge_bodies;
 #[path = "type_roundtrip/helpers.rs"]
 mod helpers;
 #[path = "type_roundtrip/mysql_csv_roundtrip.rs"]

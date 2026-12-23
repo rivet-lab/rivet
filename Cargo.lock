@@ -3880,21 +3880,16 @@ dependencies = [
  "arrow",
  "arrow-schema",
  "atoi 3.1.1",
- "base64 0.22.1",
  "bytes",
  "chrono",
  "clap",
  "clap-markdown",
  "clap_complete",
- "console",
  "criterion",
  "csv",
  "env_logger",
  "futures-util",
- "indicatif",
- "libc",
  "log",
- "md-5 0.11.0",
  "mongodb",
  "mysql",
  "mysql_common",
@@ -3905,20 +3900,23 @@ dependencies = [
  "postgres",
  "proc-macro2",
  "proptest",
- "rand 0.10.3",
  "regex",
  "reqsign",
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-delivery",
+ "rivet-cli-env",
  "rivet-cli-load",
  "rivet-cli-load-bigquery",
  "rivet-cli-load-clickhouse",
  "rivet-cli-load-snowflake",
+ "rivet-cli-pipeline",
  "rivet-cli-plan",
  "rivet-cli-source",
+ "rivet-cli-source-mongo",
  "rivet-cli-source-mssql",
+ "rivet-cli-source-mysql",
  "rivet-cli-source-oracle",
  "rivet-cli-source-pg",
  "rivet-cli-state",
@@ -3929,6 +3927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "shlex",
  "simdutf8",
  "syn 3.0.9",
  "tempfile",
@@ -3959,6 +3958,7 @@ dependencies = [
  "reqsign",
  "reqwest",
  "rivet-cli-core",
+ "rivet-cli-env",
  "schemars",
  "serde",
  "serde_json",
@@ -3993,6 +3993,7 @@ dependencies = [
  "proptest",
  "reqsign",
  "reqwest",
+ "rivet-cli-env",
  "rsa",
  "rustix",
  "schemars",
@@ -4023,6 +4024,7 @@ dependencies = [
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rivet-cli-state",
  "serde",
  "serde_json",
@@ -4032,6 +4034,10 @@ dependencies = [
  "uuid",
  "xxhash-rust",
 ]
+
+[[package]]
+name = "rivet-cli-env"
+version = "0.34.0"
 
 [[package]]
 name = "rivet-cli-load"
@@ -4064,6 +4070,7 @@ dependencies = [
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rivet-cli-load",
  "rivet-cli-source",
  "serde_json",
@@ -4084,6 +4091,7 @@ dependencies = [
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rivet-cli-load",
  "rivet-cli-source",
  "serde_yaml_ng",
@@ -4101,6 +4109,7 @@ dependencies = [
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rivet-cli-load",
  "rivet-cli-source",
  "rsa",
@@ -4108,6 +4117,44 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "rivet-cli-pipeline"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "arrow-schema",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "console",
+ "csv",
+ "indicatif",
+ "libc",
+ "log",
+ "md-5 0.11.0",
+ "parquet",
+ "proptest",
+ "rand 0.10.3",
+ "reqwest",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-delivery",
+ "rivet-cli-env",
+ "rivet-cli-load",
+ "rivet-cli-plan",
+ "rivet-cli-source",
+ "rivet-cli-state",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4145,12 +4192,9 @@ dependencies = [
  "byteorder",
  "chrono",
  "flate2",
- "futures-util",
  "libc",
  "log",
- "mongodb",
  "mysql",
- "mysql_common",
  "parquet",
  "postgres",
  "postgres-types",
@@ -4158,14 +4202,30 @@ dependencies = [
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "simdutf8",
  "tempfile",
- "tokio",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-cli-source-mongo"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "futures-util",
+ "log",
+ "mongodb",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4186,6 +4246,27 @@ dependencies = [
  "tiberius",
  "tokio",
  "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "rivet-cli-source-mysql"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "mysql",
+ "mysql_common",
+ "rivet-cli-config",
+ "rivet-cli-core",
+ "rivet-cli-source",
+ "serde",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
  "uuid",
 ]
 
@@ -4222,6 +4303,7 @@ dependencies = [
  "rand 0.10.3",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rivet-cli-source",
  "serde_json",
  "simdutf8",
@@ -4242,6 +4324,7 @@ dependencies = [
  "regex",
  "rivet-cli-config",
  "rivet-cli-core",
+ "rivet-cli-env",
  "rusqlite",
  "serde",
  "serde_json",

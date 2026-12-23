@@ -8,24 +8,25 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod connect;
-pub mod source;
+pub mod facade;
+
+mod connect;
+mod source;
 
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
-pub(crate) use rivet_core::facade::host_env;
 pub(crate) use rivet_core::facade::secret;
 pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_budget;
-pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_num;
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_env::facade::host_env;

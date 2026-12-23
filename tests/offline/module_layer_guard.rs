@@ -8,6 +8,10 @@ use std::path::Path;
 /// Top-level modules of `src/` and every `crates/*/src/`, bottom layer first: (module, what the layer is for).
 const LAYERS: &[(&str, &str)] = &[
     ("engine", "the engine identity every layer names"),
+    (
+        "host_env",
+        "EnvVar, every env name the product reads, and the one module that reads the environment",
+    ),
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
@@ -22,10 +26,6 @@ const LAYERS: &[(&str, &str)] = &[
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
     (
-        "host_env",
-        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
-    ),
-    (
         "test_arrow",
         "the one unsized coercion to an Arrow array ref",
     ),
@@ -36,6 +36,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("scalar", "source scalar text parsed into typed bounds"),
     ("resource", "process memory sampling and limits"),
     ("workers", "the bounded executor every pool runs on"),
+    (
+        "runner",
+        "the crash points of the unit order and the batch runners",
+    ),
     ("url_text", "pure readers of the text of a connection URL"),
     (
         "unreachable",
@@ -67,6 +71,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
     ("mssql", "the SQL Server source engine crate"),
+    ("mysql", "the MySQL source engine crate"),
     (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",
@@ -109,6 +114,10 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("notify", "run notifications"),
     ("pipeline", "the coordinator that runs an export end to end"),
+    (
+        "pipeline_tests",
+        "the pipeline graded over the real engines",
+    ),
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),
@@ -1562,14 +1571,14 @@ fn scan_tree(
         .collect();
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
-        let aliases = module_aliases(
-            &u.found.paths.iter().collect::<Vec<_>>(),
-            u.root,
-            &modules,
-            &extern_self,
-        )
-        .unwrap_or_default();
-        for p in u.found.paths.iter().filter(|p| p.ctx.is_empty()) {
+        let paths: Vec<&PathRef> = u
+            .found
+            .paths
+            .iter()
+            .chain(u.found.gated.iter().flat_map(|g| &g.paths))
+            .collect();
+        let aliases = module_aliases(&paths, u.root, &modules, &extern_self).unwrap_or_default();
+        for p in paths.iter().filter(|p| p.ctx.is_empty()) {
             if let Some(name) = &p.bind {
                 root_names.insert(name, resolve_path(p, u.root, &aliases, &modules));
             }
@@ -1823,30 +1832,6 @@ fn dated(reason: &str) -> bool {
     })
 }
 
-/// Every reason a `core` module references a module outside `core` (code or test).
-fn core_verdict(refs: &[Reference], layers: &[&str], core: &[&str]) -> Vec<String> {
-    let mut errors = Vec::new();
-    for m in core.iter().filter(|m| !layers.contains(m)) {
-        errors.push(format!(
-            "rivet-core names `{m}`, which LAYERS does not place"
-        ));
-    }
-    for r in refs
-        .iter()
-        .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
-    {
-        errors.push(format!(
-            "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
-             rivet-core, pass it in from above, or move the test to `{}`",
-            place(r),
-            r.from,
-            r.item,
-            r.to
-        ));
-    }
-    errors
-}
-
 /// Every `#[cfg(test)]` item of `krate` (its modules `own`) a module outside it uses that the crate's `testkit` feature does not gate: the feature declares the rest, so no list pins them.
 fn testkit_item_verdict(refs: &[Reference], krate: &str, own: &[&str]) -> Vec<String> {
     let mut seen = BTreeSet::new();
@@ -1896,15 +1881,10 @@ fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<St
     }
     for m in layers.iter().filter(|m| !seen.contains(*m)) {
         errors.push(format!(
-            "`{m}` has no row in the ADR-0044 placement table: give it one, its crate decides what rivet-core may reference"
+            "`{m}` has no row in the ADR-0044 placement table: give it one, the table places every module in its crate"
         ));
     }
     errors
-}
-
-/// The modules the placement rows put in `rivet-core`, sorted.
-fn core_of(placements: &[(String, String)]) -> Vec<&str> {
-    modules_of(placements, "rivet-core")
 }
 
 /// The top-level module a placement row names: `source` for `source/oracle`.
@@ -2103,30 +2083,7 @@ fn module_cycles_are_the_pinned_ones() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
-#[test]
-fn rivet_core_references_nothing_outside_it() {
-    let (refs, unread) = all_references(&module_files());
-    assert_eq!(unread, Vec::<String>::new());
-    let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
-    let placements = tree_placements();
-    let core = core_of(&placements);
-    super::nonvacuity::require_enumerated(
-        core.len(),
-        10,
-        "rivet-core modules of the ADR-0044 placement table",
-        "adr_placements no longer reads the table",
-    );
-    for r in refs
-        .iter()
-        .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
-    {
-        println!("core-open | {}", place(r));
-    }
-    let errors = core_verdict(&refs, &layers, &core);
-    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
-}
-
-/// The repo-relative `src/` of the crate that holds the shared source code.
+/// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
 /// The engine module a library path sits in: `source::<engine>` and below, or an engine crate's top-level `<engine>` and below.
@@ -2346,7 +2303,6 @@ fn a_placement_table_missing_doubling_or_inventing_a_module_fails() {
             ("high".to_string(), "rivet".to_string()),
         ]
     );
-    assert_eq!(core_of(&placements), vec!["low", "mid"]);
     assert_eq!(
         placement_verdict(&placements, &["low", "mid", "high"]),
         Vec::<String>::new()
@@ -2354,7 +2310,7 @@ fn a_placement_table_missing_doubling_or_inventing_a_module_fails() {
     assert_eq!(
         placement_verdict(&placements[1..], &["low", "mid", "high"]),
         vec![
-            "`low` has no row in the ADR-0044 placement table: give it one, its crate decides what rivet-core may reference"
+            "`low` has no row in the ADR-0044 placement table: give it one, the table places every module in its crate"
         ]
     );
     let doubled = [placements.clone(), placements[..1].to_vec()].concat();
@@ -2535,29 +2491,6 @@ fn the_testkit_gate_has_exactly_one_shape() {
         unread[0].contains("names `testkit` and is not exactly"),
         "{unread:?}"
     );
-}
-
-#[test]
-fn a_core_reference_outside_core_is_named() {
-    let files = [
-        ("lib.rs", "pub mod low;\npub mod high;\n"),
-        (
-            "low.rs",
-            "pub fn a() {}\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
-        ),
-        ("high.rs", "pub fn up() {}\n"),
-    ];
-    let (refs, unread) = all_references(&in_memory_files(&files));
-    assert_eq!(unread, Vec::<String>::new());
-    let layers = ["low", "high", "lib"];
-    let errors = core_verdict(&refs, &layers, &["low"]);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].starts_with("low -> high::up at src/low.rs:3 (test): rivet-core module `low`"),
-        "{errors:?}"
-    );
-    let errors = core_verdict(&refs, &layers, &["low", "nowhere"]);
-    assert_eq!(errors.len(), 2, "{errors:?}");
 }
 
 /// The cycle verdict of an in-memory tree against `pins`.

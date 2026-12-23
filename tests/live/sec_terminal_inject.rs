@@ -1,6 +1,6 @@
 //! SEC-RED terminal-inject cluster.
 //!
-//! V9 (MEDIUM): `src/pipeline/parent_ui.rs` (the `run_ui` renderer, line ~392,
+//! V9 (MEDIUM): `crates/rivet-pipeline/src/pipeline/parent_ui.rs` (the `run_ui` renderer, line ~392,
 //! and the parallel-children child-stderr capture) re-emits child / IPC text —
 //! including attacker-controlled DB error strings — to the operator terminal
 //! with NO control-character stripping. A malicious (or compromised) source DB

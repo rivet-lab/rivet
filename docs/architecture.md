@@ -187,7 +187,7 @@ an inexplicably long-running query or session-state leak:
   connection and is not detected, so nothing but the warning depends on
   it: a batch connection sends no session-level `SET` at all.
 
-- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source/src/source/mysql/proxy.rs` is a pure
+- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source-mysql/src/mysql/proxy.rs` is a pure
   classifier over four signals, in this precedence order:
   1. `PROXYSQL INTERNAL SESSION` accepted as a query (strongest —
      ProxySQL intercepts this on its client port; vanilla MySQL returns
@@ -264,7 +264,7 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
-  host_env.rs             Env read seam for new reads; under test a process-global overlay replaces set_var
+  (crates/rivet-env)     EnvVar: every env name the product reads; the one crate that calls std::env::var
   test_num.rs             Test-only integer to float conversions
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
@@ -392,8 +392,8 @@ an existing module. Earlier moves (v0.5.3 → v0.6.0) reduced the
 number of multi-purpose files: `tuning.rs` (678 LoC) → `tuning/` (4
 files), `cli/mod.rs` (~1000 LoC) → `cli/` (4 files), `journal.rs`
 moved from `pipeline/` to a top-level crate module, and `mcp.rs` now
-ships as a separate `rivet-mcp` binary rather than a `rivet mcp`
-subcommand. The `source/` tree since grew from two flat driver files
+ships as a separate `rivet-mcp` binary rather than an `mcp`
+subcommand of `rivet`. The `source/` tree since grew from two flat driver files
 (`postgres.rs`, `mysql.rs`) into a per-engine directory each with its
 own `arrow_convert.rs` and `cdc.rs`, plus SQL Server (`mssql/`),
 MongoDB (`mongo/`), and the engine-neutral `cdc/` seam.

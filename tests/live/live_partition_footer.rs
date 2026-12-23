@@ -3,6 +3,7 @@
 //! and `n` is the number of distinct partitions the part really holds. Oracle: DuckDB
 //! reads the footers and counts the days itself; it shares no code with the writer.
 
+use crate::common::need::*;
 use crate::common::*;
 
 const ROWS: i64 = 5000;
@@ -26,7 +27,7 @@ fn seed() -> PgTable {
 /// DuckDB over every shipped part: at least `min_parts`, all rows present, and each
 /// part's note names exactly the distinct days that part holds.
 fn assert_every_part_notes_its_partitions(rig: &Rig, min_parts: usize) {
-    let glob = format!("{}/**/*.parquet", rig.oracle_dir());
+    let glob = format!("{}/**/*.parquet", rig.duckdb_dir());
     let rows = |sql: String| -> Vec<Vec<String>> {
         duckdb_run_sql_json(&sql)["rows"]
             .as_array()
@@ -80,6 +81,7 @@ fn assert_every_part_notes_its_partitions(rig: &Rig, min_parts: usize) {
 #[test]
 #[ignore = "live: requires docker compose postgres + the rivet-duckdb oracle"]
 fn the_single_runner_rotates_at_the_partition_budget_and_notes_every_part() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = seed();
     let rig = Rig::pg_batch(t.name()).duckdb_oracle().top_line(LOAD);
     rig.run_ok();
@@ -89,6 +91,7 @@ fn the_single_runner_rotates_at_the_partition_budget_and_notes_every_part() {
 #[test]
 #[ignore = "live: requires docker compose postgres + the rivet-duckdb oracle"]
 fn every_chunked_part_notes_its_partitions_sequential_and_parallel() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = seed();
     for parallel in ["parallel: 1", "parallel: 3"] {
         let rig = Rig::pg_batch(t.name())
@@ -106,6 +109,7 @@ fn every_chunked_part_notes_its_partitions_sequential_and_parallel() {
 #[test]
 #[ignore = "live: requires docker compose postgres + the rivet-duckdb oracle"]
 fn every_chunked_checkpoint_part_notes_its_partitions_sequential_and_parallel() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = seed();
     for parallel in ["parallel: 1", "parallel: 3"] {
         let rig = Rig::pg_batch(t.name())
@@ -124,6 +128,7 @@ fn every_chunked_checkpoint_part_notes_its_partitions_sequential_and_parallel() 
 #[test]
 #[ignore = "live: requires docker compose postgres + the rivet-duckdb oracle"]
 fn every_keyset_page_notes_its_partitions_sequential_and_parallel() {
+    let (_postgres, _duckdb) = needs::<(Postgres, DuckDb)>();
     let t = seed();
     for parallel in ["parallel: 1", "parallel: 3"] {
         let rig = Rig::pg_batch(t.name())
@@ -149,9 +154,10 @@ const CDC_LOAD: &str = "load: { target: bigquery, project: p, dataset: d, layout
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW) + the rivet-duckdb oracle"]
 fn mysql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partitions() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     use mysql::prelude::Queryable as _;
     let tbl = unique_name("pfooter_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -177,17 +183,18 @@ fn mysql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_par
 #[test]
 #[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partitions() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     let tbl = unique_name("pfooter_pg");
     let slot = unique_name("rivet_pfooter_slot");
     let _slot = Slot::new(slot.clone());
     let mut c =
-        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect postgres");
+        postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, created_at DATE NOT NULL, p TEXT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).duckdb_oracle().top_line(CDC_LOAD);
     rig.run_ok(); // creates the slot
     c.batch_execute(&format!(
@@ -202,6 +209,7 @@ fn pg_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partit
 #[test]
 #[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent + the rivet-duckdb oracle"]
 fn mssql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partitions() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("pfooter_ms");
     let ci = format!("dbo_{table}");
@@ -234,6 +242,7 @@ fn mssql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_par
 #[test]
 #[ignore = "live: requires docker compose mongo-rs + the rivet-duckdb oracle"]
 fn mongo_cdc_says_its_parts_cannot_be_budgeted_by_a_declared_partition() {
+    let (_mongo_rs, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let rs_port = mongo_rs_port();
     let db = unique_name("pfooter_mongo");
     let m = MongoTest::connect(rs_port, &db);
@@ -253,7 +262,7 @@ fn mongo_cdc_says_its_parts_cannot_be_budgeted_by_a_declared_partition() {
         "the unbudgeted parts must be said:\n{said}"
     );
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("1"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("1"),
         "the change is still captured"
     );
 }

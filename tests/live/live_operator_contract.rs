@@ -7,7 +7,7 @@
 //! source, and the engine's own catalog. Refusals with a remedy go through `Rig::refuses_twice_then`;
 //! a CDC stream that cannot continue goes through `Rig::refuses_twice_and_walks_out`.
 
-use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -1464,6 +1464,7 @@ fn one_export_name_on_two_sources() {
     let Some(state) = pg_state_url() else {
         return;
     };
+    let _stand = needs::<(Postgres, Mysql, PostgresState)>();
     let name = unique_name("oc_twosrc");
     let (pg_table, _pg) = id_v_table(SqlEngine::Pg, "oc_twosrc", ROWS);
     let (my_table, _my) = id_v_table(SqlEngine::Mysql, "oc_twosrc", ROWS);
@@ -1632,6 +1633,7 @@ fn checkpoint_stream(kind: SourceType, tag: &str) -> (Box<dyn std::any::Any>, Cd
 
 /// RIVET_SOURCE_CDC_CHECKPOINT_SHARED on the source `kind`: a second config of the stream (its own export, destination and slot, one checkpoint) read the checkpoint first; this export is refused on every attempt, its own checkpoint or the other config deleted delivers, the shared file deleted does not.
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType) {
+    needs_stream::<()>(kind);
     let (_serial, mut s) = checkpoint_stream(kind, "oc_ckshare");
     s.insert(1);
     s.settle();
@@ -1733,6 +1735,7 @@ fn cdc_command_is_refused_an_export_checkpoint(mut s: CdcScenario) {
 
 /// The operator-contract row `rivet_cdc_command_on_an_export_checkpoint` on the source `kind`.
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             cdc_command_is_refused_an_export_checkpoint(CdcScenario::pg_with(
@@ -1890,7 +1893,7 @@ fn plan_refused_and_unsealed(rig: Rig, want: Refused) {
 
 /// Mac report E: `doctor` is not green for a CDC export on a server whose `wal_level` the run refuses.
 fn doctor_agrees_on_a_server_without_logical_wal() {
-    let _pg = needs::<Postgres>();
+    needs::<(Postgres, PostgresCdc)>();
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
@@ -2585,6 +2588,7 @@ fn an_unmeetable_content_verify_is_refused_before_the_run_s3() {
 
 /// The operator-contract row `unmeetable_content_verify_baseline` on the source `kind`.
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             unmeetable_content_verify_baseline(CdcScenario::pg_with(
@@ -2798,6 +2802,7 @@ fn plan_refuses_a_password_the_source_rejects(kind: SourceType) {
 fn an_unusable_state_url_is_refused_and_each_remedy_runs(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
+            needs::<(Postgres, PostgresState)>();
             let (table, _guard) = id_v_table(SqlEngine::Pg, "oc_stateurl", 10);
             let state = ScratchStateDb::new("oc_stateurl");
             unusable_state_url_on(SqlEngine::Pg.rig(&table), Some(&state.url()));
@@ -2821,6 +2826,7 @@ fn an_unusable_state_url_is_refused_and_each_remedy_runs(kind: SourceType) {
 
 /// The operator-contract row `corrupt_checkpoint_code` on the source `kind`.
 fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             corrupt_checkpoint_is_refused_by_code(
@@ -2866,6 +2872,7 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
 
 /// The operator-contract row `cdc_run_in_progress_code` on the source `kind`.
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             second_cdc_run_beside_a_live_one(CdcScenario::pg(
@@ -2897,6 +2904,7 @@ fn a_second_cdc_run_beside_a_live_one_is_refused_by_code(kind: SourceType) {
 
 /// The operator-contract row `cdc_truncate_code` on the source `kind`.
 fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let said = truncate_is_refused_by_code(
@@ -2932,32 +2940,38 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
 fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
+            needs_stream::<()>(kind);
             pg_dropped_slot_is_refused_by_code(false);
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
+            needs::<(MysqlPrimary, MysqlReplica)>();
             let _serial = cross_process_serial("mysql_replica");
             mysql_binlogs_purged_past_the_checkpoint(false);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
+            needs_stream::<()>(kind);
             let _serial = cross_process_serial("mssql_cdc");
             mssql_cleanup_past_the_checkpoint(false);
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => no_cell(kind),
         LiveSource::Mongo => {
+            needs::<()>();
             mongo_oplog_rolled_past_the_checkpoint(false);
         }
     }
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     pg_cdc_missing_table_leaves_no_slot(true);
 }
 
 /// The operator-contract row `refused_changes_only_cdc_run_leaves_a_slot` on the source `kind`.
 fn a_refused_cdc_run_leaves_no_checkpoint(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             pg_cdc_missing_table_leaves_no_slot(false);
@@ -2972,6 +2986,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint(kind: SourceType) {
 
 /// The operator-contract row `first_cdc_run_refused_after_its_anchor` on the source `kind`.
 fn a_first_cdc_run_refused_after_its_anchor_releases_it(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             pg_cdc_first_run_refused_after_the_anchor_releases_it();
@@ -3238,9 +3253,11 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
             doctor_agrees_on_a_server_without_logical_wal();
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
+            needs::<(MysqlPrimary, MysqlReplicaNolog)>();
             doctor_is_not_green_where_the_cdc_run_refuses_on_mysql()
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
+            needs_stream::<()>(kind);
             let _serial = cross_process_serial("mssql_cdc");
             let table = unique_name("oc_nocap");
             mssql_cdc_exec(&format!(
@@ -3257,6 +3274,7 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
+            needs_stream::<()>(kind);
             let _serial = cross_process_serial("oracle_cdc");
             let t = OracleTable::create("oc_nolog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
             ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
@@ -3575,19 +3593,23 @@ fn check_refuses_a_collection_that_does_not_exist_as_run_does_mongo() {
 fn retained_changes_removed_after_a_changes_run_are_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
+            needs_stream::<()>(kind);
             pg_dropped_slot_is_refused_by_code(true);
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
+            needs::<(MysqlPrimary, MysqlReplica)>();
             let _serial = cross_process_serial("mysql_replica");
             mysql_binlogs_purged_past_the_checkpoint(true);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
+            needs_stream::<()>(kind);
             let _serial = cross_process_serial("mssql_cdc");
             mssql_cleanup_past_the_checkpoint(true);
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => no_cell(kind),
         LiveSource::Mongo => {
+            needs::<()>();
             mongo_oplog_rolled_past_the_checkpoint(true);
         }
     }
@@ -3623,11 +3645,11 @@ fn oracle_walk_out_of(mut s: CdcScenario, code: &'static str) {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn a_nameless_backlog_is_refused_by_code_mysql() {
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable as _;
-    let _serial = quiet_window_guard();
     let (root_url, mut c, t) = crate::live_cdc::row_metadata_fixture("oc_nameless");
     let table = t.1.clone();
-    let _meta = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+    let _meta = crate::live_cdc::RowMetadata::set(&mysql, &root_url, "FULL");
     c.query_drop(format!("INSERT INTO {table} VALUES (1,'AAA','BBB')"))
         .unwrap();
     let mut rig = Rig::mysql_cdc(&table)
@@ -3943,8 +3965,9 @@ fn a_coded_failure_in_one_worker_keeps_its_code_mongo() {
 
 /// A captured cell the stream cannot carry (`NaN` into a NUMERIC column) is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; the checkpoint deleted alone meets the cell again; "leave the column out of the capture" (the column dropped at the source) and the re-baseline recipe as printed deliver the source.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let mut s = CdcScenario::pg_with(
         "oc_nan",
         "id BIGINT PRIMARY KEY, v BIGINT, n NUMERIC(18, 2)",
@@ -3969,7 +3992,7 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                 "leave the column out of the capture",
                 Then::DeliversTheSource,
                 move |r| {
-                    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
                         .expect("connect postgres-cdc")
                         .batch_execute(&format!("ALTER TABLE {table} DROP COLUMN n"))
                         .expect("leave the column out at the source");
@@ -4036,8 +4059,9 @@ fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String)
 
 /// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let sentence =
@@ -4060,8 +4084,9 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
 
 /// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let sentence = "If a re-baseline already ran before the slot was dropped";
@@ -4106,8 +4131,9 @@ fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgr
 
 /// MySQL: a `BIT(64)` with bit 63 set is delivered by a stream as the UInt64 the source holds, and the rig oracle grades the delivered rows against the source.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bit64_value_with_bit_63_in_a_stream_is_delivered_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with(
         "oc_bit",
         "id BIGINT PRIMARY KEY, v BIGINT, b BIT(64)",
@@ -4139,8 +4165,9 @@ fn a_bit64_value_with_bit_63_in_a_stream_is_delivered_mysql() {
 
 /// MySQL: a binary-charset ENUM whose label is bytes MySQL writes as the hex literal `x'f09f9a80'` is delivered by a stream, its label read from the binlog table map, and the rig oracle grades the delivered rows against the source.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with(
         "oc_enum_hex",
         "id BIGINT PRIMARY KEY, v BIGINT, e ENUM(0xF09F9A80) CHARACTER SET binary",
@@ -4185,6 +4212,7 @@ fn checkpoint_identity(kind: SourceType) -> Option<(&'static str, &'static str)>
 
 /// A checkpoint of the source `kind` whose identity names another server is refused as `RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT` (exit 5) on every run; the checkpoint deleted alone is refused under the baseline; the re-baseline recipe as printed delivers the source.
 fn a_checkpoint_of_another_server_is_refused_by_code(kind: SourceType) {
+    needs_stream::<()>(kind);
     let Some((field, foreign)) = checkpoint_identity(kind) else {
         no_cell(kind)
     };
@@ -4212,8 +4240,9 @@ fn a_checkpoint_of_another_server_is_refused_by_code(kind: SourceType) {
 /// RESULTS 17 (Oracle): a checkpoint whose SCN the retained redo no longer reaches is refused as `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) on every run; the re-baseline delivers the source.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let s = oracle_stream_with_a_change_waiting("oc_ogap", |r| r);
     rewrite_checkpoint(&s.rig.checkpoint(), |v| v["low_water"] = "1".into());
@@ -4223,8 +4252,9 @@ fn a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle() {
 /// Oracle: a change written before an ALTER is refused as `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) on every run, nothing delivered; the re-baseline (anchored past the ALTER) delivers the source.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn a_change_older_than_an_alter_is_refused_by_code_oracle() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let s = oracle_stream_with_a_change_waiting("oc_oalt", |r| r);
     ora_exec(&format!("ALTER TABLE {} ADD (w NUMBER(18))", s.table));
@@ -4250,6 +4280,7 @@ fn doctor_is_not_green_where_the_cdc_run_refuses_on_mysql() {
 
 /// The operator-contract row `cdc_stdout_emits_each_change_once` on the source `kind`.
 fn cdc_to_stdout_emits_each_change_once(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             cdc_stdout_emits_each_change_once(CdcScenario::pg_with(
@@ -4381,6 +4412,7 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
 
 /// The operator-contract row `cdc_stdout_refuses_a_partial_image` on the source `kind`.
 fn cdc_to_stdout_refuses_a_partial_image(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
         LiveSource::Sql(SqlEngine::Mysql) => {
@@ -4542,8 +4574,9 @@ fn cdc_files_refuse_a_partial_image_mysql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_to_files_refuses_a_partial_before_image_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     for surface in [FileSurface::CdcOutputCsv, FileSurface::RunModeCdc] {
         cdc_files_refuse_a_partial_image_mysql(surface, "NOBLOB", "b = 'B1x'", "B1x");
         cdc_files_refuse_a_partial_image_mysql(
@@ -4562,8 +4595,9 @@ fn cdc_to_files_refuses_a_partial_before_image_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_to_files_still_refuses_a_partial_after_image_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     for surface in [FileSurface::CdcOutputCsv, FileSurface::RunModeCdc] {
         cdc_files_refuse_a_partial_image_mysql(surface, "MINIMAL", "c = 'C1x'", "C1x");
         cdc_files_refuse_a_partial_image_mysql(surface, "NOBLOB", "c = 'C1x'", "C1x");
@@ -4668,6 +4702,7 @@ fn the_config_init_writes_runs_chunked(kind: SourceType) {
 
 /// The operator-contract row `init_config_runs_cdc` on the source `kind`.
 fn the_config_init_writes_runs_cdc(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let mut s =
@@ -4726,6 +4761,7 @@ fn the_config_init_writes_runs_cdc_on_mssql() {
 #[test]
 #[ignore = "live+gate-only: the cdc-standby pair (dev/pytools/cdc_stand)"]
 fn the_config_init_writes_runs_cdc_on_a_standby_postgres() {
+    let (_primary, _standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     let tbl = unique_name("oc_inits");
     let mut p = postgres::Client::connect(PG_STANDBY_PRIMARY_URL, postgres::NoTls)
         .expect("connect the cdc-standby primary");
@@ -4773,11 +4809,13 @@ fn a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle() {
 #[test]
 #[ignore = "live+gate-only: the cdc-standby pair (dev/pytools/cdc_stand)"]
 fn a_bounded_cdc_run_refused_on_a_standby_leaves_nothing_and_its_remedy_runs_postgres() {
+    let (_primary, _standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
     standby_refusal_leaves_nothing_and_its_remedy_runs();
 }
 
 /// The operator-contract row `cdc_run_ledger_row` on the source `kind`.
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(kind: SourceType) {
+    needs_stream::<()>(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             cdc_run_over_a_state_that_refuses_its_ledger_row(CdcScenario::pg(
@@ -6855,7 +6893,7 @@ fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mss
 
 #[test]
 #[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
-fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo() {
+fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
     let _driven = Driven::gate_only(SourceType::Mongo);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mongo)
 }

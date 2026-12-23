@@ -1112,7 +1112,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     if rc != 0:
         return "FAIL", f"cargo mutants --list exited {rc}: cannot tell 'no mutants' from a broken tool; log {listing}"
     count = sum(1 for line in listing.read_text().splitlines() if line.strip())
-    budget = int(re.search(r"MUTANTS_DIFF_BUDGET:\s*(\d+)", (ROOT / ".github/workflows/ci.yml").read_text()).group(1))
+    budget = int(re.search(r"MUTANTS_DIFF_BUDGET:\s*(\d+)", (ROOT / ".github/workflows/mutants.yml").read_text()).group(1))
     if count == 0:
         return "PASS", "0 mutants in the diff"
     if count > budget:
@@ -2002,7 +2002,7 @@ def self_test() -> int:
         names = [r[0] for r in branch_rows("HEAD", None, expiry=True)]
     assert "review dates" in names and asked == [True], f"the branch rules carry the review-dates row, graded as asked: {names} {asked}"
 
-    seam = ["crates/rivet-source/src/source/mysql/arrow_convert.rs", "tests/a.rs"]
+    seam = ["crates/rivet-source-mysql/src/mysql/arrow_convert.rs", "tests/a.rs"]
     full = ("## Invariants\n| # | touches |\n|---|---|\n| I1 | no credential |\n- I2: refused by code\n- I3: not applicable\n"
             "- I4: coded\n- I5: not applicable\n## Evidence\nx\n")
     assert invariants_verdict(["tests/a.rs", "dev/x.py"], "")[0] == "N/A", "a change off the seams needs no section"

@@ -5,11 +5,12 @@
 use postgres::{Client as PgClient, NoTls};
 
 use super::env::POSTGRES_URL;
+use super::need::{self, Sole};
 use super::unique_name;
 use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
-/// failure with the driver's message — callers should call `require_alive`
+/// failure with the driver's message — callers declare `needs::<Postgres>()`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
     super::drove(SourceType::Postgres);
@@ -290,7 +291,12 @@ impl PgSetting {
     /// failure and is a fixture breaking its neighbours. A caller must gate itself
     /// (an env var plus `--test-threads=1`) or not use this variant. `set` is free
     /// of the problem entirely, so prefer it whenever the setting is reloadable.
-    pub fn set_with_restart(name: &str, value: &str, container: &'static str) -> Self {
+    pub fn set_with_restart(
+        _alone: &Sole<need::PostgresCdc>,
+        name: &str,
+        value: &str,
+        container: &'static str,
+    ) -> Self {
         Self::apply(name, value);
         restart(container);
         Self {

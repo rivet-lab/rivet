@@ -1,6 +1,6 @@
 # Durability-ordering matrix: the destination artifact is the loader's source of truth (ADR-0001), so the delivery position (cursor / slot-ack) advances only after the destination manifest is durable, and the canonical manifest.json + _SUCCESS stay a consistent pair.
 # Every `test:` asserts manifest-driven (only parts a Success manifest declares, as `rivet load` reads), never a parquet glob, which masks the orphan class.
-# The columns are `BatchRunner::ALL` (src/pipeline/unit_driver.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs. A cell is exactly one of:
+# The columns are `BatchRunner::ALL` (crates/rivet-core/src/runner.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs. A cell is exactly one of:
 #   test: <fn>      a test guards it (the guard asserts <fn> exists in src/ or tests/).
 #   guarantee: <Id> a variant of `Guarantee` in tests/scenarios/src/lib.rs that a boundary body declares.
 #   na:   <why>     the invariant is structurally absent for this runner.

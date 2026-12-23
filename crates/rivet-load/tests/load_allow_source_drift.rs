@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet_delivery::manifest::{
+use rivet_delivery::facade::manifest::{
     ExtractionMetadata, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest,
 };

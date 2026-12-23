@@ -244,7 +244,12 @@ fn the_type_coverage_fixture_and_its_driver_exist() {
          from tests/live/chunking_stand.rs — a renamed or deleted test leaves the ledger \
          asserting coverage that nothing produces."
     );
-    for eng in ["postgres", "mysql", "mssql"] {
+    let engines = [
+        ("postgres", "TIMESTAMPTZ"),
+        ("mysql", "TIMESTAMP"),
+        ("mssql", "DATETIMEOFFSET"),
+    ];
+    for (eng, _) in engines {
         assert!(
             stand.contains(&format!("stand_type_matrix_every_consumer_{eng}")),
             "engine `{eng}` has no value-consumer test. The production failure this guards \
@@ -256,13 +261,10 @@ fn the_type_coverage_fixture_and_its_driver_exist() {
     // The fixture: the golden type matrix must carry a TIMEZONE-AWARE timestamp,
     // the shape that broke. Checked per engine because the seeds are separate
     // files and can drift apart (they did: `dbo.orders` had two owners).
-    for (seed, needle) in [
-        ("seeds/generated/mysql.sql", "TIMESTAMP"),
-        ("seeds/generated/postgres.sql", "TIMESTAMPTZ"),
-        ("seeds/generated/mssql.sql", "DATETIMEOFFSET"),
-    ] {
+    for (eng, needle) in engines {
+        let seed = format!("seeds/generated/{eng}.sql");
         let text =
-            fs::read_to_string(root.join(seed)).unwrap_or_else(|e| panic!("read {seed}: {e}"));
+            fs::read_to_string(root.join(&seed)).unwrap_or_else(|e| panic!("read {seed}: {e}"));
         // Slice from the CREATE TABLE to its closing paren. Splitting on the
         // bare word picks up comments and INSERTs — the first draft did, and
         // reported PostgreSQL as missing a column it has carried all along.

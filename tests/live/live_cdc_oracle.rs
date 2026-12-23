@@ -11,14 +11,15 @@
 //!     docker compose --profile cdc --profile loaders up -d mysql-cdc duckdb clickhouse
 //!     cargo test --test live_suite -- --ignored
 
-use crate::common::need::{DuckDb, MongoRs, MssqlCdc, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
 #[test]
 #[ignore = "live+loaders: requires mysql-cdc + duckdb + clickhouse; reads the CDC parquet through both"]
 fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let (mysql_cdc, _clickhouse, _duckdb) = needs::<(MysqlCdc, ClickHouse, DuckDb)>();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -102,53 +103,39 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     assert_eq!(meta["k"], 1, "duckdb: json column round-trips");
 
     // ---- ClickHouse oracle: file() over the path relative to /work ----
-    // ClickHouse is flaky to keep alive on some Docker hosts (exits 133 within
-    // seconds locally); validate it when the server is reachable — which it always
-    // is on nightly's Linux runner. The DuckDB oracle above already covers the core
-    // "an external engine reads the CDC parquet correctly" claim.
-    let reachable = tcp_open(clickhouse_http_addr());
-    if reachable {
-        let rel = container.trim_start_matches("/work/");
-        let cj = clickhouse_run_sql_json(&format!(
-            "SELECT toString(amount) AS amount, toString(n) AS n, toString(meta) AS meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
-        ));
-        assert_eq!(
-            cj[0]["amount"].as_str().unwrap(),
-            "12.34",
-            "clickhouse: decimal value"
-        );
-        assert_eq!(
-            cj[0]["n"].as_str().unwrap(),
-            "9000000000",
-            "clickhouse: bigint value"
-        );
-        let cmeta: serde_json::Value =
-            serde_json::from_str(cj[0]["meta"].as_str().expect("meta string"))
-                .expect("clickhouse meta is JSON");
-        assert_eq!(cmeta["k"], 1, "clickhouse: json column round-trips");
-    } else {
-        // A PARTIAL skip — DuckDB already validated above, so the test is not
-        // vacuous. Still marked, because a lane counting coverage should see that
-        // one of the two independent readers did not run.
-        skip_live(
-            "ClickHouse unreachable (:8123) — the ClickHouse half of the oracle did \
-             not run. DuckDB validated above; ClickHouse runs on nightly's Linux runner.",
-        );
-    }
+    let rel = container.trim_start_matches("/work/");
+    let cj = clickhouse_run_sql_json(&format!(
+        "SELECT toString(amount) AS amount, toString(n) AS n, toString(meta) AS meta FROM file('{rel}/*.parquet', 'Parquet') WHERE id = 1"
+    ));
+    assert_eq!(
+        cj[0]["amount"].as_str().unwrap(),
+        "12.34",
+        "clickhouse: decimal value"
+    );
+    assert_eq!(
+        cj[0]["n"].as_str().unwrap(),
+        "9000000000",
+        "clickhouse: bigint value"
+    );
+    let cmeta: serde_json::Value =
+        serde_json::from_str(cj[0]["meta"].as_str().expect("meta string"))
+            .expect("clickhouse meta is JSON");
+    assert_eq!(cmeta["k"], 1, "clickhouse: json column round-trips");
 
     let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
 }
 
 // M5 — the full-surface cross-oracle, repo-native (the campaign's /tmp shell
 // sweep, promoted to a test that nightly runs). One MySQL all-types table
-// goes through CDC AND batch; DuckDB and (when alive) ClickHouse each read
+// goes through CDC AND batch; DuckDB and ClickHouse each read
 // BOTH parquets; every metric must agree across all readings AND equal a
 // formula-derived LITERAL — the readers agreeing with each other is not
 // enough (they could agree on the same corruption); the literal anchors them.
 #[test]
 #[ignore = "live+loaders: cdc + loaders profiles (nightly); full-surface via_duckdb + clickhouse"]
 fn cdc_full_surface_cross_oracle_matches_literals() {
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let (mysql_cdc, _clickhouse, _duckdb) = needs::<(MysqlCdc, ClickHouse, DuckDb)>();
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -200,7 +187,7 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
     let batch_rig = Rig::mysql_batch(&format!("{table}_batch"))
         .no_oracle("query export over YEAR/BIT: a query exposes no catalog type, and the scanner reads YEAR as INTEGER and BIT as BLOB")
         .query(&format!("SELECT * FROM {table}"))
-        .source_url(mysql_cdc_url())
+        .source_url(&mysql_cdc.url())
         .dest_path(batch_dir.clone());
     let res = batch_rig.run_args(&[]);
     assert!(
@@ -282,7 +269,6 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
         ),
     ];
 
-    let ch_alive = tcp_open(clickhouse_http_addr());
     for (name, duck, ch, want) in metrics {
         for (side, dir_host, dir_cont) in [
             ("cdc", &cdc_dir, format!("{container}/cdc")),
@@ -301,36 +287,34 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
                 *want,
                 "duckdb/{side}/{name}: expected the literal"
             );
-            if ch_alive {
-                let rel = dir_cont.trim_start_matches("/work/");
-                // The decimal TEXT rendering depends on a session default
-                // that flipped between ClickHouse versions
-                // (output_format_decimal_trailing_zeros: local image renders
-                // "…0000", newer CI image renders bare) — pin it, per the
-                // session-state-dependent-rendering rule.
-                // toString() on the SQL side: newer ClickHouse emits
-                // decimals as JSON NUMBERS (older quoted them as strings), and
-                // the number path re-renders through f64, eating the '.0000'
-                // scale digits. A SQL-side string is version-stable and keeps
-                // the full scale.
-                let cj = clickhouse_run_sql_json(&format!(
-                    "SELECT toString({ch}) AS v FROM file('{rel}/*.parquet', Parquet) \
+            let rel = dir_cont.trim_start_matches("/work/");
+            // The decimal TEXT rendering depends on a session default
+            // that flipped between ClickHouse versions
+            // (output_format_decimal_trailing_zeros: local image renders
+            // "…0000", newer CI image renders bare) — pin it, per the
+            // session-state-dependent-rendering rule.
+            // toString() on the SQL side: newer ClickHouse emits
+            // decimals as JSON NUMBERS (older quoted them as strings), and
+            // the number path re-renders through f64, eating the '.0000'
+            // scale digits. A SQL-side string is version-stable and keeps
+            // the full scale.
+            let cj = clickhouse_run_sql_json(&format!(
+                "SELECT toString({ch}) AS v FROM file('{rel}/*.parquet', Parquet) \
                      SETTINGS output_format_decimal_trailing_zeros = 1"
-                ));
-                let got = cj[0]["v"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| cj[0]["v"].to_string());
-                // Compare by VALUE: ClickHouse's decimal→text scale digits
-                // moved across 24.8 patch builds (five CI rounds of literal
-                // chasing), while the duckdb leg keeps the exact-literal
-                // assertion. Trailing fractional zeros carry no value.
-                assert_eq!(
-                    norm_decimal(&got),
-                    norm_decimal(want),
-                    "clickhouse/{side}/{name}: expected the value (got '{got}', want '{want}')"
-                );
-            }
+            ));
+            let got = cj[0]["v"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| cj[0]["v"].to_string());
+            // Compare by VALUE: ClickHouse's decimal→text scale digits
+            // moved across 24.8 patch builds (five CI rounds of literal
+            // chasing), while the duckdb leg keeps the exact-literal
+            // assertion. Trailing fractional zeros carry no value.
+            assert_eq!(
+                norm_decimal(&got),
+                norm_decimal(want),
+                "clickhouse/{side}/{name}: expected the value (got '{got}', want '{want}')"
+            );
         }
     }
 }

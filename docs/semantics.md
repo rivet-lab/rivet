@@ -111,7 +111,7 @@ lease (an `flock` beside a SQLite state DB, a session advisory lock on a Postgre
 one) for as long as the process lives, and the OS releases it when the process
 dies, `kill -9` included. A second run of the same export while the first is alive
 is refused (`RIVET_STATE_RUN_IN_PROGRESS`, exit 2: retry once the first ends), whatever the mode, and so are
-`rivet repair --execute` and the `rivet state reset*` commands for that export.
+`rivet repair --execute`, `rivet state reset` and `rivet state reset-chunks` for that export.
 So when a plain run finds a chunk-checkpoint run still in progress:
 
 - **its process is gone** (the lease is free): the run resumes it, exactly as
@@ -230,4 +230,4 @@ The invariants on this page are exercised by:
 - [tests/live/live_retry_and_faults.rs](https://github.com/rivet-lab/rivet/blob/main/tests/live/live_retry_and_faults.rs) — retry classification under injected faults.
 - [tests/live/live_reconcile_repair.rs](https://github.com/rivet-lab/rivet/blob/main/tests/live/live_reconcile_repair.rs) — reconcile / repair end-to-end.
 
-Invariants and recovery suites run as **named semantic gates** in PR CI ([.github/workflows/ci.yml](https://github.com/rivet-lab/rivet/blob/main/.github/workflows/ci.yml)). Branch protection blocks merges on regression. See [reliability-matrix.md](reliability-matrix.md) for the full coverage matrix.
+Invariants and recovery suites run in the `Tests` check ([.github/workflows/ci.yml](https://github.com/rivet-lab/rivet/blob/main/.github/workflows/ci.yml)): a pull request runs the crates it affects, the merge queue runs every one. Branch protection blocks merges on regression. See [reliability-matrix.md](reliability-matrix.md) for the full coverage matrix.

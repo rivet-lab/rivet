@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -162,8 +163,9 @@ fn changes(parts: &[arrow::record_batch::RecordBatch]) -> Vec<(String, i64, Stri
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
-fn a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql() {
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg");
     let _table = MysqlCdcTable(table.clone());
     let mut c = root();
@@ -233,8 +235,9 @@ fn a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg_key");
     let _table = MysqlCdcTable(table.clone());
     root()
@@ -309,8 +312,9 @@ fn assert_no_hidden(parts: &[arrow::record_batch::RecordBatch], what: &str) -> V
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_batch");
     let user = GrantUser::select_only(&table, "id, name");
     for (mode, lines) in [
@@ -345,8 +349,9 @@ fn a_column_grant_account_reads_only_its_columns_in_every_batch_mode_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_grant_account_backfills_through_its_recipes_without_a_hidden_column_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_bf");
     let user = GrantUser::new(&table, "id, name");
     let rig = Rig::mysql_cdc(&table)
@@ -639,8 +644,9 @@ fn a_login_time_grant_change_after_an_earlier_re_read_stops_an_open_run(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_database_level_revoke_after_an_earlier_re_read_stops_an_open_run_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_login_time_grant_change_after_an_earlier_re_read_stops_an_open_run(
         "cg_dbl",
         |table| {
@@ -658,8 +664,9 @@ fn a_database_level_revoke_after_an_earlier_re_read_stops_an_open_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_default_role_taken_away_after_an_earlier_re_read_stops_an_open_run_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_login_time_grant_change_after_an_earlier_re_read_stops_an_open_run(
         "cg_drl",
         GrantUser::with_default_role,
@@ -668,8 +675,9 @@ fn a_default_role_taken_away_after_an_earlier_re_read_stops_an_open_run_mysql() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_revoke_during_a_continuous_run_is_refused_by_name_before_the_column_leaves_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_revoke_naming_the_table_is_refused_by_name_before_the_column_leaves(
         "cg_rev",
         |table, user| format!("REVOKE SELECT (pass) ON rivet.{table} FROM '{user}'@'%'"),
@@ -677,8 +685,9 @@ fn a_column_revoke_during_a_continuous_run_is_refused_by_name_before_the_column_
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_revoke_behind_a_line_comment_in_an_executable_comment_is_refused_by_name_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_revoke_naming_the_table_is_refused_by_name_before_the_column_leaves(
         "cg_revl",
         |table, user| {
@@ -688,8 +697,9 @@ fn a_column_revoke_behind_a_line_comment_in_an_executable_comment_is_refused_by_
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_revoke_written_as_an_executable_comment_is_refused_by_name_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_revoke_naming_the_table_is_refused_by_name_before_the_column_leaves(
         "cg_revx",
         |table, user| {
@@ -715,8 +725,9 @@ fn delivered_columns(rig: &Rig) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_full_grant_account_delivers_the_columns_select_star_does_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg_inv");
     let _table = MysqlCdcTable(table.clone());
     let mut c = root();
@@ -770,8 +781,9 @@ fn a_full_grant_account_delivers_the_columns_select_star_does_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mode_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_auth");
     let user = GrantUser::select_only(&table, "id, name");
     let denied = user.url().replace(":pw@", ":wrong@");
@@ -817,8 +829,9 @@ fn seeded_with_blob(label: &str) -> (String, MysqlCdcTable) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_partial_row_image_is_refused_before_it_is_projected_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     type Case = (&'static str, &'static str, bool, fn(&str) -> String);
     let cases: [Case; 4] = [
         ("MINIMAL", "insert", false, |t| {
@@ -904,9 +917,10 @@ fn a_partial_row_image_is_refused_before_it_is_projected_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_partial_image_of_an_uncaptured_table_and_a_full_one_of_a_captured_table_are_delivered_as_before_mysql()
  {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_nb");
     let (other, _other) = seeded("cg_nb_other");
     let user = GrantUser::new(&table, "id, name");
@@ -951,9 +965,10 @@ impl Drop for OtherDb {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_qualified_table_does_not_capture_a_table_named_by_its_qualified_string_in_another_database_mysql()
  {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg_q");
     let _table = MysqlCdcTable(table.clone());
     let other = OtherDb(unique_name("cg_qdb"));
@@ -1101,6 +1116,7 @@ fn an_update_of_hidden_columns_only_advances_the_checkpoint_mysql() {
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "hidden-only update",
         |t, _| t.to_string(),
@@ -1123,6 +1139,7 @@ fn an_update_of_an_uncaptured_table_advances_the_checkpoint_under_the_policy_mys
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "uncaptured update",
         |_, o| o.to_string(),
@@ -1145,6 +1162,7 @@ fn a_visible_update_and_a_mixed_transaction_advance_the_checkpoint_as_before_mys
     if the_stand_is_shared() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     let delivered = the_checkpoint_follows_commits_of(
         "visible update",
         |t, _| t.to_string(),
@@ -1282,16 +1300,18 @@ fn a_column_renamed_in_the_backlog_is_refused_not_silently_dropped(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_in_the_backlog_is_refused_not_silently_dropped_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_ren", |t| {
         vec![format!("ALTER TABLE rivet.{t} RENAME COLUMN name TO nm")]
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_in_an_executable_comment_is_refused_not_silently_dropped_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_renx", |t| {
         vec![format!(
             "/*!80000 ALTER TABLE rivet.{t} RENAME COLUMN name TO nm */"
@@ -1300,8 +1320,9 @@ fn a_column_renamed_in_an_executable_comment_is_refused_not_silently_dropped_mys
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_after_a_dash_comment_is_refused_not_silently_dropped_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_rend", |t| {
         vec![format!(
             "ALTER TABLE rivet.{t} -- c\nRENAME COLUMN name TO nm"
@@ -1310,8 +1331,9 @@ fn a_column_renamed_after_a_dash_comment_is_refused_not_silently_dropped_mysql()
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_after_a_hash_comment_is_refused_not_silently_dropped_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_renh", |t| {
         vec![format!(
             "ALTER TABLE rivet.{t} # c\nRENAME COLUMN name TO nm"
@@ -1320,8 +1342,9 @@ fn a_column_renamed_after_a_hash_comment_is_refused_not_silently_dropped_mysql()
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_beside_a_comment_in_an_executable_comment_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_renn", |t| {
         vec![format!(
             "/*!80000 ALTER TABLE rivet.{t} /* c */ RENAME COLUMN name TO nm */"
@@ -1330,8 +1353,9 @@ fn a_column_renamed_beside_a_comment_in_an_executable_comment_is_refused_mysql()
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_with_ansi_quoted_names_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_rena", |t| {
         vec![
             "SET SESSION sql_mode = 'ANSI_QUOTES'".to_string(),
@@ -1341,8 +1365,9 @@ fn a_column_renamed_with_ansi_quoted_names_is_refused_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_changed_with_ansi_quoted_names_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_column_renamed_in_the_backlog_is_refused_not_silently_dropped("cg_renc", |t| {
         vec![
             "SET SESSION sql_mode = 'ANSI_QUOTES'".to_string(),
@@ -1395,8 +1420,9 @@ fn gipk_table(label: &str) -> (String, MysqlCdcTable) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_table_with_a_generated_invisible_key_is_read_as_without_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let batch = |policy: bool| {
         let (table, _guard) = gipk_table("cg_gipkb");
         let user = GrantUser::whole_table(&table);
@@ -1465,8 +1491,9 @@ fn said_by(out: &std::process::Output) -> String {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_cur");
     let user = GrantUser::select_only(&table, "id, name");
     for (what, mode, lines) in [
@@ -1494,8 +1521,9 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_visible_cursor_or_chunk_column_is_read_as_before_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_cur_ok");
     let user = GrantUser::select_only(&table, "id, name");
     for (mode, lines) in [
@@ -1524,8 +1552,9 @@ fn a_visible_cursor_or_chunk_column_is_read_as_before_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_plan");
     let user = GrantUser::new(&table, "id, name, pass");
     let url_var = "RIVET_CG_PLAN_URL";
@@ -1564,8 +1593,9 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_plan_ok");
     let user = GrantUser::select_only(&table, "id, name");
     let url_var = "RIVET_CG_PLAN_URL";
@@ -1587,8 +1617,9 @@ fn a_plan_and_its_apply_under_the_policy_read_the_readable_columns_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_time_window_and_a_partitioned_export_under_the_policy_read_the_readable_columns_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg_win");
     let _table = MysqlCdcTable(table.clone());
     let mut c = root();
@@ -1764,8 +1795,9 @@ fn the_policy_is_one_value_per_run(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_grant_while_the_snapshot_is_read_never_mixes_columns_in_one_run_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     the_policy_is_one_value_per_run("cg_once_a", "id, name", true, |last, user| {
         let mut c = root();
         c.query_drop(format!(
@@ -1781,8 +1813,9 @@ fn a_grant_while_the_snapshot_is_read_never_mixes_columns_in_one_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_revoke_while_the_last_snapshot_is_read_never_mixes_columns_in_one_run_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     the_policy_is_one_value_per_run("cg_once_b", "id, name, pass", false, |last, user| {
         let mut c = root();
         c.query_drop(format!(
@@ -1798,8 +1831,9 @@ fn a_revoke_while_the_last_snapshot_is_read_never_mixes_columns_in_one_run_mysql
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_revoke_before_a_later_snapshot_is_read_is_a_grant_change_not_a_stale_plan_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     the_policy_is_one_value_per_run("cg_once_c", "id, name, pass", true, |last, user| {
         let mut c = root();
         c.query_drop(format!(
@@ -1830,8 +1864,9 @@ fn seeded_with_unique_code(label: &str) -> (String, MysqlCdcTable) {
 const DECLARED_CODE_KEY: &str = "load: { target: bigquery, project: p, dataset: d, pk: [code] }";
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_key_the_account_reads_is_accepted_while_the_primary_key_is_hidden_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded_with_unique_code("cg_dk_ok");
     let user = GrantUser::new(&table, "code, name");
     let rig = Rig::mysql_cdc(&table)
@@ -1859,8 +1894,9 @@ fn a_declared_key_the_account_reads_is_accepted_while_the_primary_key_is_hidden_
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_key_the_account_cannot_read_is_refused_by_code_before_anything_is_written_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded_with_unique_code("cg_dk_no");
     let user = GrantUser::new(&table, "id, name");
     let rig = Rig::mysql_cdc(&table)
@@ -1882,8 +1918,9 @@ fn a_declared_key_the_account_cannot_read_is_refused_by_code_before_anything_is_
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_primary_key_the_account_cannot_read_is_refused_by_code_with_the_remedy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded_with_unique_code("cg_pk_no");
     let user = GrantUser::new(&table, "code, name");
     let rig = Rig::mysql_cdc(&table)
@@ -1904,8 +1941,9 @@ fn a_primary_key_the_account_cannot_read_is_refused_by_code_with_the_remedy_mysq
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_the_account_may_update_but_not_select_is_not_delivered_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_upd");
     let user = GrantUser::new(&table, "id, name");
     root()
@@ -1949,8 +1987,9 @@ fn a_column_the_account_may_update_but_not_select_is_not_delivered_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_revoke_between_the_stream_open_and_the_schema_read_is_refused_by_code_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_open");
     let user = GrantUser::new(&table, "id, name, pass");
     let rig = Rig::mysql_cdc(&table)
@@ -1977,8 +2016,9 @@ fn a_revoke_between_the_stream_open_and_the_schema_read_is_refused_by_code_mysql
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_schema_change_under_a_table_grant_is_refused_by_the_table_name_with_the_remedy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = an_open_run_as("cg_msg", 5, true, |table, _user| {
         let mut c = root();
         c.query_drop(format!(
@@ -1994,8 +2034,9 @@ fn a_schema_change_under_a_table_grant_is_refused_by_the_table_name_with_the_rem
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_database_level_grant_that_adds_a_column_is_refused_naming_the_column_that_appeared_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = an_open_run_through(
         "cg_gain",
         4,
@@ -2069,8 +2110,9 @@ fn connections_for_backlog(label: &str, statements: u32, privilege: bool, foreig
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_connections_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let few = connections_for_backlog("cg_conn_a", 2, true, false);
     let many = connections_for_backlog("cg_conn_b", 40, true, false);
     let plain = connections_for_backlog("cg_conn_c", 40, false, false);
@@ -2085,8 +2127,9 @@ fn privilege_statements_in_the_backlog_cost_the_server_a_bounded_number_of_conne
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn writes_to_other_tables_between_privilege_statements_cost_the_server_no_connection_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let few = connections_for_backlog("cg_conn_d", 2, true, true);
     let many = connections_for_backlog("cg_conn_e", 40, true, true);
     assert!(
@@ -2096,8 +2139,9 @@ fn writes_to_other_tables_between_privilege_statements_cost_the_server_no_connec
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bare_table_name_is_read_from_the_same_relation_with_and_without_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg_bare");
     let other = OtherDb(unique_name("cg_baredb"));
     let mut c = root();
@@ -2150,8 +2194,9 @@ written. That is data minimisation, not access control: restrict the replication
 must not reach this host.";
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_say");
     let user = GrantUser::new(&table, "id, name");
     let on = Rig::mysql_cdc(&table)
@@ -2202,8 +2247,9 @@ fn checked_columns(rig: &Rig) -> Result<Vec<String>, std::process::Output> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn the_type_report_probes_the_columns_of_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_chk");
     let user = GrantUser::new(&table, "id, name");
     let on = Rig::mysql_cdc(&table)
@@ -2218,8 +2264,9 @@ fn the_type_report_probes_the_columns_of_the_policy_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn the_type_report_of_a_mysql_source_without_the_policy_is_as_on_main_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let (table, _table) = seeded("cg_chk_off");
     let user = GrantUser::new(&table, "id, name");
     let off = Rig::mysql_cdc(&table)
@@ -2304,8 +2351,9 @@ fn the_ddl_run(exit: i32, code: &str, advanced: bool, names: &str, cells: &str) 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn ddl_in_the_backlog_is_met_as_before_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let id_cells = r#"["1", "1", "1", "2", "3""#;
     let ann = r#""ann", "ann-after", "ann-before", "bob", "cid"]"#;
     let off: [(&str, String); 4] = [
@@ -2548,8 +2596,9 @@ fn statements_in_the_backlog_spelled(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_table_swap_of_a_captured_table_is_refused_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_swap",
         true,
@@ -2570,8 +2619,9 @@ fn a_table_swap_of_a_captured_table_is_refused_under_the_policy_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_table_swap_without_the_policy_is_met_as_before_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_swap_off",
         false,
@@ -2587,8 +2637,9 @@ fn a_table_swap_without_the_policy_is_met_as_before_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_rename_of_a_table_the_run_does_not_capture_is_met_as_before_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_swap_other",
         true,
@@ -2604,8 +2655,9 @@ fn a_rename_of_a_table_the_run_does_not_capture_is_met_as_before_under_the_polic
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_alter_of_an_uncaptured_table_is_met_as_before_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_swap_idx",
         true,
@@ -2622,8 +2674,9 @@ fn an_alter_of_an_uncaptured_table_is_met_as_before_under_the_policy_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_non_ascii_comment_on_an_uncaptured_table_is_met_as_before_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let cjk = "\u{4e00}".repeat(64);
     let cyrillic = "\u{0446}".repeat(64);
     let created = format!(
@@ -2675,8 +2728,9 @@ fn backlogs_end_as_saying(label: &str, cases: &[(bool, &[&str], &str)], said_par
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_rename_of_a_captured_table_is_refused_in_every_form_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let forms: [&[&str]; 9] = [
         &["ALTER TABLE rivet.{t} RENAME TO rivet.{t}_old", RECREATED],
         &["ALTER TABLE rivet.{t} RENAME AS rivet.{t}_old", RECREATED],
@@ -2718,8 +2772,9 @@ fn a_rename_of_a_captured_table_is_refused_in_every_form_under_the_policy_mysql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_after_a_backslash_literal_under_no_backslash_escapes_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     backlogs_end_as_saying(
         "cg_nbe",
         &[(
@@ -2737,8 +2792,9 @@ fn a_column_renamed_after_a_backslash_literal_under_no_backslash_escapes_is_refu
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_after_a_backslash_name_under_ansi_quotes_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     backlogs_end_as_saying(
         "cg_ans",
         &[(
@@ -2756,8 +2812,9 @@ fn a_column_renamed_after_a_backslash_name_under_ansi_quotes_is_refused_mysql() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn statements_whose_quotes_do_not_hide_a_rename_are_met_as_before_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let no_backslash = "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'";
     let ansi = "SET SESSION sql_mode = 'ANSI_QUOTES'";
     backlogs_end_as(
@@ -2819,9 +2876,10 @@ fn statements_whose_quotes_do_not_hide_a_rename_are_met_as_before_under_the_poli
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_truncate_drop_or_statement_write_with_double_quoted_names_is_refused_under_ansi_quotes_mysql()
 {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let ansi = "SET SESSION sql_mode = 'ANSI_QUOTES'";
     let statement = "SET SESSION binlog_format = 'STATEMENT'";
     backlogs_end_as(
@@ -2865,8 +2923,9 @@ fn a_truncate_drop_or_statement_write_with_double_quoted_names_is_refused_under_
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_truncate_drop_or_statement_write_is_met_as_before_without_double_quoted_names_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let ansi = "SET SESSION sql_mode = 'ANSI_QUOTES'";
     let statement = "SET SESSION binlog_format = 'STATEMENT'";
     backlogs_end_as(
@@ -2936,16 +2995,18 @@ fn a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_add_index_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_idx", |t| {
         vec![format!("ALTER TABLE rivet.{t} ADD INDEX ix_name (name)")]
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_statement_spelling_the_table_name_in_another_case_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_case", |t| {
         let upper = t.to_uppercase();
         vec![
@@ -2956,16 +3017,18 @@ fn a_statement_spelling_the_table_name_in_another_case_is_refused_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_add_column_on_a_captured_table_is_refused_naming_the_table_and_the_remedy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it("cg_addc", |t| {
         vec![format!("ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10)")]
     });
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_grant_on_an_uncaptured_table_does_not_stop_the_stream_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_unrel",
         true,
@@ -2983,8 +3046,9 @@ fn a_grant_on_an_uncaptured_table_does_not_stop_the_stream_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_name_beginning_like_a_captured_table_is_refused_naming_the_captured_table_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_f4m",
         true,
@@ -3048,8 +3112,9 @@ fn lexed_case(
 
 /// Leaves a statement no run can identify in the binlog: the nextest override `threads-required = "num-test-threads"` runs it alone.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_control_byte_after_a_dash_opens_a_comment_that_hides_a_statement_write_mysql() {
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let delete = "'DELETE rivet.{u} --', 0x01, '\n, rivet.{t} FROM rivet.{t} JOIN rivet.{u} ON rivet.{t}.id = rivet.{u}.id'";
     let before = [STATEMENT_FORMAT, OTHER_TABLE];
     end_as(
@@ -3076,8 +3141,9 @@ fn a_control_byte_after_a_dash_opens_a_comment_that_hides_a_statement_write_mysq
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_change_after_a_comment_opened_by_a_control_byte_is_matched_to_its_own_column_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let change = "'ALTER TABLE rivet.{t} CHANGE id id INT --', 0x01, ', CHANGE name name VARCHAR(20) /*\n, CHANGE pass pw VARCHAR(20) COMMENT ''*/ -- '''";
     end_as(
         "cg_ctl_c",
@@ -3111,8 +3177,9 @@ fn a_change_after_a_comment_opened_by_a_control_byte_is_matched_to_its_own_colum
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_blank_byte_the_dash_comment_swallowed_does_not_hide_the_next_line_in_latin1_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let change = "'ALTER TABLE rivet.{t} CHANGE id id INT --', 0xA0, ', CHANGE name name VARCHAR(20)\n, CHANGE', 0xA0, 'pass pw VARCHAR(20)'";
     end_as(
         "cg_nbsp_c",
@@ -3128,9 +3195,10 @@ fn a_blank_byte_the_dash_comment_swallowed_does_not_hide_the_next_line_in_latin1
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_name_beginning_like_a_captured_table_and_continuing_with_a_letter_byte_is_refused_as_that_table_mysql()
  {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let case = |set: &str| -> Case {
         let mut steps: Vec<&'static str> = vec![leak(set), UPDATED_BEFORE];
         for sql in [
@@ -3156,9 +3224,10 @@ fn a_name_beginning_like_a_captured_table_and_continuing_with_a_letter_byte_is_r
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_uncaptured_table_renamed_under_a_non_ascii_name_is_met_as_before_in_a_client_character_set_mysql()
  {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut steps: Vec<&'static str> = vec!["SET NAMES latin1", UPDATED_BEFORE];
     for sql in [
         "'CREATE TABLE rivet.{u}', 0xE8, 'le (id INT PRIMARY KEY)'",
@@ -3240,8 +3309,9 @@ fn spellings_end_as(label: &str, cases: &[Spelled]) {
 const TRUNCATE_SPELLED: [&str; 3] = [UPDATED_BEFORE, "TRUNCATE TABLE rivet.`{S}`", UPDATED_AFTER];
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_truncate_spelled_with_a_character_the_server_folds_is_refused_under_the_policy_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let case = |how, keeps| Spelled {
         policy: true,
         how,
@@ -3262,8 +3332,9 @@ fn a_truncate_spelled_with_a_character_the_server_folds_is_refused_under_the_pol
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_column_renamed_or_swapped_under_a_folded_spelling_is_refused_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let case = |steps| Spelled {
         policy: true,
         how: Spelling::Kelvin,
@@ -3319,9 +3390,10 @@ fn multibyte_truncate_case(set: &str, letter: char, bytes: &str, folds: bool) ->
 
 /// Leaves a statement no run can identify in the binlog: the nextest override `threads-required = "num-test-threads"` runs it alone.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_under_the_policy_mysql()
  {
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let folds = the_server_folds_names();
     let cases = [
         multibyte_truncate_case("SET NAMES gb18030", 'k', "8136BF32", folds),
@@ -3333,9 +3405,10 @@ fn a_truncate_spelled_with_a_multibyte_character_the_server_folds_is_refused_und
 
 /// Leaves a statement no run can identify in the binlog: the nextest override `threads-required = "num-test-threads"` runs it alone.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_is_met_as_before_mysql()
  {
+    let _mysql_cdc = needs::<Alone<MysqlCdc>>();
     let mut steps: Vec<&'static str> = vec!["SET NAMES gbk", UPDATED_BEFORE];
     for sql in [
         "'CREATE TABLE rivet.{u}x', 0x8160, 'y (id INT PRIMARY KEY)'",
@@ -3350,9 +3423,10 @@ fn an_uncaptured_table_renamed_under_a_two_byte_name_whose_trail_is_a_backtick_i
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_database_dropped_with_a_captured_table_is_met_as_before_by_the_unreadable_columns_stop_mysql()
 {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let db = OtherDb(unique_name("cg_dbd"));
     let table = unique_name("cg_dbt");
     root()

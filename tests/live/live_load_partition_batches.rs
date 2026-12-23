@@ -19,6 +19,7 @@
 //! CLAIMS (cross-checked against what BigQuery holds). Needs the MySQL stands and the
 //! warehouse env; SKIPS without them.
 
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -63,6 +64,7 @@ fn a_wide_history_read_by_keyset_loads_daily_partitions_in_batches() {
     let Some(bq) = BqLive::from_env("pbatch") else {
         return;
     };
+    let _mysql = needs::<Mysql>();
     let mut conn = mysql_connect();
     let table = unique_name("pbatch");
     conn.query_drop(format!(
@@ -127,6 +129,7 @@ fn a_file_spanning_the_whole_history_is_refused_by_name_before_any_job() {
     let Some(bq) = BqLive::from_env("pwide") else {
         return;
     };
+    let _mysql = needs::<Mysql>();
     let mut conn = mysql_connect();
     let table = unique_name("pwide");
     conn.query_drop(format!(
@@ -187,6 +190,7 @@ fn a_cdc_baseline_over_a_wide_history_lands_in_the_base_in_batches() {
     let Some(bq) = BqLive::from_env("pcdc") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut scn = CdcScenario::mysql_with(
         "pcdc",
         "id BIGINT PRIMARY KEY, v INT, created_at DATETIME NOT NULL",

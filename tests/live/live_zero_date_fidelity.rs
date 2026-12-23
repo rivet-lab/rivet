@@ -1,6 +1,6 @@
 //! A MySQL temporal column that can hold a zero or partial date never claims `exact`, and `validate` and `--reconcile` count the cells written as NULL.
 
-use crate::common::need::{Mysql, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 const DDL: &str =
@@ -109,16 +109,18 @@ fn zero_dates_are_counted_by_validate_and_reconcile_batch_mysql() {
 
 /// A CDC run over zero dates labels the date columns below exact.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn zero_dates_are_labelled_compatible_cdc_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let sc = cdc_zero_dates();
     assert_fidelity(&sc.rig.out_dir());
 }
 
 /// A CDC run over zero dates is counted by validate.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn zero_dates_are_counted_by_validate_cdc_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let sc = cdc_zero_dates();
     let validate = sc.rig.cli(&["validate"]);
     assert!(validate.status.success(), "{}", text(&validate));

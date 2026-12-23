@@ -2,17 +2,17 @@
 
 #![allow(dead_code)]
 
-pub mod checkpoint_identity;
-pub mod identity;
-pub mod order;
-pub mod partition_guard;
+pub(crate) mod checkpoint_identity;
+pub(crate) mod identity;
+pub(crate) mod order;
+pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
-pub mod sink {
-    pub use super::identity::table_matches;
+pub(crate) mod sink {
+    pub(crate) use super::identity::table_matches;
 }
-pub mod spill;
-pub mod tx_buffer;
-pub mod value;
+pub(crate) mod spill;
+pub(crate) mod tx_buffer;
+pub(crate) mod value;
 
 use crate::config::capability::EngineCapabilities as _;
 use std::path::{Path, PathBuf};
@@ -309,7 +309,7 @@ impl TxnFramer {
     }
 
     /// Mark a stand-alone event as its own commit boundary (#158 — a NAMED decision, not a divergence).
-    pub(crate) fn single_event_commit(event: &mut ChangeEvent) {
+    pub fn single_event_commit(event: &mut ChangeEvent) {
         event.committed = true;
     }
 }
@@ -686,7 +686,7 @@ pub fn max_tx_rows() -> usize {
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
         tx_cap_from_env(
-            std::env::var("RIVET_CDC_MAX_TX_ROWS").ok().as_deref(),
+            crate::host_env::EnvVar::CdcMaxTxRows.var().ok().as_deref(),
             DEFAULT_MAX_TX_ROWS,
         )
     })
@@ -698,7 +698,7 @@ pub fn max_tx_bytes() -> usize {
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
         tx_cap_from_env(
-            std::env::var("RIVET_CDC_MAX_TX_BYTES").ok().as_deref(),
+            crate::host_env::EnvVar::CdcMaxTxBytes.var().ok().as_deref(),
             DEFAULT_MAX_TX_BYTES,
         )
     })
@@ -867,18 +867,18 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 }
 
 /// Setup/permission hints appended to a CDC start-up error.
-pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
+pub const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
 pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
 pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
-pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
+pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
 pub fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let raw = crate::host_env::var("RIVET_CDC_SPILL_DIR").ok()?;
+    let raw = crate::host_env::EnvVar::CdcSpillDir.var().ok()?;
     let named = raw.trim();
     if named.is_empty() {
         return None;
@@ -1179,7 +1179,7 @@ pub(crate) fn plan_cdc_delivery(
 }
 
 /// Split a possibly-qualified `db.table` into the `(schema, bare_table)` the MySQL `information_schema.COLUMNS` enrichment query needs.
-pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> (String, String) {
+pub fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> (String, String) {
     match table.split_once('.') {
         Some((s, t)) => (s.to_string(), t.to_string()),
         None => (
@@ -1190,7 +1190,7 @@ pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> 
 }
 
 /// Single-table convenience over [`CdcSchemaResolver`] (CLI path + tests).
-pub(crate) fn resolve_cdc_columns(
+pub fn resolve_cdc_columns(
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
     denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     url: &str,
@@ -1219,7 +1219,7 @@ pub fn validate_table_ident(table: &str) -> Result<()> {
 }
 
 /// The error of a schema read: a column refused while the run projects is a grant change, any other stays as it came.
-pub(crate) fn schema_read_error(
+pub fn schema_read_error(
     denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     table: &str,
@@ -1278,7 +1278,7 @@ fn grants_moved_under_a_failed_read(
 }
 
 /// A schema read refused by the server's privilege check while the run projects.
-pub(crate) fn grants_moved_mid_resolve(
+pub fn grants_moved_mid_resolve(
     denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     err: &anyhow::Error,
@@ -2121,6 +2121,19 @@ mod engine_identity {
 
 #[cfg(test)]
 mod tests {
+    /// A successful open against a refused port is itself a failure of the assertion.
+    #[test]
+    #[should_panic(expected = "yet the open succeeded")]
+    fn assert_names_refused_port_rejects_an_open_that_succeeded() {
+        super::assert_names_refused_port(Ok(()), "h");
+    }
+
+    /// An error that does not lead with the refused port fails the assertion.
+    #[test]
+    #[should_panic(expected = "a refused port must be named first")]
+    fn assert_names_refused_port_rejects_an_error_that_does_not_lead_with_the_port() {
+        super::assert_names_refused_port(Err(test_anyhow!("boom")), "setup hint");
+    }
 
     /// `--max-events` must not be able to WEDGE a checkpointed NDJSON run, and must still CAP.
     #[test]
@@ -3067,7 +3080,7 @@ mod tests {
     fn spilling_is_off_until_a_directory_is_named() {
         use std::path::Path;
         let cfg = Path::new("/etc/rivet");
-        let guard = EnvGuard::unset("RIVET_CDC_SPILL_DIR");
+        let guard = EnvGuard::unset(crate::host_env::EnvVar::CdcSpillDir);
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
             None,
@@ -3114,26 +3127,26 @@ mod tests {
 
     /// Save/restore one env var around a test that must read it.
     struct EnvGuard {
-        key: &'static str,
+        key: crate::host_env::EnvVar,
         prior: Option<String>,
     }
 
     impl EnvGuard {
-        fn unset(key: &'static str) -> Self {
-            let prior = crate::host_env::var(key).ok();
-            crate::host_env::remove(key);
+        fn unset(key: crate::host_env::EnvVar) -> Self {
+            let prior = key.var().ok();
+            crate::host_env::remove(key.name());
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            crate::host_env::set(self.key, v);
+            crate::host_env::set(self.key.name(), v);
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
-                Some(v) => crate::host_env::set(self.key, v),
-                None => crate::host_env::remove(self.key),
+                Some(v) => crate::host_env::set(self.key.name(), v),
+                None => crate::host_env::remove(self.key.name()),
             }
         }
     }

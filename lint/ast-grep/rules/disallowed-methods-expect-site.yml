@@ -13,6 +13,7 @@ ignores:
   - "tests/*.rs"
   - "examples/*.rs"
   - "benches/*.rs"
+  - "build.rs"
   - "crates/rivet-core/src/error.rs"
   - "crates/rivet-core/src/error/source_verdict.rs"
   - "crates/rivet-core/src/gcp_auth.rs"
@@ -24,14 +25,14 @@ ignores:
   - "crates/rivet-source/src/source/catalog/scripted.rs"
   - "crates/rivet-source/src/source/cdc/checkpoint_identity.rs"
   - "crates/rivet-source/src/source/cdc/spill.rs"
-  - "crates/rivet-source/src/source/mongo/mod.rs"
+  - "crates/rivet-source-mongo/src/source/mongo/mod.rs"
   - "crates/rivet-source-oracle/src/source/oracle/cdc.rs"
   - "crates/rivet-state/src/state/row.rs"
   - "src/load_tests/orchestrate.rs"
-  - "src/pipeline/chunked/mod.rs"
-  - "src/pipeline/fan_in.rs"
-  - "src/pipeline/governor.rs"
-  - "src/pipeline/run.rs"
+  - "crates/rivet-pipeline/src/pipeline/chunked/mod.rs"
+  - "crates/rivet-pipeline/src/pipeline/fan_in.rs"
+  - "crates/rivet-pipeline/src/pipeline/governor.rs"
+  - "crates/rivet-pipeline/src/pipeline/run.rs"
 utils:
   trivia:
     any:

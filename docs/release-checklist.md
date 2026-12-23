@@ -27,7 +27,7 @@ checklist is what a maintainer fills out **before** pushing the tag.
       matches the running binary.
 - [ ] `rivet schema config | diff - schemas/rivet.schema.json` — no drift.
 - [ ] All sample configs in `examples/` parse + validate (offline):
-      `cargo test -p rivet-config --test examples_parse`
+      `cargo test -p rivet-cli-config --test examples_parse`
       *(loads every `examples/*.yaml` through `Config::from_yaml`; no DB/network).*
 - [ ] `tests/offline/config_parse_errors.rs` — unknown-field + did-you-mean
       regression suite green.

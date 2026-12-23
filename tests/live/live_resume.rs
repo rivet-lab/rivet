@@ -97,7 +97,7 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
-    // Run-uniqueness for the batch incremental path (the src/pipeline/single.rs
+    // Run-uniqueness for the batch incremental path (the crates/rivet-pipeline/src/pipeline/single.rs
     // part-name stamp). Several incremental runs land in the same wall-clock
     // SECOND; each exports a different delta (one new row). If the stamp is
     // second-granularity the later run's file OVERWRITES the earlier's
@@ -106,7 +106,7 @@ fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() 
     // millisecond stamp to prevent exactly this. N rapid runs cannot each occupy
     // a distinct second, so a second-granularity stamp is guaranteed to lose at
     // least one delta. Assert the union of every run's rows survives.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const N: i64 = 6;
     let table_name = unique_name("clobber_inc");
     let mut c = pg_connect();
@@ -174,7 +174,7 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // THIS export's own connection, so no `ALTER DATABASE` that would pollute the
     // shared fixture for parallel tests) and prove the two-run union loses nothing.
     // RED before the `SET LOCAL TimeZone='UTC'` pin in pg_run_export.
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
     let table_name = unique_name("inc_tz");
     let mut c = pg_connect();
@@ -274,12 +274,12 @@ fn incremental_second_run_on_unchanged_source_exports_zero_new_rows() {
     // DuckDB, not the parquet crate rivet writes with — a fault in the shared
     // encode/decode path would otherwise cancel out.
     assert_eq!(
-        duckdb_parquet_rows(rig.oracle_dir()),
+        duckdb_parquet_rows(rig.duckdb_dir()),
         15,
         "first incremental run must export all 15 seeded rows"
     );
     assert_eq!(
-        duckdb_distinct_i64_set(rig.oracle_dir(), "id"),
+        duckdb_distinct_i64_set(rig.duckdb_dir(), "id"),
         (1..=15).collect::<std::collections::BTreeSet<i64>>(),
         "first incremental run must contain ids 1..=15"
     );
@@ -579,7 +579,7 @@ fn incremental_manifest_ships_contiguous_cursor_range() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_null_cursor_cell_is_refused_before_it_can_freeze_the_incremental_cursor() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = unique_name("null_cursor");
     let mut c = pg_connect();
@@ -689,14 +689,14 @@ fn full_runs_accumulate_in_one_prefix(kind: SourceType) {
         "the second run adds as many files as the first and replaces none"
     );
     duckdb_assert_rows_and_distinct(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         key,
         200,
         100,
         "two rapid full runs must each materialise all 100 rows — no clobber",
     );
     assert_eq!(
-        duckdb_distinct_set(rig.oracle_dir(), key),
+        duckdb_distinct_set(rig.duckdb_dir(), key),
         (1..=100).map(|i| i.to_string()).collect(),
         "full re-export must hold every source key"
     );

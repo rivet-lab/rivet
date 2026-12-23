@@ -1,13 +1,15 @@
 //! A shared Postgres state ranks runs by the state SERVER's clock, never a writer's.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// A crashed run from a host whose clock ran an hour ahead is superseded by the next run:
 /// the fast host writes its own future start through `begin_run`, and on a Postgres state
 /// the server's stamp replaces it, so nothing reads the prefix as still being written.
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn a_crashed_run_from_a_fast_clock_host_is_superseded_by_the_next_run() {
+    let (_postgres, _postgres_state) = needs::<(Postgres, PostgresState)>();
     let db = ScratchStateDb::new("st_skew");
     let url = db.url();
     let pg = SqlEngine::Pg;

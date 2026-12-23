@@ -147,7 +147,7 @@ fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
 fn auto_shrink_parquet_output_is_complete_and_readable() {
     // auto_shrink splits oversized batches recursively and writes sub-batches.
     // Definition of done: export succeeds, parquet file is non-empty.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
@@ -197,7 +197,7 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn auto_shrink_csv_output_is_complete_and_valid() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();

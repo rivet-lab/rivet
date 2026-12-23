@@ -12,11 +12,11 @@ mod engine;
 #[macro_use]
 mod error;
 mod gcp_auth;
-mod host_env;
 #[cfg(any(test, feature = "testkit"))]
 mod object_name;
 mod redact;
 mod resource;
+mod runner;
 mod scalar;
 mod secret;
 #[cfg(any(test, feature = "testkit"))]
@@ -35,3 +35,5 @@ mod types;
 mod unreachable;
 mod url_text;
 mod workers;
+
+pub(crate) use rivet_env::facade::host_env;
