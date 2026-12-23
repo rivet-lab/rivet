@@ -1619,7 +1619,9 @@ mod tests {
     fn per_export_path_sanitizes_unsafe_export_name() {
         let p = per_export_output_path("/tmp/plan.json", "../../etc/passwd");
         assert!(
-            !p.contains(".."),
+            !Path::new(&p)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir),
             "sanitized path must not contain a `..` traversal: {p}"
         );
         let file = Path::new(&p)
