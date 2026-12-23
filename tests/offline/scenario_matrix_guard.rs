@@ -5,6 +5,7 @@ use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario, codes_without_a_row,
     matrix_columns,
@@ -56,7 +57,28 @@ fn registry() -> serde_json::Value {
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "rows": rows })
         })
         .collect();
-    serde_json::json!({ "matrices": matrices })
+    serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+}
+
+/// The scenario-artifact matrix as the generator reads it: the classes and every scenario with the engines it is refused on, whether it streams, and its expectations.
+fn artifacts() -> serde_json::Value {
+    let classes: Vec<serde_json::Value> = ArtifactClass::ALL
+        .iter()
+        .map(|c| serde_json::json!({ "id": c.id(), "what": c.what() }))
+        .collect();
+    let rows: Vec<serde_json::Value> = SCENARIOS
+        .iter()
+        .map(|s| {
+            let refused: Vec<(&str, String)> = SourceType::ALL
+                .iter()
+                .filter_map(|&e| s.refused(e).map(|n| (e.label(), cell(e, n).capability)))
+                .collect();
+            let expect: Vec<(&str, String)> = s.expect.iter().map(|(c, n)| (c.id(), n.spelling())).collect();
+            serde_json::json!({ "id": s.id, "what": s.what, "refused": refused, "streams": s.streams(), "expect": expect })
+        })
+        .collect();
+    let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();
+    serde_json::json!({ "header": HEADER, "engines": engines, "classes": classes, "rows": rows })
 }
 
 /// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
