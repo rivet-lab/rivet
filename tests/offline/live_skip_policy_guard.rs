@@ -2,9 +2,10 @@
 //!
 //! A live test's `#[ignore = "..."]` reason says who runs it: a `gate-only` flag in the
 //! prefix (`live+gate-only: ...`) means no CI job holds its topology and the release gate is
-//! its only runner; every other live_suite test runs in the nightly (`live-full`, or
+//! its only runner; every other live_suite test is in `live-full`'s filter (or in
 //! `mongo-versions` for a test whose path names mongo) and, minus the named E2E-only cuts,
-//! in the nightly `e2e` job. The CI filters are substring lists kept by hand in nightly-live.yml;
+//! runs in the nightly `e2e` job. `live-full` runs its whole filter on Sundays; on the other
+//! nights only what the hosted gate half does not run, which `nightly_structure.py left-out` derives. The CI filters are substring lists kept by hand in nightly-live.yml;
 //! these tests grade them against the markers, in both directions: a gate-only test that a
 //! CI filter still selects (the `*_failover_to_the_standby` red run), and a filter term that
 //! drops a test CI could run (`--skip mongo` took 14 live_suite tests from every CI job,
@@ -24,11 +25,11 @@ const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 const E2E_ONLY_SKIPS: &[(&str, &str)] = &[
     (
         "content_export",
-        "the 50K-row content_items fixture takes minutes to seed; the nightly runs it",
+        "the 50K-row content_items fixture takes minutes to seed; the hosted gate half runs it nightly, live-full on Sundays",
     ),
     (
         "property_no_debris_after_stop",
-        "the matrix outlasts the pr profile's 1200 s kill on a hosted leg; live-full grades it with no kill",
+        "the matrix outlasts the pr profile's 1200 s kill on a hosted leg; the hosted gate half grades it nightly, live-full on Sundays",
     ),
 ];
 
