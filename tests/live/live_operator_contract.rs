@@ -3015,7 +3015,11 @@ fn a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres() {
 
 /// The operator-contract row `refused_changes_only_cdc_run_leaves_a_slot` on the source `kind`.
 fn a_refused_cdc_run_leaves_no_checkpoint(kind: SourceType) {
-    needs_stream::<()>(kind);
+    if kind == SourceType::Mongo {
+        needs_stream::<Mongo>(kind);
+    } else {
+        needs_stream::<()>(kind);
+    }
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             pg_cdc_missing_table_leaves_no_slot(false);
