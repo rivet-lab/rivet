@@ -1721,6 +1721,32 @@ fn check_reports_the_catalog_facts_of_an_oracle_table() {
     assert_eq!(facts("NAME"), (Some(10), true, Some(false)));
 }
 
+/// `rivet check` warns when `parallel:` reaches the session limit the Oracle server states.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_warns_when_parallel_reaches_the_oracle_process_limit() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    let limit = ora_text_rows("SELECT value FROM v$parameter WHERE name = 'processes'")[0][0]
+        .clone()
+        .unwrap();
+    let check = Rig::oracle_batch(t.name())
+        .mode("chunked")
+        .export_line("chunk_column: ID")
+        .export_line(&format!("parallel: {limit}"))
+        .run_after(&["check"], &[], Pairing::SameRefusal)
+        .preflight;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+        text.contains(&format!("exceeds DB max_connections={limit}")),
+        "{text}"
+    );
+}
+
 /// `rivet init <init_args> -o rivet.yaml` then `rivet run`, both asserted green; returns the dir and the scaffold.
 fn init_and_run(init_args: &[&str]) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
