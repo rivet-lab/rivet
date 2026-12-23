@@ -1,5 +1,6 @@
 //! MongoDB CDC in BigQuery and Snowflake is ranked by `(ct, ord)` then `_data`: crafted logs whose resume tokens disagree with the stream order, graded against the source.
 
+use crate::common::need::{MongoRs, MongoShard, needs};
 use crate::common::*;
 
 enum Wh {
@@ -254,7 +255,7 @@ fn source_from(scn: &mut CdcScenario, first: i64) -> Vec<(i64, i64)> {
 }
 
 fn crafted_view_cell(wh: Wh, label: &str) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let coll = unique_name(label);
     let _guard = wh.guard(&coll);
     let mut scn = CdcScenario::mongo_collection_with(label, &coll, |r, t| wh.shaped(r, t, false));
@@ -277,7 +278,7 @@ fn crafted_view_cell(wh: Wh, label: &str) {
 }
 
 fn crafted_compact_cell(wh: Wh, label: &str) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let coll = unique_name(label);
     let _guard = wh.guard(&coll);
     let mut scn = CdcScenario::mongo_collection_with(label, &coll, |r, t| wh.shaped(r, t, true));
@@ -342,7 +343,7 @@ fn a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_co
 
 /// One transaction (one clusterTime) writes a key twelve times, so its ordinal passes 9; the view equals Mongo.
 fn tie_cell(wh: Wh, label: &str) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let coll = unique_name(label);
     let db = unique_name(label);
     let _guard = wh.guard(&coll);
@@ -397,7 +398,7 @@ fn a_mongo_transaction_of_twelve_events_loads_in_source_order_snowflake() {
 
 /// A re-snapshot after a stream, loaded over the log that still holds the stream: refused with the log untouched; after the printed TRUNCATE the view is the source.
 fn re_snapshot_cell(wh: Wh, label: &str) {
-    require_alive(LiveService::MongoRs);
+    let _mongo = needs::<MongoRs>();
     let coll = unique_name(label);
     let db = unique_name(label);
     let _guard = wh.guard(&coll);
@@ -474,7 +475,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_
 
 /// Chunks move through the run and it is killed at three points: the view equals Mongo, id by id.
 fn shard_cell(wh: Wh, label: &str) {
-    require_alive(LiveService::MongoShard);
+    let _shard = needs::<MongoShard>();
     let coll = unique_name(label);
     let db = unique_name(label);
     let _guard = wh.guard(&coll);

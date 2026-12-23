@@ -1,4 +1,4 @@
-# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the
+# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, crates/rivet-pipeline/src/pipeline/chunked/detect.rs) and the
 # keyset runners must do, mapped to the test that fixes it.
 # GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
 # (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
@@ -382,7 +382,7 @@ scenarios:
     oracle: { test: stand_chunk_count_oracle }
 
   - id: chunk_by_days
-    what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB)."
+    what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB)."
     needs: [mode_chunked]
     postgres: { test: stand_chunk_by_days_postgres }
     mysql: { test: stand_chunk_by_days_mysql }

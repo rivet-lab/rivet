@@ -1,0 +1,6 @@
+id: rust-trivia
+language: rust
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment

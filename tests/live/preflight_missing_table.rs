@@ -7,7 +7,7 @@
 //! Run: `docker compose up -d postgres mysql mssql oracle && \
 //!       cargo test --test preflight_missing_table -- --ignored`
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::{Mssql, Mysql, Oracle, Postgres, needs};
 use crate::common::*;
 
 fn check_rejects_missing_table(base: Rig) {
@@ -36,16 +36,16 @@ fn mysql_check_rejects_missing_table() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_check_rejects_missing_table() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     check_rejects_missing_table(Rig::mssql_batch("probe"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_check_rejects_missing_table() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     check_rejects_missing_table(Rig::oracle_batch("probe"));
 }
 
@@ -87,16 +87,16 @@ fn mysql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_by_key: id"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_by_key: id"));
 }
 
@@ -115,16 +115,16 @@ fn mysql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), None);
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), None);
 }
 
@@ -143,16 +143,16 @@ fn mysql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
 }
 
 #[test]
-#[ignore = "live: mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_column: id"));
 }
 
 #[test]
-#[ignore = "live: oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
 }
 

@@ -28,7 +28,7 @@
 //! cargo test --test gremlin -- --include-ignored
 //! ```
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -189,7 +189,7 @@ fn gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn gremlin_auto_shrink_total_rows_correct_under_quality_gate() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     // 2000 rows × 600-char payload ≈ 1.2 MB Arrow batch — exceeds max_batch_memory_mb: 1.
     let table = seed_pg_wide_table(2000, 0);
     let out = tempfile::tempdir().unwrap();
@@ -471,7 +471,7 @@ fn gremlin_chunked_empty_middle_chunk_does_not_false_fire_row_count_min() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_chunked_empty_chunks_write_no_parts() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(0);
     let mut c = pg_connect();
     c.batch_execute(&format!(

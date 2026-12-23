@@ -1,6 +1,6 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
-use crate::common::need::{DuckDb, Mongo, MongoRs, MongoRs2A, MongoRs2B, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -12,7 +12,7 @@ fn cdc(db: &str, table: &str) -> Rig {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_capture_resume_and_until_current_drain() {
+fn mongo_cdc_resume_captures_only_new_changes() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_cap");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -30,7 +30,7 @@ fn mongo_cdc_capture_resume_and_until_current_drain() {
     m.upsert_set("t", 3, "v", "c");
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ["1", "2", "3"].iter().all(|i| ids.contains(*i)),
         "until_current dropped part of the backlog: got {ids:?}"
@@ -39,7 +39,7 @@ fn mongo_cdc_capture_resume_and_until_current_drain() {
     let rig2 = cdc(&db, "t").checkpoint_path(rig.checkpoint());
     rig2.run_ok();
     assert_eq!(
-        duckdb_declared_rows(rig2.oracle_dir()),
+        duckdb_declared_rows(rig2.duckdb_dir()),
         0,
         "resume must capture only new changes"
     );
@@ -47,7 +47,7 @@ fn mongo_cdc_capture_resume_and_until_current_drain() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_crash_after_flush_before_ack_re_reads_on_resume() {
+fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_crash");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -67,19 +67,19 @@ fn mongo_cdc_crash_after_flush_before_ack_re_reads_on_resume() {
 
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     for i in 1..=5 {
         assert!(ids.contains(&i.to_string()), "id {i} lost across the crash");
     }
     assert!(
-        duckdb_declared_rows(rig.oracle_dir()) >= 5,
+        duckdb_declared_rows(rig.duckdb_dir()) >= 5,
         "crash + resume must be at-least-once (superset), not lose rows"
     );
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_soak_dedup_matches_source_current_state() {
+fn mongo_cdc_orders_the_changes_of_one_transaction() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_soak");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -127,14 +127,14 @@ fn mongo_cdc_idle_first_run_then_change_is_captured() {
     m.upsert_set("t", 42, "v", "after_quiet_enable");
     rig.run_ok();
     assert!(
-        duckdb_declared_distinct_set(rig.oracle_dir(), "_id").contains("42"),
+        duckdb_declared_distinct_set(rig.duckdb_dir(), "_id").contains("42"),
         "the change made during a quiet first run must be captured on resume"
     );
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_update_and_delete_carry_document() {
+fn mongo_cdc_update_and_delete_carry_the_row() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_ud");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -238,29 +238,13 @@ fn mongo_cdc_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
 /// The printed re-baseline remedy for a lost changes-only checkpoint re-reads the missed document.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the_document_written_while_it_was_gone()
- {
+fn mongo_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
-    let mut s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
+    let s = CdcScenario::mongo_with("cdc_ckgap", |r, _| r);
     s.rig.run_ok();
-    s.insert(1);
-    s.rig.run_ok();
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
-    s.insert(2);
-    let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
-    let out = s.rig.run_args(&[]);
-    assert_refused(&out, want);
-    let said = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        said.contains("is missing, but the state DB records that export")
-            && said.contains("rivet state reset -c")
-            && said.contains(REBASELINE_REMEDY),
-        "the refusal names the state record and both remedies:\n{said}"
-    );
-    assert_refused(&s.rig.run_args(&[]), want);
-    follow_rebaseline_remedy(&mut s.rig, false);
+    let rig = crate::live_cdc::missing_checkpoint_remedy_rebaselines(s);
     assert_eq!(
-        walkdir_parquet_ids(&s.rig.out_dir(), "snapshot"),
+        walkdir_parquet_ids(&rig.out_dir(), "snapshot"),
         ["1".to_string(), "2".to_string()].into(),
         "the remedy's baseline holds the document written while the checkpoint was gone"
     );
@@ -318,7 +302,7 @@ fn mongo_cdc_mixed_transaction_ending_on_uncaptured_table() {
     m.txn_two_collections("orders", 1, "audit", 99);
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ids.contains("1"),
         "the captured-collection change must appear"
@@ -466,7 +450,7 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
         elapsed < std::time::Duration::from_secs(6),
         "until_current must terminate under sustained writes, took {elapsed:?}"
     );
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     for i in 0..30 {
         assert!(
             ids.contains(&i.to_string()),
@@ -478,7 +462,7 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
+fn mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_mongoob");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -516,7 +500,7 @@ fn roast_mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
         "run 2 (no writers) must drain the deferred tail and exit"
     );
 
-    let got = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let got = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     let want: std::collections::BTreeSet<String> = m
         .current_state_i64("t", "v")
         .into_keys()
@@ -547,7 +531,7 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     m.upsert_set("orders", 2, "v", "b");
 
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ids.contains("1") && ids.contains("2"),
         "captured collection must keep flowing across an uncaptured drop, got: {ids:?}"
@@ -583,7 +567,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
 /// Audit blind cell (Mongo CDC per-type value fidelity).
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_change_stream_renders_tricky_bson_verbatim_like_batch() {
+fn mongo_cdc_delivers_values_as_batch_does() {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::{Bson, doc};
     let db = unique_name("cdc_types");
@@ -796,18 +780,18 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
         "the fault hook must crash the run — a fault that did not fire leaves this \
          asserting an ordinary two-run export"
     );
-    let leg1 = duckdb_declared_rows(rig.oracle_dir());
+    let leg1 = duckdb_declared_rows(rig.duckdb_dir());
     assert!(
         leg1 < 6,
         "run 1 delivered {leg1} of 6 before the crash — nothing was left for the \
          resume, so the union below would pass over a resume that captured zero"
     );
 
-    let leg1_ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
 
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let resumed = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let resumed = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         !resumed.is_empty(),
         "the resume leg delivered NOTHING — with four changes left unread after the \
@@ -1060,7 +1044,7 @@ fn mongo_cdc_streams_changes_from_a_secondary() {
         "fixture: both documents reached the secondary"
     );
     rig.run_ok();
-    let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
+    let ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
     assert!(
         ["1", "2"].iter().all(|i| ids.contains(*i)),
         "both changes written on the primary must be captured from the secondary: got {ids:?}"
@@ -1087,9 +1071,7 @@ fn op_doc_ids(batches: &[arrow::record_batch::RecordBatch]) -> Vec<(String, Stri
 #[test]
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
-    for port in [27022u16, 27023] {
-        require_open(port, "the rs2 replica set");
-    }
+    let (_mongo_rs2_a, _mongo_rs2_b) = needs::<(MongoRs2A, MongoRs2B)>();
     let db = unique_name("cdc_failover");
     let primary = MongoTest::connect(27022, &db);
     let secondary = MongoTest::connect(27023, &db);
@@ -1138,8 +1120,7 @@ fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
 /// Documents `{_id: null}` and `{_id: "null"}`, with pre-images when asked.
 fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard, Rig)> {
     use mongodb::bson::{Bson, doc};
-    require_alive(LiveService::MongoRs);
-    require_alive(LiveService::DuckDb);
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     let db = unique_name("cdc_nullid");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let g = MongoDbGuard {
@@ -1170,7 +1151,7 @@ fn null_and_string_null_ids(pre_images: bool) -> Option<(MongoTest, MongoDbGuard
 /// A delete of `_id: null` and a delete of `_id: "null"` must be distinguishable in the change log.
 #[test]
 /// Strict known defect (Mongo engine step).
-#[ignore = "live: requires docker compose up -d mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "cannot tell which document was deleted")]
 fn roast_mongo_cdc_deletes_of_null_and_string_null_id_are_distinguishable() {
     use mongodb::bson::Bson;
@@ -1269,8 +1250,8 @@ pub(crate) fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues()
- {
+fn mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_switch");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
@@ -1288,6 +1269,7 @@ fn mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_swi
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_vfirst");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {
@@ -1304,6 +1286,7 @@ fn mongo_cdc_first_snapshot_that_failed_validate_is_taken_again() {
 #[test]
 #[ignore = "live: requires docker compose up -d mongo-rs"]
 fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
+    let _mongo_rs = needs::<MongoRs>();
     let db = unique_name("cdc_vadd");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _g = MongoDbGuard {

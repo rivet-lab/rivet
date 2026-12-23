@@ -1,5 +1,8 @@
 //! Property check_equals_run: every pre-run command passes only what `run` (or `apply`) will do; one generated matrix, graded by exit class and registry code.
 
+use crate::common::need::{
+    Azurite, FakeGcs, Minio, Mongo, between_steps, needs, needs_beside, source_entry, stream_entry,
+};
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
@@ -1416,7 +1419,7 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
             }
         }
         None if engine == SourceType::Mongo => {
-            require_alive(LiveService::Mongo);
+            let _mongo = needs::<Mongo>();
             let db = unique_name("pm_check_equals_run_db");
             let m = MongoTest::connect(27017, &db);
             let table = unique_name("pm_check_equals_run_c");
@@ -2598,6 +2601,11 @@ fn run_missing_config_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
 #[test]
 #[ignore = "live: every engine, takes the stand through dev/pytools/live_slot.py"]
 fn the_live_matrix_agrees() {
+    let sources: BTreeSet<_> = selected_engines()
+        .into_iter()
+        .flat_map(|e| [source_entry(e), stream_entry(e)])
+        .collect();
+    needs_beside::<(Minio, FakeGcs, Azurite)>(&Vec::from_iter(sources));
     let codes = registry();
     let mut rows = Vec::new();
     for e in selected_engines() {
@@ -2613,6 +2621,7 @@ fn the_live_matrix_agrees() {
                             | Shape::UnknownTarget
                     )
                 {
+                    between_steps();
                     run_rig_cell(&mut rows, &codes, e, m, s, None);
                 }
             }
@@ -2620,12 +2629,14 @@ fn the_live_matrix_agrees() {
         for t in targets() {
             for s in [Shape::Clean, Shape::OverrideRefused] {
                 if applies(e, ExportMode::Full, s) {
+                    between_steps();
                     run_rig_cell(&mut rows, &codes, e, ExportMode::Full, s, Some(t));
                 }
             }
         }
     }
     for e in selected_engines() {
+        between_steps();
         run_prior_cells(&mut rows, &codes, e);
         run_type_cells(&mut rows, &codes, e);
         run_override_cells(&mut rows, &codes, e);

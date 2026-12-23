@@ -27,11 +27,7 @@ pub fn projection_sql(
 }
 
 /// The positions in `names` of the columns in `readable`, names compared by `same`.
-pub(crate) fn kept_positions(
-    names: &[String],
-    readable: &[String],
-    same: NamesMatch,
-) -> Vec<usize> {
+pub fn kept_positions(names: &[String], readable: &[String], same: NamesMatch) -> Vec<usize> {
     names
         .iter()
         .enumerate()
@@ -41,7 +37,7 @@ pub(crate) fn kept_positions(
 }
 
 /// A projected update whose images are equal and fully decoded: only a hidden column changed.
-pub(crate) fn changes_only_hidden<T: PartialEq>(
+pub fn changes_only_hidden<T: PartialEq>(
     projected: bool,
     before: Option<&(Vec<T>, Vec<usize>)>,
     after: Option<&(Vec<T>, Vec<usize>)>,
@@ -51,15 +47,12 @@ pub(crate) fn changes_only_hidden<T: PartialEq>(
 }
 
 /// A present image that does not carry one value per column of the table map.
-pub(crate) fn is_partial<T>(full: usize, row: Option<&(Vec<T>, Vec<usize>)>) -> bool {
+pub fn is_partial<T>(full: usize, row: Option<&(Vec<T>, Vec<usize>)>) -> bool {
     row.is_some_and(|(vals, _)| vals.len() != full)
 }
 
 /// `row` cut to `keep`, its undecodable positions renumbered into the cut row.
-pub(crate) fn project_row<T>(
-    (vals, bad): (Vec<T>, Vec<usize>),
-    keep: &[usize],
-) -> (Vec<T>, Vec<usize>) {
+pub fn project_row<T>((vals, bad): (Vec<T>, Vec<usize>), keep: &[usize]) -> (Vec<T>, Vec<usize>) {
     let bad = keep
         .iter()
         .enumerate()
@@ -210,12 +203,40 @@ pub fn code_a_revoked_column(
     )
 }
 
+/// The readable columns of each named table, as the source's own `readable_columns` answers them.
+pub fn readable_through_source(
+    src: &mut dyn crate::source::Source,
+    tables: &[String],
+) -> Result<HashMap<String, ReadableColumns>> {
+    let mut by_table = HashMap::new();
+    for t in tables {
+        if let Some(r) = src.catalog().readable_columns(t)? {
+            by_table.insert(t.clone(), r);
+        }
+    }
+    Ok(by_table)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Each table's readable columns are its catalog's answer; a table the catalog leaves unanswered is left out.
+    #[test]
+    fn the_readable_columns_through_a_source_keep_the_tables_its_catalog_answers() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        let readable = ReadableColumns {
+            columns: s(&["id"]),
+            select: "SELECT \"id\" FROM \"t\"".into(),
+        };
+        let mut src =
+            ScriptedSource::over(ScriptedCatalog::default().readable("t", readable.clone()));
+        let got = readable_through_source(&mut src, &s(&["t", "u"])).expect("readable columns");
+        assert_eq!(got, HashMap::from([("t".to_string(), readable)]));
     }
 
     #[test]

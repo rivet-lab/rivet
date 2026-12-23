@@ -5,6 +5,7 @@
 //! cargo nextest run --test live_suite --run-ignored only -E 'test(/^live_cdc_value_parity::/)'
 //! ```
 
+use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, Float32Array, Float64Array, StringArray};
 use postgres::NoTls;
@@ -475,20 +476,23 @@ fn assert_alike(what: &str, bad: Vec<String>) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_batch_and_cdc_deliver_every_text_type_alike() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     assert_alike("postgres text types", per_column("vp_text", &pg_families()));
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_batch_and_cdc_deliver_bit_strings_alike() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     assert_alike("postgres bit strings", per_column("vp_bits", &pg_bits()));
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_batch_and_cdc_deliver_float_specials_alike() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     assert_alike(
         "postgres float specials",
         per_column("vp_float", &pg_floats()),
@@ -524,8 +528,9 @@ fn assert_finite_source(engine: &str, want: &[Vec<Option<String>>]) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_batch_and_cdc_deliver_float_extremes_alike_and_the_engine_stores_no_infinity() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     assert_alike("mysql floats", mysql_float_differences());
 }
 
@@ -571,8 +576,9 @@ fn mysql_float_differences() -> Vec<String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_batch_and_cdc_deliver_float_extremes_alike_and_the_engine_stores_no_infinity() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     assert_alike("mssql floats", mssql_float_differences());
 }
@@ -692,8 +698,9 @@ fn oracle_outcomes(ddl: &str, literal: &str) -> (String, String, String) {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_batch_and_cdc_deliver_number_and_float_specials_alike() {
+    let _oracle = needs::<Oracle>();
     let _serial = cross_process_serial("oracle_cdc");
     let cases: [(&str, &str); 11] = [
         ("NUMBER", "-1E125"),

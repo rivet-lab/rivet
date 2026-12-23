@@ -5,7 +5,7 @@
 # PG-local on purpose: the shared TxnFramer is graded by lib tests for every engine.
 - id: pg-cdc-committed-every-event
   class: "PG CDC marks every event of a transaction `committed` -> sink acks mid-transaction, a crash loses the tail"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                             for ev in group {
                                 self.pending.push_back(ev);
@@ -31,11 +31,11 @@
       needs: mssql-cdc
 
 # Only the stream-level lib test sees this: on the config path ensure_anchor pins first, so the binary test
-# cdc_idle_first_run_then_change_is_captured_not_skipped stays green (belt-and-suspenders). The lib test is
+# mysql_cdc_idle_first_run_then_change_is_captured stays green (belt-and-suspenders). The lib test is
 # #[ignore] (live) - fault_catalog.py's lib command has no --run-ignored, so it reports not-run until that is added.
 - id: mysql-cdc-idle-first-run-no-pin
   class: "MySQL CDC first run does not persist its anchor -> an idle run leaves none and the next run skips the gap"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
             if let Some(path) = ckpt {
   new: |2-
@@ -47,19 +47,19 @@
 
 - id: mysql-cdc-ignores-checkpoint
   class: "MySQL CDC ignores Position::load -> re-anchors at the current binlog position, skipping everything since"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
                 && let Some(pos) = Position::load(path)?
   new: |2-
                 && let Some(pos) = Position::load(path)?.filter(|_| false)
   detectors:
-    - test: cdc_resume_captures_only_new_changes
+    - test: mysql_cdc_resume_captures_only_new_changes
       suite: live_suite
       needs: mysql-cdc
 
 - id: pg-cdc-until-current-unbounded
   class: "PG bounded drain ignores its open-time bound -> until_current chases the log under sustained writes"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
         if bound.is_some_and(|b| commit_lsn > b) {
   new: |2-
@@ -74,7 +74,7 @@
 
 - id: batch-part-name-second-granularity
   class: "Batch part names lose sub-second precision -> two runs in one second clobber each other's parts"
-  file: src/pipeline/single.rs
+  file: crates/rivet-pipeline/src/pipeline/single.rs
   old: |2-
         let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
   new: |2-
@@ -86,7 +86,7 @@
 
 - id: manifest-copy-not-run-unique
   class: "Per-run manifest copy written to the canonical name -> consecutive runs clobber the sidecar"
-  file: src/pipeline/manifest_writer.rs
+  file: crates/rivet-pipeline/src/pipeline/manifest_writer.rs
   old: |2-
             &run_unique_manifest_name(&manifest.run_id),
   new: |2-
@@ -101,7 +101,7 @@
 
 - id: chunk-checkpoint-completion-guard-off
   class: "Sequential chunk-checkpoint completion guard disabled -> a failed chunk ships a short export as success"
-  file: src/pipeline/chunked/sequential_checkpoint.rs
+  file: crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs
   old: |2-
         if pending > 0 {
   new: |2-
@@ -117,7 +117,7 @@
 # The supplier moved into the shared FanIn; this mutant reintroduces the pre-#200 order for every parallel runner.
 - id: fan-in-bails-before-recording-parts
   class: "Worker-error bail before the record_part drain -> durable parts uncounted, retry decider sees files_committed=0"
-  file: src/pipeline/fan_in.rs
+  file: crates/rivet-pipeline/src/pipeline/fan_in.rs
   old: |2-
             summary.ledger.observe(inner(self.observed));
             for (i, (unit, rec)) in inner(self.parts).into_iter().enumerate() {
@@ -170,7 +170,7 @@
 
 - id: mongo-heterogeneous-id-guard-off
   class: "Mongo keyset heterogeneous-_id guard disabled -> $gt seek pages one BSON bracket, silently drops the rest"
-  file: crates/rivet-source/src/source/mongo/mod.rs
+  file: crates/rivet-source-mongo/src/source/mongo/mod.rs
   old: |2-
                 if id_types_collide(lo_id, hi_id) {
   new: |2-
@@ -203,7 +203,7 @@
 # The read transaction opens without its four formats; the offline cell pins the statement, the live ones the text.
 - id: pg-session-formats-unpinned
   class: "PG batch reads no longer pin TimeZone/DateStyle/IntervalStyle/bytea_output -> text renderings follow the session"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
             txn.client
                 .batch_execute(&format!("BEGIN; {TXN_FORMATS}{more}"))?;
@@ -237,7 +237,7 @@
 # DEFAULT resets to the role/db/startup-options zone for the read transaction; the other three formats stay pinned.
 - id: pg-incremental-cursor-tz
   class: "PG incremental cursor boundary parsed in the session zone -> non-UTC session skips/duplicates the offset window"
-  file: crates/rivet-source/src/connect/postgres.rs
+  file: crates/rivet-source-pg/src/connect/postgres.rs
   old: |2-
     const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
   new: |2-
@@ -252,7 +252,7 @@
 
 - id: sparse-chunk-warning-info
   class: "Sparse chunk-key warning downgraded to info -> invisible at the default log level (MySQL, no estimate)"
-  file: src/pipeline/chunked/detect.rs
+  file: crates/rivet-pipeline/src/pipeline/chunked/detect.rs
   old: |2-
                 Some(SparseAction::Warn(msg)) => log::warn!("export '{export_name}': {msg}"),
   new: |2-
@@ -264,7 +264,7 @@
 
 - id: keyset-drift-gate-bypass
   class: "Sequential keyset runner stops feeding the ledger -> on_schema_drift: fail not enforced (runner bypass)"
-  file: src/pipeline/keyset.rs
+  file: crates/rivet-pipeline/src/pipeline/keyset.rs
   old: |2-
             summary.ledger.observe(std::mem::take(&mut page.observed));
   new: |2-
@@ -281,7 +281,7 @@
 # large-table runner graded here is mongo_parallel.
 - id: mongo-parallel-form-b-harvest-missing
   class: "Parallel Mongo runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
-  file: src/pipeline/mongo_parallel.rs
+  file: crates/rivet-pipeline/src/pipeline/mongo_parallel.rs
   old: |2-
             fan.contribute(unit, p.checksums);
   new: |2-
@@ -293,7 +293,7 @@
 
 - id: pg-cdc-truncate-refusal-off
   class: "PG CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
-  file: crates/rivet-source/src/source/postgres/cdc.rs
+  file: crates/rivet-source-pg/src/source/postgres/cdc.rs
   old: |2-
                     .find(|(sc, tb)| truncate_is_ours(sc, tb, &self.configured_tables))
   new: |2-
@@ -305,7 +305,7 @@
 
 - id: mysql-cdc-truncate-refusal-off
   class: "MySQL CDC TRUNCATE of a captured table passes silently -> destination keeps rows the source no longer has"
-  file: crates/rivet-source/src/source/mysql/cdc.rs
+  file: crates/rivet-source-mysql/src/mysql/cdc.rs
   old: |2-
                         undecodable_event_is_ours(Some((&sc, &tb)), &self.configured_tables)
   new: |2-
@@ -319,7 +319,7 @@
 # tests/live/live_oracle.rs (`every_*_runner_hook_loses_nothing_on_oracle`) grade them per runner.
 - id: oracle-session-sort-unpinned
   class: "Oracle session keeps a linguistic NLS_SORT/NLS_COMP -> the keyset seek compares keys unlike ORDER BY and skips rows"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
         "ALTER SESSION SET NLS_SORT = BINARY",
         "ALTER SESSION SET NLS_COMP = BINARY",
@@ -332,7 +332,7 @@
 
 - id: oracle-lob-empty-flag-off
   class: "Oracle zero-length CLOB/BLOB flag dropped -> an empty LOB silently becomes NULL"
-  file: crates/rivet-source/src/source/oracle/kind.rs
+  file: crates/rivet-source-oracle/src/source/oracle/kind.rs
   old: |2-
             matches!(self, Self::Clob | Self::Blob)
   new: |2-
@@ -347,7 +347,7 @@
 
 - id: oracle-sub-microsecond-cursor-refusal-off
   class: "Oracle TIMESTAMP(7..9) incremental cursor accepted -> the saved cursor falls below its row, every run re-exports it"
-  file: crates/rivet-source/src/source/oracle/mod.rs
+  file: crates/rivet-source-oracle/src/source/oracle/mod.rs
   old: |2-
             if let Some(why) = sub_micro_cursor_refusal(request.incremental, &cursor_cols) {
   new: |2-
@@ -359,7 +359,7 @@
 
 - id: oracle-date-override-drops-time
   class: "Oracle `date` column override on a DATE with a time of day -> the time is silently truncated"
-  file: crates/rivet-source/src/source/oracle/arrow_convert.rs
+  file: crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs
   old: |2-
             dt.time() == chrono::NaiveTime::MIN,
   new: |2-

@@ -28,6 +28,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::common::need::{DuckDb, FakeGcs, needs};
 use crate::common::*;
 
 /// An `id: Int64` parquet part with the given ids — the minimal world cell.
@@ -296,8 +297,9 @@ fn oracle_rig_read_declared_parts_skips_a_failed_manifests_parts() {
 /// PAIR twin of the failed-manifest world through the DuckDB leg end-to-end
 /// (staging + container read). Mutant: success-only revert → RED.
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_duckdb_declared_id_set_sees_only_success_manifest_parts() {
+    let _duckdb = needs::<DuckDb>();
     let d = tempfile::tempdir().unwrap();
     write_ids_parquet(&d.path().join("pa.parquet"), &[1]);
     write_ids_parquet(&d.path().join("pb.parquet"), &[2]);
@@ -321,9 +323,10 @@ fn oracle_duckdb_declared_id_set_sees_only_success_manifest_parts() {
 /// completeness oracle that invents zero is the absence-is-not-success class.
 /// Mutant: swap the panic back to a filter_map → RED (should_panic fails).
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "unparseable id cell")]
 fn oracle_duckdb_declared_id_set_panics_on_a_text_id_column() {
+    let _duckdb = needs::<DuckDb>();
     let d = tempfile::tempdir().unwrap();
     write_text_id_parquet(&d.path().join("pa.parquet"), &["not-a-number"]);
     std::fs::write(
@@ -338,7 +341,7 @@ fn oracle_duckdb_declared_id_set_panics_on_a_text_id_column() {
 /// must panic (the read_parquet glob matches no files), never answer 0 — the
 /// vacuous-[] class one leg over from the cloud refusal.
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 // The expectation names DuckDB's OWN message about the empty glob, not the
 // exec wrapper's "python exec failed": that wrapper string is produced by ANY
 // non-zero docker exec, so a critic proved both this pair and the corrupt-part
@@ -346,6 +349,7 @@ fn oracle_duckdb_declared_id_set_panics_on_a_text_id_column() {
 // fixture-fails-for-a-second-reason class, inside the ledger built to refuse it.
 #[should_panic(expected = "No files found")]
 fn oracle_duckdb_declared_scalar_panics_on_a_manifestless_dir() {
+    let _duckdb = needs::<DuckDb>();
     let d = tempfile::tempdir().unwrap();
     write_ids_parquet(&d.path().join("orphan.parquet"), &[1]);
     let _ = duckdb_declared_dir_scalar(d.path(), "count(*)");
@@ -356,11 +360,12 @@ fn oracle_duckdb_declared_scalar_panics_on_a_manifestless_dir() {
 /// a corrupt part under-counts, which is the silent arm the audit flagged on
 /// the python resolver.
 #[test]
-#[ignore = "live: requires docker compose duckdb"]
+#[ignore = "live: requires docker compose stand"]
 // Same reason as the twin above: name the PARQUET decode failure, not the exec
 // wrapper — otherwise "the container is down" grades as "the oracle refused".
 #[should_panic(expected = "Invalid Input Error")]
 fn oracle_duckdb_declared_scalar_errors_loudly_on_a_corrupt_declared_part() {
+    let _duckdb = needs::<DuckDb>();
     let d = tempfile::tempdir().unwrap();
     write_ids_parquet(&d.path().join("pa.parquet"), &[1]);
     std::fs::write(d.path().join("pbad.parquet"), b"NOTPARQUET").unwrap();
@@ -383,9 +388,10 @@ fn oracle_duckdb_declared_scalar_errors_loudly_on_a_corrupt_declared_part() {
 /// graded the fixture, not the capture. An empty LISTING is a harness bug
 /// (wrong prefix / wrong bucket), never evidence of zero rows.
 #[test]
-#[ignore = "live: requires docker compose fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 #[should_panic(expected = "matched no objects")]
 fn oracle_fake_gcs_total_rows_panics_on_an_unmatched_prefix() {
+    let _gcs = needs::<FakeGcs>();
     ensure_gcs_bucket("rivet-qa-oracle-sens");
     let _ = fake_gcs_parquet_total_rows("rivet-qa-oracle-sens", "no_such_prefix_ever");
 }

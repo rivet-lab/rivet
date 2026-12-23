@@ -14,10 +14,12 @@ pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpo
      export does not re-baseline the stream.";
 
 /// A refusal of `code` whose text is `why`.
-#[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     if seeded!("cdc-refusal-without-a-code", true, false) {
-        return anyhow::Error::msg(why.into());
+        let text: String = why.into();
+        #[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]
+        let uncoded = anyhow::Error::msg(text);
+        return uncoded;
     }
     anyhow::Error::new(crate::error::CodedError::new(code, why))
 }
@@ -45,7 +47,7 @@ pub fn lost_file_anchor(
 }
 
 /// Refuse a resume position the source's log no longer reaches.
-pub(crate) fn log_gap(why: String) -> anyhow::Error {
+pub fn log_gap(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_LOG_GAP, why)
 }
 
@@ -55,7 +57,7 @@ pub fn truncated(why: impl Into<String>) -> anyhow::Error {
 }
 
 /// Refuse a log span this reader cannot decode into events, so the stream re-baselines past it.
-pub(crate) fn undecodable(why: String) -> anyhow::Error {
+pub fn undecodable(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_UNDECODABLE, why)
 }
 

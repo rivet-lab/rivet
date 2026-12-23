@@ -10,7 +10,7 @@ The matrix is derived from the workflows in [.github/workflows/](https://github.
 
 | Tier | What runs | Trigger | Wall time budget |
 |---|---|---|---|
-| **PR CI** | unit + integration + named semantic gates | every push and PR to `main` | ~10 min |
+| **PR CI** | unit + integration + generated docs and named-test checks | every push and PR to `main` | ~10 min |
 | **Nightly** | e2e (incl. PG / MySQL / SQL Server CDC, type-golden, type round-trip validators, differential, cli / cfg / path matrices) against live PG / MySQL / SQL Server; full live suite incl. content_load against ~60k-row fixture; pgBouncer profile; MongoDB version matrix (4.4 → 8.0, batch + CDC) | 03:30 UTC cron + manual dispatch | up to 90 min |
 | **Manual** | 1M-row stress, full legacy DB matrix (PG 12–15, MySQL 5.7), wide-table memory benchmarks | operator-invoked from `dev/` scripts | varies |
 
@@ -113,7 +113,7 @@ Per-backend commit contracts: [ADR-0004](adr/0004-destination-write-contracts.md
 | Per-type golden round-trip (PG + MySQL) | ✅ gate | ✅ | — | `live_type_golden` — runs in the nightly `e2e` job (`nightly-live.yml`) with live DBs |
 | Per-type round-trip via oracle (SQL Server) | ✅ gate | ✅ | — | `type_roundtrip::{duckdb,clickhouse}_validates_mssql_type_matrix_parquet` — the e2e job's type round-trip step (DuckDB + ClickHouse readers) |
 | Parquet round-trip | ✅ | ✅ | — | `live_parquet_roundtrip`, `format_golden`, `format_fuzz` |
-| Format writer (CSV + Parquet, row-group golden) | ✅ gate | ✅ | — | `format_golden`, the `Tests` job's stability step |
+| Format writer (CSV + Parquet, row-group golden) | ✅ gate | ✅ | — | `format_golden`, in the `Tests` shards |
 | Type policy + ExportTarget compat (BigQuery) | ✅ | ✅ | — | covered in `live_cli_flags --type-report` |
 
 ---

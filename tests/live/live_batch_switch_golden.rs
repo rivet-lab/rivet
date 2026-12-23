@@ -17,6 +17,7 @@ use arrow::array::{Array, Decimal128Array, Int64Array};
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
@@ -81,8 +82,9 @@ const T0: &str = "2026-01-15 12:00:00";
 // amount = i + 0.25 ⇒ Σ cents over 1..40 = 100·820 + 25·40 = 83_000;
 // over 41..50 = 100·455 + 25·10 = 45_750.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_full_to_incremental_switch_golden_math() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("bsw_gold");
     let mut c = conn();
@@ -104,7 +106,7 @@ fn batch_full_to_incremental_switch_golden_math() {
     let dest = Stages::fresh();
     let stage_cfg = |mode: &'static str| -> std::path::PathBuf {
         let mut rig = Rig::mysql_batch(&tbl)
-            .source_url(mysql_cdc_url())
+            .source_url(&mysql_cdc.url())
             .mode(mode)
             .dest_path(dest.path().to_path_buf());
         if mode == "incremental" {
@@ -150,8 +152,9 @@ fn batch_full_to_incremental_switch_golden_math() {
 // updated_at; the next incremental exports EXACTLY those 5 with the new
 // values: Σ cents = Σ(100i+25, i=1..5) + 5·10_000 = 1_625 + 50_000.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn batch_incremental_datetime_cursor_captures_updates_golden_math() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("bsw_upd");
     let mut c = conn();
@@ -170,7 +173,7 @@ fn batch_incremental_datetime_cursor_captures_updates_golden_math() {
 
     let dest = Stages::fresh();
     let cfg = Rig::mysql_batch(&tbl)
-        .source_url(mysql_cdc_url())
+        .source_url(&mysql_cdc.url())
         .mode("incremental")
         .export_line("cursor_column: updated_at")
         .dest_path(dest.path().to_path_buf())

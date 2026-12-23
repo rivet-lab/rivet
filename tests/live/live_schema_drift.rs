@@ -12,7 +12,7 @@
 //! `crates/rivet-state/tests/schema_evolution.rs` (offline); this file proves the pipeline
 //! calls it correctly under real source conditions.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -586,7 +586,7 @@ fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
 /// Incremental run → drop a column → `on_schema_drift: fail` run → `warn` run; every
 /// source row must sit under a SUCCESS manifest (DuckDB over the declared parts).
 fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str]) {
-    require_alive(LiveService::Postgres);
+    let _stand = needs::<(Postgres, DuckDb)>();
     let table_name = unique_name(label);
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -647,7 +647,7 @@ fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str])
         .get(0);
     assert_eq!(source, 37, "source count");
     duckdb_declared_assert_complete(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "id",
         source,
         "rows written only by the drift-FAILED run must be re-exported under a SUCCESS \
@@ -656,7 +656,7 @@ fn drift_failed_run_holds_the_cursor(label: &str, mode: &str, strategy: &[&str])
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn drift_failed_incremental_run_holds_the_cursor_single() {
     drift_failed_run_holds_the_cursor("r2_0_inc", "incremental", &["cursor_column: id"]);
 }
@@ -664,7 +664,7 @@ fn drift_failed_incremental_run_holds_the_cursor_single() {
 /// Belt-and-suspenders, not a RED proof: `keyset_incremental` implies a checkpoint, so the
 /// failed run keeps its resume anchor and run 3 adopts its parts even with the cursor advanced.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn drift_failed_incremental_run_holds_the_cursor_keyset() {
     drift_failed_run_holds_the_cursor(
         "r2_0_ks",

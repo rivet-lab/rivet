@@ -1,10 +1,10 @@
 //! CLI surface for the `rivet` binary.
 
-mod args;
+pub(crate) mod args;
 mod dispatch;
 mod params;
-mod roles;
-mod validate;
+pub(crate) mod roles;
+pub(crate) mod validate;
 
 pub use args::parse_cli;
 pub use dispatch::dispatch;
@@ -21,7 +21,7 @@ pub fn run_binary() {
     let json_errors = cli.json_errors;
     crate::state::set_lock_wait(cli.lock_wait);
     if let Err(e) = dispatch(cli) {
-        let msg = crate::pipeline::parent_ui::sanitize_terminal(&crate::redact::redact_error(&e));
+        let msg = crate::redact::sanitize_terminal(&crate::redact::redact_error(&e));
         let exit_class = crate::error::classify_exit(&e);
         let code = crate::error::error_code(&e);
         if json_errors {
@@ -85,9 +85,7 @@ mod logger_tests {
             .build()
     }
 
-    /// The renderer's channel gets the line (formatted + redacted) while one is
-    /// installed and stderr stays silent; with none, stderr gets it. A record
-    /// under the filter reaches neither.
+    /// A log line goes to the renderer's channel while one is installed and to stderr otherwise; a filtered record reaches neither.
     #[test]
     fn a_log_line_goes_to_the_renderer_when_one_owns_the_screen_else_to_stderr() {
         let _serial = crate::pipeline::parent_ui::retry_counter_test_lock()

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Rows in the partition fixture.
@@ -274,18 +274,18 @@ fn apply_forms_partition_like_run_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_forms_partition_like_run_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = mssql_partition_fixture();
     assert_every_apply_form_partitions(&|| Rig::mssql_batch(table.name()), "created_at");
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_forms_partition_like_run_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = oracle_partition_fixture();
     assert_every_apply_form_partitions(&|| Rig::oracle_batch(table.name()), "D");
 }
@@ -490,9 +490,9 @@ fn stdout_survives_child_processes_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let (a, b) = (
         seed_mssql_numeric_table(STDOUT_ROWS[0]),
         seed_mssql_numeric_table(STDOUT_ROWS[1]),
@@ -511,9 +511,9 @@ fn stdout_survives_child_processes_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let (a, b) = (
         seed_oracle_numeric_table(STDOUT_ROWS[0]),
         seed_oracle_numeric_table(STDOUT_ROWS[1]),
@@ -648,18 +648,18 @@ fn validate_reads_every_partition_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = mssql_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::mssql_batch(table.name()), "created_at");
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn validate_reads_every_partition_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = oracle_partition_fixture();
     assert_validate_reads_every_partition(&|| Rig::oracle_batch(table.name()), "D");
 }
@@ -825,29 +825,33 @@ fn backfilled(rig: Rig, table: &str) -> Rig {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("ck_decl", "id BIGINT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("ck_decl", "id BIGINT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mssql() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let scn = CdcScenario::mssql_with("ck_decl", "id INT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     let mut scn = CdcScenario::mongo_with("ck_decl", backfilled);
     scn.insert(1);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
@@ -855,16 +859,18 @@ fn check_and_doctor_describe_the_declared_exports_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_oracle() {
+    let _oracle = needs::<Oracle>();
     let scn = CdcScenario::oracle_with("ck_decl", backfilled_oracle);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
 
 /// The `--target` note counts the columns of the tables the load creates: one table, one refused column, one count.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn check_target_note_counts_a_refused_column_once_per_loaded_table_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with(
         "ck_tally",
         "id BIGINT PRIMARY KEY, big NUMERIC(50,0)",

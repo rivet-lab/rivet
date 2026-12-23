@@ -18,12 +18,13 @@ pub mod config {
     };
     pub mod capability {
         pub use crate::config::capability::{
-            Capability, EngineCapabilities, ProgressIdentity, TableNames, table_names,
+            Answer, Capability, EngineCapabilities, KeysetFanOut, ProgressIdentity,
+            RunnerCapabilities, TableNames, table_names,
         };
     }
     pub mod capability_cells {
         pub use crate::config::capability_cells::{
-            CapabilityCell, CellRefusal, capability_cells, cell,
+            CapabilityCell, CellRefusal, capability_cells, cell, runner_cells,
         };
     }
     pub mod credential_file {

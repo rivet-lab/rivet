@@ -373,11 +373,15 @@ VERIFIER_ALL = (
     "Cargo.lock",
     "Cargo.toml",
     ".github/workflows/ci.yml",
+    ".github/workflows/mutants.yml",
+)
+
+VERIFIER_FROM_CORE = (
     "crates/rivet-core/src/scalar.rs",
 )
 CORE_SITE = "tests/offline/cross_crate_source_scans.rs"
 TREE_SITE = "tests/offline/no_rust_seeder_guard.rs"
-PIPE_SITE = "src/pipeline/{}.rs"
+PIPE_SITE = "crates/rivet-pipeline/src/pipeline/{}.rs"
 EVERY = ()
 PGOUTPUT_SITES = engine_files("pgoutput.rs")
 CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (
@@ -405,6 +409,7 @@ def grade_verifier(g: Grader) -> None:
     """On this workspace every file the #1543 verifier named that a build or a test reads selects every package."""
     ws = repo_graph()
     every = sorted(ws[0])
+    above_core = sorted(dependents({"rivet-core"}, ws.deps))
     for f in VERIFIER_ALL:
         g.expect(f"workspace: {f} selects every package", sorted(select([f], *ws)[0]), every)
     whole = {p for p, rs in ws.reads.items() if "." in rs}

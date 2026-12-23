@@ -8,6 +8,7 @@ pub(crate) mod env;
 pub(crate) use driven::{drove, reach_second_service};
 #[path = "../common/registry.rs"]
 mod registry;
+use super::need::ENTRIES;
 use super::{need, stand};
 
 use std::path::Path;
@@ -72,12 +73,11 @@ fn env_file() -> syn::File {
     }
 }
 
-/// Every string literal env.rs code holds, every `u16` const it declares and the variants of its `LiveService`; doc comments and attributes are skipped.
+/// Every string literal env.rs code holds and every `u16` const it declares; doc comments and attributes are skipped.
 #[derive(Default)]
 struct EnvLiterals {
     strings: Vec<String>,
     ports: Vec<(String, u16)>,
-    live_service: Vec<String>,
 }
 
 impl EnvLiterals {
@@ -103,12 +103,6 @@ impl<'ast> syn::visit::Visit<'ast> for EnvLiterals {
     }
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         self.macro_strings(mac.tokens.clone());
-    }
-    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
-        if item.ident == "LiveService" {
-            self.live_service
-                .extend(item.variants.iter().map(|v| v.ident.to_string()));
-        }
     }
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         if let (syn::Type::Path(ty), syn::Expr::Lit(lit)) = (&*item.ty, &*item.expr)
@@ -263,29 +257,21 @@ fn env_rs_endpoints_are_the_compose_endpoints() {
     );
 }
 
+/// A `live:` key names its entry by the marker a cell declares it with.
 #[test]
-fn every_live_service_is_named_once_and_every_live_name_is_a_service() {
-    let mut found = EnvLiterals::default();
-    syn::visit::Visit::visit_file(&mut found, &env_file());
-    let names = found.live_service;
-    let labelled: Vec<&str> = stand::stand()
-        .entries()
-        .iter()
-        .flat_map(|e| e.live.iter().map(|(v, _)| v.as_str()))
-        .collect();
-    for name in &names {
-        let count = labelled.iter().filter(|l| **l == name).count();
-        assert_eq!(
-            count, 1,
-            "LiveService::{name} must be named by exactly one `live:` key in `x-stand`, is named {count} times"
-        );
+fn every_live_name_is_the_need_marker_of_its_entry() {
+    let mut named = 0;
+    for entry in stand::stand().entries() {
+        for (label, _) in &entry.live {
+            assert!(
+                ENTRIES.contains(&(label.as_str(), entry.service.as_str())),
+                "the `x-stand` live key `{label}` of {} is not the marker tests/common/need.rs names that entry by",
+                entry.service
+            );
+            named += 1;
+        }
     }
-    for label in &labelled {
-        assert!(
-            names.iter().any(|n| n == label),
-            "the `x-stand` live key `{label}` names no LiveService variant"
-        );
-    }
+    assert!(named > 0, "no entry carries a `live:` key");
 }
 
 #[test]
@@ -402,6 +388,33 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
             .expect("mysql-cdc entry")
             .url()
     );
+}
+
+/// A set `url_env` moves the DSN and the probed address to the server it names, an empty one moves neither, and one without a port is refused.
+#[test]
+fn a_url_override_moves_the_dsn_and_the_probed_address_together() {
+    let entry = stand::stand().entry("clickhouse").expect("entry");
+    let at = |host: &str, port: u16| Some((host.to_string(), port));
+    let (_, own) = entry.published_with(&|_| None).unwrap().expect("published");
+    let own_url = format!("http://127.0.0.1:{own}");
+    for (set, url, addr) in [
+        (None, own_url.as_str(), at("127.0.0.1", own)),
+        (Some(""), own_url.as_str(), at("127.0.0.1", own)),
+        (
+            Some("http://10.0.0.7:18123/?x=1"),
+            "http://10.0.0.7:18123/?x=1",
+            at("10.0.0.7", 18123),
+        ),
+    ] {
+        let process = |var: &str| {
+            set.filter(|_| var == "RIVET_TEST_CLICKHOUSE_URL")
+                .map(str::to_string)
+        };
+        assert_eq!(entry.url_with(&process).unwrap().as_deref(), Some(url));
+        assert_eq!(entry.published_with(&process).unwrap(), addr);
+    }
+    let portless = |_: &str| Some("http://ch.example".to_string());
+    assert!(entry.published_with(&portless).is_err());
 }
 
 /// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.

@@ -1,14 +1,17 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
-use super::ExportMode;
+use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
+use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
+use crate::runner::{BatchRunner, UnitPhase};
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
     ($cb:ident) => {
         $cb! {
             RangeSplit,
+            PartitionBy,
             CdcLoad,
             ContinuousCdc,
             CdcResumeWithoutCheckpoint,
@@ -51,15 +54,6 @@ pub struct Refusal {
     pub why: String,
 }
 
-/// How an engine reads a configured table name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TableNames {
-    /// The text up to the first dot is the schema, the rest the table.
-    Qualified,
-    /// The whole text is the name; a dot is part of it.
-    Literal,
-}
-
 /// What ties stored progress to the table it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressIdentity {
@@ -75,6 +69,24 @@ pub(crate) struct UrlForm {
     pub(crate) scheme: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) default_port: u16,
+}
+
+/// How an engine cuts one keyset export for `parallel` workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysetFanOut {
+    /// Ranges of the key column, sampled with SQL.
+    KeyRanges,
+    /// Ranges of a collection's `_id`.
+    IdRanges,
+}
+
+/// How an engine reads a configured table name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableNames {
+    /// `schema.table`, where a bare name matches any schema.
+    Qualified,
+    /// The whole text is the name; a dot is part of it.
+    Literal,
 }
 
 /// What an engine answers for one capability.
@@ -127,6 +139,7 @@ impl Capability {
         match self {
             Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
             Capability::RangeSplit => "range_split".into(),
+            Capability::PartitionBy => "partition_by".into(),
             Capability::CdcLoad => "cdc_load".into(),
             Capability::ContinuousCdc => "continuous_cdc".into(),
             Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
@@ -143,16 +156,6 @@ impl Capability {
             .map(Capability::Mode)
             .chain(Self::STANDALONE)
             .collect()
-    }
-}
-
-/// How `engine` reads a configured table name.
-pub fn table_names(engine: SourceType) -> TableNames {
-    match engine {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-            TableNames::Qualified
-        }
-        SourceType::Mongo => TableNames::Literal,
     }
 }
 
@@ -187,6 +190,39 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
     }
 }
 
+/// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
+pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
+    match engine {
+        SourceType::Postgres => {
+            let slot = cdc
+                .and_then(|c| c.slot.clone())
+                .unwrap_or_else(|| DEFAULT_PG_SLOT.to_string());
+            let publication = cdc
+                .and_then(|c| c.publication.clone())
+                .unwrap_or_else(|| slot.clone());
+            vec![
+                CdcResource::Slot(slot),
+                CdcResource::Publication(publication),
+            ]
+        }
+        SourceType::Mysql => vec![CdcResource::ServerId(
+            cdc.and_then(|c| c.server_id)
+                .unwrap_or(DEFAULT_MYSQL_SERVER_ID),
+        )],
+        SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => Vec::new(),
+    }
+}
+
+/// How `engine` reads a configured table name.
+pub fn table_names(engine: SourceType) -> TableNames {
+    match engine {
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+            TableNames::Qualified
+        }
+        SourceType::Mongo => TableNames::Literal,
+    }
+}
+
 /// The answers an engine gives to each capability.
 pub trait EngineCapabilities {
     /// This engine's answer for `capability`.
@@ -203,6 +239,15 @@ pub trait EngineCapabilities {
 
     /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
     fn range_split(self) -> Answer;
+
+    /// Whether an export can be split by the values of `partition_by:`.
+    fn partition_by(self) -> Answer;
+
+    /// How a keyset export fans out across `parallel` workers.
+    fn keyset_fan_out(self) -> KeysetFanOut;
+
+    /// The `source.mongo:` options this engine honours, `None` where the block is ignored.
+    fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig>;
 
     /// Why a delivered export cannot be recounted at the source, or `None` when it can.
     fn recount_gap(self) -> Option<&'static str>;
@@ -228,6 +273,9 @@ pub trait EngineCapabilities {
     /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer;
 
+    /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
+    fn partition_move_without_old_value(self) -> Answer;
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
     where
@@ -239,6 +287,7 @@ impl EngineCapabilities for SourceType {
         match capability {
             Capability::Mode(mode) => self.mode_answer(mode.as_str(), Some(mode)),
             Capability::RangeSplit => self.range_split(),
+            Capability::PartitionBy => self.partition_by(),
             Capability::CdcLoad => self.cdc_load(),
             Capability::ContinuousCdc => self.continuous_cdc(),
             Capability::CdcResumeWithoutCheckpoint => self.cdc_resume_without_checkpoint(),
@@ -310,6 +359,40 @@ impl EngineCapabilities for SourceType {
                 ProgressIdentity::Name
             }
             SourceType::Mongo => ProgressIdentity::Incarnation,
+        }
+    }
+
+    fn partition_by(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                Answer::Supported
+            }
+            SourceType::Mongo => Answer::Refused(Refusal::new(
+                codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                format!(
+                    "partition_by is not supported on a {self:?} source — it builds SQL \
+                     min/max/NULL probes over the partition column. Drop `partition_by:` and \
+                     export the collection whole."
+                ),
+            )),
+        }
+    }
+
+    fn keyset_fan_out(self) -> KeysetFanOut {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                KeysetFanOut::KeyRanges
+            }
+            SourceType::Mongo => KeysetFanOut::IdRanges,
+        }
+    }
+
+    fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig> {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                None
+            }
+            SourceType::Mongo => block,
         }
     }
 
@@ -395,6 +478,19 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn partition_move_without_old_value(self) -> Answer {
+        match self {
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Answer::Supported
+            }
+            SourceType::Mysql => Answer::Refused(Refusal::new(
+                codes::SOURCE_CDC_PREREQUISITE,
+                "The server needs `binlog_row_image = FULL` \
+                 (`SET PERSIST binlog_row_image = FULL;`).",
+            )),
+        }
+    }
+
     fn from_url_scheme(url: &str) -> Option<SourceType> {
         let (scheme, _) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -405,9 +501,135 @@ impl EngineCapabilities for SourceType {
     }
 }
 
+/// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
+pub trait RunnerCapabilities {
+    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
+    fn needs(self) -> Option<Capability>;
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    fn runs_on(self, source: SourceType) -> bool;
+
+    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool;
+}
+
+impl RunnerCapabilities for BatchRunner {
+    fn needs(self) -> Option<Capability> {
+        match self {
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                Some(Capability::Mode(ExportMode::Full))
+            }
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
+            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+        }
+    }
+
+    fn runs_on(self, source: SourceType) -> bool {
+        match self {
+            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
+            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
+            BatchRunner::Single
+            | BatchRunner::KeysetSequential
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => self
+                .needs()
+                .is_some_and(|capability| source.refusal(capability).is_none()),
+        }
+    }
+
+    fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
+        match phase {
+            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
+            UnitPhase::CursorCommit => commits_cursor(self, mode),
+        }
+    }
+}
+
+/// Whether a successful run of `runner` in `mode` leaves a high-water the job commits as its cursor.
+fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
+    match runner {
+        BatchRunner::Single => match mode {
+            ExportMode::Incremental => true,
+            ExportMode::Full | ExportMode::Chunked | ExportMode::TimeWindow | ExportMode::Cdc => {
+                false
+            }
+        },
+        BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
+        BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedParallel
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::ChunkedParallelCheckpoint
+        | BatchRunner::MongoParallel => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_runs_on_the_engines_that_have_its_loop() {
+        for kind in [
+            SourceType::Postgres,
+            SourceType::Mysql,
+            SourceType::Mssql,
+            SourceType::Oracle,
+        ] {
+            for &runner in BatchRunner::ALL {
+                assert_eq!(
+                    runner.runs_on(kind),
+                    runner != BatchRunner::MongoParallel,
+                    "{kind:?} {runner:?}"
+                );
+            }
+        }
+        for &runner in BatchRunner::ALL {
+            let on_mongo = matches!(
+                runner,
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+            );
+            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
+        }
+    }
+
+    /// The log redactor masks a password holding any URL delimiter under every scheme an engine's URL may carry.
+    #[test]
+    fn every_engine_scheme_hides_a_password_with_a_delimiter_in_it() {
+        const SECRET: &str = "S3cr3tPw";
+        for engine in SourceType::ALL {
+            let form = url_form(engine);
+            for scheme in std::iter::once(&form.scheme).chain(form.aliases) {
+                for password in [
+                    SECRET.to_string(),
+                    format!("{SECRET}/x"),
+                    format!("{SECRET}?x"),
+                    format!("{SECRET}#x"),
+                    format!("{SECRET}@x"),
+                    format!("{SECRET}:x"),
+                    format!("pre/{SECRET}"),
+                    format!("a/b?c#{SECRET}"),
+                    format!("Kp@{SECRET}/x"),
+                    format!("Kp@{SECRET}?x"),
+                    format!("Kp@{SECRET}#x"),
+                    format!("a:b:{SECRET}"),
+                ] {
+                    for query in ["", "?opt=a@b"] {
+                        let line = format!(
+                            "connect to {scheme}://user:{password}@host:1/db{query} failed"
+                        );
+                        let out = crate::redact::redact_secrets(&line);
+                        assert!(!out.contains(SECRET), "{line}\n{out}");
+                        assert!(out.contains("REDACTED@"), "{line}\n{out}");
+                    }
+                }
+            }
+        }
+    }
 
     /// Each capability's id is its `needs:` spelling in the docs matrices.
     #[test]
@@ -425,6 +647,7 @@ mod tests {
                 "mode_time_window",
                 "mode_cdc",
                 "range_split",
+                "partition_by",
                 "cdc_load",
                 "continuous_cdc",
                 "cdc_resume_without_checkpoint",
@@ -439,19 +662,17 @@ mod tests {
     #[test]
     fn a_document_store_supports_only_full_and_cdc() {
         for mode in ExportMode::ALL {
-            let mongo = SourceType::Mongo.refusal(Capability::Mode(mode));
-            assert_eq!(
-                mongo.is_none(),
-                matches!(mode, ExportMode::Full | ExportMode::Cdc),
-                "{mode:?}"
-            );
-            for engine in SourceType::ALL.into_iter().filter(|e| e.is_sql()) {
-                assert_eq!(
-                    engine.refusal(Capability::Mode(mode)),
-                    None,
-                    "{engine:?} {mode:?}"
-                );
-            }
+            let refused_by: Vec<SourceType> = SourceType::ALL
+                .into_iter()
+                .filter(|e| e.refusal(Capability::Mode(mode)).is_some())
+                .collect();
+            let want = match mode {
+                ExportMode::Full | ExportMode::Cdc => vec![],
+                ExportMode::Incremental | ExportMode::Chunked | ExportMode::TimeWindow => {
+                    vec![SourceType::Mongo]
+                }
+            };
+            assert_eq!(refused_by, want, "{mode:?}");
         }
     }
 
@@ -493,6 +714,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
+        assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
         assert_eq!(refused_by(Capability::CdcLoad), vec![Oracle]);
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
         assert_eq!(
@@ -508,6 +730,13 @@ mod tests {
             vec![Mysql, Mssql, Oracle, Mongo]
         );
         assert_eq!(refused_by(Capability::CdcMultiTable), vec![Mssql]);
+        assert_eq!(
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| e.partition_move_without_old_value() != Answer::Supported)
+                .collect::<Vec<_>>(),
+            vec![Mysql]
+        );
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 
@@ -534,6 +763,46 @@ mod tests {
                 Some("a MongoDB source has no SQL to count with")
             ]
         );
+    }
+
+    /// Each engine names the CDC resources two exports cannot share, an omitted key as its default.
+    #[test]
+    fn each_engine_names_the_cdc_resources_an_export_holds_alone() {
+        use CdcResource::{Publication, ServerId, Slot};
+        let written = CdcExportConfig {
+            slot: Some("s".into()),
+            publication: Some("p".into()),
+            server_id: Some(7),
+            ..CdcExportConfig::default()
+        };
+        let slot_only = CdcExportConfig {
+            slot: Some("s".into()),
+            ..CdcExportConfig::default()
+        };
+        for (cdc, want) in [
+            (
+                None,
+                vec![
+                    Slot("rivet_slot".into()),
+                    Publication("rivet_slot".into()),
+                    ServerId(4271),
+                ],
+            ),
+            (
+                Some(&slot_only),
+                vec![Slot("s".into()), Publication("s".into()), ServerId(4271)],
+            ),
+            (
+                Some(&written),
+                vec![Slot("s".into()), Publication("p".into()), ServerId(7)],
+            ),
+        ] {
+            let held: Vec<CdcResource> = SourceType::ALL
+                .into_iter()
+                .flat_map(|e| cdc_resources(e, cdc))
+                .collect();
+            assert_eq!(held, want, "{cdc:?}");
+        }
     }
 
     /// The registry lists every mode and every standalone capability once.

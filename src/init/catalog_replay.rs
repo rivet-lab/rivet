@@ -1,6 +1,6 @@
 //! Offline replay harness for the strategy-decision logic — the **first-init anchor**.
 
-use super::TableInfo;
+use super::{TableInfo, TableStrategy as _};
 
 /// The strategy `rivet init` would scaffold for `info`, as a compact label.
 pub(crate) fn scaffold_strategy(info: &TableInfo) -> String {

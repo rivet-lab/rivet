@@ -123,11 +123,6 @@ pub mod gcp_auth {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
-pub mod host_env {
-    pub use super::super::host_env::var;
-    #[cfg(any(test, feature = "testkit"))]
-    pub use super::super::host_env::{remove, set};
-}
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
     pub use crate::object_name::unique_name;
@@ -143,6 +138,9 @@ pub mod redact {
 }
 pub mod resource {
     pub use crate::resource::{RssPeakSampler, Semaphore, check_memory, get_rss_mb};
+}
+pub mod runner {
+    pub use crate::runner::{BatchRunner, UnitPhase};
 }
 pub mod scalar {
     pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
@@ -167,7 +165,8 @@ pub mod sql {
     pub mod dialect {
         pub use crate::sql::dialect::{
             NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            orders_uuid_as_text, quote_for_source, sampler_estimate_sql, spelled_dialect,
+            date_format, date_literal, orders_uuid_as_text, quote_for_source, sampler_estimate_sql,
+            spelled_dialect, timestamp_literal,
         };
     }
 }
@@ -195,6 +194,11 @@ pub mod test_stub {
     pub mod http {
         pub use crate::test_stub::http::{
             SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+        };
+    }
+    pub mod pg_wire {
+        pub use crate::test_stub::pg_wire::{
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
         };
     }
     pub mod warn_log {

@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 use arrow::array::AsArray;
 use arrow::array::types::Decimal128Type;
@@ -377,7 +377,7 @@ fn a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged() {
 /// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key: 4 files for 2000 rows at 500 a chunk.
 fn chunked_resolves_the_chunk_column_from_the_primary_key(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
+    let _duckdb = e.alive_with::<DuckDb>();
     let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
     let (table, _guard) = e.create("chunked_auto_pk", &columns);
     e.insert_rows(&table, "id, payload", 1..=2000, |i| format!("({i}, {i})"));
@@ -413,7 +413,7 @@ fn chunked_resolves_the_chunk_column_from_the_primary_key(kind: SourceType) {
 /// `chunk_size_memory_mb: 1`, with the key resolved and with it named, shrinks the chunk below the table: every row, in at least two parts.
 fn memory_budget_derives_a_chunk_size_below_the_table(kind: SourceType) {
     let e = sql(kind);
-    e.alive();
+    let _duckdb = e.alive_with::<DuckDb>();
     let columns = format!(
         "id {} PRIMARY KEY, pad VARCHAR(100) NOT NULL",
         e.range_int()

@@ -1,9 +1,4 @@
-//! Live-service endpoints and reachability gate.
-//!
-//! Every constant in this file mirrors `docker-compose.yaml`.  Tests that need
-//! a live service call `require_alive(LiveService::Foo)` at the top; if the
-//! stack is down they fail fast with an actionable message rather than waiting
-//! for a driver timeout.
+//! Live-service endpoints: the DSNs and logins of the stand entries, mirrored from `docker-compose.yaml`; a cell declares what it needs through `need::needs`.
 
 #![allow(dead_code)]
 
@@ -47,30 +42,7 @@ pub fn pg_modern_alive() -> bool {
     need::opt_in_alive(stand::stand(), "pg18-batch")
 }
 
-/// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
-/// Use this for retry / chaos tests that need to inject latency, timeouts or
-/// RST mid-connection.
-pub const POSTGRES_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15432/rivet";
-
-/// The Postgres STATE ledger (`postgres-state`, :5433) through Toxiproxy on
-/// :15433. `rivet load --pool N` never touches the source — every worker opens
-/// its own connection to the LEDGER — so the ledger is the only link a pooled
-/// load can be throttled or dropped on.
-pub const POSTGRES_STATE_TOXI_URL: &str = "postgresql://rivet:rivet@127.0.0.1:15433/rivet_state";
-
-/// [`POSTGRES_STATE_TOXI_URL`], or `RIVET_TEST_STATE_TOXI_URL` when the release gate points
-/// the ledger at its own per-run database.
-pub fn postgres_state_toxi_url() -> String {
-    std::env::var("RIVET_TEST_STATE_TOXI_URL")
-        .unwrap_or_else(|_| POSTGRES_STATE_TOXI_URL.to_string())
-}
-
-/// pgBouncer in transaction mode with pool_size=1, port :6432.
-/// Opt in: docker compose --profile pool up -d pgbouncer
-pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
-
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
-pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
 /// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
@@ -163,19 +135,6 @@ pub fn mysql_reset_root_url() -> &'static str {
 /// ProxySQL in front of `mysql-tz` that answers every `SET time_zone` with OK and never forwards it (`proxysql-tz`, :6097).
 pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
 
-/// Standalone Mongo (`mongo` service :27017) routed through Toxiproxy on :27019 —
-/// for retry / fault-injection tests. Seed via the direct :27017 driver
-/// (`MongoTest::connect(27017, …)`); point rivet at this URL so its reads cross
-/// the proxy and can be cut / delayed mid-scan. Proxy is created on demand with
-/// `ensure_toxi_proxy("mongo", 27019, "mongo:27017")`.
-pub fn mongo_toxi_url(db: &str) -> String {
-    super::drove(SourceType::Mongo);
-    // serverSelectionTimeoutMS bounds how long a connect waits on a dead upstream
-    // (the `..._fails_cleanly..` test) — 5s is well above the ~600ms mid-scan
-    // outage window the recovery test needs to survive.
-    format!("mongodb://127.0.0.1:27019/{db}?directConnection=true&serverSelectionTimeoutMS=5000")
-}
-
 /// Base URLs for the Rig's Mongo constructors. Batch tests override the db via
 /// `.source_url(&MongoTest::url(PORT, &db))` (each uses a unique db); the replica
 /// set needs `directConnection=true` (port-mapped single node).
@@ -185,8 +144,7 @@ pub const ORACLE_URL: &str = "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1";
 /// `RIVET_TEST_ORACLE_LATIN1_URL` points it elsewhere.
 pub fn oracle_latin1_url() -> String {
     super::reach_second_service(SourceType::Oracle, "oracle-latin1");
-    std::env::var("RIVET_TEST_ORACLE_LATIN1_URL")
-        .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
+    stand_url("oracle-latin1")
 }
 /// The common LogMiner user (`dev/oracle/init/02-logminer.sh`), connected to the PDB it captures.
 pub fn oracle_cdc_url() -> &'static str {
@@ -261,8 +219,6 @@ pub const AZURITE_KEY: &str =
 /// Connection string for the `az` CLI (container provisioning, read-back).
 pub const AZURITE_CONN_STRING: &str = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;";
 
-pub const TOXIPROXY_API: &str = "http://127.0.0.1:8474";
-
 // ─── ClickHouse + DuckDB (Parquet validators — ADR-0014 §4) ────────────────
 
 /// A stand setting read once from `var`; the shared stand's value when it is unset.
@@ -294,9 +250,31 @@ impl std::fmt::Display for StandSetting {
         f.write_str(self.get())
     }
 }
-/// The ClickHouse HTTP endpoint; `RIVET_TEST_CLICKHOUSE_URL` names a server run beside the shared stand.
-pub static CLICKHOUSE_HTTP_URL: StandSetting =
-    StandSetting::new("RIVET_TEST_CLICKHOUSE_URL", "http://127.0.0.1:8123");
+/// The DSN of one stand entry, read once with its environment override applied.
+pub struct StandDsn {
+    service: &'static str,
+    cell: std::sync::OnceLock<String>,
+}
+impl StandDsn {
+    /// The DSN of the entry `service`, not read yet.
+    pub const fn new(service: &'static str) -> Self {
+        Self {
+            service,
+            cell: std::sync::OnceLock::new(),
+        }
+    }
+    /// The entry's DSN.
+    pub fn get(&self) -> &str {
+        self.cell.get_or_init(|| stand_url(self.service))
+    }
+}
+impl std::fmt::Display for StandDsn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.get())
+    }
+}
+/// The ClickHouse HTTP endpoint, for the helpers a cell calls after it declared `ClickHouse`.
+pub static CLICKHOUSE_HTTP_URL: StandDsn = StandDsn::new("clickhouse");
 pub static CLICKHOUSE_USER: StandSetting = StandSetting::new("RIVET_TEST_CLICKHOUSE_USER", "rivet");
 pub static CLICKHOUSE_PASSWORD: StandSetting =
     StandSetting::new("RIVET_TEST_CLICKHOUSE_PASSWORD", "rivet");
@@ -316,9 +294,6 @@ pub fn clickhouse_http_addr_from_duckdb() -> String {
     }
 }
 pub const CLICKHOUSE_DB: &str = "rivet";
-/// ClickHouse whose server time zone is Asia/Tokyo (`clickhouse-tz`).
-pub const CLICKHOUSE_TZ_HTTP_URL: &str = "http://127.0.0.1:8125";
-pub const CLICKHOUSE_TZ_PORT: u16 = 8125;
 
 /// The stand ClickHouse over HTTPS, its certificate signed by the test CA in `dev/clickhouse/tls/ca.pem`.
 pub const CLICKHOUSE_HTTPS_URL: &str = "https://localhost:8443";
@@ -482,16 +457,6 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-/// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
-pub fn require_alive(service: LiveService) {
-    let (entry, at) = service.reach();
-    let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
-    need::require_entry(&format!("{service:?}"), entry, at);
-    if matches!(service, LiveService::Postgres) {
-        need::require_no_shadowing_schema(POSTGRES_URL);
-    }
-}
-
 /// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
     let entry = stand::stand().entry(service).ok();
@@ -511,142 +476,6 @@ pub fn require_url_reachable(url: &str, service: &str) {
         panic!(
             "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
-    }
-}
-
-#[derive(Debug, Copy, Clone)]
-pub enum LiveService {
-    Postgres,
-    PostgresToxi,
-    /// The Postgres state ledger through Toxiproxy. TCP :15433.
-    PostgresStateToxi,
-    Mysql,
-    MysqlToxi,
-    /// SQL Server source engine. TCP :1433.
-    Mssql,
-    /// SQL Server dedicated to the concurrency-governor canaries. TCP :1435.
-    /// See [`MSSQL_GOVERNOR_URL`] for why it is not the shared instance.
-    MssqlGovernor,
-    /// Oracle Database 23ai Free source engine. TCP :1521.
-    Oracle,
-    /// MongoDB standalone source engine (batch JSON-blob). TCP :27017.
-    Mongo,
-    /// MongoDB single-node replica set (change-stream CDC). TCP :27018.
-    MongoRs,
-    /// Two-shard MongoDB cluster behind mongos (profile `shard`). TCP :27991.
-    MongoShard,
-    /// Auth-enabled MongoDB with a least-privilege read-only user. TCP :27020.
-    MongoAuth,
-    /// Auth-enabled MongoDB replica set (change streams) with a view-only role. TCP :27021.
-    MongoAuthRs,
-    Minio,
-    FakeGcs,
-    /// Azure Blob emulator (Azurite). Blob endpoint :10000.
-    Azurite,
-    Toxiproxy,
-    PgBouncer,
-    ProxySql,
-    /// MySQL at server time zone `+03:00`. TCP :3397.
-    MysqlTz,
-    /// MySQL CDC server reserved for `RESET MASTER` cells. TCP :3317.
-    MysqlReset,
-    /// ProxySQL dropping `SET time_zone` in front of `mysql-tz`. TCP :6097.
-    ProxySqlTz,
-    /// ADR-0014 Parquet validator: `python:3.12-slim + duckdb`. No TCP port —
-    /// probed via `docker inspect` health.
-    DuckDb,
-    /// ADR-0014 Parquet validator: `clickhouse/clickhouse-server`. HTTP :8123.
-    ClickHouse,
-    /// ClickHouse at server time zone Asia/Tokyo. HTTP :8125.
-    ClickHouseTz,
-}
-
-impl LiveService {
-    /// Every live service in declaration order; a variant added without a slot here fails to compile.
-    pub const ALL: [LiveService; 25] = {
-        const fn slot(s: LiveService) -> usize {
-            match s {
-                LiveService::Postgres => 0,
-                LiveService::PostgresToxi => 1,
-                LiveService::PostgresStateToxi => 2,
-                LiveService::Mysql => 3,
-                LiveService::MysqlToxi => 4,
-                LiveService::Mssql => 5,
-                LiveService::MssqlGovernor => 6,
-                LiveService::Oracle => 7,
-                LiveService::Mongo => 8,
-                LiveService::MongoRs => 9,
-                LiveService::MongoShard => 10,
-                LiveService::MongoAuth => 11,
-                LiveService::MongoAuthRs => 12,
-                LiveService::Minio => 13,
-                LiveService::FakeGcs => 14,
-                LiveService::Azurite => 15,
-                LiveService::Toxiproxy => 16,
-                LiveService::PgBouncer => 17,
-                LiveService::ProxySql => 18,
-                LiveService::MysqlTz => 19,
-                LiveService::MysqlReset => 20,
-                LiveService::ProxySqlTz => 21,
-                LiveService::DuckDb => 22,
-                LiveService::ClickHouse => 23,
-                LiveService::ClickHouseTz => 24,
-            }
-        }
-        let all = [
-            LiveService::Postgres,
-            LiveService::PostgresToxi,
-            LiveService::PostgresStateToxi,
-            LiveService::Mysql,
-            LiveService::MysqlToxi,
-            LiveService::Mssql,
-            LiveService::MssqlGovernor,
-            LiveService::Oracle,
-            LiveService::Mongo,
-            LiveService::MongoRs,
-            LiveService::MongoShard,
-            LiveService::MongoAuth,
-            LiveService::MongoAuthRs,
-            LiveService::Minio,
-            LiveService::FakeGcs,
-            LiveService::Azurite,
-            LiveService::Toxiproxy,
-            LiveService::PgBouncer,
-            LiveService::ProxySql,
-            LiveService::MysqlTz,
-            LiveService::MysqlReset,
-            LiveService::ProxySqlTz,
-            LiveService::DuckDb,
-            LiveService::ClickHouse,
-            LiveService::ClickHouseTz,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            assert!(slot(all[i]) == i);
-            i += 1;
-        }
-        all
-    };
-
-    /// The stand entry behind this service and the host and port it is reached at; `None` when it is probed by container health.
-    fn reach(self) -> (&'static stand::Entry, Option<(String, u16)>) {
-        let name = format!("{self:?}");
-        let registry = stand::stand();
-        let (entry, _) = match registry.live(&name) {
-            Ok(found) => found,
-            Err(e) => panic!("{name}: {e}"),
-        };
-        if let LiveService::ClickHouse = self {
-            let at = clickhouse_http_addr()
-                .rsplit_once(':')
-                .and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?)))
-                .unwrap_or_else(|| panic!("RIVET_TEST_CLICKHOUSE_URL names host:port"));
-            return (entry, Some(at));
-        }
-        match registry.live_addr(&name) {
-            Ok(at) => (entry, at),
-            Err(e) => panic!("{name}: {e}"),
-        }
     }
 }
 

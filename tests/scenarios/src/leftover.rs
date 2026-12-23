@@ -1,6 +1,7 @@
 //! What a run that did not exit 0 may leave: the leftover kinds, the env a raw run declares them by, the role of each state table, and the stand facts the crash bodies read.
 
-use rivet::config::SourceType;
+use rivet::config::capability::{Capability, EngineCapabilities as _};
+use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
 use rivet::state::for_tests::{TABLE_ROLES, TableRole};
 
@@ -140,12 +141,11 @@ pub fn rows_in_first_parts(page_size: Option<i64>, parts: usize, rows: i64) -> i
     }
 }
 
-/// The runner a crash row's engine column grades: the single runner on a SQL engine, the keyset runner on MongoDB; `runners:` holds the others.
-pub const fn column_runner(kind: SourceType) -> BatchRunner {
-    if kind.is_sql() {
-        BatchRunner::Single
-    } else {
-        BatchRunner::KeysetSequential
+/// The runner a crash row's engine column grades: the single runner where the engine runs `mode: incremental`, else the keyset runner; `runners:` holds the others.
+pub fn column_runner(kind: SourceType) -> BatchRunner {
+    match kind.refusal(Capability::Mode(ExportMode::Incremental)) {
+        None => BatchRunner::Single,
+        Some(_) => BatchRunner::KeysetSequential,
     }
 }
 

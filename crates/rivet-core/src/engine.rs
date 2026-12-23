@@ -54,11 +54,6 @@ pub enum SourceType {
 }
 
 impl SourceType {
-    /// Whether this engine speaks SQL (the relational read seam.
-    pub const fn is_sql(self) -> bool {
-        !matches!(self, SourceType::Mongo)
-    }
-
     /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
     pub fn ledger_label(self) -> String {
         self.label().to_string()
@@ -66,17 +61,11 @@ impl SourceType {
 
     /// Stable lowercase engine label for metrics, run records and hints.
     pub const fn label(self) -> &'static str {
-        match self {
-            SourceType::Postgres => "postgres",
-            SourceType::Mysql => "mysql",
-            SourceType::Mssql => "mssql",
-            SourceType::Oracle => "oracle",
-            SourceType::Mongo => "mongo",
-        }
+        self.key_name()
     }
 
     /// The engine's name inside a persisted source key; fixed forever, whatever a variant or a label is later called.
-    pub fn key_name(self) -> &'static str {
+    pub const fn key_name(self) -> &'static str {
         match self {
             SourceType::Postgres => "postgres",
             SourceType::Mysql => "mysql",

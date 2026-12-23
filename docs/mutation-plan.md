@@ -36,7 +36,7 @@ Narrow live filters for Tier 3 (mutate X → run only its guards):
 
    Since 2026-08-21 the in-diff mutants are **prioritised before they are
    budgeted** (`.github/scripts/mutants_classify.py`, wired into the
-   `mutants-plan` job). `cargo llvm-cov --lib --bins` measures which
+   `mutants-reach` job; past the budget, into `mutants-plan`). `cargo llvm-cov --lib --bins` measures which
    functions the offline suite actually EXECUTES, and each mutant lands in one
    of two classes:
 
@@ -59,7 +59,7 @@ Narrow live filters for Tier 3 (mutate X → run only its guards):
    stub without executing it, which coverage cannot see.
 
    The graded set runs in up to eight `Mutants (shard N)` jobs (about ten mutants each) (`--shard k/N`,
-   dependencies reused through `--copy-target`); `Mutants (grade)`
+   built in place on the dependencies `mutants-deps` cached on main); `Mutants (grade)`
    grades their outcomes as one run, and the P2 audit rides in that same run
    rather than paying a second build.
 2. **Nightly: removed 2026-08-17.** The rotation over Tier 0-2 hit the job's
@@ -76,7 +76,7 @@ the code LOOKS covered. Of 64 closed on 2026-08-02:
 - **62 had no test at all** — `parse_time_str_to_micros`, the `Value::Time` arm
   of `RivetValue::from_mysql`, `pg_interval_to_iso8601`, `pg_type_to_rivet`.
   Pure functions reachable only through a live export, so the `--lib` cycle
-  never touched them. `crates/rivet-source/src/source/postgres/arrow_convert.rs` — 1059 lines — had
+  never touched them. `crates/rivet-source-pg/src/source/postgres/arrow_convert.rs` — 1059 lines — had
   no `#[cfg(test)]` module whatsoever.
 - **2 had EIGHT tests that could not SEE the mutation**, because the fixture
   sat exactly where the mutated operators AGREE:
@@ -136,7 +136,7 @@ class the claim holds — as a measurement now, not an assurance.
 
 Every loop above measures the PRODUCT. Nothing measured the harness, so a guard
 could rot for months with every signal a reader has still reading green — three
-did (see `tests/offline/nonvacuity.rs`). The `harness-metrics` job in ci.yml now
+did (see `tests/offline/nonvacuity.rs`). The `harness-metrics` job in mutants.yml now
 emits one JSON per run (`.github/scripts/harness_metrics.py`, uploaded as the
 `harness-metrics` artifact, one-line summary in the job log):
 

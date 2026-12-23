@@ -13,7 +13,7 @@
 //! | RR5 | `repair --execute` — no mismatches | RR1 — execute with 0 repairs, exit 0 |
 //! | RR6 | `repair --format json` dry-run | RR1 — JSON plan output |
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
@@ -48,7 +48,7 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (PgTable, Rig) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reconcile_all_match_exits_zero_with_pretty_output() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let (table, rig) = seed_and_run_chunked(100, 50);
 

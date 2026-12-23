@@ -179,7 +179,7 @@ proxy / gateway, rather than letting the operator find out later through
 an inexplicably long-running query or session-state leak:
 
 - **Postgres** — `detect_pg_transaction_pooler` in
-  `crates/rivet-source/src/connect/postgres.rs` compares `pg_backend_pid()` across two
+  `crates/rivet-source-pg/src/connect/postgres.rs` compares `pg_backend_pid()` across two
   consecutive queries. Different PIDs imply transaction-mode pooling
   (pgBouncer, Odyssey). The warning explicitly names what does not
   work: `SET LOCAL` is transaction-scoped, advisory locks / `LISTEN`
@@ -187,7 +187,7 @@ an inexplicably long-running query or session-state leak:
   connection and is not detected, so nothing but the warning depends on
   it: a batch connection sends no session-level `SET` at all.
 
-- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source/src/source/mysql/proxy.rs` is a pure
+- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source-mysql/src/mysql/proxy.rs` is a pure
   classifier over four signals, in this precedence order:
   1. `PROXYSQL INTERNAL SESSION` accepted as a query (strongest —
      ProxySQL intercepts this on its client port; vanilla MySQL returns
@@ -224,7 +224,7 @@ described when that text was first parsed. So the PostgreSQL source sends
 nothing whose columns follow a user table as a reusable named statement:
 the cursor `FETCH`, the scalar probes and the type probe are each prepared
 under a text unique to the call (`prepare_fresh` in
-`crates/rivet-source/src/source/postgres/mod.rs`, a trailing comment that carries a random
+`crates/rivet-source-pg/src/source/postgres/mod.rs`, a trailing comment that carries a random
 number), and a read reuses its own `FETCH` for every page it fetches. The
 statements left under a recurring text read the catalog with a fixed column
 list.
@@ -264,7 +264,7 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
-  host_env.rs             Env read seam for new reads; under test a process-global overlay replaces set_var
+  (crates/rivet-env)     EnvVar: every env name the product reads; the one crate that calls std::env::var
   test_num.rs             Test-only integer to float conversions
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
@@ -374,7 +374,8 @@ src/
     schema.rs               Schema migrations v1 → v4+
 
   init/                   `rivet init` scaffolding + discovery artifact
-    mod.rs, artifact.rs, candidates.rs, postgres.rs, mysql.rs, yaml_scaffold.rs
+    mod.rs, artifact.rs, candidates.rs, yaml_scaffold.rs
+                              (catalog reads: `init.rs` of each engine crate, shared parts in rivet-source `source/init/`)
 
   bin/
     rivet-mcp.rs            Dedicated MCP stdio binary (Claude Desktop / Claude Code integration)
@@ -392,8 +393,8 @@ an existing module. Earlier moves (v0.5.3 → v0.6.0) reduced the
 number of multi-purpose files: `tuning.rs` (678 LoC) → `tuning/` (4
 files), `cli/mod.rs` (~1000 LoC) → `cli/` (4 files), `journal.rs`
 moved from `pipeline/` to a top-level crate module, and `mcp.rs` now
-ships as a separate `rivet-mcp` binary rather than a `rivet mcp`
-subcommand. The `source/` tree since grew from two flat driver files
+ships as a separate `rivet-mcp` binary rather than an `mcp`
+subcommand of `rivet`. The `source/` tree since grew from two flat driver files
 (`postgres.rs`, `mysql.rs`) into a per-engine directory each with its
 own `arrow_convert.rs` and `cdc.rs`, plus SQL Server (`mssql/`),
 MongoDB (`mongo/`), and the engine-neutral `cdc/` seam.

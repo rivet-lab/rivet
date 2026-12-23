@@ -1,10 +1,10 @@
 //! ROAST-RED live-part-loss: chunked/keyset runners drop rotated file parts.
 //!
-//! `ExportSink::maybe_split` (src/pipeline/sink/mod.rs) rotates the temp file
+//! `ExportSink::maybe_split` (crates/rivet-pipeline/src/pipeline/sink/mod.rs) rotates the temp file
 //! into `sink.completed_parts` whenever `max_file_size` is reached — but
 //! `completed_parts` is drained only by the single-export path
-//! (src/pipeline/single.rs).  The chunked runners (src/pipeline/chunked/exec.rs)
-//! and the keyset runner (src/pipeline/keyset.rs) upload only `sink.tmp.path()`
+//! (crates/rivet-pipeline/src/pipeline/single.rs).  The chunked runners (crates/rivet-pipeline/src/pipeline/chunked/exec.rs)
+//! and the keyset runner (crates/rivet-pipeline/src/pipeline/keyset.rs) upload only `sink.tmp.path()`
 //! — the LAST partial part — while recording `rows = sink.total_rows` in the
 //! manifest.  Every rotated part is silently deleted when the sink drops,
 //! so the destination loses data while the manifest looks healthy.
@@ -15,7 +15,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test roast_part_loss -- --ignored`
 
-use crate::common::need::{Mongo, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -58,7 +58,7 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // 2000 rows × ~1KB payload ≈ 2MB of CSV.  chunk_size 1000 → 2 range
     // chunks; batch_size 250 → each batch writes ~250KB, far above the 64KB
@@ -122,7 +122,7 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     // VARCHAR PK → chunked mode auto-selects keyset (no integer chunk column).
     // 1000 rows × ~1KB payload; chunk_size 500 → 2 keyset pages; batch_size
@@ -207,7 +207,7 @@ fn roast_keyset_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_parquet_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     const N: usize = 1_000;
     let table = unique_name("roast_keyset_pq");
@@ -296,38 +296,63 @@ fn rotation_reaches_destination(rig: Rig, what: &str) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn rotated_parts_reach_the_destination_whole_mssql() {
-    require_alive(LiveService::Mssql);
-    let e = SqlEngine::Mssql;
-    let (t, _guard) = e.create(
-        "rot_ms",
-        "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} SELECT n, REPLICATE(CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST(n AS VARCHAR(20))), 2), 32) \
+/// The 1,000-row table one engine rotates: its name prefix, columns, row source and the name a failure says.
+struct Payload {
+    prefix: &'static str,
+    columns: &'static str,
+    rows: &'static str,
+    what: &'static str,
+}
+
+/// SQL Server's rotation table.
+const MSSQL_PAYLOAD: Payload = Payload {
+    prefix: "rot_ms",
+    columns: "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
+    rows: "SELECT n, REPLICATE(CONVERT(VARCHAR(32), HASHBYTES('MD5', CAST(n AS VARCHAR(20))), 2), 32) \
          FROM (SELECT TOP 1000 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n \
-               FROM sys.all_objects a CROSS JOIN sys.all_objects b) s"
-    ));
-    rotation_reaches_destination(e.rig(&t), "mssql rotation");
+               FROM sys.all_objects a CROSS JOIN sys.all_objects b) s",
+    what: "mssql rotation",
+};
+
+/// Oracle's rotation table.
+#[cfg(feature = "oracle")]
+const ORACLE_PAYLOAD: Payload = Payload {
+    prefix: "rot_or",
+    columns: "id NUMBER(18) PRIMARY KEY, payload VARCHAR2(1100) NOT NULL",
+    rows: "SELECT level, RPAD(TO_CHAR(level) || '-', 1000, TO_CHAR(level * 7919)) \
+         FROM dual CONNECT BY level <= 1000",
+    what: "oracle rotation",
+};
+
+/// MySQL's rotation table.
+const MYSQL_PAYLOAD: Payload = Payload {
+    prefix: "rot_my",
+    columns: "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
+    rows: "WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 1000) \
+         SELECT n, REPEAT(MD5(n), 32) FROM seq",
+    what: "mysql rotation",
+};
+
+/// The table of `payload` on `e` rotates into several parts, and every row reaches the destination.
+fn rotated_parts_reach_the_destination_whole(e: SqlEngine, payload: Payload) {
+    let (t, _guard) = e.create(payload.prefix, payload.columns);
+    e.exec(&format!("INSERT INTO {t} {}", payload.rows));
+    rotation_reaches_destination(e.rig(&t), payload.what);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rotated_parts_reach_the_destination_whole_mssql() {
+    let _mssql = needs::<Mssql>();
+    rotated_parts_reach_the_destination_whole(SqlEngine::Mssql, MSSQL_PAYLOAD);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_oracle() {
-    require_alive(LiveService::Oracle);
-    let e = SqlEngine::Oracle;
-    let (t, _guard) = e.create(
-        "rot_or",
-        "id NUMBER(18) PRIMARY KEY, payload VARCHAR2(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} SELECT level, RPAD(TO_CHAR(level) || '-', 1000, TO_CHAR(level * 7919)) \
-         FROM dual CONNECT BY level <= 1000"
-    ));
-    rotation_reaches_destination(e.rig(&t), "oracle rotation");
+    let _oracle = needs::<Oracle>();
+    rotated_parts_reach_the_destination_whole(SqlEngine::Oracle, ORACLE_PAYLOAD);
 }
 
 #[test]
@@ -346,14 +371,5 @@ fn rotated_parts_reach_the_destination_whole_mongo() {
 #[ignore = "live: requires docker compose stand"]
 fn rotated_parts_reach_the_destination_whole_mysql() {
     let _mysql = needs::<Mysql>();
-    let e = SqlEngine::Mysql;
-    let (t, _guard) = e.create(
-        "rot_my",
-        "id BIGINT PRIMARY KEY, payload VARCHAR(1100) NOT NULL",
-    );
-    e.exec(&format!(
-        "INSERT INTO {t} WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 1000) \
-         SELECT n, REPEAT(MD5(n), 32) FROM seq"
-    ));
-    rotation_reaches_destination(e.rig(&t), "mysql rotation");
+    rotated_parts_reach_the_destination_whole(SqlEngine::Mysql, MYSQL_PAYLOAD);
 }

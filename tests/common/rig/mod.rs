@@ -474,14 +474,26 @@ impl Rig {
         self
     }
 
-    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
-    pub fn empty_fake_gcs_destination(&self) -> usize {
+    /// The bucket and prefix of the primary export's fake-gcs destination.
+    fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
-                crate::common::fake_gcs_delete_prefix(bucket, &format!("{prefix}/{}/", self.name))
+                (bucket, format!("{prefix}/{}/", self.name))
             }
-            _ => panic!("empty_fake_gcs_destination: the rig has no fake-gcs destination"),
+            _ => panic!("fake_gcs_destination: the rig has no fake-gcs destination"),
         }
+    }
+
+    /// Delete every object under the fake-gcs destination of the primary export; returns how many went.
+    pub fn empty_fake_gcs_destination(&self) -> usize {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_delete_prefix(bucket, &prefix)
+    }
+
+    /// The object names under the fake-gcs destination of the primary export; empty when none.
+    pub fn fake_gcs_destination_names(&self) -> Vec<String> {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        crate::common::fake_gcs_names(bucket, &prefix)
     }
 
     /// The [`Rig::dest_s3`] destination naming `aws_profile: <profile>`, beside its env keys when `keys` is set.
@@ -832,10 +844,10 @@ impl Rig {
     }
 
     /// The container-visible destination path, for a bespoke DuckDB query.
-    pub fn oracle_dir(&self) -> &str {
+    pub fn duckdb_dir(&self) -> &str {
         self.oracle_container_dir
             .as_deref()
-            .expect("oracle_dir needs Rig::duckdb_oracle() at construction")
+            .expect("duckdb_dir needs Rig::duckdb_oracle() at construction")
     }
 }
 
@@ -969,6 +981,18 @@ pub fn read_one_batch(dir: &Path) -> arrow::record_batch::RecordBatch {
         .next()
         .expect("a row")
         .unwrap()
+}
+
+/// The first row's value of the string column `col`.
+fn first_string(batch: &arrow::record_batch::RecordBatch, col: &str) -> String {
+    let idx = batch.schema().index_of(col).expect("column present");
+    batch
+        .column(idx)
+        .as_any()
+        .downcast_ref::<arrow::array::StringArray>()
+        .expect("string column")
+        .value(0)
+        .to_string()
 }
 
 /// A connection to the mysql-cdc instance (the boilerplate 18 call sites
@@ -1341,6 +1365,11 @@ impl CdcScenario {
             |m, table| m.upsert_set(table, id, "v", "99"),
             |t| format!("UPDATE {t} SET v = 99 WHERE id = {id}"),
         );
+        self.count_before_image();
+    }
+
+    /// Count the second change row SQL Server writes for one UPDATE statement.
+    fn count_before_image(&mut self) {
         if let ScnExec::Mssql { changes, .. } = &mut self.exec {
             *changes += 1;
         }
@@ -1434,6 +1463,56 @@ impl CdcScenario {
         if let ScnExec::Mssql { ci, changes } = &self.exec {
             super::mssql::wait_for_capture(ci, *changes);
         }
+    }
+
+    /// Row `id=1` inserted, updated and deleted, one drain each: the update equals `batch`'s export of the row, the delete's `id` column equals `key`.
+    pub fn run_and_assert_update_and_delete(
+        mut self,
+        values: &str,
+        set: &str,
+        key: impl arrow::array::Array,
+        batch: impl FnOnce(&str, &Path) -> Rig,
+    ) {
+        let t = self.qualified();
+        let d = tempfile::tempdir().unwrap();
+        let [out, upd_out, batch_out, del_out] =
+            ["out", "upd", "batch", "del"].map(|leg| d.path().join(leg));
+
+        self.sql(&format!("INSERT INTO {t} VALUES ({values})"));
+        self.settle();
+        self.rig = self.rig.dest_path(out);
+        self.rig.run_ok();
+
+        self.sql(&format!("UPDATE {t} SET {set} WHERE id=1"));
+        self.count_before_image();
+        self.settle();
+        self.rig = self.rig.dest_path(upd_out.clone());
+        self.rig.run_ok();
+        batch(&self.table, &batch_out).run_ok();
+        let upd = read_one_batch(&upd_out);
+        assert_eq!(upd.num_rows(), 1, "exactly the update event");
+        assert_eq!(first_string(&upd, "__op"), "update");
+        let batch = read_one_batch(&batch_out);
+        for field in batch.schema().fields() {
+            let bi = batch.schema().index_of(field.name()).unwrap();
+            let ui = upd.schema().index_of(field.name()).unwrap();
+            assert_eq!(
+                batch.column(bi).to_data(),
+                upd.column(ui).to_data(),
+                "update after-image column {}: differs from post-update batch",
+                field.name()
+            );
+        }
+
+        self.sql(&format!("DELETE FROM {t} WHERE id=1"));
+        self.settle();
+        self.rig = self.rig.dest_path(del_out.clone());
+        self.rig.run_ok();
+        let del = read_one_batch(&del_out);
+        assert_eq!(del.num_rows(), 1);
+        assert_eq!(first_string(&del, "__op"), "delete");
+        let id = del.column(del.schema().index_of("id").unwrap());
+        assert_eq!(id.to_data(), key.to_data(), "typed PK in the delete image");
     }
 
     /// Source connections the second run of this stream opens through `forward`, after an anchoring run and two inserts.

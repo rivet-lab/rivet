@@ -16,7 +16,7 @@
 //! | PA-L9 | A degraded re-apply WARNs run-over-run | not ADR-0005 — the orchestrator-tail throughput self-check, which `apply` bypassed until round 7 |
 //! | PA-L10 | A replay of a full, chunked or keyset plan that applied to exit 0 answers with its run and writes nothing; every apply of an incremental plan delivers what arrived since; a died apply replays; another run's cursor move stays STALE | PA2, PA3, PA4, PA11 — retry matrix F3 |
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -61,7 +61,7 @@ fn make_stale_plan(plan_json: &str) -> String {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_full_export_round_trip() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(30);
@@ -149,7 +149,7 @@ fn plan_and_apply_full_export_round_trip() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     // 150 rows / chunk_size 50 → exactly 3 chunks.
@@ -263,7 +263,7 @@ fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
 /// the artifact is the unit of execution, which is why staleness is warned at
 /// 1 h and refused at 24 h rather than silently re-planned.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_replays_the_artifacts_ranges_and_ignores_rows_added_after_planning() {
     // Both chunked runners that reach `run_export`. Measured against the released
     // 0.23.1 binary, BOTH re-detected — plain chunked and chunk_checkpoint alike
@@ -276,7 +276,8 @@ fn apply_replays_the_artifacts_ranges_and_ignores_rows_added_after_planning() {
 }
 
 fn apply_replay_case(extra_mode_lines: &str) {
-    require_alive(LiveService::Postgres);
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(150);
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -296,7 +297,7 @@ fn apply_replay_case(extra_mode_lines: &str) {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", &pg_url)],
     );
     assert!(
         plan_out.status.success(),
@@ -334,7 +335,7 @@ fn apply_replay_case(extra_mode_lines: &str) {
 
     let apply_out = run_rivet_env(
         &["apply", plan_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", &pg_url)],
     );
     assert!(
         apply_out.status.success(),
@@ -511,7 +512,7 @@ fn apply_rejects_expired_plan_without_force() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn apply_force_flag_bypasses_expired_plan() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
@@ -574,7 +575,7 @@ fn apply_force_flag_bypasses_expired_plan() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_param_flag_substitutes_in_query() {
-    let pg = needs::<Postgres>();
+    let (pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let pg_url = pg.url();
 
     // Seed 40 rows (ids 0–39); plan with param max_id=19 → 20 rows.

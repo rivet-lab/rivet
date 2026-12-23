@@ -22,6 +22,7 @@
 use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
+use crate::common::need::*;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
@@ -96,8 +97,9 @@ fn seed_backlog(c: &mut mysql::PooledConn, tbl: &str, rows: usize) {
 // kill stay; the checkpoint is wherever the last completed roll left it; the
 // re-run must close the gap — union of parts == full backlog.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_kill");
     let mut c = conn();
@@ -109,7 +111,7 @@ fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
     let out = d.path().join("out");
     let ckpt = d.path().join("cdc.ckpt");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out);
+    let rig = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out);
 
     // Pin, then a 5k-row backlog (25 parts at rollover: 200).
     let st = rig.run_args(&[]).status;
@@ -192,8 +194,8 @@ fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + toxiproxy"]
 fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
     let _guard_toxi = toxiproxy_guard();
-    ensure_toxi_proxy("mysql_cdc_gremlin", 13307, "mysql-cdc:3306");
-    toxi_reset_toxics("mysql_cdc_gremlin");
+    let (mysql, toxi) = needs::<(MysqlCdc, Toxiproxy)>();
+    let front = ensure_toxi_front(&toxi, &mysql);
 
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_cut");
@@ -203,11 +205,10 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
         .unwrap();
     let _guard = Table(tbl.clone());
 
-    let proxied = "mysql://rivet:rivet@127.0.0.1:13307/rivet";
     let out = d.path().join("out");
     let ckpt = d.path().join("cdc.ckpt");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(proxied, &tbl, &ckpt, &out).a_failed_run_may_leave(
+    let rig = cdc_rig(front.url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
         &[
             Leftover::OrphanPart,
             Leftover::FileLog,
@@ -223,7 +224,7 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
     seed_backlog(&mut c, &tbl, 5_000);
 
     // Cut the stream after 256 KB — mid-drain, deterministically.
-    toxi_add_limit_data("mysql_cdc_gremlin", 256 * 1024, "downstream");
+    toxi_add_limit_data(&front, 256 * 1024, "downstream");
     let out_cut = rig.run_args(&[]);
     assert!(
         !out_cut.status.success(),
@@ -232,7 +233,7 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
     );
 
     // Heal and retry until the union is complete.
-    toxi_reset_toxics("mysql_cdc_gremlin");
+    toxi_reset_toxics(&front);
     for _ in 0..5 {
         let st = rig.run_args(&[]).status;
         assert!(st.success(), "post-heal run must succeed");
@@ -252,8 +253,9 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
 // fails (read-only state dir — same error class as ENOSPC), the run must fail
 // loudly, and because the ack never ran, the retry re-reads — never loses.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_ckpt");
     let mut c = conn();
@@ -267,7 +269,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     let ckpt = ro_dir.join("cdc.ckpt");
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
+    let rig = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
         &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
         "the flush is committed before its checkpoint is written, so a checkpoint that cannot be written leaves the flush for the next run to re-read",
     );
@@ -296,7 +298,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     // The ack never ran, so the retry must re-deliver both rows.
     let out2 = d.path().join("out2");
     std::fs::create_dir_all(&out2).unwrap();
-    let rig2 = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out2);
+    let rig2 = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out2);
     let st = rig2.run_args(&[]).status;
     assert!(st.success());
     let ids: std::collections::HashSet<i64> = distinct_ids(&out)
@@ -318,10 +320,9 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs + toxiproxy"]
 fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
     let _guard_toxi = toxiproxy_guard();
-    ensure_toxi_proxy("fake_gcs_gremlin", 14443, "fake-gcs:4443");
-    toxi_reset_toxics("fake_gcs_gremlin");
-    // A run of this test that panicked mid-outage left the proxy disabled.
-    toxi_enable("fake_gcs_gremlin");
+    let (_mysql, (gcs, toxi)) = needs::<(MysqlCdc, (FakeGcs, Toxiproxy))>();
+    let front = ensure_toxi_front(&toxi, &gcs);
+    let direct = gcs.url();
 
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("gremlin_gcs");
@@ -354,8 +355,7 @@ fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
     // Pin through the healthy proxy, seed, then cut uploads after 128 KB.
     // (This test predates the rig's cloud destinations and carried a
     // "hand-rolled on purpose" note; dest_gcs made that limit obsolete.)
-    let proxied = "http://127.0.0.1:14443";
-    let rig = rig_for(proxied);
+    let rig = rig_for(front.url());
     let st = rig.run_args(&[]).status;
     assert!(st.success(), "pin run through the healthy proxy");
     seed_backlog(&mut c, &tbl, 3_000);
@@ -366,17 +366,15 @@ fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
     // and the run must fail loudly.
     let mut child = rig.spawn_args_env(&[], &[]);
     let first_part_up = |prefix: &str| -> bool {
-        reqwest::blocking::get(format!(
-            "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-        ))
-        .ok()
-        .and_then(|r| r.text().ok())
-        .map(|b| b.contains(".parquet"))
-        .unwrap_or(false)
+        reqwest::blocking::get(format!("{direct}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+            .ok()
+            .and_then(|r| r.text().ok())
+            .map(|b| b.contains(".parquet"))
+            .unwrap_or(false)
     };
     for _ in 0..600 {
         if first_part_up(&prefix) {
-            toxi_disable("fake_gcs_gremlin");
+            toxi_disable(&front);
             break;
         }
         if child.try_wait().unwrap().is_some() {
@@ -385,7 +383,7 @@ fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let status = child.wait().unwrap();
-    toxi_enable("fake_gcs_gremlin");
+    toxi_enable(&front);
     assert!(
         !status.success(),
         "a destination outage mid-drain must fail the run loudly"
@@ -393,18 +391,17 @@ fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
 
     // Heal (direct endpoint) and retry until every id is present in the union
     // of GCS parts; a clobbered part would show up as a GAP in the union.
-    toxi_reset_toxics("fake_gcs_gremlin");
-    let rig_direct = rig_for(FAKE_GCS_ENDPOINT);
+    toxi_reset_toxics(&front);
+    let rig_direct = rig_for(&direct);
     let list_ids = || -> std::collections::HashSet<i64> {
         // Pull every parquet object under the prefix into a temp dir, reuse
         // the local reader.
         let tmp = tempfile::tempdir().unwrap();
-        let body = reqwest::blocking::get(format!(
-            "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o?prefix={prefix}"
-        ))
-        .expect("gcs list request")
-        .text()
-        .expect("gcs list body");
+        let body =
+            reqwest::blocking::get(format!("{direct}/storage/v1/b/{bucket}/o?prefix={prefix}"))
+                .expect("gcs list request")
+                .text()
+                .expect("gcs list body");
         let json: serde_json::Value = serde_json::from_str(&body).expect("gcs list json");
         if let Some(items) = json["items"].as_array() {
             for (i, it) in items.iter().enumerate() {
@@ -416,7 +413,7 @@ fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
                 // just the slash for the alt=media path form.
                 let enc = name.replace('/', "%2F");
                 let bytes = reqwest::blocking::get(format!(
-                    "{FAKE_GCS_ENDPOINT}/storage/v1/b/{bucket}/o/{enc}?alt=media"
+                    "{direct}/storage/v1/b/{bucket}/o/{enc}?alt=media"
                 ))
                 .expect("gcs get")
                 .bytes()

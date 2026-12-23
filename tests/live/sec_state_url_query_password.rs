@@ -1,7 +1,7 @@
 //! A password written as a query pair of `RIVET_STATE_URL` reaches no output: the state the
 //! `doctor` line names, the note `state copy` prints, and every command that fails on it.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Postgres, PostgresState, needs};
 use crate::common::*;
 
 const SECRET: &str = "Qp7ZkStateSecretX9";
@@ -56,7 +56,7 @@ fn said(out: &std::process::Output) -> String {
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn a_query_pair_password_in_the_state_url_reaches_no_output() {
-    let pg = needs::<Postgres>();
+    let (pg, _state) = needs::<(Postgres, PostgresState)>();
     let pg_url = pg.url();
     let table = seed_pg_numeric_table(20);
     let (probed, target) = (

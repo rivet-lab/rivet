@@ -3,7 +3,7 @@
 //!     docker compose up -d postgres fake-gcs
 //!     cargo test --test live_suite check_warehouse_target -- --ignored
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
 use crate::common::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -52,14 +52,11 @@ impl Warehouse {
 
     /// `rivet check` of a PostgreSQL export to fake-gcs, then the run it vouches for with the BigQuery API at this stand.
     fn check(&self, load: Option<&str>) -> std::process::Output {
-        require_alive(LiveService::Postgres);
+        let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
         ensure_gcs_bucket(GCS_BUCKET);
         let table = seed_pg_numeric_table(5);
-        let mut rig = Rig::pg_batch(table.name()).dest_gcs(
-            GCS_BUCKET,
-            &unique_name("check_wt"),
-            FAKE_GCS_ENDPOINT,
-        );
+        let mut rig =
+            Rig::pg_batch(table.name()).dest_gcs(GCS_BUCKET, &unique_name("check_wt"), &gcs.url());
         if let Some(line) = load {
             rig = rig.top_line(line);
         }
@@ -79,7 +76,7 @@ fn stderr_of(out: &std::process::Output) -> String {
 
 /// A dataset the project does not hold stops `check` with the code `load` gives.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_bigquery_dataset_the_project_does_not_hold() {
     let wh = Warehouse::start(404);
     let out = wh.check(Some(LOAD));
@@ -94,7 +91,7 @@ fn check_refuses_a_bigquery_dataset_the_project_does_not_hold() {
 
 /// A dataset that exists passes `check` after one `datasets.get`.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_passes_a_bigquery_dataset_the_project_holds() {
     let wh = Warehouse::start(200);
     let out = wh.check(Some(LOAD));
@@ -104,7 +101,7 @@ fn check_passes_a_bigquery_dataset_the_project_holds() {
 
 /// An answer that cannot say (403) is a warning: `check` exits 0, as it did before the probe.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_warns_when_the_warehouse_will_not_say_whether_the_dataset_exists() {
     let wh = Warehouse::start(403);
     let out = wh.check(Some(LOAD));
@@ -118,7 +115,7 @@ fn check_warns_when_the_warehouse_will_not_say_whether_the_dataset_exists() {
 
 /// A config with no `load:` block never contacts the warehouse.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_without_a_load_block_never_asks_the_warehouse() {
     let wh = Warehouse::start(404);
     let out = wh.check(None);
@@ -191,11 +188,11 @@ const NO_GRANT_PASSWORD: &str = "nogrant";
 
 /// A PostgreSQL export to fake-gcs loading as `load` says, and the table it reads, dropped with the guard.
 fn staged_rig(load: &str) -> (Rig, PgTable) {
-    require_alive(LiveService::Postgres);
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
     ensure_gcs_bucket(GCS_BUCKET);
     let table = seed_pg_numeric_table(5);
     let rig = Rig::pg_batch(table.name())
-        .dest_gcs(GCS_BUCKET, &unique_name("check_wt"), FAKE_GCS_ENDPOINT)
+        .dest_gcs(GCS_BUCKET, &unique_name("check_wt"), &gcs.url())
         .top_line(load);
     (rig, table)
 }
@@ -211,9 +208,9 @@ fn code_of(stderr: &str) -> String {
 
 /// A ClickHouse database the server does not show stops `check` with the code a load statement answered `UNKNOWN_DATABASE` gets.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_clickhouse_database_the_server_does_not_hold() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let missing = unique_name("rivet_chcheck_missing");
     let (rig, _table) = staged_rig(&clickhouse_load(&missing));
     let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
@@ -264,9 +261,9 @@ fn load_code_for(status: u16) -> &'static str {
 
 /// A ClickHouse database that exists and on which the user holds no grant stops `check` with the code the server's own answer to a load statement gets, and its remedy is a grant, never `CREATE DATABASE`.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let db = ChDb::created("rivet_chcheck_nogrant");
     let user = ChUser::created("rivet_chcheck_user");
     let (rig, table) = staged_rig(&clickhouse_load_as(&db.0, &user.0));
@@ -328,9 +325,9 @@ fn ch_read(sql: &str) -> String {
 
 /// A ClickHouse database the server shows passes `check`.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs + clickhouse"]
+#[ignore = "live: requires docker compose stand"]
 fn check_passes_a_clickhouse_database_the_server_holds() {
-    require_alive(LiveService::ClickHouse);
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     let db = ChDb::created("rivet_chcheck_held");
     let (rig, _table) = staged_rig(&clickhouse_load(&db.0));
     let out = rig.cli_env(&["check"], &[(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
@@ -342,7 +339,7 @@ fn check_passes_a_clickhouse_database_the_server_holds() {
 
 /// A ClickHouse that cannot be reached is a warning, as it was before the probe.
 #[test]
-#[ignore = "live: requires postgres + fake-gcs"]
+#[ignore = "live: requires docker compose stand"]
 fn check_warns_when_clickhouse_cannot_be_reached() {
     let load = format!(
         "load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, \

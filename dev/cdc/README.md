@@ -38,35 +38,14 @@ capture CDC straight to a cloud destination and skip loudly without them.
   backlog grows 12× (the O(rollover) contract) and every row is captured. This
   is where an O(backlog) memory regression or a slow leak shows up.
 
-## Coverage map (`docs/cdc-matrix.yaml`, drift-guarded, 0 gaps)
+## Coverage map (`docs/cdc-matrix.yaml`, generated)
 
-21 scenarios × 4 engines. "gaps=0" means every cell is a test OR a justified
-`na` — it does NOT mean every bug is caught (two adversarial reviews found six
-real bugs under a green matrix). Load-bearing termination is PostgreSQL +
-MongoDB (re-reading slot / tailable stream); MySQL + SQL Server terminate
-natively, so their open-time bound is a precise-stop refinement (each verified
-by a disable-bound probe).
-
-| Scenario | PG | MySQL | MSSQL | Mongo |
-|---|---|---|---|---|
-| initial snapshot → stream | ✓ | ✓ | ✓ | ✓ |
-| insert / update / delete capture | ✓ | ✓ | ✓ | ✓ |
-| resume only-new / idle-first-run | ✓ | ✓ | ✓ | ✓ |
-| crash at-least-once | ✓ | ✓ | ✓ | ✓ |
-| schema drift | ✓ | na | ✓ | na |
-| whole-db multiplex | ✓ | ✓ | ✓ | ✓ |
-| `__seq` total order | ✓ | ✓ | ✓ | na |
-| until_current bounded (termination) | ✓ (load-bearing) | ✓ | ✓ | ✓ (load-bearing) |
-| open-bound two-run defer-not-drop | ✓ | ✓ | ✓ | ✓ |
-| NDJSON bounded | ✓ | na | na | na |
-| empty-transaction churn | ✓ | na | na | na |
-| reach open bound past a foreign span | ✓ | na | na | na |
-| large-transaction atomic across crash | ✓ | ✓ | ✓ | na |
-| type fidelity | ✓ | ✓ | ✓ | ✓ |
-| silent-update captured (the CDC value prop) | ✓ | na | na | na |
-| bounded-on-a-standby fails loud | ✓ | na | na | na |
-| oversized-transaction bails loud (per-adapter cap) | ✓ | ✓ | ✓ | na |
-| drain releases pinned WAL (slot harm) | ✓ | na | na | na |
+The matrix is generated from the scenario registry (`tests/scenarios/src/attr.rs`);
+it names one test per row and engine. A row that runs once covers only the engine
+its text names. It does not mean every bug is caught. Load-bearing termination is
+PostgreSQL + MongoDB (re-reading slot / tailable stream); MySQL + SQL Server
+terminate natively, so their open-time bound is a precise-stop refinement (each
+verified by a disable-bound probe).
 
 ## Honest thin spots (not matrix gaps, but real)
 

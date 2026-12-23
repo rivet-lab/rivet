@@ -77,7 +77,7 @@ jobs:
         # `proxysql` lives in the same `pool` docker-compose profile as
         # `pgbouncer` and is required by tests/live_pool_safety.rs MySQL
         # tests (`mysql_proxysql_*`); without it those tests fail in
-        # `require_alive(LiveService::ProxySql)` before ever running.
+        # `needs::<ProxySql>()` before ever running.
         #
         # `duckdb` + `clickhouse` live in the `loaders` profile and back the
         # cross-engine type-roundtrip suite (tests/type_roundtrip.rs). Without
@@ -245,13 +245,16 @@ jobs:
         # stack does not start (`live+gate-only`; the release gate runs it).
         run: |
           cargo nextest run --release --run-ignored ignored-only --no-fail-fast \
-            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(are_refused_by_code_mongo) or test(open_defect_))'
+            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(are_refused_by_code_mongo) or test(mongo_cdc_log_gone_before_the_first_changes_run_is_refused) or test(open_defect_))'
 
       - name: Dump Mongo logs on failure
         if: failure()
         run: |
           for s in $(docker compose --profile replica --profile shard ps -a --services | grep '^mongo'); do
-            echo "::group::$s"; docker compose logs --no-color "$s" | tail -100; echo "::endgroup::"
+            echo "::group::$s"
+            docker compose ps -aq "$s" | xargs -r docker inspect -f '{{json .State}} restarts={{.RestartCount}}'
+            docker compose logs --no-color "$s" | grep -vE '"c":"(NETWORK|ACCESS)"' | tail -300
+            echo "::endgroup::"
           done
 
       - name: Stop services
@@ -331,15 +334,15 @@ jobs:
         if: matrix.engine != 'mysql' || matrix.tag != '5.7'
         run: |
           if [ "${{ matrix.engine }}" = "mysql" ]; then
-            FILTER="live_cdc::cdc_"
+            FILTER="(test(live_cdc::cdc_) and not test(cdc_table_removed_and_put_back)) or test(=live_cdc::mysql_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::mysql_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::mysql_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::mysql_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::mysql_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::mysql_cdc_resume_captures_only_new_changes) or test(=live_cdc::mysql_cdc_log_gone_before_the_first_changes_run_is_refused)"
           else
-            FILTER="live_cdc::pg_cdc_"
+            FILTER="test(live_cdc::pg_cdc_) or test(=live_cdc::postgres_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::postgres_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::postgres_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::postgres_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::postgres_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::postgres_cdc_resume_captures_only_new_changes) or test(=live_cdc::postgres_cdc_steady_state_run_opens_no_extra_source_connection)"
           fi
           # `from_a_standby` and `failover_to_the_standby` need the PG 16 primary/standby pair
           # (dev/pytools/cdc_stand), which this lane does not start; the e2e job skips both for
           # the same reason (the failover cell was red here every night from 2026-10-13).
           cargo nextest run --run-ignored ignored-only --no-fail-fast \
-            -E "binary(live_suite) and test($FILTER) and not (test(gcs) or test(toxiproxy) or test(from_a_standby) or test(failover_to_the_standby))"
+            -E "binary(live_suite) and ($FILTER) and not (test(gcs) or test(toxiproxy) or test(from_a_standby) or test(failover_to_the_standby))"
       - name: Stop services
         if: always()
         run: docker compose down -v
@@ -468,8 +471,8 @@ jobs:
         run: python3 dev/pytools/statement_truth.py mysql check
       - name: Run the statement-seam cells against each stand
         run: |
-          for port in 3331 3332 3333; do
-            RIVET_TEST_MYSQL_STMT_URL="mysql://root@127.0.0.1:$port" \
+          for stand in mysql-stmt-80 mysql-stmt-84 mysql-stmt-84-lctn1; do
+            RIVET_TEST_MYSQL_STMT_STAND="$stand" \
               cargo nextest run --run-ignored ignored-only --no-fail-fast \
               -E 'binary(live_suite) and test(live_cdc_mysql_statement_seam::)'
           done
@@ -510,6 +513,47 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+
+  smoke:
+    name: Smoke (${{ matrix.engine }})
+    needs: e2e-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [postgres, mysql, mssql, oracle, mongo]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest,uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Start the engine's own small stand
+        run: |
+          mkdir -p tests/.live-tmp
+          uv run --frozen python -m dev.release_oracle.stand_stacks up "smoke-${{ matrix.engine }}"
+          sudo chmod -R 0777 tests/.live-tmp
+          free -m
+      - name: Init, export, CDC and the load into ClickHouse
+        run: |
+          cargo nextest run --archive-file "$RUNNER_TEMP/e2e-nextest.tar.zst" \
+            --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --run-ignored only --no-fail-fast \
+            -E 'binary(live_suite) and test(/^(live_three_cycles::(full|incremental|chunked|cdc)_into_clickhouse_three_cycles|live_source_conformance::a_source_answers_every_method|live_operator_contract::the_config_init_writes_runs_(full|incremental|chunked|cdc))_(postgres|mysql|mssql|oracle|mongo)$/) and test(~_${{ matrix.engine }})'
+      - name: Memory and service logs
+        if: failure()
+        run: |
+          free -m
+          docker compose --profile '*' logs --no-color --tail 100
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
 
   e2e:
     name: E2E (${{ matrix.leg }})
@@ -744,7 +788,7 @@ jobs:
 
   nightly-verdict:
     name: Nightly verdict
-    needs: [dedupe, start, live-full, mongo-versions, cdc-version-scout, release-compat-artifacts, soak-cdc, mysql-statement-truth, e2e-build, e2e, e2e-matrix]
+    needs: [dedupe, start, live-full, mongo-versions, cdc-version-scout, release-compat-artifacts, soak-cdc, mysql-statement-truth, e2e-build, smoke, e2e, e2e-matrix]
     if: ${{ always() && needs.start.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

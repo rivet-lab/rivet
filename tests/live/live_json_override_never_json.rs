@@ -1,5 +1,6 @@
 //! A column declared `json` over a source type whose text is never JSON is refused at `check` and `run` by code before any write, on every engine, and a type that can hold JSON is delivered as before.
 
+use crate::common::need::{self, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -351,19 +352,7 @@ impl Drop for PgType {
 
 impl Eng {
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            Eng::Postgres | Eng::Mysql | Eng::Mssql => "v",
-        }
-    }
-
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
-        }
+        if self == Eng::Oracle { "V" } else { "v" }
     }
 
     fn rig(self, table: &str) -> Rig {
@@ -509,7 +498,6 @@ const VALUE_REFUSED: &str = "check ok; run refused RIVET_SOURCE_VALUE_UNREPRESEN
 
 /// Every pair of `eng` against its expectation: the lines that differ from it.
 pub(crate) fn matrix(eng: Eng) -> Vec<String> {
-    require_alive(eng.live());
     let mut bad = Vec::new();
     for case in CASES.iter().filter(|c| c.eng == eng) {
         let (line, said) = outcome(case);
@@ -605,27 +593,31 @@ fn the_text_remedy_delivers(case: &Case, doc: &str) -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres() {
+    let _pg = needs::<need::Postgres>();
     assert_eq!(matrix(Eng::Postgres), Vec::<String>::new());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql() {
+    let _mysql = needs::<need::Mysql>();
     assert_eq!(matrix(Eng::Mysql), Vec::<String>::new());
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql() {
+    let _mssql = needs::<need::Mssql>();
     assert_eq!(matrix(Eng::Mssql), Vec::<String>::new());
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle() {
+    let _oracle = needs::<need::Oracle>();
     assert_eq!(matrix(Eng::Oracle), Vec::<String>::new());
 }
 
@@ -693,7 +685,6 @@ fn stream_line(eng: Eng, rig: &Rig) -> (String, String) {
 
 /// Every pair of `eng` the stream grades like the batch does, against its expectation: the lines that differ from it.
 fn stream_matrix(eng: Eng) -> Vec<String> {
-    require_alive(eng.live());
     let mut bad = Vec::new();
     for case in CASES
         .iter()
@@ -724,11 +715,13 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres() {
+    let _stand = needs::<(need::Postgres, need::PostgresCdc)>();
     assert_eq!(stream_matrix(Eng::Postgres), Vec::<String>::new());
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
 fn a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_mysql() {
+    let _stand = needs::<(need::Mysql, need::MysqlCdc)>();
     assert_eq!(stream_matrix(Eng::Mysql), Vec::<String>::new());
 }

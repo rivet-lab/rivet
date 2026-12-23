@@ -1,5 +1,6 @@
 //! SQL Server incremental reads against a transaction that commits mid-scan.
 
+use crate::common::need::*;
 use crate::common::*;
 use std::collections::BTreeSet;
 
@@ -99,8 +100,9 @@ fn source_state(table: &str) -> BTreeSet<String> {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_never_skips_an_update_committed_mid_scan() {
+    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
     snapshot_db();
     let (rig, guard, said) = run_across_a_mid_scan_commit(SI_DB);
     let source = source_state(guard.name());
@@ -109,7 +111,7 @@ fn mssql_incremental_never_skips_an_update_committed_mid_scan() {
         BTreeSet::from(["1:2".into(), "2:1".into(), "100:1".into()])
     );
     let exported = duckdb_declared_distinct_set(
-        rig.oracle_dir(),
+        rig.duckdb_dir(),
         "CAST(id AS VARCHAR) || ':' || CAST(version AS VARCHAR)",
     );
     let missing: Vec<_> = source.difference(&exported).collect();
@@ -124,8 +126,9 @@ fn mssql_incremental_never_skips_an_update_committed_mid_scan() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_on_a_locking_database_warns_with_the_fix() {
+    let _mssql = needs::<Mssql>();
     assert_eq!(
         mssql_query_i64(
             "SELECT CAST(snapshot_isolation_state AS INT) + CAST(is_read_committed_snapshot_on AS INT) \
@@ -144,8 +147,9 @@ fn mssql_incremental_on_a_locking_database_warns_with_the_fix() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_lock_timeout_cuts_a_blocked_read_fast_and_the_retry_delivers_once_the_lock_clears() {
+    let _mssql = needs::<Mssql>();
     let table = format!("rivet.dbo.{}", unique_name("lock_to"));
     mssql_exec(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL);\nINSERT INTO {table} VALUES (1,1);"

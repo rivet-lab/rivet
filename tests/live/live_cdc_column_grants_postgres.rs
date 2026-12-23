@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::common::need::*;
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
@@ -218,8 +219,9 @@ fn change(op: &str, id: i64, name: &str) -> Change {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
-fn a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres() {
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_column_grant_role_delivers_only_what_it_may_read(
         "DEFAULT",
         vec![
@@ -232,8 +234,9 @@ fn a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgre
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_is_not_delivered_under_a_full_row_image_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_column_grant_role_delivers_only_what_it_may_read(
         "FULL",
         vec![
@@ -292,9 +295,10 @@ fn run_parked_after_open(rig: &Rig, during: impl FnOnce()) -> std::process::Outp
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_rv", "DEFAULT");
     let slot = unique_name("cg_pg_rv_slot");
     let _slot = Slot::new(slot.clone());
@@ -340,8 +344,9 @@ fn a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_wi
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_key_the_role_cannot_read_is_refused_by_code_before_anything_is_written_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_key", "DEFAULT");
     let slot = unique_name("cg_pg_key_slot");
     let _slot = Slot::new(slot.clone());
@@ -367,9 +372,10 @@ fn a_key_the_role_cannot_read_is_refused_by_code_before_anything_is_written_in_c
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_role_that_may_read_every_column_delivers_what_the_run_without_the_policy_does_in_cdc_postgres()
 {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let delivered = |policy: bool| {
         let (table, _table) = seeded("cg_pg_all", "FULL");
         let slot = unique_name("cg_pg_all_slot");
@@ -429,8 +435,9 @@ fn a_role_that_may_read_every_column_delivers_what_the_run_without_the_policy_do
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_sp", "DEFAULT");
     let slot = unique_name("cg_pg_sp_slot");
     let _slot = Slot::new(slot.clone());
@@ -462,8 +469,9 @@ fn a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_adv", "FULL");
     let slot = unique_name("cg_pg_adv_slot");
     let _slot = Slot::new(slot.clone());
@@ -492,8 +500,9 @@ fn an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("cg_pg_toast");
     root()
         .batch_execute(&format!(
@@ -502,7 +511,7 @@ fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
              INSERT INTO {table} VALUES (1, 'ann', '{SECRET}' || repeat(md5(random()::text), 200))"
         ))
         .unwrap();
-    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
+    let _table = PgTable::adopt_on(&postgres_cdc.url(), table.clone());
     let slot = unique_name("cg_pg_slot");
     let _slot = Slot::new(slot.clone());
     let role = GrantRole::new(&table, "id, name");
@@ -523,9 +532,10 @@ fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres()
  {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let (table, _table) = seeded("cg_pg_plan", "DEFAULT");
     let role = GrantRole::new(&table, "id, name, pass");
     let url_var = "RIVET_CG_PG_PLAN_URL";
@@ -561,8 +571,9 @@ fn a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remed
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bit_column_is_delivered_when_the_role_reads_it_and_absent_when_it_may_not_in_cdc_postgres() {
+    let postgres_cdc = needs::<PostgresCdc>();
     for (label, columns, delivered) in [
         ("cg_pg_bit_hid", "id, name", false),
         ("cg_pg_bit_see", "id, flags", true),
@@ -574,7 +585,7 @@ fn a_bit_column_is_delivered_when_the_role_reads_it_and_absent_when_it_may_not_i
                  INSERT INTO {table} VALUES (1, 'ann', B'110')"
             ))
             .unwrap();
-        let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
+        let _table = PgTable::adopt_on(&postgres_cdc.url(), table.clone());
         let slot = unique_name("cg_pg_bit_slot");
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::new(&table, columns);

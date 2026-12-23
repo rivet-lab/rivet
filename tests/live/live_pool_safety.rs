@@ -41,7 +41,7 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
-use crate::common::need::{Mysql, MysqlTz, Postgres, ProxySql, ProxySqlTz, needs};
+use crate::common::need::{Mssql, Mysql, MysqlTz, Postgres, ProxySql, ProxySqlTz, needs};
 use crate::common::*;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
@@ -123,10 +123,9 @@ fn pg_show_statement_timeout(client: &mut PgClient) -> String {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_statement_timeout_not_leaked_after_successful_export() {
-    let _pg = needs::<Postgres>();
-    let _alone = pgbouncer_alone();
+    let alone = pgbouncer_alone();
 
-    let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
+    let mut source = PostgresSource::connect(&alone.url()).unwrap();
     source
         .export(
             &ExportRequest {
@@ -147,7 +146,7 @@ fn pg_statement_timeout_not_leaked_after_successful_export() {
         .expect("export should succeed");
 
     // pool_size=1 → same physical connection; SET LOCAL must have been reset at COMMIT.
-    let mut check = PgClient::connect(PGBOUNCER_URL, NoTls).unwrap();
+    let mut check = PgClient::connect(&alone.url(), NoTls).unwrap();
     let timeout = pg_show_statement_timeout(&mut check);
     assert_eq!(
         timeout, "0",
@@ -158,10 +157,9 @@ fn pg_statement_timeout_not_leaked_after_successful_export() {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_connection_usable_and_clean_after_failed_export() {
-    let _pg = needs::<Postgres>();
-    let _alone = pgbouncer_alone();
+    let alone = pgbouncer_alone();
 
-    let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
+    let mut source = PostgresSource::connect(&alone.url()).unwrap();
     let result = source.export(
         &ExportRequest {
             query: "SELECT generate_series(1, 1000) AS n",
@@ -181,7 +179,7 @@ fn pg_connection_usable_and_clean_after_failed_export() {
     assert!(result.is_err(), "export should have failed via sink error");
 
     // pool_size=1 → same physical connection after ROLLBACK.
-    let mut check = PgClient::connect(PGBOUNCER_URL, NoTls).unwrap();
+    let mut check = PgClient::connect(&alone.url(), NoTls).unwrap();
 
     // Must be able to run queries — no open transaction blocking the connection.
     let alive: i32 = check
@@ -406,46 +404,32 @@ fn mysql_proxysql_connection_classified_as_proxysql() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d mysql (direct backend, no ProxySQL)"]
-fn mysql_direct_connection_classified_as_direct() {
-    // Pair test for `mysql_proxysql_connection_classified_as_proxysql`: a
-    // direct MySQL connection must NOT be misclassified as a proxy.  This is
-    // the false-positive guard for the new CONNECTION_ID() check —
-    // single-conn pools to a direct backend always reuse the same physical
-    // backend, so `cid1 == cid2` and the classifier returns `Direct`.
-    let mysql = needs::<Mysql>();
-
-    let source = MysqlSource::connect(&mysql.url()).expect("connect directly to MySQL");
-    assert_eq!(
-        source.proxy_kind(),
-        MysqlProxyKind::Direct,
-        "direct MySQL connection must be classified as Direct; got {:?}",
-        source.proxy_kind()
-    );
+/// A connection straight to a backend is classified as `direct`, never as a proxy.
+fn assert_classified_as_direct<K: PartialEq + std::fmt::Debug>(kind: K, direct: K, is_proxy: bool) {
+    assert_eq!(kind, direct, "a direct connection must classify as Direct");
     assert!(
-        !source.proxy_kind().is_proxy(),
+        !is_proxy,
         "is_proxy() must be false for a direct connection"
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mssql (direct backend, no proxy)"]
-fn mssql_direct_connection_classified_as_direct() {
-    require_alive(LiveService::Mssql);
+#[ignore = "live: requires docker compose stand"]
+fn mysql_direct_connection_classified_as_direct() {
+    let mysql = needs::<Mysql>();
+    let source = MysqlSource::connect(&mysql.url()).expect("connect directly to MySQL");
+    let kind = source.proxy_kind();
+    assert_classified_as_direct(kind, MysqlProxyKind::Direct, kind.is_proxy());
+}
 
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_direct_connection_classified_as_direct() {
+    let mssql = needs::<Mssql>();
     let source =
-        MssqlSource::connect_with_tls(MSSQL_URL, None).expect("connect directly to SQL Server");
-    assert_eq!(
-        source.proxy_kind(),
-        MssqlProxyKind::Direct,
-        "direct SQL Server connection must be classified as Direct; got {:?}",
-        source.proxy_kind()
-    );
-    assert!(
-        !source.proxy_kind().is_proxy(),
-        "is_proxy() must be false for a direct connection"
-    );
+        MssqlSource::connect_with_tls(&mssql.url(), None).expect("connect directly to SQL Server");
+    let kind = source.proxy_kind();
+    assert_classified_as_direct(kind, MssqlProxyKind::Direct, kind.is_proxy());
 }
 
 #[test]

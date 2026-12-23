@@ -1,17 +1,12 @@
 //! The dial every connection shares: the TLS gate, the connector and the PostgreSQL client.
 
-pub mod postgres;
-
-pub use crate::config::dial::{
-    TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
-    require_url_has_host,
-};
-pub use crate::error::UnreachableTarget;
-pub use crate::unreachable::is_tls_handshake_failure;
+pub(crate) use crate::config::dial::require_url_has_host;
+pub(crate) use crate::error::UnreachableTarget;
+pub(crate) use crate::unreachable::is_tls_handshake_failure;
 
 #[cfg(test)]
 mod connect_error_tests {
-    use super::describe_connect_error;
+    use crate::config::dial::describe_connect_error;
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
     use crate::unreachable::{Surface, describe_http_error, describe_unreachable, url_host_port};
 
@@ -339,10 +334,6 @@ mod connect_error_tests {
         );
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test builds an uncoded error around a typed payload"
-    )]
     #[test]
     fn the_connect_code_keeps_the_retry_class_and_the_typed_marker() {
         let refused = describe_connect_error(
@@ -354,9 +345,13 @@ mod connect_error_tests {
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
         assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
-        let before = crate::error::retry::classify_error(&anyhow::Error::msg(
-            "error connecting to server: Connection refused (os error 61)",
-        ));
+        let text = "error connecting to server: Connection refused (os error 61)";
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test builds an uncoded error around a typed payload"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        let before = crate::error::retry::classify_error(&uncoded);
         assert_eq!(crate::error::retry::classify_error(&refused), before);
         assert_eq!(
             crate::error::classify_exit(&refused),
@@ -440,11 +435,13 @@ mod connect_error_tests {
             "Kind: An error occurred during DNS resolution: no record found",
             "could not translate host name \"db.invalid\" to address",
         ] {
-            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
+            let connect =
+                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
         }
         for driver in ["connection refused (os error 111)", "connection timed out"] {
-            let connect = crate::connect::describe_connect_error(url, test_anyhow!("{driver}"));
+            let connect =
+                crate::config::dial::describe_connect_error(url, test_anyhow!("{driver}"));
             assert_eq!(
                 classify_error(&connect),
                 classify_error(&test_anyhow!("{driver}")),
@@ -464,7 +461,7 @@ mod connect_error_tests {
                 code: 1045,
             }))
         };
-        let connect = crate::connect::describe_connect_error(url, reply());
+        let connect = crate::config::dial::describe_connect_error(url, reply());
         assert!(
             connect
                 .downcast_ref::<crate::error::UnreachableTarget>()

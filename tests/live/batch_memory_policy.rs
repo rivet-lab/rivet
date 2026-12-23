@@ -16,7 +16,7 @@
 //! - Batch below cap: export succeeds silently with no oversized-batch warning.
 //! - `batch_size_memory_mb`: a run over more rows than the probe logs the one `memory cap:` line of the engine, measured over the probe's rows (ADR-0042 D6).
 
-use crate::common::need::{Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -147,7 +147,7 @@ fn fail_policy_exits_nonzero_when_batch_exceeds_cap() {
 fn auto_shrink_parquet_output_is_complete_and_readable() {
     // auto_shrink splits oversized batches recursively and writes sub-batches.
     // Definition of done: export succeeds, parquet file is non-empty.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
@@ -197,7 +197,7 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn auto_shrink_csv_output_is_complete_and_valid() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     const ROWS: usize = 2000;
     let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
@@ -423,9 +423,9 @@ fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
-    require_alive(LiveService::Mssql);
+    let _mssql = needs::<Mssql>();
     let table = seed_mssql_numeric_table(1200);
     let export = unique_name("bmp_cap_ms");
     let rig = Rig::mssql_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));
@@ -434,9 +434,9 @@ fn a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_memory_budget_logs_the_cap_line_oracle() {
-    require_alive(LiveService::Oracle);
+    let _oracle = needs::<Oracle>();
     let table = seed_oracle_numeric_table(1200);
     let export = unique_name("bmp_cap_or");
     let rig = Rig::oracle_batch(&export).query(&format!("SELECT id, name FROM {}", table.name()));

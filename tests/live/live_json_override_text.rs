@@ -1,10 +1,10 @@
 //! A column declared `json` in `columns:` is delivered as the text it holds when that text is JSON, and refused by code (exit 5, nothing written) when it is not.
 
-use crate::common::need::{Mongo, Mysql, needs};
+use crate::common::need::{Mongo, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
 enum Eng {
     Mysql,
@@ -52,19 +52,7 @@ impl Eng {
     }
 
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
-        }
-    }
-
-    fn live(self) -> LiveService {
-        match self {
-            Eng::Mysql => LiveService::Mysql,
-            Eng::Postgres => LiveService::Postgres,
-            Eng::Mssql => LiveService::Mssql,
-            Eng::Oracle => LiveService::Oracle,
-        }
+        if self == Eng::Oracle { "V" } else { "v" }
     }
 
     fn rig(self, table: &str) -> Rig {
@@ -270,7 +258,6 @@ fn outcome(eng: Eng, case: &Case) -> Option<String> {
 }
 
 fn matrix(eng: Eng) {
-    require_alive(eng.live());
     let col = match eng {
         Eng::Mysql => 0,
         Eng::Postgres => 1,
@@ -297,27 +284,31 @@ fn matrix(eng: Eng) {
 
 /// MySQL VARCHAR under `json` delivers JSON text as written and refuses any other text by code; BLOB and GEOMETRY are refused by type.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_mysql() {
+    let _mysql = needs::<Mysql>();
     matrix(Eng::Mysql);
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_postgres() {
+    let _pg = needs::<Postgres>();
     matrix(Eng::Postgres);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_mssql() {
+    let _mssql = needs::<Mssql>();
     matrix(Eng::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_oracle() {
+    let _oracle = needs::<crate::common::need::Oracle>();
     matrix(Eng::Oracle);
 }
 
@@ -377,7 +368,6 @@ fn server_json_text(eng: Eng, table: &str) -> Vec<Option<String>> {
 
 /// A native JSON column, undeclared and declared `json`, is delivered as the server's own text of it, whatever its depth or numbers.
 fn native_json(eng: Eng, ty: &str, values: &[String]) {
-    require_alive(eng.live());
     for declared in [false, true] {
         let table = unique_name("jot_n");
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
@@ -440,8 +430,9 @@ fn native_json(eng: Eng, ty: &str, values: &[String]) {
 
 /// PostgreSQL json and jsonb columns, undeclared and declared `json`, are delivered as the server holds them, a 200-deep document and a number past f64 included.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_native_json_column_is_delivered_whole_declared_or_not_postgres() {
+    let _pg = needs::<Postgres>();
     let values = [
         r#"{"a": [1, 2.50, null], "b": "xé"}"#.to_string(),
         nested(200),
@@ -453,8 +444,9 @@ fn a_native_json_column_is_delivered_whole_declared_or_not_postgres() {
 
 /// MySQL JSON columns, undeclared and declared `json`, are delivered as the server holds them.
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn a_native_json_column_is_delivered_whole_declared_or_not_mysql() {
+    let _mysql = needs::<Mysql>();
     let values = [
         r#"{"a": [1, 2.50, null], "b": "xé"}"#.to_string(),
         nested(NESTED),

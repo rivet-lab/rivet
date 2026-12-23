@@ -1,11 +1,11 @@
 # Runner-coverage matrix: every per-export feature is applied on every export runner, not only the single-batch path.
-# The columns are `BatchRunner::ALL` (src/pipeline/unit_driver.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs; a runner added to the enum needs a cell in every row.
+# The columns are `BatchRunner::ALL` (crates/rivet-core/src/runner.rs) plus `cdc`, derived by tests/offline/chunking_matrix_guard.rs; a runner added to the enum needs a cell in every row.
 # A cell is exactly one of:
 #   test: <fn>  the feature is applied on this runner and the named test proves it.
 #   na:   <why> the feature does not apply to this runner, or it is injected at a shared seam no runner can bypass.
 #   gap:  <why> the feature is wired per runner and is absent here, or applied with no test proving it.
 # A column whose cell is shared by a runner pair names the same test in both; a pair split by evidence names the test each runner has.
-# `mode: cdc` returns from job.rs before the batch tail and commits through its own sink (src/pipeline/cdc/sink.rs::roll_all).
+# `mode: cdc` returns from job.rs before the batch tail and commits through its own sink (crates/rivet-pipeline/src/pipeline/cdc/sink.rs::roll_all).
 engines: [single, chunked_sequential, chunked_parallel, chunked_sequential_checkpoint, chunked_parallel_checkpoint, keyset_sequential, keyset_parallel, mongo_parallel, cdc]
 
 scenarios:
@@ -42,7 +42,7 @@ scenarios:
       `current transaction is aborted`). The main live stack is postgres:16, where both
       spellings resolve, so the modern arm shipped with zero live coverage; it is covered now
       on two layers — the branch itself by `checkpoints_req_sql_matches_the_servers_catalog`
-      (offline, pure fn beside `checkpoints_req_sql` in crates/rivet-source/src/source/postgres/mod.rs) and the
+      (offline, pure fn beside `checkpoints_req_sql` in crates/rivet-source-pg/src/source/postgres/mod.rs) and the
       real catalog by `pg18_governor_samples_the_modern_checkpointer_catalog` (live, skips
       when the optional dev/stand pg18-batch on :5518 is down).
       The SHED half of THIS axis is proven by one live test per engine that has a sampler:
@@ -89,7 +89,7 @@ scenarios:
     keyset_sequential: { na: "no fan-out to govern: the runner reads one unit at a time" }
     keyset_parallel: { test: keyset_governor_backs_off_under_concurrent_write_pressure }
     mongo_parallel: { na: "mongo_parallel spawns one thread per _id range with NO shared permit ceiling — the governor's resize target does not exist there. The reader-level adaptive batch sizing (engine pressure counters) still applies; the concurrency governor is a permit-ceiling mechanism and mongo_parallel has no ceiling to shrink. A future ceiling would take a `test` cell here." }
-    cdc:            { na: "the drain is one change stream per export with no worker permit ceiling to shrink; per-table part uploads fan out once per roll through workers::run_each in roll_all (src/pipeline/cdc/sink.rs), not a governed pool, and CDC reads no `tuning:`" }
+    cdc:            { na: "the drain is one change stream per export with no worker permit ceiling to shrink; per-table part uploads fan out once per roll through workers::run_each in roll_all (crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not a governed pool, and CDC reads no `tuning:`" }
 
   - id: schema_drift_gate
     what: "on_schema_drift enforcement — a drifted schema under `fail` aborts (exit 4). Round-8: keyset + mongo_parallel had SILENTLY dropped it (exit 0 on drift) — each runner re-applied the gate by hand then. Since ADR-0028 the gate runs ONCE at the finalize_export seam from the ledger's drift schema; runners only FEED the schema they resolved (chunked feeds none — its gate is pre-chunk via check_from_type_mappings, ADR-0021). The test cells grade the feed + seam end-to-end."
@@ -257,7 +257,7 @@ scenarios:
     keyset_sequential: { test: keyset_part_names_do_not_double_the_export_name }
     keyset_parallel: { test: keyset_part_names_do_not_double_the_export_name }
     mongo_parallel: { test: parallel_parts_are_named_after_their_run_mongo }
-    cdc:            { na: "the part name is `cdc-{run_token}-{seq:06}` (src/pipeline/cdc/sink.rs), run_token derived from the run_id — nothing prepends the export name a second time" }
+    cdc:            { na: "the part name is `cdc-{run_token}-{seq:06}` (crates/rivet-pipeline/src/pipeline/cdc/sink.rs), run_token derived from the run_id — nothing prepends the export name a second time" }
 
   - id: durable_manifest_before_advance
     what: "the destination manifest covering a run's parts is durable BEFORE the delivery position advances past them (the silent-loss ordering) — cross-references docs/durability-ordering-matrix.yaml."
@@ -329,7 +329,7 @@ scenarios:
     keyset_sequential: { test: keyset_resume_two_run_mysql }
     keyset_parallel: { test: keyset_resume_two_run_mysql }
     mongo_parallel: { na: "no checkpoint/resume — run_mongo_parallel reads no checkpoint state; a crash re-runs the full quiescent scan" }
-    cdc:            { test: cdc_resume_captures_only_new_changes }
+    cdc:            { test: mysql_cdc_resume_captures_only_new_changes }
 
   - id: open_forensics
     what: "v18 failure forensics captured at run OPEN by capture_open_forensics — server_context_json (source version + limits, so a statement timeout / ERROR 3024 is explainable) + schema-at-open (columns/types via type_mappings LIMIT-0, so a run that fails BEFORE finalize still records its schema; export_schema was success-only, which left the field DB's 43 failures with none). Called once in run_export_job BEFORE the strategy branch, so all four runners share the seam; the runner-bypass risk was the SEPARATE apply entry point (run_export_job_with_chunk_source), now re-calling it explicitly."
@@ -401,7 +401,7 @@ scenarios:
       same defect's twin — a hand-typed 3-anchor list over include_str!("run.rs"), blind to
       any tail in another file. CLOSED: one seam (run::self_check_throughput, which owns the
       re-exec'd-child deferral) and a guard that DERIVES its tail set by walking
-      src/pipeline/**, requiring seam calls >= max(1, aggregate::build count) with a single
+      crates/rivet-pipeline/src/pipeline/**, requiring seam calls >= max(1, aggregate::build count) with a single
       machine-checked exemption. CLOSED at the value level too, 2026-08-16:
       apply_warns_when_the_same_export_degrades_run_over_run (tests/live/live_plan_apply.rs)
       drives two real `rivet apply <plan.json>` runs of ONE export and asserts the WARNING on

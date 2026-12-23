@@ -3,7 +3,7 @@
 //! full once the operator switches to `warn`. MongoDB is out of scope: its CDC
 //! schema is the fixed document blob, so a field's type cannot drift a column.
 
-use crate::common::need::{MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -48,8 +48,9 @@ fn assert_drift_refusal(said: &str, export: &str) {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_drift_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -81,18 +82,19 @@ fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_drift_pg");
     let slot = unique_name("rivet_drift_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let mut rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot and records the schema baseline
@@ -125,8 +127,9 @@ fn pg_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
+    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("cdc_drift_ms");
     let ci = format!("dbo_{table}");
@@ -198,18 +201,19 @@ fn a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(rig: Rig, retype:
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_keep_pg");
     let slot = unique_name("rivet_keep_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let c = std::cell::RefCell::new(c);
     a_refused_cdc_run_leaves_the_stored_baseline_as_it_found_it(Rig::pg_cdc(&tbl, &slot), &|| {
         c.borrow_mut()
@@ -224,8 +228,9 @@ fn pg_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_keep_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -245,8 +250,9 @@ fn mysql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("cdc_keep_ms");
     let ci = format!("dbo_{table}");
@@ -318,8 +324,9 @@ fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_failed_cdc_run_sends_the_failure_notification() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let tbl = unique_name("cdc_notify_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -356,8 +363,9 @@ fn a_failed_cdc_run_sends_the_failure_notification() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_knobs_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -390,8 +398,9 @@ fn a_cdc_export_names_the_batch_knobs_its_drain_ignores() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails() {
+    let (mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("cdc_harm_my");
-    let mut c = mysql::Pool::new(mysql_cdc_url())
+    let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .and_then(|p| p.get_conn())
         .expect("connect mysql-cdc");
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
@@ -454,18 +463,19 @@ const BASELINE_0_30_0: &str = r#"[{"name":"id","type":"Int64"},{"name":"d","type
 
 /// Upgrading from 0.30.0 under `fail`: server-text columns join the baseline silently; a new column still refuses.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_upgrade_baseline_takes_server_text_silently_and_still_refuses_a_new_column() {
+    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_drift_upg");
     let slot = unique_name("rivet_drift_upg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC, d DATE[], m NUMERIC[])"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
 
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok(); // creates the slot
@@ -622,15 +632,17 @@ fn a_snapshot_after_a_refused_run_is_taken_without_drift(policy: Option<&str>) {
 
 /// Upgrading over a refused snapshot under `on_schema_drift: fail`.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_fail() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_snapshot_after_a_refused_run_is_taken_without_drift(Some(DRIFT_FAIL));
 }
 
 /// Upgrading over a refused snapshot under the default drift policy.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_snapshot_after_a_refused_run_is_taken_without_drift_under_the_default_policy() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_snapshot_after_a_refused_run_is_taken_without_drift(None);
 }
 
@@ -793,6 +805,7 @@ fn mysql_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("hot_add_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });
@@ -812,6 +825,7 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
     let Some(bq) = BqLive::from_env("hot_add_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("hot_add_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         hot_shape(r, t, &bq)
     });
@@ -827,8 +841,9 @@ fn pg_cdc_a_column_added_while_a_run_is_open_lands_every_value() {
 /// SQL Server's capture instance never carries a column added after it was created, so the open
 /// run cannot write its values: it must stop by code, not end clean over a column it never read.
 #[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC"]
+#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code() {
+    let _mssql_cdc = needs::<MssqlCdc>();
     let _serial = cross_process_serial("mssql_cdc");
     let mut scn = CdcScenario::mssql_with("hot_add_ms", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         r.cdc("until_current: true")
@@ -939,13 +954,14 @@ fn equal_arity_shape(r: Rig) -> Rig {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog_row_metadata=FULL)"]
 fn mysql_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_name() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with(
         "hot_swap_my",
         "id BIGINT PRIMARY KEY, v INT, b VARCHAR(16)",
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        mysql::Pool::new(mysql_cdc_url())
+        mysql::Pool::new(mysql_cdc.url().as_str())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -955,15 +971,16 @@ fn mysql_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_name() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with(
         "hot_swap_pg",
         "id BIGINT PRIMARY KEY, v INT, b VARCHAR(16)",
         |r, _| equal_arity_shape(r),
     );
     let exec = |q: &str| {
-        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -974,11 +991,12 @@ fn pg_cdc_a_drop_and_add_at_one_arity_while_a_run_is_open_lands_under_the_new_na
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog_row_metadata=FULL)"]
 fn mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it() {
+    let mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("hot_stop_my", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        mysql::Pool::new(mysql_cdc_url())
+        mysql::Pool::new(mysql_cdc.url().as_str())
             .and_then(|p| p.get_conn())
             .expect("connect mysql-cdc")
             .query_drop(q)
@@ -988,13 +1006,14 @@ fn mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("hot_stop_pg", "id BIGINT PRIMARY KEY, v INT", |r, _| {
         equal_arity_shape(r)
     });
     let exec = |q: &str| {
-        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls)
             .expect("connect postgres-cdc")
             .batch_execute(q)
             .expect(q)
@@ -1007,7 +1026,7 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
 /// it, not dropped.
 #[test]
 #[ignore = "live: requires docker compose mongo replica set"]
-fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
+fn mongo_cdc_delivers_a_column_added_to_the_source() {
     let _mongo = needs::<MongoRs>();
     let db = unique_name("hot_field");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -1073,18 +1092,19 @@ fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
 
 /// A PostgreSQL CDC stream is unchanged by a column with no Arrow type added to the table: the stream delivers the row and reads no drift under `fail`, as before.
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
+    let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
     let tbl = unique_name("cdc_added_inet");
     let slot = unique_name("rivet_added_inet_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).export_line(DRIFT_FAIL);
     rig.run_ok();
     c.batch_execute(&format!(
