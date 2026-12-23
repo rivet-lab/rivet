@@ -1,6 +1,6 @@
 //! The override compatibility table: for one engine, may a `columns:` override retype a column it did not autodetect.
 
-use super::engine_types::{CdcText, EngineTypes};
+use super::engine_types::EngineTypes;
 use super::kind::CommonKind;
 use super::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 use crate::error::{Result, codes};
@@ -309,14 +309,14 @@ pub fn refuse_cdc_text_declaration(
     overrides: &ColumnOverrides,
 ) -> Result<()> {
     let cdc_text = |m: &TypeMapping| types.cdc_text(&m.source_native_type, &m.rivet_type);
-    if let Some(m) = first_declared_text(detected, overrides, |m| cdc_text(m) == CdcText::Refused) {
+    if let Some(m) = first_declared_text(detected, overrides, |m| cdc_text(m).is_refused()) {
         return Err(crate::error::coded(
             codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
             two_spellings_message(types, leg, m),
         ));
     }
     let unread = |m: &TypeMapping| {
-        cdc_text(m) == CdcText::RefusedIfUnread
+        cdc_text(m).is_refused_if_unread()
             && !override_is_read(
                 types,
                 &m.source_native_type,
@@ -444,10 +444,7 @@ fn shared_refusal(
                 && seeded!(
                     "json-override-text-remedy-ignores-cdc-leg",
                     true,
-                    !matches!(
-                        types.cdc_text(native, detected),
-                        CdcText::Differs | CdcText::Refused
-                    )
+                    !types.cdc_text(native, detected).legs_differ()
                 ) =>
         {
             format!(
@@ -473,6 +470,7 @@ mod tests {
     use super::super::engine_types::UnreadTypes;
     use super::*;
     use crate::engine::SourceType;
+    use crate::types::engine_types::CdcText;
 
     /// `declares_text` is true only for an override whose target is text.
     #[test]

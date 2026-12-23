@@ -64,6 +64,32 @@ pub enum CdcText {
     RefusedIfUnread,
 }
 
+impl CdcText {
+    /// Whether a declaration of text is refused on a baseline leg and on a stream.
+    pub fn is_refused(self) -> bool {
+        match self {
+            Self::Refused => true,
+            Self::Alike | Self::Differs | Self::RefusedIfUnread => false,
+        }
+    }
+
+    /// Whether a stream raises the override table's refusal of the pair itself.
+    pub fn is_refused_if_unread(self) -> bool {
+        match self {
+            Self::RefusedIfUnread => true,
+            Self::Alike | Self::Differs | Self::Refused => false,
+        }
+    }
+
+    /// Whether the two CDC legs spell the declared text differently.
+    pub fn legs_differ(self) -> bool {
+        match self {
+            Self::Differs | Self::Refused => true,
+            Self::Alike | Self::RefusedIfUnread => false,
+        }
+    }
+}
+
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
 pub struct UnreadTypes(pub SourceType);
 
@@ -153,5 +179,20 @@ mod tests {
         )])));
         assert_eq!(types.full_range_declaration("datetime2"), None);
         assert!(types.unordered_text_cursor().is_none());
+    }
+
+    /// Each answer of the CDC text verdict holds for exactly its verdicts.
+    #[test]
+    fn each_cdc_text_answer_holds_on_exactly_its_verdicts() {
+        use super::CdcText::{Alike, Differs, Refused, RefusedIfUnread};
+        let all = [Alike, Differs, Refused, RefusedIfUnread];
+        let holding =
+            |f: fn(super::CdcText) -> bool| all.into_iter().filter(|v| f(*v)).collect::<Vec<_>>();
+        assert_eq!(holding(super::CdcText::is_refused), [Refused]);
+        assert_eq!(
+            holding(super::CdcText::is_refused_if_unread),
+            [RefusedIfUnread]
+        );
+        assert_eq!(holding(super::CdcText::legs_differ), [Differs, Refused]);
     }
 }

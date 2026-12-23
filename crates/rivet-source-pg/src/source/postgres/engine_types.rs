@@ -89,12 +89,10 @@ fn is_numeric_list(src: &RivetType) -> bool {
     let RivetType::List { inner } = src else {
         return false;
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match &**inner {
-        RivetType::Decimal { .. } => true,
-        RivetType::Unsupported { native_type, .. } => native_type == "numeric",
-        _ => false,
+    if let RivetType::Unsupported { native_type, .. } = &**inner {
+        return native_type == "numeric";
     }
+    matches!(&**inner, RivetType::Decimal { .. })
 }
 
 /// The kinds a PostgreSQL column of kind `src` is read as.
@@ -260,6 +258,7 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
     }
 
+    /// A PostgreSQL timestamp of `unit` with no zone.
     fn stamp(unit: crate::types::TimeUnit) -> RivetType {
         RivetType::Timestamp {
             unit,
@@ -267,6 +266,7 @@ mod tests {
         }
     }
 
+    /// A PostgreSQL array of `inner`.
     fn list_of(inner: RivetType) -> RivetType {
         RivetType::List {
             inner: Box::new(inner),

@@ -88,10 +88,12 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
     }
 }
 
+/// A detected column `v` of the native type `native`, read as `t`.
 fn text_column(native: &str, t: RivetType) -> TypeMapping {
     TypeMapping::from_source(&SourceColumn::simple("v", native, true), t)
 }
 
+/// The overrides that declare `v` as `t`.
 fn declared_as(t: RivetType) -> ColumnOverrides {
     ColumnOverrides::from([("v".to_string(), t)])
 }
