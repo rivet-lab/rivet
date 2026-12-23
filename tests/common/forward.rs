@@ -4,6 +4,24 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketA
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
+/// (own address, upstream) of every forwarder this process started.
+static STARTED: Mutex<Vec<(SocketAddr, SocketAddr)>> = Mutex::new(Vec::new());
+
+/// `url` with a forwarder of this process replaced by its upstream: a reader that is not under test goes to the server itself.
+pub fn behind(url: &str) -> String {
+    let started = STARTED.lock().expect("the started forwarders");
+    let front = |spelled: &str, addr: &SocketAddr| {
+        spelled.split_once("://").is_some_and(|(_, rest)| {
+            let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+            authority.rsplit('@').next() == Some(addr.to_string().as_str())
+        })
+    };
+    match started.iter().rev().find(|(addr, _)| front(url, addr)) {
+        Some((addr, upstream)) => url.replacen(&addr.to_string(), &upstream.to_string(), 1),
+        None => url.to_string(),
+    }
+}
+
 /// Relays every connection accepted on `addr()` to the upstream until dropped.
 pub struct TcpForward {
     addr: SocketAddr,
@@ -28,6 +46,10 @@ impl TcpForward {
     pub fn start(upstream: SocketAddr) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the forwarder");
         let addr = listener.local_addr().expect("forwarder address");
+        STARTED
+            .lock()
+            .expect("the started forwarders")
+            .push((addr, upstream));
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -130,4 +152,15 @@ pub fn respelled_source(url: &str) -> (TcpForward, String) {
     let forward = TcpForward::start(upstream);
     let respelled = forward.respell(url);
     (forward, respelled)
+}
+
+/// A forwarder's URL reads back as its server's, path kept; any other URL stays.
+#[test]
+fn a_url_through_a_forwarder_leads_back_to_its_server() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("scheme://{}/db?a=b", server.local_addr().unwrap());
+    let (_forward, through) = respelled_source(&url);
+    assert_ne!(through, url);
+    assert_eq!(behind(&through), url);
+    assert_eq!(behind(&url), url);
 }

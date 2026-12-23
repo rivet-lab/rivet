@@ -445,10 +445,10 @@ pub fn reread_column_checksums(
 
 /// Shared checksum sample schema for the offline tests.
 #[cfg(any(test, feature = "testkit"))]
-pub mod samples;
+pub(crate) mod samples;
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     /// The legacy fold is XOR and the current one a wrapping sum.
     #[test]
     fn the_two_folds_combine_as_xor_and_as_a_wrapping_sum() {

@@ -10,6 +10,7 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
@@ -43,6 +44,9 @@ impl Engines {
 pub trait EngineInterface: Sync {
     /// The engine this interface answers for.
     fn source_type(&self) -> SourceType;
+
+    /// What `rivet init` reads from this engine's catalog and writes in a config for it.
+    fn init(&self) -> InitEngine;
 
     /// A reader connected to a source of this engine at a resolved `url`.
     fn connect(
@@ -152,6 +156,22 @@ pub trait EngineInterface: Sync {
         tls: Option<&TlsConfig>,
         tables: &[String],
     ) -> Result<()>;
+
+    /// The readable columns of each named table, as this engine's own catalog answers them for a type report.
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>>;
+
+    /// The `schema.table` a change-capture instance emits, `None` when this engine names no capture instance.
+    fn capture_instance_relation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        capture_instance: &str,
+    ) -> Option<Result<Option<String>>>;
 }
 
 /// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
@@ -204,6 +224,10 @@ pub struct ReadsNothing(pub SourceType);
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
         self.0
+    }
+
+    fn init(&self) -> InitEngine {
+        crate::source::init::oracle_without_driver()
     }
 
     fn connect(
@@ -346,5 +370,44 @@ impl EngineInterface for ReadsNothing {
             return Ok(());
         }
         Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn readable_columns(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod reads_nothing_tests {
+    use super::*;
+
+    /// The test engine refuses a grants read and names no capture-instance relation.
+    #[test]
+    fn the_test_engine_answers_the_load_probe_with_nothing() {
+        let engine = ReadsNothing(SourceType::Postgres);
+        assert!(
+            engine
+                .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            engine
+                .capture_instance_relation("postgresql://u@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
     }
 }

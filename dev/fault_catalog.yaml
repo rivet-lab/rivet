@@ -74,7 +74,7 @@
 
 - id: batch-part-name-second-granularity
   class: "Batch part names lose sub-second precision -> two runs in one second clobber each other's parts"
-  file: src/pipeline/single.rs
+  file: crates/rivet-pipeline/src/pipeline/single.rs
   old: |2-
         let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
   new: |2-
@@ -86,7 +86,7 @@
 
 - id: manifest-copy-not-run-unique
   class: "Per-run manifest copy written to the canonical name -> consecutive runs clobber the sidecar"
-  file: src/pipeline/manifest_writer.rs
+  file: crates/rivet-pipeline/src/pipeline/manifest_writer.rs
   old: |2-
             &run_unique_manifest_name(&manifest.run_id),
   new: |2-
@@ -101,7 +101,7 @@
 
 - id: chunk-checkpoint-completion-guard-off
   class: "Sequential chunk-checkpoint completion guard disabled -> a failed chunk ships a short export as success"
-  file: src/pipeline/chunked/sequential_checkpoint.rs
+  file: crates/rivet-pipeline/src/pipeline/chunked/sequential_checkpoint.rs
   old: |2-
         if pending > 0 {
   new: |2-
@@ -117,7 +117,7 @@
 # The supplier moved into the shared FanIn; this mutant reintroduces the pre-#200 order for every parallel runner.
 - id: fan-in-bails-before-recording-parts
   class: "Worker-error bail before the record_part drain -> durable parts uncounted, retry decider sees files_committed=0"
-  file: src/pipeline/fan_in.rs
+  file: crates/rivet-pipeline/src/pipeline/fan_in.rs
   old: |2-
             summary.ledger.observe(inner(self.observed));
             for (i, (unit, rec)) in inner(self.parts).into_iter().enumerate() {
@@ -252,7 +252,7 @@
 
 - id: sparse-chunk-warning-info
   class: "Sparse chunk-key warning downgraded to info -> invisible at the default log level (MySQL, no estimate)"
-  file: src/pipeline/chunked/detect.rs
+  file: crates/rivet-pipeline/src/pipeline/chunked/detect.rs
   old: |2-
                 Some(SparseAction::Warn(msg)) => log::warn!("export '{export_name}': {msg}"),
   new: |2-
@@ -264,7 +264,7 @@
 
 - id: keyset-drift-gate-bypass
   class: "Sequential keyset runner stops feeding the ledger -> on_schema_drift: fail not enforced (runner bypass)"
-  file: src/pipeline/keyset.rs
+  file: crates/rivet-pipeline/src/pipeline/keyset.rs
   old: |2-
             summary.ledger.observe(std::mem::take(&mut page.observed));
   new: |2-
@@ -281,7 +281,7 @@
 # large-table runner graded here is mongo_parallel.
 - id: mongo-parallel-form-b-harvest-missing
   class: "Parallel Mongo runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
-  file: src/pipeline/mongo_parallel.rs
+  file: crates/rivet-pipeline/src/pipeline/mongo_parallel.rs
   old: |2-
             fan.contribute(unit, p.checksums);
   new: |2-

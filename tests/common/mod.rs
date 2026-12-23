@@ -33,6 +33,7 @@ mod skip;
 mod snowflake;
 mod sql_engine;
 mod stand;
+mod stand_lock;
 mod state;
 mod state_db;
 mod storage;

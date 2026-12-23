@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
@@ -21,6 +22,10 @@ pub struct MssqlEngine;
 impl EngineInterface for MssqlEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Mssql
+    }
+
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
     }
 
     fn connect(
@@ -197,5 +202,46 @@ impl EngineInterface for MssqlEngine {
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut src = super::MssqlSource::connect_with_tls(url, tls)?;
+        crate::source::column_grants::readable_through_source(&mut src, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        Some(
+            super::cdc::source_object_of_capture_instance(url, capture_instance, tls)
+                .map(|object| object.map(|(schema, table)| format!("{schema}.{table}"))),
+        )
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and the capture-instance lookup.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            MssqlEngine
+                .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(matches!(
+            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t"),
+            Some(Err(_))
+        ));
     }
 }

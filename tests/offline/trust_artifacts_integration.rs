@@ -11,7 +11,7 @@
 //!   malformed marker bodies, self-inconsistent manifests, schema drift.
 //!
 //! These complement (but do not duplicate) the unit tests in
-//! `src/pipeline/report.rs` and `src/pipeline/manifest_writer.rs` —
+//! `crates/rivet-pipeline/src/pipeline/report.rs` and `crates/rivet-pipeline/src/pipeline/manifest_writer.rs` —
 //! anything that can be verified at the function level lives there; this
 //! file is for cross-module behaviour and contract-shaped assertions.
 

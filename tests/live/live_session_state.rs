@@ -330,8 +330,7 @@ fn mysql_ts_rows(t: &str, ids: std::ops::RangeInclusive<i64>) {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_server_zone() {
     use mysql::prelude::Queryable;
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
-    let _quiet = quiet_window_guard();
+    let (mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     let t = unique_name("ss_my");
     mysql_connect()
         .query_drop(format!(
@@ -340,7 +339,7 @@ fn mysql_incremental_on_a_timestamp_cursor_reads_each_row_once_under_a_tokyo_ser
         .expect("create");
     let _g = MysqlTable::adopt(t.clone());
     mysql_ts_rows(&t, 1..=300);
-    let _tz = MysqlGlobal::set("time_zone", "+09:00");
+    let _tz = MysqlGlobal::set(&mysql, "time_zone", "+09:00");
     assert_eq!(
         MysqlGlobal::current("time_zone"),
         "+09:00",

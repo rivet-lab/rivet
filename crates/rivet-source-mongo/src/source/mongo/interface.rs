@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, resolve_checkpoint, with_setup_hint,
@@ -21,6 +22,10 @@ pub struct MongoEngine;
 impl EngineInterface for MongoEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Mongo
+    }
+
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
     }
 
     fn connect(
@@ -216,6 +221,24 @@ impl EngineInterface for MongoEngine {
     ) -> Result<()> {
         Ok(())
     }
+
+    fn readable_columns(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        Ok(HashMap::new())
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
 }
 
 /// The `_id` types a checkpoint records for the keyed collections of a run.
@@ -252,5 +275,32 @@ impl KeyRange for IdRange {
             src,
             src.with_pinned(self.pinned)
         )))
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A MongoDB source reads no grants and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        let readable = MongoEngine
+            .readable_columns(
+                "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                None,
+                &["t".to_string()],
+            )
+            .expect("a MongoDB source reads no grants");
+        assert!(readable.is_empty(), "{readable:?}");
+        assert!(
+            MongoEngine
+                .capture_instance_relation(
+                    "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                    None,
+                    "ci"
+                )
+                .is_none()
+        );
     }
 }

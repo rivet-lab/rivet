@@ -426,17 +426,19 @@ pub fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
 }
 
 /// The config's top-level `load:` block, or `RIVET_LOAD_BLOCK_MISSING` (exit 1) when it has none.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the seeded uncoded missing load block"
-)]
 fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
     match cfg.load.clone() {
         Some(load) => Ok(load),
-        None if seeded!("load-block-missing-uncoded", true, false) => Err(anyhow::Error::msg(
-            "config has no top-level `load:` block — add `load: { target, ... }` to load into a \
-             warehouse",
-        )),
+        None if seeded!("load-block-missing-uncoded", true, false) => {
+            let text = "config has no top-level `load:` block — add `load: { target, ... }` to \
+                        load into a warehouse";
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the seeded uncoded missing load block"
+            )]
+            let uncoded = anyhow::Error::msg(text);
+            Err(uncoded)
+        }
         None => crate::rivet_bail!(
             crate::error::codes::LOAD_BLOCK_MISSING,
             "config has no top-level `load:` block — add `load: {{ target, ... }}` to load into a \

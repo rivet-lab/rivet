@@ -3645,12 +3645,11 @@ fn oracle_walk_out_of(mut s: CdcScenario, code: &'static str) {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn a_nameless_backlog_is_refused_by_code_mysql() {
-    let _mysql = needs::<Mysql>();
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable as _;
-    let _serial = quiet_window_guard();
     let (root_url, mut c, t) = crate::live_cdc::row_metadata_fixture("oc_nameless");
     let table = t.1.clone();
-    let _meta = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+    let _meta = crate::live_cdc::RowMetadata::set(&mysql, &root_url, "FULL");
     c.query_drop(format!("INSERT INTO {table} VALUES (1,'AAA','BBB')"))
         .unwrap();
     let mut rig = Rig::mysql_cdc(&table)
