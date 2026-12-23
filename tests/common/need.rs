@@ -341,6 +341,16 @@ pub fn needs<N: Needs>() -> N::Held {
     N::hold()
 }
 
+/// Between two steps of a cell that runs for minutes: let the cells that wait for its servers go first. No step may rely on a server the step before it saw.
+pub fn between_steps() {
+    process_locks(one_cell()).let_waiters_pass();
+}
+
+/// Whether this process runs one cell, as nextest starts it.
+fn one_cell() -> bool {
+    under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref())
+}
+
 /// Hold the stand lock of every service of `wanted` until the process ends, stopping when the order could wait for ever.
 fn lock(wanted: &[(&str, Scope)]) {
     let containers: Vec<String> = wanted.iter().map(|(s, _)| container_of(s)).collect();
@@ -349,8 +359,7 @@ fn lock(wanted: &[(&str, Scope)]) {
         .zip(wanted)
         .map(|(container, (_, scope))| (container.as_str(), *scope))
         .collect();
-    let one_cell = under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref());
-    if let Err(refused) = process_locks(one_cell).take(&named) {
+    if let Err(refused) = process_locks(one_cell()).take(&named) {
         panic!("{refused}");
     }
 }

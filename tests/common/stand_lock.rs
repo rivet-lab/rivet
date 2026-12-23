@@ -107,6 +107,27 @@ impl Locks {
         Ok(())
     }
 
+    /// Let whoever waits for a container of this cell go first, then hold them all again; a process of many cells keeps its locks, for they are not one cell's to give.
+    pub fn let_waiters_pass(&mut self) {
+        if !self.one_cell {
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        for (container, (scope, file)) in &held {
+            assert_eq!(
+                *scope,
+                Scope::ObjectsOnly,
+                "`{container}` is held alone: the cell that changes a server keeps it to its end"
+            );
+            file.unlock()
+                .unwrap_or_else(|e| panic!("unlock {container}: {e}"));
+        }
+        for (container, (scope, _)) in held {
+            let file = self.wait(&container, scope);
+            self.held.insert(container, (scope, file));
+        }
+    }
+
     /// The lock file of `container`, held in `scope` once its turnstile let this process through.
     fn wait(&self, container: &str, scope: Scope) -> File {
         let turnstile = self.open(&format!("rivet-stand-{container}.turnstile"));

@@ -66,6 +66,42 @@ fn a_waiting_exclusive_taker_goes_before_a_later_reader() {
     assert!(later.recv_timeout(LATE).is_ok());
 }
 
+/// A long reader lets the exclusive taker that waits for it go between two of its steps, and goes on once that one ends.
+#[test]
+fn a_long_reader_lets_a_waiting_changer_pass_between_its_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut long = process(dir.path());
+    long.take(&[("my", Scope::ObjectsOnly), ("pg", Scope::ObjectsOnly)])
+        .unwrap();
+    long.let_waiters_pass();
+    let changer = elsewhere(dir.path(), &[("my", Scope::ServerGlobal)]);
+    assert!(changer.recv_timeout(SOON).is_err());
+    let (sent, again) = channel();
+    std::thread::spawn(move || {
+        long.let_waiters_pass();
+        let _ = sent.send(long);
+    });
+    let held = changer.recv_timeout(LATE).unwrap();
+    assert!(again.recv_timeout(SOON).is_err());
+    drop(held);
+    let long = again.recv_timeout(LATE).unwrap();
+    let next = elsewhere(dir.path(), &[("pg", Scope::ServerGlobal)]);
+    assert!(next.recv_timeout(SOON).is_err());
+    drop(long);
+    assert!(next.recv_timeout(LATE).is_ok());
+}
+
+/// A process of many cells keeps its locks between the steps of one of them.
+#[test]
+fn a_process_of_many_cells_gives_no_lock_away_between_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut many = Locks::in_dir(dir.path(), false);
+    many.take(&[("my", Scope::ServerGlobal)]).unwrap();
+    let reader = elsewhere(dir.path(), &[("my", Scope::ObjectsOnly)]);
+    many.let_waiters_pass();
+    assert!(reader.recv_timeout(SOON).is_err());
+}
+
 /// A cell waits for a Python tool that holds its server alone: both sides take the same file.
 #[test]
 fn a_cell_waits_for_the_python_tool_that_changes_its_server() {
