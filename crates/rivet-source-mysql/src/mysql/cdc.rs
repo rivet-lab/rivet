@@ -2561,8 +2561,8 @@ fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> boo
         return false;
     };
     let (Some(cur), Some(bnd)) = (
-        crate::source::cdc::order::binlog_ordinal(file),
-        crate::source::cdc::order::binlog_ordinal(bound_file),
+        rivet_core::facade::change_order::binlog_ordinal(file),
+        rivet_core::facade::change_order::binlog_ordinal(bound_file),
     ) else {
         return false;
     };

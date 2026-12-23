@@ -2879,7 +2879,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
       oracle:
-        na: "SourceEngine, which orders a change log for the compaction, has no Oracle variant, so no Oracle change log is ordered or compacted by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ordered or compacted by this path"
       lib:
         cells: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
 
@@ -5746,7 +5746,7 @@ seeds:
       mongo:
         cells: [a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake]
       oracle:
-        na: "SourceEngine, which orders a change log for a warehouse, has no Oracle variant, so no Oracle change log is ranked by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ranked by this path"
       lib:
         cells: ["lib:a_mongo_position_orders_by_cluster_time_then_ordinal_then_token", "lib:mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id"]
 

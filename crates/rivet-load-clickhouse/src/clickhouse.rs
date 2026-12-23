@@ -896,7 +896,7 @@ fn changelog_shape<'a>(
         not_null: pk,
         version_column: format!(
             ",\n  `__ver` UInt256 MATERIALIZED {}",
-            crate::source::cdc::order::clickhouse_version_expr()
+            rivet_core::facade::change_order::clickhouse_version_expr()
         ),
     })
 }
@@ -1388,7 +1388,7 @@ fn refuse_unorderable_positions(
     uri: &str,
 ) -> Result<()> {
     for pos in crate::load::part_pos::head_positions(store, key, meta)? {
-        if let Some(why) = crate::source::cdc::order::clickhouse_legacy_refusal(&pos) {
+        if let Some(why) = rivet_core::facade::change_order::clickhouse_legacy_refusal(&pos) {
             return Err(crate::load::refused(
                 crate::error::codes::LOAD_CDC_POSITION_UNORDERABLE,
                 format!(
@@ -1471,7 +1471,7 @@ impl Warehouse for ClickHouse {
         format!("`{col}`")
     }
 
-    fn position_order(&self, _engine: cdc::SourceEngine) -> Vec<String> {
+    fn position_order(&self, _engine: crate::config::SourceType) -> Vec<String> {
         vec!["__ver".into()]
     }
 
@@ -2623,7 +2623,7 @@ mod tests {
             .create_current_view(
                 "t",
                 &["id"],
-                &cdc::CompactOrder::Cdc(cdc::SourceEngine::Postgres),
+                &cdc::CompactOrder::Cdc(crate::config::SourceType::Postgres),
             )
             .unwrap();
         let got = loader
@@ -2764,7 +2764,7 @@ mod tests {
             .create_current_view(
                 "t",
                 &["id"],
-                &cdc::CompactOrder::Cdc(cdc::SourceEngine::Postgres),
+                &cdc::CompactOrder::Cdc(crate::config::SourceType::Postgres),
             )
             .unwrap();
         let got = loader
