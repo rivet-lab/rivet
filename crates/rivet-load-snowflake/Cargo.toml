@@ -21,7 +21,6 @@ rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
 rivet-load = { workspace = true }
-rivet-source = { workspace = true }
 rsa = { version = "0.9", features = ["pem"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -33,11 +32,10 @@ rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }
 rivet-load = { workspace = true, features = ["testkit"] }
-rivet-source = { workspace = true, features = ["testkit"] }
 
 [features]
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-load/seeded", "rivet-source/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-load/testkit", "rivet-source/testkit"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-load/seeded"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-load/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
