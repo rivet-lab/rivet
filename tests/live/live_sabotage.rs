@@ -481,6 +481,17 @@ enum Harm {
     PrefixRemoved,
 }
 
+/// The first part of `rig`'s export whose byte size differs from that of its first part.
+fn sibling_of_another_size(rig: &Rig) -> std::path::PathBuf {
+    let size = |p: &std::path::PathBuf| std::fs::metadata(p).expect("a delivered part").len();
+    let parts = rig.manifest_parts();
+    let first = size(&parts[0]);
+    let other = parts.iter().find(|p| size(p) != first);
+    other
+        .expect("fixture: two parts of different sizes")
+        .clone()
+}
+
 /// Damage `rig`'s complete export.
 fn harm(rig: &Rig, how: Harm) {
     let manifest = rig.out_dir().join("manifest.json");
@@ -505,7 +516,9 @@ fn harm(rig: &Rig, how: Harm) {
         ),
         Harm::ManifestRemoved => rig.damage(&manifest, Damage::Removed),
         Harm::PartTruncated => rig.damage(&part(0), Damage::Truncated),
-        Harm::PartReplacedByItsSibling => rig.damage(&part(0), Damage::ReplacedBy(&part(1))),
+        Harm::PartReplacedByItsSibling => {
+            rig.damage(&part(0), Damage::ReplacedBy(&sibling_of_another_size(rig)));
+        }
         Harm::PartRemoved => rig.damage(&part(0), Damage::Removed),
         Harm::PrefixRemoved => {
             for gone in rig.manifest_parts() {
