@@ -4,9 +4,24 @@ use crate::config::{MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::engine_interface::{EngineInterface, Engines};
+use crate::source::preflight::EngineDoctor;
 
 /// The engine that answers for `source_type`.
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
+    match source_type {
+        SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
+        SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
+        SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => &without_oracle::OracleFeatureMissing,
+        SourceType::Mongo => &rivet_source_mongo::facade::source::mongo::MongoEngine,
+    }
+}
+
+/// The engine that answers `rivet doctor` for `source_type`.
+pub fn doctor_of(source_type: SourceType) -> &'static dyn EngineDoctor {
     match source_type {
         SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
         SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
@@ -47,6 +62,9 @@ pub fn connect(
 /// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
 pub mod without_oracle {
     use crate::source::cdc::ReadableColumns;
+    use crate::source::preflight::{
+        DoctorCheck, EngineDoctor, ExportProbe, HarmNote, ProbedSource,
+    };
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -61,11 +79,36 @@ pub mod without_oracle {
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
-    use crate::source::preflight::{ExportProbe, ProbedSource};
     use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub struct OracleFeatureMissing;
+
+    impl EngineDoctor for OracleFeatureMissing {
+        fn check_source_auth(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _mongo: Option<&MongoConfig>,
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+
+        fn harm_permission_note(&self) -> Option<HarmNote> {
+            None
+        }
+
+        fn cdc_health_checks(
+            &self,
+            _config: &Config,
+            _url: &str,
+            _exports: &[&ExportConfig],
+            _config_dir: &Path,
+            _checks: &mut Vec<DoctorCheck>,
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+    }
 
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
@@ -332,6 +375,125 @@ mod without_oracle_tests {
         assert_eq!(types.source_type(), crate::config::SourceType::Oracle);
         assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
         assert!(!types.reads_unmapped("NUMBER"));
+    }
+}
+
+#[cfg(test)]
+mod doctor_answers_tests {
+    use crate::config::{Config, ExportConfig, SourceType};
+    use crate::source::preflight::EngineDoctor;
+    use std::path::Path;
+
+    fn config(engine: &str, url: &str) -> Config {
+        Config::from_yaml(&format!(
+            "source: {{ type: {engine}, url: \"{url}\" }}\nexports:\n  - name: e\n    table: t\n    \
+             mode: cdc\n    format: parquet\n    cdc: {{ capture_instance: dbo_t, checkpoint: ./e.ckpt }}\n    \
+             destination: {{ type: local, path: ./out }}\n"
+        ))
+        .expect("config")
+    }
+
+    /// The answer of one engine to an unreachable server's auth probe and CDC health checks, with the checks it pushed first.
+    fn refusals(engine: &dyn EngineDoctor, name: &str, url: &str) -> (String, String, Vec<String>) {
+        let config = config(name, url);
+        let exports: Vec<&ExportConfig> = config.exports.iter().collect();
+        let auth = engine
+            .check_source_auth(url, None, None)
+            .expect_err("an unreachable source refuses auth");
+        let mut checks = Vec::new();
+        let health = engine
+            .cdc_health_checks(&config, url, &exports, Path::new("."), &mut checks)
+            .expect_err("an unreachable source refuses the health checks");
+        let pushed = checks.into_iter().map(|c| c.name).collect();
+        (format!("{auth:#}"), format!("{health:#}"), pushed)
+    }
+
+    /// Each engine's doctor answers come from that engine's own driver, and only SQL Server and Oracle carry an advisory.
+    #[test]
+    fn each_engine_answers_the_doctor_with_its_own_driver() {
+        let built = SourceType::ALL
+            .into_iter()
+            .filter(|s| cfg!(feature = "oracle") || *s != SourceType::Oracle);
+        for source_type in built {
+            let engine = super::doctor_of(source_type);
+            let (name, url, auth_says, health_says) = match source_type {
+                SourceType::Postgres => (
+                    "postgres",
+                    "postgresql://u:p@127.0.0.1:1/app",
+                    "error connecting to server",
+                    "error connecting to server",
+                ),
+                SourceType::Mysql => (
+                    "mysql",
+                    "mysql://u:p@127.0.0.1:1/app",
+                    "127.0.0.1:1",
+                    "127.0.0.1:1",
+                ),
+                SourceType::Mssql => (
+                    "mssql",
+                    "sqlserver://u:p@127.0.0.1:1/app",
+                    "driver: mssql",
+                    "driver: mssql",
+                ),
+                SourceType::Oracle => (
+                    "oracle",
+                    "oracle://u:p@127.0.0.1:1/app",
+                    "driver: oracle",
+                    "driver: oracle",
+                ),
+                SourceType::Mongo => (
+                    "mongo",
+                    "mongodb://127.0.0.1:1/app?serverSelectionTimeoutMS=500",
+                    "Server selection timeout",
+                    "Server selection timeout",
+                ),
+            };
+            let (auth, health, pushed) = refusals(engine, name, url);
+            assert!(auth.contains(auth_says), "{name}: {auth}");
+            assert!(health.contains(health_says), "{name}: {health}");
+            let before: &[&str] = match source_type {
+                SourceType::Oracle => &["CDC checkpoint (export 'e')"],
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Mongo => &[],
+            };
+            assert_eq!(pushed, before, "{name}");
+
+            let note = engine.harm_permission_note();
+            let expected = match source_type {
+                SourceType::Mssql => Some("VIEW SERVER STATE"),
+                SourceType::Oracle => Some("V$SYSSTAT"),
+                SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => None,
+            };
+            assert_eq!(note.is_some(), expected.is_some(), "{name}");
+            if let (Some(note), Some(word)) = (note, expected) {
+                assert!(note.text.contains(word), "{}", note.text);
+                assert_eq!((note.sample)(url, None), None, "{name}: never asked");
+            }
+        }
+    }
+
+    /// A build without the `oracle` feature refuses the doctor of an Oracle source and has no advisory.
+    #[test]
+    fn the_doctor_answers_of_an_oracle_less_build_name_the_missing_feature() {
+        let engine = super::without_oracle::OracleFeatureMissing;
+        assert!(engine.harm_permission_note().is_none());
+        let url = "oracle://u@127.0.0.1:1/app";
+        let auth = engine.check_source_auth(url, None, None).err();
+        let health = engine
+            .cdc_health_checks(
+                &config("oracle", url),
+                url,
+                &[],
+                Path::new("."),
+                &mut Vec::new(),
+            )
+            .err();
+        for refusal in [auth, health] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
     }
 }
 

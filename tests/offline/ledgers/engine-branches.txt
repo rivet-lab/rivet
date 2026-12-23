@@ -36,19 +36,6 @@ crates/rivet-plan/src/plan/build.rs::refuse_mysql_uuid_keyset_key: compare Sourc
 crates/rivet-plan/src/plan/cursor_admission.rs::admission: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-plan/src/plan/cursor_admission.rs::refuse_text_declared_temporal: arg SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-plan/src/plan/cursor_admission.rs::refuse_text_declared_temporal: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Oracle #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/cdc_health.rs::collect: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::check_source_auth: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::check_source_auth: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::check_source_auth: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::check_source_auth: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::check_source_auth: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::note_mssql_harm_permission: compare SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/preflight/doctor.rs::note_oracle_harm_permission: compare SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Mongo #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-core/src/error/source_verdict.rs::source_error_hint: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
