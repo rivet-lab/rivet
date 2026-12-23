@@ -24,7 +24,7 @@ from pathlib import Path
 
 from dev.pytools import evidence
 from dev.pytools.engine_keys import source_keys
-from dev.release_oracle import stand_health
+from dev.release_oracle import stand_health, stand_needs
 from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
 from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
 from dev.seeded import run_record
@@ -542,6 +542,21 @@ class Cargo:
         return out, why
 
 
+def stand_refusal(cargo: Cargo, cells: list[str], sleep=time.sleep) -> str:
+    """Why the built live_suite cells among `cells` cannot start ("" = they can); `lib:` and offline cells declare nothing and are never run to ask."""
+    live = [c for c in cells if cargo.binaries([c]) == ["--test", "live_suite"]]
+    if not live:
+        return ""
+
+    def nextest(args, env: dict[str, str]) -> tuple[int, str]:
+        """One run of the built live_suite under the cargo env plus `env`."""
+        p = sh([*cargo.nextest(["run"], live), "--retries", "0", *args], cwd=cargo.tree, env={**cargo.env, **env})
+        return p.returncode, p.stdout
+
+    return stand_needs.ask(nextest, {}, [("", c) for c in live], {}, again=cargo.again[1] if cargo.again else None,
+                           only=f"binary(=live_suite) & ({nextest_filter(live)})", sleep=sleep).refusal
+
+
 def recompiled(build_out: str) -> bool:
     """Did cargo compile the crate (not report it Fresh)? A Fresh build grades the unpatched binary."""
     return re.search(r"^\s*Compiling rivet-cli\b", build_out, re.M) is not None
@@ -720,6 +735,21 @@ def control_line(led: Ledger, label: str, cell: str, verdict: str, skipped: dict
         (led.ok if verdict == "PASS" else led.bad)(f"{label} {cell}: {verdict}")
 
 
+def control_run(led: Ledger, cargo: Cargo, cells: list[str], log: Path, label: str, known_skips: dict[str, str],
+                book: stand_health.Book) -> tuple[str, dict[str, str], dict[str, str], stand_health.StandVerdict]:
+    """(refusal, verdicts, skips, stand) of the control run of `cells`: the only way to one, and none runs while a server they need is down."""
+    if refused := stand_refusal(cargo, cells):
+        led.bad(refused)
+        return refused, {}, {}, stand_health.ALIVE
+    since = book.mark()
+    control = cargo.run(cells, log)
+    stand = book.judge("", since)
+    skips = {**known_skips, **cargo.skipped}
+    for c, v in control.items():
+        control_line(led, label, c, v, skips)
+    return "", control, skips, stand
+
+
 def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], cargo: Cargo, logs: Path,
                    book: stand_health.Book | None = None) -> dict[Row, Verdict]:
     """Grade each switched seed on ONE `seeded` build of the clean tree: its own control with RIVET_SEED unset, then its cells with RIVET_SEED=<switch>."""
@@ -730,12 +760,9 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
     if b.returncode != 0:
         led.bad(f"the `seeded` build does not build (see {logs / 'switched.build.log'})")
         return {r: grade(r, {}, None) for r in live}
-    since = book.mark()
-    control = cargo.run(cells, logs / "switched.control.log")
-    control_stand = stand_health.judge("", since)
-    skips = {**control_skips, **cargo.skipped}
-    for c, v in control.items():
-        control_line(led, "switched control", c, v, skips)
+    refused, control, skips, control_stand = control_run(led, cargo, cells, logs / "switched.control.log", "switched control", control_skips, book)
+    if refused:
+        return {r: Verdict(r, STAND_DOWN, refused) for r in live}
     out: dict[Row, Verdict] = {}
     for switch in sorted({r.switch for r in live}):
         group = [r for r in live if r.switch == switch]
@@ -795,12 +822,10 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
         if b.returncode != 0:
             led.bad(f"the unpatched tree does not build (see {logs / 'control.build.log'})")
         else:
-            since = stand_health.BOOK.mark()
-            control = cargo.run(control_cells, logs / "control.log")
-            control_stand = stand_health.judge("", since)
-            control_skips = dict(cargo.skipped)
-            for c, v in control.items():
-                control_line(led, "control", c, v, control_skips)
+            refused, control, control_skips, control_stand = control_run(led, cargo, control_cells, logs / "control.log", "control", {}, stand_health.BOOK)
+            if refused:
+                verdicts.update({r: Verdict(r, STAND_DOWN, refused) for r in live})
+                live = []
 
     verdicts.update(grade_seeds(led, live, control, control_skips, workers, logs, control_stand=control_stand))
 
@@ -831,6 +856,11 @@ def render(verdicts: list[Verdict]) -> str:
         if v.status != CAUGHT:
             lines.append(f"  {v.status:<10} {v.row.seed} × {v.row.engine}: {v.detail}")
     return "\n".join(lines)
+
+
+def live_cells(rows: list[Row]) -> list[str]:
+    """The cells `rows` run here that are not `lib:`: the ones the stand preflight may ask servers for."""
+    return sorted({c for r in rows if not r.na and r.platform in (None, host_platform()) for c in r.cells if not c.startswith(LIB)})
 
 
 def platform_rows(rows: list[Row]) -> list[Row]:
@@ -977,6 +1007,48 @@ def switch_self_test() -> None:
     assert clean.feature_args == [] and switched.feature_args == ["--features", "seeded"]
     flagged = [str(f) for f in [ROOT / "Makefile", *(ROOT / ".github").rglob("*.yml")] if "--all-features" in f.read_text()]
     assert not flagged, f"--all-features turns the `seeded` feature on: {flagged}"
+
+
+def stand_gate_self_test() -> None:
+    """A switched build whose stand is down runs no cell and grades every row STAND-DOWN; a `lib:` cell is never run to ask."""
+    from unittest import mock
+
+    ran: list[list[str]] = []
+
+    class Fake:
+        tree, env, again, skipped = Path("/t"), {}, None, {}
+
+        def binaries(self, cells):
+            return ["--lib"] if cells[0].startswith(LIB) else ["--test", "live_suite"]
+
+        def nextest(self, verb, cells):
+            return ["cargo", "nextest", *verb]
+
+        def build(self, cells, log):
+            return subprocess.CompletedProcess([], 0, "")
+
+        def run(self, cells, log):
+            raise AssertionError("a cell ran on a stand that is down")
+
+    def scripted(argv, cwd=None, env=None, timeout=None):
+        ran.append(list(argv))
+        asked = env["RIVET_STAND_NEEDS"]
+        said = "RIVET-STAND-NEEDS live_a::t1 oracle" if asked == "list" else "RIVET-STAND-DOWN oracle: refused"
+        return subprocess.CompletedProcess(argv, 0, f"        PASS [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n    {said}\n")
+
+    real_sh = globals()["sh"]
+    globals()["sh"] = scripted
+    try:
+        assert stand_refusal(Fake(), ["lib:t0"]) == "" and not ran, "a `lib:` cell would run for real when asked"
+        row = Row("s", "oracle", switch="s", cells=("t1",))
+        got = stand_refusal(Fake(), ["t1", "lib:t0"], sleep=lambda s: None)
+        assert got.startswith("STAND-DOWN: ") and "oracle: refused; needed by 1 cell(s) (live_a::t1)" in got, got
+        assert "binary(=live_suite)" in " ".join(ran[0]) and "t0" not in " ".join(ran[0]), ran[0]
+        with mock.patch.object(stand_needs.readiness, "RETRY_SECS", 0.0):
+            out = grade_switches(Ledger(colour=False), [row], {}, Fake(), Path("/l"), book=stand_health.Book())
+    finally:
+        globals()["sh"] = real_sh
+    assert [(v.status, v.row) for v in out.values()] == [(STAND_DOWN, row)], out
 
 
 def selector_self_test() -> None:
@@ -1192,7 +1264,7 @@ def self_test() -> int:
     stood = ("        FAIL [   0.2s] (1/2) rivet-cli::live_suite live_a::t1\n"
              "        FAIL [   0.2s] (2/2) rivet-cli::live_suite live_a::t2\n"
              "  stderr ───\n\n    thread 'live_a::t1' panicked at tests/common/env.rs:1:1:\n"
-             "    live test requires Postgres reachable on 127.0.0.1:5433.\n\n"
+             "    RIVET-STAND-DOWN postgres-state: live test requires Postgres reachable on 127.0.0.1:5433.\n\n"
              "    thread 'live_a::t2' panicked at tests/x.rs:2:2:\n    assertion `left == right` failed\n")
     assert cell_outcomes(stood, {}, ("t1", "t2")) == {"t1": STAND, "t2": "FAIL"}, cell_outcomes(stood, {}, ("t1", "t2"))
     crashed = ("        FAIL [   0.2s] (1/5) rivet-cli::live_suite live_a::t1\n"
@@ -1323,7 +1395,7 @@ def self_test() -> int:
     assert runs == {(True, True), (False, False)}, (
         "a live+exclusive cell runs alone under RIVET_TEST_EXCLUSIVE, the others without it", calls)
     refused = ("        FAIL [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n  stderr ───\n\n    thread 'live_a::t1' panicked at tests/common/oracle.rs:8:9:\n"
-               "    live test requires Oracle reachable on 127.0.0.1:1521.\n\n")
+               "    RIVET-STAND-DOWN oracle: live test requires Oracle reachable on 127.0.0.1:1521.\n\n")
     passed = "        PASS [   0.2s] (1/1) rivet-cli::live_suite live_a::t1\n"
     for answers, want in (([refused, passed], "PASS"), ([refused, refused], STAND), ([passed], "PASS")):
         seen = iter(answers)
@@ -1407,6 +1479,7 @@ def self_test() -> int:
     patch_form_self_test()
     switch_self_test()
     selector_self_test()
+    stand_gate_self_test()
     print(f"self-test ok: seeded recall — manifest ({len(real)} rows), grading, build pool, stale and build checks, run record")
     return 0
 

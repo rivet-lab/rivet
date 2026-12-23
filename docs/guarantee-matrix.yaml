@@ -768,7 +768,7 @@ guarantees:
       - file: README.md
         sentence: "Each release is diffed against Debezium on the same change window."
     held_by:
-      all: { gate: verify_cdc_differential, asserts: 'engines = ("postgres", "mysql", "mssql", "mongo")' }
+      all: { gate: verify_cdc_differential, asserts: 'DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo")' }
 
   - id: a_redelivered_cdc_event_is_byte_identical
     stated:
