@@ -1,7 +1,7 @@
 //! Crash-point recovery tests for the chunked export pipeline — MySQL twin
 //! of `tests/live_chunked_recovery.rs`.
 //!
-//! The chunked checkpoint state machine lives in `src/pipeline/chunked/mod.rs`
+//! The chunked checkpoint state machine lives in `crates/rivet-pipeline/src/pipeline/chunked/mod.rs`
 //! and the fault-injection hooks (`after_chunk_file:N`, `after_chunk_complete:N`)
 //! are driver-agnostic. This file pairs each PG chunked-recovery test with a
 //! MySQL twin so any regression of the chunked recovery semantics on the

@@ -8,8 +8,10 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod connect;
-pub mod source;
+pub mod facade;
+
+mod connect;
+mod source;
 
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;

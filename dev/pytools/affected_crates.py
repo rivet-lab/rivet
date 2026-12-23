@@ -381,7 +381,7 @@ VERIFIER_FROM_CORE = (
 )
 CORE_SITE = "tests/offline/cross_crate_source_scans.rs"
 TREE_SITE = "tests/offline/no_rust_seeder_guard.rs"
-PIPE_SITE = "src/pipeline/{}.rs"
+PIPE_SITE = "crates/rivet-pipeline/src/pipeline/{}.rs"
 EVERY = ()
 PGOUTPUT_SITES = engine_files("pgoutput.rs")
 CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (

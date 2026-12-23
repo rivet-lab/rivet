@@ -1,7 +1,7 @@
 //! Property check_equals_run: every pre-run command passes only what `run` (or `apply`) will do; one generated matrix, graded by exit class and registry code.
 
 use crate::common::need::{
-    Azurite, FakeGcs, Minio, Mongo, needs, needs_beside, source_entry, stream_entry,
+    Azurite, FakeGcs, Minio, Mongo, between_steps, needs, needs_beside, source_entry, stream_entry,
 };
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
@@ -2621,6 +2621,7 @@ fn the_live_matrix_agrees() {
                             | Shape::UnknownTarget
                     )
                 {
+                    between_steps();
                     run_rig_cell(&mut rows, &codes, e, m, s, None);
                 }
             }
@@ -2628,12 +2629,14 @@ fn the_live_matrix_agrees() {
         for t in targets() {
             for s in [Shape::Clean, Shape::OverrideRefused] {
                 if applies(e, ExportMode::Full, s) {
+                    between_steps();
                     run_rig_cell(&mut rows, &codes, e, ExportMode::Full, s, Some(t));
                 }
             }
         }
     }
     for e in selected_engines() {
+        between_steps();
         run_prior_cells(&mut rows, &codes, e);
         run_type_cells(&mut rows, &codes, e);
         run_override_cells(&mut rows, &codes, e);

@@ -21,7 +21,7 @@ pub fn run_binary() {
     let json_errors = cli.json_errors;
     crate::state::set_lock_wait(cli.lock_wait);
     if let Err(e) = dispatch(cli) {
-        let msg = crate::pipeline::parent_ui::sanitize_terminal(&crate::redact::redact_error(&e));
+        let msg = crate::redact::sanitize_terminal(&crate::redact::redact_error(&e));
         let exit_class = crate::error::classify_exit(&e);
         let code = crate::error::error_code(&e);
         if json_errors {

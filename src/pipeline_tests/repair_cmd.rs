@@ -8,8 +8,8 @@ use crate::plan::RepairOutcome;
 /// A completed run with a manifest gets past both checks to the source; with nothing re-exported the manifest is left byte for byte as it was.
 #[test]
 fn a_repair_that_re_exports_nothing_leaves_the_manifest_untouched() {
-    let fx = fixture();
-    let (mut plan, state, _) = repair_setup(fx.dir.path(), true);
+    let fx = fixture().unwrap();
+    let (mut plan, state, _) = repair_setup(fx.dir.path(), true).unwrap();
     let prefix = fx.exp();
     plan.destination = dest_cfg(&prefix);
     plan.source.source_type = crate::config::SourceType::Mysql;
