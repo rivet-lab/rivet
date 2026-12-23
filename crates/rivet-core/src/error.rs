@@ -1302,7 +1302,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_COUNT_MISMATCH: Code = integrity(
             "RIVET_LOAD_COUNT_MISMATCH",
-            "compare the warehouse table with the run's manifest before re-running; the source is kept",
+            "compare the counts the message names with the run's manifest before re-running; the source is kept",
         );
         /// A load or compact found its table lease lost after it had written the warehouse.
         pub const LOAD_LEASE_LOST_DURING_WRITE: Code = integrity(
@@ -2221,7 +2221,7 @@ mod tests {
             "| `RIVET_CONFIG_NO_EXPORTS` | usage | 1 | declare at least one export under `exports:` |",
             "| `RIVET_SOURCE_STATEMENT_TIMEOUT` | environment | 1 | raise `tuning.statement_timeout_s`, or narrow the chunk |",
             "| `RIVET_STATE_SCHEMA_NEWER` | refusal | 5 | upgrade rivet, or point this binary at a state DB it created |",
-            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the warehouse table with the run's manifest before re-running; the source is kept |",
+            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |",
             "| `RIVET_INTERNAL_SPILL` | internal | 6 | the CDC spill log is inconsistent — a bug or a damaged spill directory; report it and re-run |",
         ] {
             assert!(md.contains(row), "missing row: {row}\n{md}");

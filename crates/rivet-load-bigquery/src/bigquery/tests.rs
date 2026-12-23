@@ -937,6 +937,75 @@ fn bigquery_live_load_round_trips() {
     assert_eq!(read_back.expect("count the loaded table"), 3);
 }
 
+/// Live: a full load whose staged rows are not the declared count leaves the table and its row access policy as they were and no staging table behind.
+#[test]
+#[ignore = "live: needs a BigQuery project + ADC"]
+fn bigquery_live_a_miscounted_load_leaves_the_table_and_its_policy() {
+    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
+    };
+    let (dataset, bucket) = stand_dataset_and_bucket();
+    let table = format!("rivet_bq_live_count_{}_0", std::process::id());
+    let loader = BigQueryLoader::new(project, dataset.clone());
+    let short = export_fixture(
+        &loader,
+        &bucket,
+        "count_short",
+        "SELECT id FROM UNNEST([10, 11]) AS id",
+    );
+    let policies = || {
+        loader
+            .api()
+            .and_then(|api| api.row_access_policy_count(&dataset, &table))
+    };
+    let created = loader.run_sql(
+        &format!(
+            "CREATE TABLE `{}` AS SELECT id FROM UNNEST([1, 2, 3]) AS id",
+            loader.fqtn(&table)
+        ),
+        "fixture",
+        &table,
+    );
+    let policy = loader.run_sql(
+        &format!(
+            "CREATE ROW ACCESS POLICY kept ON `{}` GRANT TO ('allAuthenticatedUsers') FILTER USING (TRUE)",
+            loader.fqtn(&table)
+        ),
+        "fixture",
+        &table,
+    );
+    let miscounted = crate::load::run_load(
+        &loader,
+        &table,
+        &[typed("id", BqType::Int64)],
+        &[short],
+        Some(5),
+        None,
+        crate::load::Ownership::Own,
+    );
+    let after_miscount = (loader.row_count(&table), policies());
+    let staging = loader.object_kind(&format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING));
+    let _ = loader.run_sql(
+        &format!("DROP TABLE IF EXISTS `{}`", loader.fqtn(&table)),
+        "cleanup",
+        &table,
+    );
+    created.expect("the table");
+    policy.expect("the policy");
+    let e = miscounted.expect_err("2 staged rows are not 5");
+    assert_eq!(
+        crate::error::error_code(&e),
+        Some("RIVET_LOAD_COUNT_MISMATCH"),
+        "{e:#}"
+    );
+    assert_eq!(after_miscount.0.expect("count the kept table"), 3);
+    assert_eq!(after_miscount.1.expect("count its policies"), 1);
+    assert!(matches!(
+        staging.expect("probe the staging table"),
+        crate::load::ObjectKind::Absent
+    ));
+}
+
 /// THE live proof of the REST transport, needing no GCS fixture.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
@@ -1634,6 +1703,111 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
         "the job id must reach the operator: {chain}"
     );
     assert!(chain.contains("Too many partitions"), "{chain}");
+}
+
+/// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it as its batches and renames ask.
+#[test]
+fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {
+    const DROP: &str = "DROP TABLE IF EXISTS `p.d.t__rivet_staging`;";
+    let (direct, renamed) = (Vec::new(), vec![("i_d".to_string(), "id".to_string())]);
+    let replaced = "LOAD DATA OVERWRITE `p.d.t` (";
+    let cloned = "CREATE OR REPLACE TABLE `p.d.t` CLONE `p.d.t__rivet_staging`;";
+    type Case<'a> = (
+        &'a [crate::load::plan::Rename],
+        Option<u64>,
+        Option<&'a str>,
+    );
+    let cases: [Case; 5] = [
+        (&direct, Some(3), None),
+        (&renamed, Some(3), None),
+        (&direct, Some(2), Some(replaced)),
+        (&direct, None, Some(replaced)),
+        (&renamed, Some(2), Some(cloned)),
+    ];
+    for (renames, expected, replaces) in cases {
+        let stand = world(
+            &[
+                ("t", r#"{"type":"TABLE","numRows":"9"}"#),
+                ("t__rivet_staging", r#"{"type":"TABLE","numRows":"2"}"#),
+            ],
+            |_| Job::Scalar(0),
+        );
+        let mut loader = on(&stand);
+        loader.renames = renames.to_vec();
+        let got = loader.materialize("t", &[typed("id", BqType::Int64)], &uris(), expected);
+        let sent = statements(&stand);
+        let case = format!("{renames:?} {expected:?}: {sent:#?}");
+        let names_target = |s: &String| s.contains("`p.d.t`");
+        let Some(replaces) = replaces else {
+            assert!(!sent.iter().any(names_target), "{case}");
+            assert_eq!(sent.last().map(String::as_str), Some(DROP), "{case}");
+            let e = got.unwrap_err();
+            assert_eq!(
+                (
+                    crate::error::error_code(&e),
+                    crate::error::classify_exit(&e)
+                ),
+                (Some("RIVET_LOAD_COUNT_MISMATCH"), 3),
+                "{case}"
+            );
+            let said = format!("{e:#}");
+            assert!(
+                said.contains("counted 2 staged rows, expected 3")
+                    && said.contains("the table was not replaced"),
+                "{said}"
+            );
+            continue;
+        };
+        assert_eq!(got.unwrap(), 9, "the replaced table's own count: {case}");
+        let first = sent.iter().position(names_target).expect("replaced");
+        assert!(sent[first].starts_with(replaces), "{case}");
+        assert!(
+            sent[1].starts_with("LOAD DATA OVERWRITE `p.d.t__rivet_staging` (") && first > 1,
+            "{case}"
+        );
+        assert_eq!(sent.iter().filter(|s| *s == DROP).count(), 2, "{case}");
+        let seen = stand.seen();
+        let at = |f: &dyn Fn(&crate::bq_rest::stand::Seen) -> bool| seen.iter().position(f);
+        let counted = at(&|r| r.method == "GET" && r.path.ends_with("/tables/t__rivet_staging"));
+        let written = at(&|r| {
+            r.body["configuration"]["query"]["query"]
+                .as_str()
+                .is_some_and(|s| s.contains("`p.d.t`"))
+        });
+        assert!(counted.is_some() && counted < written, "{case}");
+    }
+}
+
+/// The staged copy never expires its old partitions, so it counts every row; a cloned table takes the declared expiry afterwards.
+#[test]
+fn a_staged_copy_is_counted_before_any_expiry_applies() {
+    const SHAPE: &str = r#"{"type":"TABLE","numRows":"2","timePartitioning":{"type":"DAY","field":"ts"},"requirePartitionFilter":true}"#;
+    let expiry = "partition_expiration_days = 30";
+    for renames in [vec![], vec![("i_d".to_string(), "id".to_string())]] {
+        let stand = world(&[("t", SHAPE), ("t__rivet_staging", SHAPE)], |_| {
+            Job::Scalar(0)
+        });
+        let mut loader = on(&stand);
+        loader.renames = renames;
+        loader.partition = Some(partition_at(
+            time_key(Some("ts"), Granularity::Day),
+            Some(30),
+            true,
+        ));
+        let specs = [typed("id", BqType::Int64), typed("ts", BqType::Timestamp)];
+        loader.materialize("t", &specs, &uris(), Some(2)).unwrap();
+        let sent = statements(&stand);
+        let staged = |s: &&String| s.contains("__rivet_staging`");
+        assert!(
+            !sent.iter().filter(staged).any(|s| s.contains(expiry)),
+            "{sent:#?}"
+        );
+        assert_eq!(
+            sent.last().map(String::as_str),
+            Some("ALTER TABLE `p.d.t` SET OPTIONS(partition_expiration_days = 30);"),
+            "{sent:#?}"
+        );
+    }
 }
 
 /// The current-state view is the statement the shared view builder spells.

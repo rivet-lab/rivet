@@ -571,6 +571,18 @@ pub fn fake_gcs_put(bucket: &str, key: &str, bytes: &[u8]) {
     );
 }
 
+/// The bytes of one fake-gcs object.
+pub fn fake_gcs_bytes(bucket: &str, key: &str) -> Vec<u8> {
+    let resp = reqwest::blocking::get(format!(
+        "{}/storage/v1/b/{bucket}/o/{}?alt=media",
+        super::FAKE_GCS_ENDPOINT,
+        key.replace('/', "%2F")
+    ))
+    .expect("fake-gcs download");
+    assert!(resp.status().is_success(), "{key}: {}", resp.status());
+    resp.bytes().expect("fake-gcs body").to_vec()
+}
+
 /// Delete every object under `prefix` in a fake-gcs bucket; returns how many went.
 pub fn fake_gcs_delete_prefix(bucket: &str, prefix: &str) -> usize {
     let names = fake_gcs_names(bucket, prefix);
