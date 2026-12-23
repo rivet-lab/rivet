@@ -279,10 +279,11 @@ def staged_rows(staged: dict[str, bytes]) -> list[dict]:
 
 
 def grade_columns(cell: str, bq: list[dict], staged: dict[str, bytes]) -> Result:
-    """The load statement's column list and part list against the parquet footers the store holds."""
-    jobs = job_inserts(bq)
+    """The column list and part list of the load that replaces the target against the parquet footers the store holds."""
+    sql = lambda j: json.loads(j["body"])["configuration"]["query"]["query"]
+    jobs = [j for j in job_inserts(bq) if sql(j).startswith("LOAD DATA") and "__rivet_staging`" not in sql(j)]
     if len(jobs) != 1:
-        return red(cell, COLUMN_DROPPED, f"{len(jobs)} job inserts, expected the one LOAD DATA")
+        return red(cell, COLUMN_DROPPED, f"{len(jobs)} LOAD DATA jobs into the target, expected one")
     declared, uris = sql_columns(jobs[0]["body"]), sql_uris(jobs[0]["body"])
     parts = parts_of(staged)
     if not parts:
@@ -739,6 +740,8 @@ def self_test() -> None:
     job = {"method": "POST", "path": "/bigquery/v2/projects/p/jobs", "body": json.dumps({"configuration": {"query": {"query": "LOAD DATA OVERWRITE `p.d.t` (\n  `id` INT64,\n  `s` STRING\n)\nFROM FILES (\n  uris = [\n    'gs://b/t/p.parquet'\n  ]\n);"}}})}
     assert sql_columns(job["body"]) == {"id": "INT64", "s": "STRING"} and sql_uris(job["body"]) == ["gs://b/t/p.parquet"]
     assert len(job_inserts([job, {"method": "GET", "path": "/jobs/x"}])) == 1
+    staging = {**job, "body": job["body"].replace("`p.d.t`", "`p.d.t__rivet_staging`")}
+    assert grade_columns("c", [staging], {}).klass == COLUMN_DROPPED and grade_columns("c", [staging, job], {}).klass == nsn.EMPTY
     refused = Leg_run(proc(1), [{"method": "GET", "path": "/t"}, job], [{"method": "GET", "path": "/o"}])
     assert grade_refused("c", refused, ["a"], ["a"], []).klass == ""
     assert grade_refused("c", refused, ["a"], ["a", "tmp"], []).klass == DEBRIS
