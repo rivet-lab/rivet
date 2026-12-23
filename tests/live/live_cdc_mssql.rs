@@ -243,7 +243,7 @@ fn mssql_cdc_mixed_transaction_and_qualified_table_conformance() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn gremlin_mssql_capture_job_stall_loses_nothing() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
     let _serial = cross_process_serial("mssql_cdc");
     resume_capture_job();
     let d = tempfile::tempdir().unwrap();
@@ -266,7 +266,7 @@ fn gremlin_mssql_capture_job_stall_loses_nothing() {
     mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
     assert_eq!(manifest_rows(&out1), 1);
 
-    let stalled = stall_capture_job();
+    let stalled = stall_capture_job(&mssql_cdc);
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20),(3,30)"));
 
@@ -2611,8 +2611,8 @@ fn mssql_add_column_remedy_before_the_first_changes_run_ends_in_the_log_gap_refu
 }
 
 /// A scenario enabled and anchored while the capture job is stalled.
-fn anchored_before_the_capture_job_reached_the_instance() -> CdcScenario {
-    let _stalled = stall_capture_job();
+fn anchored_before_the_capture_job_reached_the_instance(alone: &Sole<MssqlCdc>) -> CdcScenario {
+    let _stalled = stall_capture_job(alone);
     let s = CdcScenario::mssql_with("cdc_pinfresh", "id INT PRIMARY KEY, v INT", |r, _| {
         r.cdc("initial: snapshot").cdc("until_current: true")
     });
@@ -2636,9 +2636,9 @@ fn anchored_before_the_capture_job_reached_the_instance() -> CdcScenario {
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
 fn mssql_an_anchor_below_a_just_enabled_instance_still_delivers_every_later_change() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
     let _serial = cross_process_serial("mssql_cdc");
-    let mut s = anchored_before_the_capture_job_reached_the_instance();
+    let mut s = anchored_before_the_capture_job_reached_the_instance(&mssql_cdc);
     s.insert(1);
     s.insert(2);
     s.settle();

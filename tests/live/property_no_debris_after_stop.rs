@@ -961,6 +961,7 @@ pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&st
     let mut pairs: BTreeMap<String, (Option<axes::Left>, Option<axes::Left>)> = BTreeMap::new();
     let mut exit_classes: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
     for cell in all.iter().filter(|c| selected(&c.key())) {
+        between_steps();
         let (verdict, evidence, left) = match cell.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why, None),
             None => catch_unwind(AssertUnwindSafe(|| grade_cell(src, cell, &mut clean)))
@@ -1043,6 +1044,7 @@ pub(crate) fn run_cells(src: Src, name: &str, whole: bool, selected: &dyn Fn(&st
         .iter()
         .filter(|v| selected(&v.key()))
     {
+        between_steps();
         let (verdict, evidence) = match v.not_graded() {
             Some(why) => (axes::Verdict::NotGraded, why),
             None => catch_unwind(AssertUnwindSafe(|| grade_variant(src, v, &mut clean)))

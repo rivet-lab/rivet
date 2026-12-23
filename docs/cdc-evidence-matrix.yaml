@@ -176,7 +176,7 @@ shapes:
       sound: >-
         MySQL's own default is binlog_row_metadata=MINIMAL, and rivet refuses it rather than
         map values by position. The :3307 stand pins FULL; the MINIMAL default is exercised on
-        the isolated :3306 server under quiet_window_guard with a restore guard (`RowMetadata`,
+        the :3306 server, held alone (`Alone<Mysql>`), with a restore guard (`RowMetadata`,
         live_cdc.rs): mysql_cdc_refuses_minimal_row_metadata_at_open (refused, no anchor
         pinned, no part, ledger failed) and
         mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full (refused

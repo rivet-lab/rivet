@@ -232,11 +232,11 @@ fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) 
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
         LiveSource::Sql(SqlEngine::Mysql) => {
-            let _mysql = needs::<Mysql>();
-            let _quiet = quiet_window_guard();
+            let mysql = needs::<Alone<Mysql>>();
             let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
-            let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+            let _names = crate::live_cdc::RowMetadata::set(&mysql, &root_url, "FULL");
             let _image = crate::live_cdc::RowMetadata::set_variable(
+                &mysql,
                 &root_url,
                 "binlog_row_image",
                 "MINIMAL",
@@ -341,9 +341,9 @@ fn doctor_calls_an_instance_in_no_catalog_missing_at_once(table: &str) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let mssql_cdc = needs::<Alone<MssqlCdc>>();
     let _serial = cross_process_serial("mssql_cdc");
-    let _stalled = stall_capture_job();
+    let _stalled = stall_capture_job(&mssql_cdc);
     let scn = CdcScenario::mssql_with(
         "cdcw_floor_ms",
         "id BIGINT PRIMARY KEY, v BIGINT",
