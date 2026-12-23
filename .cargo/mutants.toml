@@ -657,7 +657,7 @@ exclude_re = [
     "delete match arm Some\\(EventData::RowsEvent\\(re\\)\\) in MysqlChangeStream::fill",
     # 2026-11-19: the table-map arm only fills the cache the rows arm reads; without it no row is captured. Live: mysql_cdc_enum_set_labels_match_the_snapshot.
     "^crates/rivet-source-mysql/src/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::TableMapEvent\\(tme\\)\\) in MysqlChangeStream::fill$",
-    # `mysql_checks` (preflight/cdc_health.rs) is doctor's MySQL glue: it opens a
+    # `mysql_checks` (rivet-source-mysql mysql/doctor.rs) is doctor's MySQL glue: it opens a
     # connection, reads SHOW GLOBAL VARIABLES / SHOW BINARY LOGS and pushes the verdicts
     # of the pure `mysql_binlog_config_verdict` / checkpoint graders (unit-tested). Its
     # body stub is born MISSED offline. Live:
@@ -692,7 +692,7 @@ exclude_re = [
     # RED against the stub (2026-10-08: "the config `rivet init` wrote does not run (exit
     # Some(1))").
     "replace pg_in_recovery -> bool with false",
-    # `mongo_checks` (preflight/cdc_health.rs) is doctor's MongoDB glue: its first
+    # `mongo_checks` (rivet-source-mongo mongo/doctor.rs) is doctor's MongoDB glue: its first
     # statement is `probe_capability(url, tls)?` (a live replica set), so its body stub
     # is born MISSED offline. Live:
     # live_cdc_mongo::roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor, RED

@@ -787,26 +787,15 @@ mod tests {
         });
     }
 
-    /// An unreachable server fails the source auth probe on every engine.
+    /// An unreachable server fails the source auth probe; each engine's own refusal is tested in `src/engines.rs`.
     #[test]
-    fn source_auth_of_an_unreachable_server_fails_on_every_engine() {
-        for (engine, url) in [
-            ("postgres", "postgresql://u:p@127.0.0.1:1/db"),
-            ("mysql", "mysql://u:p@127.0.0.1:1/db"),
-            ("mssql", "sqlserver://u:p@127.0.0.1:1/db"),
-            ("oracle", "oracle://u:p@127.0.0.1:1/app"),
-            (
-                "mongo",
-                "mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=500",
-            ),
-        ] {
-            let config = Config::from_yaml(&format!(
-                "source: {{ type: {engine}, url: \"{url}\" }}\nexports:\n  - name: a\n    table: t\n    \
-                 format: parquet\n    destination: {{ type: local, path: ./out }}\n"
-            ))
-            .expect("the fixture config loads");
-            assert!(check_source_auth(&config).is_err(), "{engine}");
-        }
+    fn source_auth_of_an_unreachable_server_fails() {
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  - name: a\n    table: t\n    \
+             format: parquet\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("the fixture config loads");
+        assert!(check_source_auth(&config).is_err());
     }
 
     fn transient_probe(detail: &str) -> Transient {

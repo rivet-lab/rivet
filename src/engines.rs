@@ -396,7 +396,10 @@ mod doctor_answers_tests {
     /// Each engine's doctor answers come from that engine's own driver, and only SQL Server and Oracle carry an advisory.
     #[test]
     fn each_engine_answers_the_doctor_with_its_own_driver() {
-        for source_type in SourceType::ALL {
+        let built = SourceType::ALL
+            .into_iter()
+            .filter(|s| cfg!(feature = "oracle") || *s != SourceType::Oracle);
+        for source_type in built {
             let engine = super::doctor_of(source_type);
             let (name, url, auth_says, health_says) = match source_type {
                 SourceType::Postgres => (
