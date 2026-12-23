@@ -76,6 +76,10 @@ define_matrix! {
         slug: "operator-contract",
         header: "# Operator-contract matrix: what rivet's exit codes, refusal texts and advice commands promise an operator, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# The rows come from the CLI sweeps by hand that began on 2026-10-07; `RESULTS n` is the finding's number there.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an\n# engine meets the condition in its own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
     };
+    ModeTransition => {
+        slug: "mode-transition",
+        header: "# Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes\n# source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.\n# Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.\n# A row that runs once names one test on one engine, and says why the others have no cell.\n# The rows are scenarios. Every ordered pair of `ModeClass::ALL` and every `VerdictKind::ALL` as rows is ADR-0042's target and still owed.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -174,7 +178,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::Cdc
         | Matrix::CliFlag
         | Matrix::UrlSafety
-        | Matrix::OperatorContract => ("SourceType", Axis::Source.columns()),
+        | Matrix::OperatorContract
+        | Matrix::ModeTransition => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -647,6 +652,21 @@ const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
 
 /// What a row over a chunked read needs.
 const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
+
+/// What a row that switches between a chunked read and a cursor needs.
+const CHUNKED_AND_INCREMENTAL: &[Capability] = &[
+    Capability::Mode(ExportMode::Chunked),
+    Capability::Mode(ExportMode::Incremental),
+];
+
+/// What a row that switches from a time window to a cursor needs.
+const TIME_WINDOW_AND_INCREMENTAL: &[Capability] = &[
+    Capability::Mode(ExportMode::TimeWindow),
+    Capability::Mode(ExportMode::Incremental),
+];
+
+/// What a row over the stored partitions of an export needs.
+const PARTITIONS: &[Capability] = &[Capability::PartitionBy];
 
 /// What a row over every strategy `mode: chunked` can fall to needs.
 const STRATEGIES: &[Capability] = &[
@@ -7228,6 +7248,694 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_stop_class.rs",
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
+        }),
+    };
+    TransitionFullThenIncremental => {
+        matrix: ModeTransition,
+        id: "full_then_incremental",
+        what: "MT1 — mode: full stores no cursor; the first incremental run is a full pass",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "full_then_incremental",
+            stem: "full_then_incremental",
+        }),
+    };
+    TransitionTimeWindowThenIncremental => {
+        matrix: ModeTransition,
+        id: "time_window_then_incremental",
+        what: "MT1 — time_window stores no cursor; full pass",
+        codes: &[],
+        needs: TIME_WINDOW_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "time_window_then_incremental",
+            stem: "time_window_then_incremental",
+        }),
+    };
+    TransitionRangeChunkedThenIncremental => {
+        matrix: ModeTransition,
+        id: "range_chunked_then_incremental",
+        what: "MT1 — range chunking (chunk_column + chunk_checkpoint) keeps chunk_task state, never a cursor; full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "range_chunked_then_incremental",
+            stem: "range_chunked_then_incremental",
+        }),
+    };
+    TransitionKeysetThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "keyset_then_incremental_same_key",
+        what: "MT2 — keyset without chunk_checkpoint still records its final high-water; incremental on the key continues",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_then_incremental_same_key",
+            stem: "keyset_then_incremental_same_key",
+        }),
+    };
+    TransitionKeysetCheckpointThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "keyset_checkpoint_then_incremental_same_key",
+        what: "MT2 — keyset with chunk_checkpoint (the init default); incremental on the key continues",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_checkpoint_then_incremental_same_key",
+            stem: "keyset_checkpoint_then_incremental_same_key",
+        }),
+    };
+    TransitionParallelKeysetThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "parallel_keyset_then_incremental_same_key",
+        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB the parallel reader stores no position, so `resume` after it is a full pass",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "parallel_keyset_then_incremental_same_key",
+            stem: "parallel_keyset_then_incremental_same_key",
+        }),
+    };
+    TransitionKeysetThenIncrementalOtherColumn => {
+        matrix: ModeTransition,
+        id: "keyset_then_incremental_other_column",
+        what: "MT3 — keyset on id, then incremental on server_time: refused, nothing exported; full pass after state reset (the field case)",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_then_incremental_other_column",
+            stem: "keyset_then_incremental_other_column",
+        }),
+    };
+    TransitionKeysetIncrementalKeyChange => {
+        matrix: ModeTransition,
+        id: "keyset_incremental_key_change",
+        what: "MT3 — keyset_incremental on id, then on another unique key: BOTH keyset runners (sequential, and parallel, which reads the anchor in its own call) refuse their own anchor",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_incremental_key_change",
+            stem: "keyset_incremental_key_change",
+        }),
+    };
+    TransitionIncrementalThenKeysetIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "incremental_then_keyset_incremental_same_key",
+        what: "MT2 — incremental on id, then keyset_incremental on id: continues from the incremental cursor",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_then_keyset_incremental_same_key",
+            stem: "incremental_then_keyset_incremental_same_key",
+        }),
+    };
+    TransitionIncrementalCursorChange => {
+        matrix: ModeTransition,
+        id: "incremental_cursor_change",
+        what: "MT3 — cursor_column changed without a reset: refused; full pass after state reset",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_cursor_change",
+            stem: "incremental_cursor_change",
+        }),
+    };
+    TransitionIncrementalSingleToCoalesce => {
+        matrix: ModeTransition,
+        id: "incremental_single_to_coalesce",
+        what: "MT3 — single_column → coalesce on the same primary changes the identity: refused (rows with a NULL primary were never exported)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_single_to_coalesce",
+            stem: "incremental_single_to_coalesce",
+        }),
+    };
+    TransitionIncrementalAddingSettle => {
+        matrix: ModeTransition,
+        id: "incremental_adding_settle",
+        what: "MT2 — adding settle keeps the identity: continues",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_adding_settle",
+            stem: "incremental_adding_settle",
+        }),
+    };
+    TransitionLegacyKeysetStateThenOtherColumn => {
+        matrix: ModeTransition,
+        id: "legacy_keyset_state_then_other_column",
+        what: "MT5 — a pre-v26 keyset cursor (no identity) is attributed to the keyset run that wrote it: refused",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "legacy_keyset_state_then_other_column",
+            stem: "legacy_keyset_state_then_other_column",
+        }),
+    };
+    TransitionLegacyIncrementalStateThenOtherColumn => {
+        matrix: ModeTransition,
+        id: "legacy_incremental_state_then_other_column",
+        what: "MT6 — a pre-v26 incremental cursor is attributed to the column the run's key descriptor (export_metrics.key_descriptor_json, v18+) names: refused; a row older than v18 records no identity anywhere — reset when changing the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "legacy_incremental_state_then_other_column",
+            stem: "legacy_incremental_state_then_other_column",
+        }),
+    };
+    TransitionResumedParallelKeysetThenIncremental => {
+        matrix: ModeTransition,
+        id: "resumed_parallel_keyset_then_incremental",
+        what: "P-22 — a parallel keyset run resumed after a crash records the run's highest key: incremental on the key delivers nothing again",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "resumed_parallel_keyset_then_incremental",
+            stem: "resumed_parallel_keyset_then_incremental",
+        }),
+    };
+    TransitionIncrementalSourceUrlRespelled => {
+        matrix: ModeTransition,
+        id: "incremental_source_url_respelled",
+        what: "P-18 — the same source spelled without its default port keeps its cursor: continues (the stored source key always names the port). On MongoDB the `resume` position is kept the same way",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "source_url_without_its_default_port_continues",
+            stem: "source_url_without_its_default_port_continues",
+        }),
+    };
+    TransitionIncrementalQueryFilterEdited => {
+        matrix: ModeTransition,
+        id: "incremental_query_filter_edited",
+        what: "MT8 — an edited `query:` filter under the same FROM is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the filter restored continues, `state reset` delivers the new filter's rows in full, `state accept` keeps the cursor (the new filter's rows above it only, journaled, and the run after it continues), another destination is refused again",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_filter_edited",
+            stem: "incremental_query_filter_edited",
+        }),
+    };
+    TransitionIncrementalQueryFilterEditedRefusal => {
+        matrix: ModeTransition,
+        id: "incremental_query_filter_edited_refusal",
+        what: "MT8 — the edited-filter refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_filter_edited_is_refused_twice",
+            stem: "incremental_query_filter_edited_is_refused_twice",
+        }),
+    };
+    TransitionIncrementalQueryCosmeticEditAccepted => {
+        matrix: ModeTransition,
+        id: "incremental_query_cosmetic_edit_accepted",
+        what: "MT8 — a cosmetic edit of the text after FROM (an alias renamed, two predicates swapped) is refused twice like any other edit; `rivet state accept` keeps the cursor, the acceptance is in the journal, and the next two runs continue from it",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_cosmetic_edit_is_refused_until_accepted",
+            stem: "incremental_query_cosmetic_edit_is_refused_until_accepted",
+        }),
+    };
+    TransitionIncrementalQueryParamValueChanges => {
+        matrix: ModeTransition,
+        id: "incremental_query_param_value_changes",
+        what: "MT8 — a `${param}` in the filter whose value changes between runs (by --param, then by the environment) is the same stream: the run continues from the stored cursor with no refusal and no new WARN line; an edit of the query text around the placeholder is refused twice",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_param_value_changes_between_runs",
+            stem: "incremental_query_param_value_changes_between_runs",
+        }),
+    };
+    TransitionIncrementalOtherSchemaSameTableRefusal => {
+        matrix: ModeTransition,
+        id: "incremental_other_schema_same_table_refusal",
+        what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "same_table_in_another_schema_is_refused_twice_postgres",
+        }),
+    };
+    TransitionIncrementalOtherSchemaSameTable => {
+        matrix: ModeTransition,
+        id: "incremental_other_schema_same_table",
+        what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "same_table_in_another_schema_is_another_stream_postgres",
+        }),
+    };
+    TransitionIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "incremental_repointed_at_another_table",
+        what: "one config repointed in place (table:): refused twice; full pass of the new table after state reset",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_repointed_at_another_table",
+            stem: "incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionIncrementalQueryRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "incremental_query_repointed_at_another_table",
+        what: "the rivet init shape (query:): a column added to the SELECT keeps the cursor; another FROM table is refused twice",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "stream_query_repoint",
+            stem: "incremental_query_repointed_at_another_table",
+        }),
+    };
+    TransitionKeysetIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "keyset_incremental_repointed_at_another_table",
+        what: "keyset_incremental high-water (Mongo: resume) repointed in place: refused twice",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_incremental_repointed_at_another_table",
+            stem: "keyset_incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionParallelKeysetIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "parallel_keyset_incremental_repointed_at_another_table",
+        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB the parallel reader stores no position, so nothing is refused and the other collection is read whole",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "parallel_keyset_incremental_repointed_at_another_table",
+            stem: "parallel_keyset_incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionSharedNameAnotherTable => {
+        matrix: ModeTransition,
+        id: "shared_name_another_table",
+        what: "two configs, one export name, one state database, two tables: the second is refused twice until it has its own name (separate config files on a Postgres state; on SQLite the second config takes the first one's directory, where its state file lives)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_shared_name_another_table",
+            stem: "incremental_shared_name_another_table",
+        }),
+    };
+    TransitionCrashedKeysetThenIncrementalFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_incremental_finish_the_run",
+        what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; the keyset settings restored finish the run, and incremental then continues from its high-water",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_incremental_finish_the_run",
+            stem: "crashed_keyset_then_incremental_finish_the_run",
+        }),
+    };
+    TransitionCrashedKeysetThenIncrementalReset => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_incremental_reset",
+        what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; `rivet state reset` abandons the run and incremental does a full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_incremental_reset",
+            stem: "crashed_keyset_then_incremental_reset",
+        }),
+    };
+    TransitionCrashedRangeChunkThenIncrementalFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_incremental_finish_the_run",
+        what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; the chunk settings restored finish the run, and incremental then does its MT1 full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_incremental_finish_the_run",
+            stem: "crashed_range_chunk_then_incremental_finish_the_run",
+        }),
+    };
+    TransitionCrashedRangeChunkThenIncrementalReset => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_incremental_reset",
+        what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; `rivet state reset-chunks` abandons the run and incremental does a full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_incremental_reset",
+            stem: "crashed_range_chunk_then_incremental_reset",
+        }),
+    };
+    TransitionCrashedRangeChunkThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedRangeChunkThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_checkpoint_removed_reset",
+        what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; `rivet state reset-chunks` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_checkpoint_removed_reset",
+            stem: "crashed_range_chunk_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionAOneChunkRangeRunWithoutItsCheckpointIsRefusedAsItsOwnModeFinishTheRun => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "one_chunk_range_run_without_its_checkpoint_finished",
+            stem: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        }),
+    };
+    TransitionAOneChunkRangeRunWithoutItsCheckpointIsRefusedAsItsOwnModeReset => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; `rivet state reset-chunks` abandons the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "one_chunk_range_run_without_its_checkpoint_reset",
+            stem: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        }),
+    };
+    TransitionAOneChunkAutoKeysetRunWithoutItsCheckpointIsRefusedAsItsOwnModeFinishTheRun => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is. One engine: only on MySQL does the planner page a unique key by keyset on its own (ADR-0020).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql",
+        }),
+    };
+    TransitionAOneChunkAutoKeysetRunWithoutItsCheckpointIsRefusedAsItsOwnModeReset => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; `rivet state reset` abandons the run; the single pass then delivers the source as it is. One engine: only on MySQL does the planner page a unique key by keyset on its own (ADR-0020).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql",
+        }),
+    };
+    TransitionCrashedKeysetThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedKeysetThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_checkpoint_removed_reset",
+        what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_checkpoint_removed_reset",
+            stem: "crashed_keyset_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionCrashedParallelKeysetThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedParallelKeysetThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+        what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+            stem: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionRangeChunkSharedNameAnotherSource => {
+        matrix: ModeTransition,
+        id: "range_chunk_shared_name_another_source",
+        what: "two configs, one export name, one state database, two databases: neither adopts the other's interrupted chunk run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "range_chunk_shared_name_another_source",
+            stem: "range_chunk_shared_name_another_source",
+        }),
+    };
+    TransitionPartitionResetParent => {
+        matrix: ModeTransition,
+        id: "partition_reset_parent",
+        what: "PR1 — `state reset -e <parent>` of an incremental `partition_by` export clears the cursor and progression rows of every stored partition (and the export's own); the next run into an empty destination delivers every source row, read back from the parquet",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_parent",
+            stem: "partition_reset_parent",
+        }),
+    };
+    TransitionPartitionResetChild => {
+        matrix: ModeTransition,
+        id: "partition_reset_child",
+        what: "PR2 — `state reset -e <parent>__<value>`, the name every cursor refusal prints, clears that partition only; the next run delivers that partition's rows and no other partition's",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child",
+            stem: "partition_reset_child",
+        }),
+    };
+    TransitionPartitionResetUnknownChild => {
+        matrix: ModeTransition,
+        id: "partition_reset_unknown_child",
+        what: "PR3 — `state reset -e <parent>__<value>` of a partition the state does not hold is refused with RIVET_CLI_EXPORT_UNKNOWN and changes no row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_unknown_child",
+            stem: "partition_reset_unknown_child",
+        }),
+    };
+    TransitionPartitionResetFull => {
+        matrix: ModeTransition,
+        id: "partition_reset_full",
+        what: "PR4 — mode full + `partition_by` keeps no cursor: `state reset` prints its line, changes no row, and the next run delivers every row again",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_full",
+            stem: "partition_reset_full",
+        }),
+    };
+    TransitionPartitionResetPlain => {
+        matrix: ModeTransition,
+        id: "partition_reset_plain",
+        what: "PR5 — a plain incremental export: `state reset` clears its one cursor row and the next run delivers every row; on MongoDB the same for the stored position of a `resume` export",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_plain",
+            stem: "partition_reset_plain",
+        }),
+    };
+    TransitionPartitionResetFamily => {
+        matrix: ModeTransition,
+        id: "partition_reset_family",
+        what: "PR6 — `state reset -e <parent>` of a family larger than the files one process may hold open (300 stored partitions, 256-file cap, SQLite state) clears every partition and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_family",
+            stem: "partition_reset_family",
+        }),
+    };
+    TransitionPartitionResetFamilyPgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_family_pg_state",
+        what: "PR7 — the same family on a Postgres state: every partition goes and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_family_pg_state",
+            stem: "partition_reset_family_pg_state",
+        }),
+    };
+    TransitionPartitionResetRespelled => {
+        matrix: ModeTransition,
+        id: "partition_reset_respelled",
+        what: "PR8 — partitions stored under the source spelled without its default port, with no boundary row, go with a reset of the parent and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_respelled",
+            stem: "partition_reset_respelled",
+        }),
+    };
+    TransitionPartitionResetCrossSource => {
+        matrix: ModeTransition,
+        id: "partition_reset_cross_source",
+        what: "PR9 — a reset of the parent leaves the same-named export's partition of another source: its cursor row and boundary row stay",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_cross_source",
+            stem: "partition_reset_cross_source",
+        }),
+    };
+    TransitionPartitionResetChildLease => {
+        matrix: ModeTransition,
+        id: "partition_reset_child_lease",
+        what: "PR10 — a live run holding one partition's lease stops `state reset -e <parent>`: `--lock-wait 0` with RIVET_STATE_RUN_IN_PROGRESS, `--lock-wait 2` with RIVET_STATE_LOCK_TIMEOUT and \"nothing was done\", state untouched in both; a wait that outlasts the run clears every partition",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child_lease",
+            stem: "partition_reset_child_lease",
+        }),
+    };
+    TransitionPartitionResetChildLeasePgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_child_lease_pg_state",
+        what: "PR11 — the same live run on a Postgres state",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child_lease_pg_state",
+            stem: "partition_reset_child_lease_pg_state",
+        }),
+    };
+    TransitionPartitionResetLabels => {
+        matrix: ModeTransition,
+        id: "partition_reset_labels",
+        what: "PR12 — a reset of the parent takes the stored names whose suffix is a day, month, year or null label and leaves an undeclared `<parent>__archive`, an impossible date and `<parent>__x__<date>` as they were; the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_labels",
+            stem: "partition_reset_labels",
+        }),
+    };
+    TransitionPartitionResetGranularity => {
+        matrix: ModeTransition,
+        id: "partition_reset_granularity",
+        what: "PR15 — an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_granularity",
+            stem: "partition_reset_granularity",
+        }),
+    };
+    TransitionPartitionResetGranularityPgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_granularity_pg_state",
+        what: "PR16 — the same on a Postgres state: an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_granularity_pg_state",
+            stem: "partition_reset_granularity_pg_state",
+        }),
+    };
+    TransitionPartitionResetInspect => {
+        matrix: ModeTransition,
+        id: "partition_reset_inspect",
+        what: "PR13 — `state files|chunks|progression`, `journal` and `metrics` with `--export <parent>__typo` or a label the state does not hold are refused with RIVET_CLI_EXPORT_UNKNOWN (exit 1), and `state progression --export <held partition>` shows that partition",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_inspect",
+            stem: "partition_reset_inspect",
+        }),
+    };
+    TransitionPartitionResetChunked => {
+        matrix: ModeTransition,
+        id: "partition_reset_chunked",
+        what: "PR14 — a chunked export with `partition_by`: a reset of the parent clears the boundary of a partition whose chunk runs are of this source and keeps the boundary of a partition whose chunk runs are all of another source; the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_chunked",
+            stem: "partition_reset_chunked",
         }),
     };
 }
