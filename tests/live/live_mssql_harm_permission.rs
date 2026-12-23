@@ -2,7 +2,7 @@
 //! login lacks `VIEW SERVER STATE`, the permission the Tier-2 source-harm probe
 //! (`sys.dm_os_wait_stats`) needs.
 //!
-//! `note_mssql_harm_permission` (src/preflight/doctor.rs) prints a `[note]`
+//! `note_harm_permission` (src/preflight/doctor.rs) prints a `[note]`
 //! *only* when `sample_view_server_state` returns `Some(false)` — i.e. the
 //! login authenticated fine but holds no `VIEW SERVER STATE`. The probe uses
 //! `HAS_PERMS_BY_NAME`, which any login may call for its own permissions, so it

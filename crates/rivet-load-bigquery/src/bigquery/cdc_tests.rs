@@ -3,13 +3,25 @@
 use super::compaction::*;
 use crate::types::target::{BqType, TargetColumnSpec};
 use rivet_load::facade::load::cdc::{
-    CompactOrder, SourceEngine, flag_spec, inc_dedup_view_sql, meta_column_specs, meta_spec,
+    CompactOrder, flag_spec, inc_dedup_view_sql, meta_column_specs, meta_spec,
 };
 
 #[cfg(test)]
 mod compact_tests {
     use super::*;
     use crate::load::plan::{Granularity, PartitionKey};
+
+    /// Only the engine whose stream refuses an UPDATE without its old partition is compacted from the buffer alone.
+    #[test]
+    fn only_a_mysql_change_log_trusts_the_days_of_its_buffer() {
+        use crate::config::SourceType;
+        let trusted: Vec<_> = SourceType::ALL
+            .into_iter()
+            .filter(|e| trusts_buffer_days(&CompactOrder::Cdc(*e)))
+            .collect();
+        assert_eq!(trusted, [SourceType::Mysql]);
+        assert!(!trusts_buffer_days(&CompactOrder::Cursor("ts".into())));
+    }
 
     #[test]
     fn a_key_type_gets_an_array_element_type_only_when_in_unnest_covers_it() {
@@ -45,7 +57,7 @@ mod compact_tests {
                 meta_spec("created_at", BqType::DateTime.into()),
             ],
             &["id".to_string()],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
             Some("created_at"),
         );
         assert!(
@@ -116,7 +128,7 @@ mod compact_tests {
                 rename,
                 &specs(),
                 &["id".to_string()],
-                SourceEngine::MySql,
+                crate::config::SourceType::Mysql,
                 Some("created_at"),
             )
         };
@@ -168,7 +180,7 @@ mod compact_tests {
             None,
             &specs(),
             &["id".to_string()],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
             Some("created_at"),
         );
         assert!(
@@ -239,7 +251,7 @@ mod compact_tests {
             None,
             &specs(),
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             Some("created_at"),
         );
         assert!(
@@ -257,7 +269,7 @@ mod compact_tests {
             None,
             &specs(),
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             None,
         );
         assert!(
@@ -283,7 +295,7 @@ mod compact_tests {
                 meta_spec("created_at", BqType::Timestamp.into()),
             ],
             &["id".to_string()],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
             Some("created_at"),
         );
         assert!(
@@ -303,7 +315,7 @@ mod compact_tests {
                 meta_spec("created_at", BqType::Date.into()),
             ],
             &["order".to_string()],
-            SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
             Some("created_at"),
         );
         assert!(
@@ -357,7 +369,7 @@ mod compact_tests {
             "p.d.t__changes",
             &specs(),
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             key,
             p,
         )
@@ -503,7 +515,7 @@ mod compact_tests {
             "p.d.t__changes",
             &specs(),
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             Some(&day),
             &probe(1, "not-a-date", "x", 0),
         )
@@ -522,7 +534,7 @@ mod compact_tests {
             "p.d.t__changes",
             &specs(),
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             Some(&range),
             &probe(1, "low", "high", 0),
         )
@@ -618,7 +630,7 @@ mod compact_tests {
             "p.d.orders__changes",
             &["id", "v", "created_at"],
             &["id"],
-            &SourceEngine::MySql.into(),
+            &crate::config::SourceType::Mysql.into(),
             &MergeFilter::Range(bound("DATE '2000-01-01'", "DATE '2010-12-14'")),
             true,
         );
@@ -664,7 +676,7 @@ mod compact_tests {
             "p.d.t__changes",
             &["id"],
             &["id"],
-            &SourceEngine::Postgres.into(),
+            &crate::config::SourceType::Postgres.into(),
             &MergeFilter::NullKeys("created_at".to_string()),
             true,
         );
@@ -810,7 +822,7 @@ mod compact_column_tests {
             "p.d.t__changes",
             &specs,
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             Some(&year),
             &probe(4, "1960-01-01", "2159-12-31", 0),
         )
@@ -837,7 +849,7 @@ mod compact_column_tests {
             None,
             &specs,
             &["id".to_string()],
-            SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             None,
         );
         assert!(
@@ -883,13 +895,15 @@ mod compact_order_tests {
             view.contains(&order),
             "the view must rank by the same order: {view}"
         );
-        let cdc = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery);
+        let cdc = CompactOrder::Cdc(crate::config::SourceType::Mysql)
+            .order_by(&crate::bigquery::BigQuery);
         assert!(
             cdc.contains("__pos") && cdc.ends_with("DESC"),
             "a stream ranks by its log position: {cdc}"
         );
         assert_eq!(
-            CompactOrder::from(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery),
+            CompactOrder::from(crate::config::SourceType::Mysql)
+                .order_by(&crate::bigquery::BigQuery),
             cdc
         );
     }
@@ -915,7 +929,7 @@ mod compact_flag_tests {
                 None,
                 specs,
                 &["id".to_string()],
-                SourceEngine::MySql,
+                crate::config::SourceType::Mysql,
                 None,
             )
         };

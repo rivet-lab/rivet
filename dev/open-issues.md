@@ -269,7 +269,7 @@ the same as a run that never built one. Now `(docker image built)`.
   layout.
 
 ### Architecture review 2026-09-25 (ClickHouse, PR #308) — the rest, researched
-- **#3, position order written twice**: closed. `crates/rivet-source/src/source/cdc/order.rs` owns the order per
+- **#3, position order written twice**: closed. `crates/rivet-core/src/change_order.rs` owns the order per
   engine as data; validate, the BigQuery and Snowflake dedup views and the ClickHouse
   `__ver` expression are all built from it. The live version-order test still grades the
   ClickHouse half end to end.

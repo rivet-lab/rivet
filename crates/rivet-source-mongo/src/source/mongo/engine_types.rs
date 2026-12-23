@@ -2,13 +2,13 @@
 
 use crate::config::SourceType;
 use crate::types::override_table::Kind;
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
 
 use super::MongoEngine;
 
 impl EngineTypes for MongoEngine {
-    fn source_type(&self) -> SourceType {
-        SourceType::Mongo
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &SourceType::Mongo
     }
 
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
@@ -46,6 +46,22 @@ impl EngineTypes for MongoEngine {
 
     fn native_label<'a>(&self, native: &'a str) -> &'a str {
         native
+    }
+
+    fn cdc_text(&self, _native: &str, _src: &RivetType) -> CdcText {
+        CdcText::Alike
+    }
+
+    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+        false
+    }
+
+    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
     }
 }
 
@@ -98,10 +114,7 @@ mod tests {
     #[test]
     fn mongo_states_its_column_facts() {
         let types = MongoEngine;
-        assert_eq!(
-            EngineTypes::source_type(&types),
-            crate::config::SourceType::Mongo
-        );
+        assert_eq!(format!("{:?}", types.engine_name()), "Mongo");
         assert!(types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
         assert_eq!(types.decimal_ceiling(), None);
@@ -112,5 +125,10 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
+        assert_eq!(types.cdc_text("date", &RivetType::Date), CdcText::Alike);
+        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
+        assert!(!types.guards_cdc_baseline_text(&text));
+        assert_eq!(types.full_range_declaration("date"), None);
+        assert!(types.unordered_text_cursor().is_none());
     }
 }

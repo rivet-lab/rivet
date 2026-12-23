@@ -21,7 +21,7 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     fn quote_ident(&self, col: &str) -> String;
 
     /// The `ORDER BY` expressions of a change log's position from `engine`, most significant first.
-    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String>;
+    fn position_order(&self, engine: crate::config::SourceType) -> Vec<String>;
 
     /// Whether `ORDER BY … DESC` puts NULL first.
     fn sorts_null_first_descending(&self) -> bool;

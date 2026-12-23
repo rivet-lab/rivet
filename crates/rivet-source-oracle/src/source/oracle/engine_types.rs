@@ -1,14 +1,14 @@
 //! What Oracle knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
-use crate::types::override_table::{Kind, TEXTS, is_xml_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
+use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
 
 use super::OracleEngine;
 
 impl EngineTypes for OracleEngine {
-    fn source_type(&self) -> SourceType {
-        SourceType::Oracle
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &SourceType::Oracle
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
@@ -47,6 +47,26 @@ impl EngineTypes for OracleEngine {
     fn native_label<'a>(&self, native: &'a str) -> &'a str {
         native
     }
+
+    fn cdc_text(&self, native: &str, src: &RivetType) -> CdcText {
+        if kind_of(src) == Kind::Binary && native.eq_ignore_ascii_case("raw") {
+            CdcText::Differs
+        } else {
+            CdcText::Alike
+        }
+    }
+
+    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+        false
+    }
+
+    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
+    }
 }
 
 /// Whether a native type is a `NUMBER`, of any precision.
@@ -81,10 +101,7 @@ mod tests {
     #[test]
     fn oracle_states_its_column_facts() {
         let types = OracleEngine;
-        assert_eq!(
-            EngineTypes::source_type(&types),
-            crate::config::SourceType::Oracle
-        );
+        assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
         assert!(types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
         assert_eq!(types.decimal_ceiling(), Some(38));
@@ -99,5 +116,25 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
+    }
+
+    /// Only a `RAW` is spelled otherwise by the Oracle change stream, and no leg refuses a text declaration.
+    #[test]
+    fn only_an_oracle_raw_is_spelled_otherwise_on_the_change_stream() {
+        let types = OracleEngine;
+        for native in ["raw", "RAW"] {
+            assert_eq!(
+                types.cdc_text(native, &RivetType::Binary),
+                CdcText::Differs,
+                "{native}"
+            );
+        }
+        for (native, src) in [("BLOB", RivetType::Binary), ("RAW", RivetType::String)] {
+            assert_eq!(types.cdc_text(native, &src), CdcText::Alike, "{native}");
+        }
+        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
+        assert!(!types.guards_cdc_baseline_text(&text));
+        assert_eq!(types.full_range_declaration("TIMESTAMP(9)"), None);
+        assert!(types.unordered_text_cursor().is_none());
     }
 }
