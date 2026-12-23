@@ -21,12 +21,6 @@ pub enum KeyShape {
     Composite,
 }
 
-/// The cause an Oracle TIMESTAMP finer than a microsecond cannot key a seek, whatever type `columns:` delivers it as.
-const ORACLE_FINER_TIMESTAMP: &str = "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
-
-/// The cause an Oracle NUMBER with a scale or a FLOAT cannot key a seek, whatever type `columns:` delivers it as.
-const ORACLE_INEXACT_NUMBER: &str = "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
-
 /// The cause a column cannot key a keyset seek, or `None` when the cursor reads it and re-binds it exactly.
 pub fn keyset_key_refusal(
     source: SourceType,
@@ -35,7 +29,7 @@ pub fn keyset_key_refusal(
     shape: KeyShape,
 ) -> Option<&'static str> {
     let rules = source.keyset_rules();
-    if rules.catalog_fact_binds
+    if let Some(catalog) = rules.catalog_fact_refusals
         && seeded!(
             "keyset-key-oracle-override-lifts-the-catalog-fact",
             matches!(mapping.delivery, Delivery::Text(_)),
@@ -43,12 +37,12 @@ pub fn keyset_key_refusal(
         )
     {
         match (wider, shape) {
-            (Some(Wider::FinerTimestamp), _) => return Some(ORACLE_FINER_TIMESTAMP),
-            (Some(Wider::InexactNumber), KeyShape::Single) => return Some(ORACLE_INEXACT_NUMBER),
+            (Some(Wider::FinerTimestamp), _) => return Some(catalog.finer_timestamp),
+            (Some(Wider::InexactNumber), KeyShape::Single) => return Some(catalog.inexact_number),
             (Some(Wider::InexactNumber), _)
                 if seeded!("keyset-key-refuses-what-main-paged-correctly", true, false) =>
             {
-                return Some(ORACLE_INEXACT_NUMBER);
+                return Some(catalog.inexact_number);
             }
             _ => {}
         }
@@ -145,6 +139,11 @@ pub(crate) mod samples;
 
 #[cfg(test)]
 mod tests {
+    /// The Oracle refusal text for a timestamp finer than a microsecond, as the operator reads it.
+    const ORACLE_FINER_TIMESTAMP: &str = "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
+
+    /// The Oracle refusal text for a number with a scale or a float, as the operator reads it.
+    const ORACLE_INEXACT_NUMBER: &str = "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
     use super::*;
     use crate::types::{RivetType, SourceColumn, TimeUnit};
 
@@ -193,7 +192,10 @@ mod tests {
     fn a_binary_float_is_refused_on_oracle_alone() {
         for rivet_type in [RivetType::Float32, RivetType::Float64] {
             let float = samples::mapping_of(rivet_type);
-            for source in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
+            for source in SourceType::ALL
+                .into_iter()
+                .filter(|s| *s != SourceType::Oracle)
+            {
                 assert_eq!(single(source, &float), None, "{source:?}");
             }
             assert_eq!(

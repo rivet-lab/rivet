@@ -92,8 +92,8 @@ const KEYSET_KEY_TYPES: &str = "integer / float / string / timestamp / date / uu
 /// What keyset paging on an engine asks of a key, and the words its refusal uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeysetRules {
-    /// Whether the catalog's wider-than-delivered fact refuses a key whatever `columns:` delivers it as.
-    pub catalog_fact_binds: bool,
+    /// Why a key the catalog declares wider than delivered is refused whatever `columns:` delivers it as, `None` where the delivery decides.
+    pub catalog_fact_refusals: Option<CatalogFactRefusals>,
     /// Whether a number delivered as exact decimal text sorts as the stored value.
     pub exact_number_text_keys: bool,
     /// Whether a decimal with no fractional digits keys a seek.
@@ -114,6 +114,15 @@ pub struct KeysetRules {
     pub types: &'static str,
     /// The remedy the key refusal ends with.
     pub remedy: &'static str,
+}
+
+/// The causes a key is refused by the catalog's own fact, whatever `columns:` delivers it as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogFactRefusals {
+    /// The cause for a timestamp finer than a microsecond.
+    pub finer_timestamp: &'static str,
+    /// The cause for a number with a scale or a float.
+    pub inexact_number: &'static str,
 }
 
 /// How an engine reads a configured table name.
@@ -405,7 +414,7 @@ impl EngineCapabilities for SourceType {
     fn keyset_rules(self) -> KeysetRules {
         match self {
             SourceType::Postgres => KeysetRules {
-                catalog_fact_binds: false,
+                catalog_fact_refusals: None,
                 exact_number_text_keys: false,
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
@@ -418,7 +427,7 @@ impl EngineCapabilities for SourceType {
                 remedy: KEYSET_KEY_REMEDY,
             },
             SourceType::Mysql => KeysetRules {
-                catalog_fact_binds: false,
+                catalog_fact_refusals: None,
                 exact_number_text_keys: false,
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
@@ -436,7 +445,7 @@ impl EngineCapabilities for SourceType {
                 remedy: KEYSET_KEY_REMEDY,
             },
             SourceType::Mssql => KeysetRules {
-                catalog_fact_binds: false,
+                catalog_fact_refusals: None,
                 exact_number_text_keys: false,
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
@@ -449,7 +458,10 @@ impl EngineCapabilities for SourceType {
                 remedy: MSSQL_KEYSET_KEY_REMEDY,
             },
             SourceType::Oracle => KeysetRules {
-                catalog_fact_binds: true,
+                catalog_fact_refusals: Some(CatalogFactRefusals {
+                    finer_timestamp: "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                    inexact_number: "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                }),
                 exact_number_text_keys: true,
                 whole_decimal_keys: true,
                 binary_float_refusal: Some(
@@ -468,7 +480,7 @@ impl EngineCapabilities for SourceType {
                 remedy: ORACLE_KEYSET_KEY_REMEDY,
             },
             SourceType::Mongo => KeysetRules {
-                catalog_fact_binds: false,
+                catalog_fact_refusals: None,
                 exact_number_text_keys: false,
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
@@ -886,7 +898,7 @@ mod tests {
                 .filter(|e| fact(e.keyset_rules()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(holding(|r| r.catalog_fact_binds), vec![Oracle]);
+        assert_eq!(holding(|r| r.catalog_fact_refusals.is_some()), vec![Oracle]);
         assert_eq!(holding(|r| r.exact_number_text_keys), vec![Oracle]);
         assert_eq!(holding(|r| r.whole_decimal_keys), vec![Oracle]);
         assert_eq!(holding(|r| r.binary_float_refusal.is_some()), vec![Oracle]);
