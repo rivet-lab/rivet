@@ -1187,6 +1187,48 @@ mod tests {
         assert!(e.to_string().contains("returned 1 columns"));
     }
 
+    /// Only the single cursor column that is a date is spelled as one, as text when its override says text.
+    #[test]
+    fn a_seek_key_is_dated_only_for_a_date_cursor_column_read_alone() {
+        use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
+        use crate::types::RivetType;
+        let tuning = rivet_config::facade::tuning::SourceTuning::from_config(None);
+        let dates = ["D".to_string()];
+        let key = |column: &str, mode, declared: Option<RivetType>| {
+            let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+                primary_column: column.into(),
+                fallback_column: None,
+                mode,
+                settle: None,
+            };
+            let overrides = declared
+                .map(|t| (column.to_string(), t))
+                .into_iter()
+                .collect();
+            let mut request = super::ExportRequest::unwrapped("q", &tuning, &overrides);
+            request.incremental = Some(&plan);
+            SeekKey::of(&request, &dates)
+        };
+        assert_eq!(key("D", SingleColumn, None), SeekKey::Dated);
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Date)),
+            SeekKey::Dated
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::String)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(
+            key("D", SingleColumn, Some(RivetType::Text)),
+            SeekKey::DatedAsText
+        );
+        assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
+        assert_eq!(key("D", Coalesce, None), SeekKey::Other);
+        let none = std::iter::empty().collect();
+        let whole = super::ExportRequest::unwrapped("q", &tuning, &none);
+        assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
+    }
+
     /// The timestamp a seek value binds as, or `None` when it binds as its text.
     fn stamp_of(value: &str, key: SeekKey) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
         match seek_bind(value, key) {
