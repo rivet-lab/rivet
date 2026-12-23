@@ -1,6 +1,6 @@
 # ADR-0044: Layered Crates in One Workspace
 
-- **Status:** Accepted (owner 2026-12-12). Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Nothing in this ADR is implemented at its date; the steps in *Steps* are the target state. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9).
+- **Status:** Accepted (owner 2026-12-12). Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Steps 1 to 6 are implemented (2026-12-23); what is left of steps 7 and 8 is in *Closing*. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9).
 - **Date:** 2026-12-12
 - **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
   - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
@@ -253,25 +253,29 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 - **`pipeline` stays one crate in this ADR.** Its internal split is out of scope. It has the largest churn (68,966 lines, *Context*; 1027 file touches since 2026-09-13, *Context*, edit census), and it holds the runners and the code they share. Its split needs its own decision.
 
-## Closing (draft 2026-12-21)
+## Closing (2026-12-23)
 
-The status becomes *Implemented* when every row below holds on `main`; the closing PR deletes this table and writes the evidence of the last two rows in its place. The list was read from `main` at 7885be9 and the open PRs of 2026-12-21.
+Steps 1 to 6 hold on `main` at 0952ff34 and their rows are removed: the engine crates, the PostgreSQL connect code, the preflight probes, `rivet-plan`, `rivet-pipeline` and the generated layer bans. The status becomes *Implemented* when both rows below hold; the PR that closes the last one deletes the table.
 
-| Remaining | Waits for | Done when |
+| Remaining | What is left | Done when |
 |---|---|---|
-| Engine crates `rivet-source-pg`, `-mysql`, `-mssql`, `-oracle`, `-mongo` (step 3) | the load crate naming no engine module, before `-mongo`; the test macros in one home, before `-pg` | `crates/rivet-source/src/source/` holds no engine module; no engine crate depends on another (`cargo deny check bans`) |
-| The PostgreSQL connect code in `rivet-source-pg` (*Corrections*: `connect` holds it today) | `rivet-source-pg` | `rivet-source` has no `postgres` driver use in `connect` |
-| The five preflight probes in their engine crates (step 3) | the engine crates and `rivet-plan`; the items the probes call in `preflight` and `plan` sit below the engine crates or are passed in | `src/preflight/` holds no engine-named file |
-| `rivet-plan` with its preflight pieces (step 5) | nothing for the crate; the parts that name an engine module wait for the engine crates | no `plan` module imports `pipeline` or the bin |
-| `rivet-pipeline` (step 6), with the modules the placement table gives it | `rivet-plan`, the engine crates, and `pipeline` taking the engine assembly as a value and naming no engine module (Rule 7) | `src/pipeline/` is gone; the `notify <-> pipeline` cycle is a cycle inside one crate or cut |
-| Tests per crate (step 7) | each crate above, for the tests of that crate | `tests/offline` and `tests/live` hold cross-crate tests only; the union of nextest names is unchanged |
-| CI by affected crate (step 8) | the first engine crate | the CI job log of a PR that edits one engine crate runs that crate, `rivet-cli` and `rivet-scenarios` only, and its mutants job schedules mutants of that crate only |
-| Generated layer bans in `deny.toml` | the engine crates' rows | the rows come from one layer table; a new crate with no row fails the check |
-| Final before/after check (owner 2026-12-21) | every row above | see below |
+| Tests per crate (step 7; parts 1 and 2 are #1630 and #1653) | Eight modules of `tests/offline` that start no binary and exercise one crate. To `rivet-config`: `config_fuzz.rs`, `config_parse_errors.rs`. To `rivet-pipeline`: `planner_fuzz.rs`, `retry_integration.rs`, `run_summary_contract.rs`, `time_window.rs`, `validate_regression.rs`. To `rivet-source-mysql`: `mysql_binlog_time_fraction.rs` | the modules are in their crates and the union of nextest names is unchanged |
+| CI by affected crate (step 8; #1543, #1629 and #1661) | The selector is done: a one-file edit under `src/` of an engine crate selects that crate, `rivet-cli` and `rivet-scenarios`, for nextest and for mutants, on each of the five engines. No merged PR shows it yet, because a file under `docs/`, `changelog.d/` or a crate's `Cargo.toml` selects the whole workspace, and every PR on an engine crate so far edits one | the CI job log of a PR that edits one engine crate shows the narrow selection, and its mutants job schedules mutants of that crate only |
 
 **What step 8 narrows and what it does not.** `rivet-cli` is selected by every edit: it depends on every crate, and its offline suite grades the whole tree. An engine or target edit therefore skips the unit tests of the other library crates, not the offline suite. An edit of `rivet-core` selects every crate.
 
-**Final check.** The release binary of the last `main` commit before the split and the release binary of `main` after the last row run the same suite with `make split-parity`: exit codes, refusals and output files are the same, on every engine, batch and CDC, with load, run and compact into ClickHouse. A difference is either a behaviour change that landed in its own PR with a changelog fragment, named in the closing text, or a defect that keeps this ADR open. Until that run is green no behaviour change is merged (owner 2026-12-21).
+**Final before/after check (2026-12-23).** The release build of 0952ff34 (the end of step 6) was compared with that of efe40825 (the last commit before the split) by `dev/pytools/split_parity.py`, on PostgreSQL, MySQL, SQL Server, Oracle and MongoDB, batch and CDC, with load and compact into ClickHouse. The recorder keeps every rivet call's exit code, output and files.
+
+- 3,660 live tests: 3,620 pass on both builds, 40 fail on both for want of a server, a credential, a fixture or a DuckDB extension, 0 differ in outcome.
+- The live check-equals-run matrix (3,560 calls) and the ClickHouse set (629 calls): 0 differences in exit code, message, file set, schema or value.
+- 255 tests whose output differed or was unstable were recorded three times on each build, and the six left after that up to 14 times more. Each remaining variant comes from both builds or varies within one: races, parallel workers, times, sizes, or the recorder reading a directory the test was deleting.
+- Log targets differ only by the declared renames to `rivet_core::` and `rivet_pipeline::`.
+
+33 tests ran on both builds apart from that set, and their result is in the PR that adds this section: the back-off under load, the PostgreSQL standby, the all-stops debris tables and the open defects.
+
+The BigQuery cells ran against live BigQuery: 73 tests pass on both builds, and the exit codes of their 356 calls are equal. The tests check the loaded tables; the tables of the two builds were not compared with each other.
+
+Not covered: the Snowflake cells, the checks that need the DuckDB extensions, the SQL Server availability group and readable secondary, the Oracle `latin1` name cell, the 1M-row pressure test, and two cells that need a Google credential. The comparison with release 0.34.0 is separate: it grades changes made before the split.
 
 ## Relation to other ADRs
 
