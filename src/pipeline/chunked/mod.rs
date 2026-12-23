@@ -1460,7 +1460,7 @@ mod tests {
     fn a_connection_given_back_is_taken_again_without_a_new_dial() {
         let mut cfg = make_plan("orders").source;
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        let idle = IdleSources::new(crate::engines::ENGINES);
+        let idle = IdleSources::new(crate::pipeline::TEST_ENGINES);
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");

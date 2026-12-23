@@ -259,7 +259,7 @@ fn expanded_destination(
 }
 
 /// `--depth source`: read each passed export's delivery back against the source's own counts, or say why it cannot be.
-fn grade_against_source(
+pub(crate) fn grade_against_source(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
@@ -355,11 +355,11 @@ fn verdict_fails_exit(v: &ManifestVerification) -> bool {
 }
 
 /// Per-export verdict plus the resolved physical prefix the verifier looked at.
-struct ExportVerdict {
-    name: String,
-    resolved_prefix: String,
-    verification: ManifestVerification,
-    recorded_as: Option<(String, String)>,
+pub(crate) struct ExportVerdict {
+    pub(crate) name: String,
+    pub(crate) resolved_prefix: String,
+    pub(crate) verification: ManifestVerification,
+    pub(crate) recorded_as: Option<(String, String)>,
 }
 
 /// Render the destination's resolved prefix for human/JSON output.
@@ -688,7 +688,77 @@ fn render_json(
 }
 
 #[cfg(test)]
+/// Fixtures the validate tests share with the tests that grade a source read-back over the real engines.
+pub(crate) mod test_support {
+    use super::*;
+    use crate::manifest::{
+        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
+        RunManifest,
+    };
+
+    pub(crate) fn success_manifest(parts: Vec<ManifestPart>) -> RunManifest {
+        let row_count: i64 = parts.iter().map(|p| p.rows).sum();
+        let part_count = u32::try_from(parts.len()).unwrap();
+        RunManifest {
+            split_window: None,
+            checksum_render: None,
+            row_hash: None,
+            mode: "batch".to_string(),
+            manifest_version: MANIFEST_VERSION,
+            run_id: "r-validate-cmd".into(),
+            export_name: "orders".into(),
+            export_family: String::new(),
+            started_at: "2026-06-09T12:00:00Z".into(),
+            finished_at: "2026-06-09T12:01:00Z".into(),
+            status: ManifestStatus::Success,
+            source: ManifestSource {
+                engine: "postgres".into(),
+                schema: Some("public".into()),
+                table: Some("orders".into()),
+                extraction: None,
+            },
+            destination: ManifestDestination {
+                kind: "local".into(),
+                uri: "file:///tmp/out".into(),
+            },
+            format: "parquet".into(),
+            compression: "zstd".into(),
+            schema_fingerprint: "xxh3:0123456789abcdef".into(),
+            row_count,
+            part_count,
+            parts,
+            column_checksums: None,
+            checksum_key_column: None,
+            nulled_cells: None,
+        }
+    }
+
+    /// Land `manifest.json` + `_SUCCESS` at `prefix` via the public writer surface.
+    pub(crate) fn stage_dataset(prefix: &Path, m: &RunManifest) {
+        std::fs::create_dir_all(prefix).unwrap();
+        let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Local,
+            path: Some(prefix.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        crate::pipeline::manifest_writer::write_manifest(&*dest, m).unwrap();
+    }
+
+    /// A bare verdict for `export` at `uri`, recorded or not.
+    pub(crate) fn bare_verdict(export: &str, uri: &str, recorded: bool) -> ExportVerdict {
+        ExportVerdict {
+            name: export.into(),
+            resolved_prefix: "out".into(),
+            verification: ManifestVerification::legacy(),
+            recorded_as: recorded.then(|| (export.to_string(), uri.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
 
     #[test]
@@ -856,59 +926,7 @@ mod tests {
         );
     }
 
-    use crate::manifest::{
-        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-        PartStatus, RunManifest,
-    };
-
-    fn success_manifest(parts: Vec<ManifestPart>) -> RunManifest {
-        let row_count: i64 = parts.iter().map(|p| p.rows).sum();
-        let part_count = u32::try_from(parts.len()).unwrap();
-        RunManifest {
-            split_window: None,
-            checksum_render: None,
-            row_hash: None,
-            mode: "batch".to_string(),
-            manifest_version: MANIFEST_VERSION,
-            run_id: "r-validate-cmd".into(),
-            export_name: "orders".into(),
-            export_family: String::new(),
-            started_at: "2026-06-09T12:00:00Z".into(),
-            finished_at: "2026-06-09T12:01:00Z".into(),
-            status: ManifestStatus::Success,
-            source: ManifestSource {
-                engine: "postgres".into(),
-                schema: Some("public".into()),
-                table: Some("orders".into()),
-                extraction: None,
-            },
-            destination: ManifestDestination {
-                kind: "local".into(),
-                uri: "file:///tmp/out".into(),
-            },
-            format: "parquet".into(),
-            compression: "zstd".into(),
-            schema_fingerprint: "xxh3:0123456789abcdef".into(),
-            row_count,
-            part_count,
-            parts,
-            column_checksums: None,
-            checksum_key_column: None,
-            nulled_cells: None,
-        }
-    }
-
-    /// Land `manifest.json` + `_SUCCESS` at `prefix` via the public writer surface.
-    fn stage_dataset(prefix: &Path, m: &RunManifest) {
-        std::fs::create_dir_all(prefix).unwrap();
-        let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
-            destination_type: crate::config::DestinationType::Local,
-            path: Some(prefix.to_string_lossy().into_owned()),
-            ..Default::default()
-        })
-        .unwrap();
-        crate::pipeline::manifest_writer::write_manifest(&*dest, m).unwrap();
-    }
+    use crate::manifest::{ManifestPart, ManifestStatus, PartStatus};
 
     /// Config with a single export pointing at `prefix`.
     fn write_cfg(dir: &Path, prefix: &Path) -> std::path::PathBuf {
@@ -940,7 +958,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -980,7 +998,7 @@ mod tests {
         .unwrap();
         let run = |depth| {
             run_validate_command(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Pretty,
@@ -1008,7 +1026,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1038,7 +1056,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1068,7 +1086,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1113,7 +1131,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1171,7 +1189,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1193,7 +1211,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1217,7 +1235,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1256,7 +1274,7 @@ mod tests {
         std::fs::write(&cfg, yaml).unwrap();
 
         let err = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1277,7 +1295,7 @@ mod tests {
         let partition = root.join("created_at=2026-03-01");
         stage_dataset(&partition, &success_manifest(Vec::new()));
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1298,7 +1316,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1338,7 +1356,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1365,7 +1383,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1399,7 +1417,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let _ = run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1430,7 +1448,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1461,7 +1479,7 @@ mod tests {
         let mut results = vec![inc, bare_verdict("gone", "u", false)];
         let mut hard = Vec::new();
         grade_against_source(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &cfg,
             Path::new("."),
             &cfg.exports,
@@ -1533,7 +1551,7 @@ mod tests {
             .unwrap();
             let report = dir.path().join("report.json");
             let err = run_validate_command(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1628,7 +1646,7 @@ mod tests {
             let report = dir.path().join("report.json");
             let validate = |depth| {
                 run_validate_command(
-                    crate::engines::ENGINES,
+                    crate::pipeline::TEST_ENGINES,
                     cfg.to_str().unwrap(),
                     Some("orders"),
                     ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1653,149 +1671,6 @@ mod tests {
             );
             validate(ValidateDepth::Full).expect("nothing to verify at the other depths");
             validate(ValidateTarget::default().depth).expect("nothing to verify by default");
-        }
-    }
-
-    /// Land two parts under `prefix`: `id` 1..=5 with no NULL, `v` non-NULL twice, and one `v` cell recorded as written NULL.
-    fn stage_readable_delivery(prefix: &Path) {
-        use arrow::array::Int64Array;
-
-        std::fs::create_dir_all(prefix).unwrap();
-        let rows: [(Vec<i64>, Vec<Option<i64>>); 2] = [
-            (vec![1, 2, 3], vec![Some(10), None, Some(30)]),
-            (vec![4, 5], vec![None, None]),
-        ];
-        let mut parts = Vec::new();
-        for (i, (ids, values)) in rows.into_iter().enumerate() {
-            let path = format!("part-{i}.parquet");
-            let batch = arrow::record_batch::RecordBatch::try_from_iter_with_nullable([
-                (
-                    "id",
-                    crate::test_arrow::array_ref(Int64Array::from(ids.clone())),
-                    false,
-                ),
-                (
-                    "v",
-                    crate::test_arrow::array_ref(Int64Array::from(values)),
-                    true,
-                ),
-            ])
-            .unwrap();
-            let file = std::fs::File::create(prefix.join(&path)).unwrap();
-            let mut writer =
-                parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
-            writer.write(&batch).unwrap();
-            writer.close().unwrap();
-            parts.push(ManifestPart {
-                part_id: u32::try_from(i).unwrap(),
-                size_bytes: std::fs::metadata(prefix.join(&path)).unwrap().len(),
-                path,
-                rows: i64::try_from(ids.len()).unwrap(),
-                content_fingerprint: String::new(),
-                content_md5: String::new(),
-                status: PartStatus::Committed,
-            });
-        }
-        let mut manifest = success_manifest(parts);
-        manifest.nulled_cells = Some([("v".to_string(), 1)].into());
-        stage_dataset(prefix, &manifest);
-    }
-
-    /// Grade the staged delivery of `orders` against a source answering `answer`, with the passed verdicts named in `names`.
-    fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<String>) {
-        let engines = crate::engines::ENGINES;
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("out");
-        stage_readable_delivery(&prefix);
-        let cfg = Config::from_yaml(&format!(
-            "source: {{ type: mysql, url: \"{url}\" }}\nexports:\n  - {{ name: orders, query: \"SELECT 1\", mode: full, format: parquet, destination: {{ type: local, path: \"{path}\" }} }}\n",
-            url = crate::source::mysql::fake_server::answering_counts(answer),
-            path = prefix.display()
-        ))
-        .unwrap();
-        let mut results: Vec<ExportVerdict> = names
-            .iter()
-            .map(|name| {
-                let mut v = bare_verdict(name, "u", false);
-                v.verification.manifest_found = true;
-                v.verification.passed = true;
-                v
-            })
-            .collect();
-        let mut hard = Vec::new();
-        grade_against_source(
-            engines,
-            &cfg,
-            dir.path(),
-            &cfg.exports,
-            &ValidateTarget::default(),
-            &mut results,
-            &mut hard,
-        );
-        (results, hard)
-    }
-
-    /// Source counts that match the delivered parts, less the recorded NULL cell, leave the verdict passed and unmarked.
-    #[test]
-    fn a_source_read_back_that_agrees_leaves_the_delivery_passed() {
-        for names in [&["orders"][..], &["other", "orders"][..]] {
-            let (results, hard) = read_back("5,5,3", names);
-            assert_eq!(hard, Vec::<String>::new(), "{names:?}");
-            let graded: Vec<(&str, bool, usize)> = results
-                .iter()
-                .map(|r| {
-                    let v = &r.verification;
-                    (r.name.as_str(), v.passed, v.failures.len())
-                })
-                .collect();
-            let want: Vec<(&str, bool, usize)> = names.iter().map(|n| (*n, true, 0)).collect();
-            assert_eq!(graded, want);
-        }
-    }
-
-    /// Source counts the delivered parts do not hold fail that export's verdict alone, naming each count.
-    #[test]
-    fn a_source_read_back_that_disagrees_fails_only_the_export_it_read() {
-        for names in [&["orders"][..], &["other", "orders"][..]] {
-            let (results, hard) = read_back("6,5,4", names);
-            assert!(hard.is_empty(), "{names:?}: {hard:?}");
-            for r in &results {
-                let v = &r.verification;
-                if r.name != "orders" {
-                    assert!(v.passed && v.failures.is_empty(), "{}: {v:?}", r.name);
-                    continue;
-                }
-                assert!(!v.passed, "{v:?}");
-                let details: Vec<&str> = v
-                    .failures
-                    .iter()
-                    .map(|f| {
-                        let other = f;
-                        if let VFailure::SourceReadbackMismatch { detail } = other {
-                            detail.as_str()
-                        } else {
-                            panic!("unexpected failure {other:?}")
-                        }
-                    })
-                    .collect();
-                assert_eq!(
-                    details,
-                    [
-                        "the source query returns 6 rows, the delivered parts hold 5",
-                        "column 'v': the source holds 4 non-NULL values, the delivered parts hold 2 (expected 3)",
-                    ]
-                );
-            }
-        }
-    }
-
-    /// A bare verdict for `export` at `uri`, recorded or not.
-    fn bare_verdict(export: &str, uri: &str, recorded: bool) -> ExportVerdict {
-        ExportVerdict {
-            name: export.into(),
-            resolved_prefix: "out".into(),
-            verification: ManifestVerification::legacy(),
-            recorded_as: recorded.then(|| (export.to_string(), uri.to_string())),
         }
     }
 

@@ -114,6 +114,10 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("notify", "run notifications"),
     ("pipeline", "the coordinator that runs an export end to end"),
+    (
+        "pipeline_tests",
+        "the pipeline graded over the real engines",
+    ),
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),
