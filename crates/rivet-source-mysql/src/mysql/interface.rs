@@ -204,3 +204,23 @@ impl EngineInterface for MysqlEngine {
         None
     }
 }
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            MysqlEngine
+                .readable_columns("mysql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            MysqlEngine
+                .capture_instance_relation("mysql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
+}

@@ -352,10 +352,7 @@ impl Drop for PgType {
 
 impl Eng {
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            Eng::Postgres | Eng::Mysql | Eng::Mssql => "v",
-        }
+        if self == Eng::Oracle { "V" } else { "v" }
     }
 
     fn rig(self, table: &str) -> Rig {

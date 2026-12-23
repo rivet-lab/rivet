@@ -6,7 +6,12 @@
 
 #![allow(dead_code)]
 
+use super::need::{ClickHouse, FakeGcs, Needs, needs_source, needs_stream};
 use super::*;
+use rivet::config::SourceType;
+
+/// The stand entries a ClickHouse warehouse runs on: the server and the store its parts are staged in.
+type OnClickHouse = (ClickHouse, FakeGcs);
 
 /// The fake-gcs bucket the ClickHouse cycles stage their parts in.
 const CH_BUCKET: &str = "rivet-qa-three-cycles";
@@ -70,6 +75,28 @@ fn to_i64(v: &serde_json::Value) -> i64 {
     }
 }
 
+impl WarehouseKind {
+    /// Declare the batch source of `engine`, the stand entries this warehouse runs on and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn needs_source<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_source::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_source::<N>(engine)
+            }
+        }
+    }
+
+    /// [`WarehouseKind::needs_source`] of a stream: the stream source of `engine` in place of its batch source.
+    pub fn needs_stream<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_stream::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_stream::<N>(engine)
+            }
+        }
+    }
+}
+
 impl Warehouse {
     /// The stand's warehouse of `kind` for a cell labelled `label`, or `None` (a named skip) when its credential is absent.
     pub fn of(kind: WarehouseKind, label: &str) -> Option<Self> {
@@ -83,8 +110,6 @@ impl Warehouse {
         match kind {
             WarehouseKind::DuckDb => {}
             WarehouseKind::ClickHouse => {
-                require_alive(LiveService::ClickHouse);
-                require_alive(LiveService::FakeGcs);
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
                 clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));

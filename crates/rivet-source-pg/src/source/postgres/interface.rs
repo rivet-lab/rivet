@@ -226,3 +226,23 @@ fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
         snapshot: false,
     })
 }
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            PostgresEngine
+                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            PostgresEngine
+                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
+    }
+}

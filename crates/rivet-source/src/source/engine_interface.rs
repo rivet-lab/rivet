@@ -1,6 +1,5 @@
 //! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
 
-use crate::source::preflight::{ExportProbe, ProbedSource};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +10,7 @@ use crate::source::Source;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -380,5 +380,26 @@ impl EngineInterface for ReadsNothing {
         _capture_instance: &str,
     ) -> Option<Result<Option<String>>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod reads_nothing_tests {
+    use super::*;
+
+    /// The test engine refuses a grants read and names no capture-instance relation.
+    #[test]
+    fn the_test_engine_answers_the_load_probe_with_nothing() {
+        let engine = ReadsNothing(SourceType::Postgres);
+        assert!(
+            engine
+                .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            engine
+                .capture_instance_relation("postgresql://u@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
     }
 }

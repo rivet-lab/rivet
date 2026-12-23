@@ -273,3 +273,30 @@ impl KeyRange for IdRange {
         )))
     }
 }
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A MongoDB source reads no grants and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        let readable = MongoEngine
+            .readable_columns(
+                "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                None,
+                &["t".to_string()],
+            )
+            .expect("a MongoDB source reads no grants");
+        assert!(readable.is_empty(), "{readable:?}");
+        assert!(
+            MongoEngine
+                .capture_instance_relation(
+                    "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                    None,
+                    "ci"
+                )
+                .is_none()
+        );
+    }
+}

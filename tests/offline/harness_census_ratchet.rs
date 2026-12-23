@@ -28,7 +28,7 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 5199 -> 5195 (2026-12-18): prose comments deleted from the live cells the step-3 PR touches.
 // 5195 -> 4850 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, one body per scenario (ADR-0043 H11).
 // 4023 -> 3766 (2026-12-22): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const COPIED_LINE_CEILING: u64 = 3737; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+const COPIED_LINE_CEILING: u64 = 3703; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -44,7 +44,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 534 -> 406 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; its 128 prose na cells are deleted.
 // 406 -> 398 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
 // 398 -> 374 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; its 24 prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 374; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 374 -> 342 (2026-12-22): docs/load-mode-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 342; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)

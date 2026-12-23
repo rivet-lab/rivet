@@ -1,6 +1,8 @@
 //! The shared CDC builders graded under each warehouse's dialect.
 
 #[cfg(test)]
+use crate::config::SourceType;
+#[cfg(test)]
 use crate::load::cdc::*;
 use crate::load::target::Warehouse;
 
@@ -30,17 +32,18 @@ mod tests {
 
     const WAREHOUSES: [&dyn Warehouse; 2] =
         [&crate::bigquery::BigQuery, &crate::snowflake::Snowflake];
-    const ENGINES: [SourceEngine; 4] = [
-        SourceEngine::MySql,
-        SourceEngine::Postgres,
-        SourceEngine::SqlServer,
-        SourceEngine::Mongo,
-    ];
+
+    /// Every source engine a change log can come from.
+    fn engines() -> impl Iterator<Item = SourceEngine> {
+        SourceType::ALL
+            .into_iter()
+            .filter_map(|engine| SourceEngine::try_from(engine).ok())
+    }
 
     #[test]
     fn every_warehouse_and_engine_orders_by_seq_last_and_drops_meta_columns() {
         for wh in WAREHOUSES {
-            for engine in ENGINES {
+            for engine in engines() {
                 let sql = dedup_view_sql(wh, "p.d.orders", "p.d.orders__changes", &["id"], engine);
                 assert!(sql.contains("__seq DESC"), "{wh:?}/{engine:?}: {sql}");
                 let order = sql.split("ORDER BY").nth(1).unwrap();
@@ -196,7 +199,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn snapshot_backfill_rows_are_live_and_rank_oldest_on_every_dialect() {
         for wh in WAREHOUSES {
-            for engine in ENGINES {
+            for engine in engines() {
                 let sql = dedup_view_sql(wh, "p.d.t", "p.d.t__changes", &["id"], engine);
                 assert!(
                     sql.contains("COALESCE(__op = 'delete', FALSE) AS __is_deleted"),

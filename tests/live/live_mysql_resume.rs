@@ -16,7 +16,7 @@
 //! | `chunked_resume_with_completed_run_gives_actionable_message`         | `mysql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `full_mode_resume_flag_is_rejected`                                  | `mysql_full_mode_resume_flag_is_rejected`                                  |
 
-use crate::common::need::{Mysql, needs};
+use crate::common::need::{DuckDb, Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -76,7 +76,7 @@ fn mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_pa
     // matrix cell previously stood on the two-full-runs test, which never
     // exercises rapid incremental deltas — the exact regime where a
     // second-granularity part stamp silently loses a delta.
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     const N: i64 = 6;
     let name = unique_name("my_clobber_inc");
     let mut c = mysql_connect();

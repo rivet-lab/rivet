@@ -18,6 +18,7 @@
 //! check fails fast, offline, via `resolve_url`) and the destination is a
 //! closed loopback port (no MinIO / fake-gcs needed).
 
+use crate::common::need::*;
 use crate::common::*;
 
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "live: none"]
 fn audit_doctor_fastfails_against_unreachable_cloud_endpoint() {
+    needs::<()>();
     // Port 9 (discard) is closed on loopback in this environment → an
     // immediate connection-refused, with no docker dependency.
     let s3_endpoint = "http://127.0.0.1:9";

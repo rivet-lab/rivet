@@ -663,7 +663,7 @@ fn keyset_varchar_pk_roundtrips_full_keyset_across_pages() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_reads_every_row_once_across_workers() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     const N: usize = 3000;
     let table = unique_name("keyset_par");
@@ -841,7 +841,7 @@ fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_crash_resume_writes_a_complete_destination_manifest() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let table = unique_name("keyset_par_crash");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -940,7 +940,7 @@ fn keyset_parallel_crash_resume_writes_a_complete_destination_manifest() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_incremental_second_run_captures_only_new_keys() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let table = unique_name("keyset_par_inc");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -1045,7 +1045,7 @@ fn keyset_parallel_incremental_second_run_captures_only_new_keys() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_checkpoint_crash_resume_writes_a_complete_destination_manifest() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let table = unique_name("keyset_m5");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();
@@ -2073,7 +2073,7 @@ fn keyset_part_names_do_not_double_the_export_name() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_resume_refuses_when_a_committed_page_was_deleted_between_attempts() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let table = unique_name("keyset_gone_page");
     let _guard = DropTable(table.clone());
     let mut conn = mysql_connect();

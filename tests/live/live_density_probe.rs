@@ -8,13 +8,14 @@
 //! `mode: full` (below the 100 K threshold). The probe must see ~150 K and
 //! scaffold `mode: chunked` — the RED direction is exactly "trust the catalog".
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn init_probe_overrules_a_stale_table_rows_on_a_versioned_table() {
+    let mysql = needs::<Mysql>();
     let mut c = mysql_connect();
     c.query_drop("SET SESSION cte_max_recursion_depth = 60000")
         .unwrap();
@@ -71,7 +72,7 @@ fn init_probe_overrules_a_stale_table_rows_on_a_versioned_table() {
         &[
             "init",
             "--source",
-            MYSQL_URL,
+            &mysql.url(),
             "--table",
             &name,
             "-o",
@@ -220,6 +221,7 @@ fn pg_density_probe_counts_a_never_analyzed_non_integer_pk_table() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
 fn init_does_not_panic_on_a_bigint_unsigned_key_past_i64() {
+    let mysql = needs::<Mysql>();
     let mut c = mysql_connect();
     let name = unique_name("ubig_key");
     c.query_drop(format!(
@@ -239,7 +241,7 @@ fn init_does_not_panic_on_a_bigint_unsigned_key_past_i64() {
         &[
             "init",
             "--source",
-            MYSQL_URL,
+            &mysql.url(),
             "--table",
             &name,
             "-o",
