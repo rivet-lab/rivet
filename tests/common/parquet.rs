@@ -573,6 +573,16 @@ pub fn dir_parquet_distinct_strings(dir: &Path, col: &str) -> BTreeSet<String> {
     out
 }
 
+/// Sorted distinct integer `_id`s of every part a MongoDB export left under `dir`.
+pub fn mongo_ids(dir: &Path) -> Vec<i64> {
+    let mut ids: Vec<i64> = dir_parquet_distinct_strings(dir, "_id")
+        .iter()
+        .map(|s| s.parse().expect("an integer _id"))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// Sum `row_count` across the run-unique manifest COPIES (`manifest-<run>.json`)
 /// in `dir` — the dest sidecars a cross-run consumer (the Pro loader's reconcile,
 /// a warehouse autoloader) reads. Unlike a parquet re-read, this goes **RED when

@@ -137,7 +137,7 @@ guarantees:
       postgres: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       mysql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       mssql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      mongo: { test: a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
+      mongo: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       oracle: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_format: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
@@ -151,7 +151,7 @@ guarantees:
       postgres: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       mysql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       mssql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      mongo: { test: a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
+      mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       plan_and_apply: { test: plan_and_apply_under_another_host_spelling_are_refused_postgres, asserts: "assert_refused(&applied, refused);" }
       previous_release: { test: a_cursor_written_by_the_previous_release_is_refused_under_another_host_spelling_and_walked_out_postgres, asserts: "walks_out_of_a_respelled_source(&mut rig);" }
@@ -264,11 +264,11 @@ guarantees:
       - file: README.md
         sentence: "Parts are named per run, so a re-run never overwrites the previous one."
     held_by:
-      postgres: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mysql: { test: mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mssql: { test: mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      postgres: { test: rapid_incremental_runs_keep_every_part_postgres, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      mysql: { test: rapid_incremental_runs_keep_every_part_mysql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      mssql: { test: rapid_incremental_runs_keep_every_part_mssql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
       mongo: { test: snapshot_full_mongo, asserts: "two rapid full runs must each materialise all 100 rows — no clobber" }
-      oracle: { test: rapid_incremental_runs_into_one_prefix_keep_every_part_oracle, asserts: "the run-unique manifest copies sum every run's row" }
+      oracle: { test: rapid_incremental_runs_keep_every_part_oracle, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
 
   - id: settle_holds_a_row_until_it_is_old_enough
     stated:
@@ -768,7 +768,7 @@ guarantees:
       - file: README.md
         sentence: "Each release is diffed against Debezium on the same change window."
     held_by:
-      all: { gate: verify_cdc_differential, asserts: 'engines = ("postgres", "mysql", "mssql", "mongo")' }
+      all: { gate: verify_cdc_differential, asserts: 'DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo")' }
 
   - id: a_redelivered_cdc_event_is_byte_identical
     stated:

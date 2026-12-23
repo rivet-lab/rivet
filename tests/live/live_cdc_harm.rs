@@ -123,8 +123,7 @@ fn a_pg_cdc_drain_reads_the_wal_not_the_table_and_records_what_it_decoded() {
 #[test]
 #[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent + the rivet-duckdb oracle"]
 fn a_mssql_cdc_drain_reads_the_change_table_not_the_source_table() {
-    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("harm_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));

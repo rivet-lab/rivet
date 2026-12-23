@@ -1,11 +1,11 @@
 [package]
-name = "rivet-state"
-version = "0.34.0"
+name = "rivet-cli-state"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's state layer: the SQLite and PostgreSQL state store, its migrations, cursors, checkpoints and leases (ADR-0044)."
+description = "Rivet's state layer: the SQLite and PostgreSQL state store, its migrations, cursors, checkpoints and leases. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_state"
@@ -18,9 +18,9 @@ chrono = { version = "0.4", features = ["serde"] }
 libc = "0.2"
 log = "0.4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-env = { path = "../rivet-env", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -28,9 +28,9 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
 regex = "1"
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]

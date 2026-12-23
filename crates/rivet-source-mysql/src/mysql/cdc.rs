@@ -22,6 +22,16 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
 use crate::source::column_grants as grants;
 
+/// How a MySQL transaction buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "mysql",
+        subject: "a single transaction",
+        unit: "transaction",
+        label: "mysql-tx",
+        repeats: "",
+    };
+
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,
@@ -735,10 +745,7 @@ impl MysqlChangeStream {
             pending: VecDeque::new(),
             spooled: None,
             spill_error: None,
-            tx: crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::config::SourceType::Mysql,
-                None,
-            ),
+            tx: crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, None),
             file,
             bound,
             past_bound: false,
@@ -918,10 +925,7 @@ impl MysqlChangeStream {
         let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
-            s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::config::SourceType::Mysql,
-                spill_dir.clone(),
-            );
+            s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, spill_dir.clone());
             s.readable = readable;
             s.grants_source = grants_source;
             s
@@ -2728,6 +2732,22 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "mysql",
+                "a single transaction",
+                "transaction",
+                "mysql-tx",
+                "",
+            ]
+        );
+    }
+
     /// Every arm of the checkpoint-identity verdict.
     #[test]
     fn the_xa_spill_refusal_names_the_stop_the_loop_and_the_ladder() {

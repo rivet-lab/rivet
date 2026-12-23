@@ -12,7 +12,7 @@ Two ports that share a name and nothing else:
   decimal truncation all survive a self-oracle. Exit 1 on any mismatch.
 
   The CDC half is `dev/pytools/cdc_soak.py source-parity`, and this module
-  deliberately IMPORTS its comparison core (`Tally`, `norm`, `chk`, `compare`,
+  deliberately IMPORTS its comparison core (`Tally`, `norm`, `chk`, `grade`,
   `ddv`, `dc_exec`) rather than re-deriving it — the two sweeps drifted apart in
   bash precisely because each carried its own copy of `norm`/`chk`.
 
@@ -95,7 +95,7 @@ USAGE = (
 # The comparison core is the CDC sibling's, on purpose — one `norm`, one `chk`,
 # one column list for both sweeps.
 Tally = cdc_soak.Tally
-compare = cdc_soak.compare
+grade = cdc_soak.grade
 norm = cdc_soak.norm
 ddv = cdc_soak.ddv
 SWEEP_ROWS = cdc_soak.SWEEP_ROWS
@@ -106,8 +106,8 @@ MY_URL = registry.stand_source("mysql")["url"]
 MS_URL = registry.stand_source("mssql")["url"]
 
 
-def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out: Path) -> None:
-    """Write `<out>.yaml` and run one `mode: full` export into `<out>`.
+def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out: Path) -> bool:
+    """Write `<out>.yaml`, run one `mode: full` export into `<out>` and say whether the run succeeded.
 
     `atomic_write` rather than `printf > "$4.yaml"`: the redirect truncates the
     config before the generator writes it, so an interrupted write left a
@@ -124,7 +124,7 @@ def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out
         "    format: parquet\n"
         f'    destination: {{ type: local, path: "{out}" }}\n',
     )
-    cdc_soak.run_rivet(t, rivet, cfg)
+    return cdc_soak.run_rivet(t, rivet, cfg)
 
 
 def _unavailable(engine: str, proc: shell.Proc, hint: str) -> str:
@@ -143,20 +143,6 @@ def _unavailable(engine: str, proc: shell.Proc, hint: str) -> str:
     print(f"  {engine} NOT AVAILABLE: {reason}")
     shell.skip(f"{engine}: not available — {hint}")
     return f"{engine} not available ({reason})"
-
-
-def _destination_readable(t: Tally, out: Path) -> bool:
-    """Is there anything to compare against?
-
-    Without this, a run that wrote NO parts compares an empty source profile
-    against an empty destination profile and `chk` reports `ok` for all thirteen
-    cells — the vacuous pass this sweep exists to prevent.
-    """
-    if sorted(out.glob("*.parquet")):
-        return True
-    shell.bad(f"{out.name}: no parquet parts written — nothing to compare against")
-    t.failed += 1
-    return False
 
 
 # ── Postgres ───────────────────────────────────────────────────────────────────
@@ -185,16 +171,17 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> str | None:
     if not seeded.ok:
         return _unavailable("postgres", seeded, "docker compose up -d postgres")
     try:
-        export_parquet(t, rivet, "postgres", PG_URL, "SELECT * FROM sweep_src", out / "pg")
-        if _destination_readable(t, out / "pg"):
-            compare(
-                t,
-                lambda c: pg(
-                    f"SELECT count(*)||'/'||count({c})||'/'||count(distinct {c}) FROM sweep_src"
-                ).stdout.strip(),
-                lambda c: pg(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").stdout.strip(),
-                f"read_parquet('{out / 'pg'}/*.parquet')",
-            )
+        ran = export_parquet(t, rivet, "postgres", PG_URL, "SELECT * FROM sweep_src", out / "pg")
+        grade(
+            t,
+            ran,
+            out / "pg",
+            lambda c: pg(
+                f"SELECT count(*)||'/'||count({c})||'/'||count(distinct {c}) FROM sweep_src"
+            ).check("postgres: read sweep_src").stdout.strip(),
+            lambda c: pg(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").check("postgres: read sweep_src").stdout.strip(),
+            f"read_parquet('{out / 'pg'}/*.parquet')",
+        )
     finally:
         pg("DROP TABLE sweep_src;")
     return None
@@ -223,16 +210,17 @@ def _sweep_mysql(t: Tally, rivet: Path, out: Path) -> str | None:
     if not seeded.ok:
         return _unavailable("mysql", seeded, "docker compose up -d mysql")
     try:
-        export_parquet(t, rivet, "mysql", MY_URL, "SELECT * FROM sweep_src", out / "my")
-        if _destination_readable(t, out / "my"):
-            compare(
-                t,
-                lambda c: my(
-                    f"SELECT CONCAT(count(*),'/',count({c}),'/',count(distinct {c})) FROM sweep_src"
-                ).stdout.strip(),
-                lambda c: my(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").stdout.strip(),
-                f"read_parquet('{out / 'my'}/*.parquet')",
-            )
+        ran = export_parquet(t, rivet, "mysql", MY_URL, "SELECT * FROM sweep_src", out / "my")
+        grade(
+            t,
+            ran,
+            out / "my",
+            lambda c: my(
+                f"SELECT CONCAT(count(*),'/',count({c}),'/',count(distinct {c})) FROM sweep_src"
+            ).check("mysql: read sweep_src").stdout.strip(),
+            lambda c: my(f"SELECT COALESCE(SUM({c}),0) FROM sweep_src").check("mysql: read sweep_src").stdout.strip(),
+            f"read_parquet('{out / 'my'}/*.parquet')",
+        )
     finally:
         my("DROP TABLE sweep_src;")
     return None
@@ -265,19 +253,20 @@ def _sweep_mssql(t: Tally, rivet: Path, out: Path) -> str | None:
     if not seeded.ok:
         return _unavailable("mssql", seeded, "docker compose up -d mssql")
     try:
-        export_parquet(t, rivet, "mssql", MS_URL, "SELECT * FROM dbo.sweep_src", out / "ms")
-        if _destination_readable(t, out / "ms"):
-            compare(
-                t,
-                lambda c: ms(
-                    f"SELECT CAST(count(*) AS VARCHAR)+'/'+CAST(count({c}) AS VARCHAR)+'/'"
-                    f"+CAST(count(distinct {c}) AS VARCHAR) FROM dbo.sweep_src"
-                ).stdout.strip(),
-                lambda c: ms(
-                    f"SELECT CAST(COALESCE(SUM({c}),0) AS VARCHAR(64)) FROM dbo.sweep_src"
-                ).stdout.strip(),
-                f"read_parquet('{out / 'ms'}/*.parquet')",
-            )
+        ran = export_parquet(t, rivet, "mssql", MS_URL, "SELECT * FROM dbo.sweep_src", out / "ms")
+        grade(
+            t,
+            ran,
+            out / "ms",
+            lambda c: ms(
+                f"SELECT CAST(count(*) AS VARCHAR)+'/'+CAST(count({c}) AS VARCHAR)+'/'"
+                f"+CAST(count(distinct {c}) AS VARCHAR) FROM dbo.sweep_src"
+            ).check("mssql: read sweep_src").stdout.strip(),
+            lambda c: ms(
+                f"SELECT CAST(COALESCE(SUM({c}),0) AS VARCHAR(64)) FROM dbo.sweep_src"
+            ).check("mssql: read sweep_src").stdout.strip(),
+            f"read_parquet('{out / 'ms'}/*.parquet')",
+        )
     finally:
         ms("DROP TABLE dbo.sweep_src;")
     return None

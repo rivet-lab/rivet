@@ -1279,8 +1279,7 @@ fn time_stream_legs_disagree(tbl: &str, cols: &[&str], rows: &[(i64, Vec<&str>)]
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tfrac");
     let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .unwrap()
@@ -1311,8 +1310,7 @@ fn mysql_cdc_negative_time_fraction_matches_the_snapshot() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_time_past_a_day_matches_the_source() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tday");
     let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .unwrap()
@@ -1343,8 +1341,7 @@ fn mysql_cdc_time_past_a_day_matches_the_source() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW + REPLICATION grant)"]
 fn mysql_cdc_time_values_beside_a_negative_fraction_match_the_source() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_time_fraction");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let tbl = unique_name("cdc_tnear");
     let mut c = mysql::Pool::new(mysql_cdc.url().as_str())
         .unwrap()
@@ -2143,7 +2140,7 @@ fn cdc_scenario_smoke_pg() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_scenario_smoke_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut scn = CdcScenario::mssql("cdc_scn_ms", "id INT PRIMARY KEY, v BIGINT");
     scn.sql(&format!(
         "INSERT INTO dbo.{} VALUES (1, 10), (2, 20)",
@@ -2216,7 +2213,7 @@ fn roast_mysql_cdc_oversized_transaction_bails_loud_not_oom() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_mssql_cdc_oversized_transaction_bails_loud_not_oom() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     // SQL Server buffers a `__$start_lsn` group whole; the same shared cap applies
     // at this adapter's call site. The capture job is ASYNC, so wait for the change
     // table to fill WITHOUT draining — draining would flush→checkpoint→ack past the

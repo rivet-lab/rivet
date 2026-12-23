@@ -527,8 +527,7 @@ fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let (forward, via) = respelled_source(&mssql_cdc.url());
     let mut scn = CdcScenario::mssql_with("conns_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
@@ -1904,7 +1903,7 @@ fn mysql_trio(label: &str) -> ([String; 3], [Table; 3], mysql::PooledConn) {
 /// How a churn reaches one table of a [`Trio`].
 type Churner = Box<dyn FnMut(&str, Churn)>;
 
-/// Three captured tables of the source `kind`, the rig that streams the first, how a churn reaches each, and what it holds: the tables' guards and the stand lock the engine's CDC needs.
+/// Three captured tables of the source `kind`, the rig that streams the first, how a churn reaches each, and what it holds: the tables' guards.
 struct Trio {
     rig: Rig,
     names: [String; 3],
@@ -1937,13 +1936,12 @@ fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
         LiveSource::Sql(SqlEngine::Mssql) => no_cell(kind),
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
-            let serial = cross_process_serial("oracle_cdc");
             let (tables, names) = crate::live_cdc_oracledb::ora_trio(tag);
             Trio {
                 rig: Rig::oracle_cdc(tables[0].name()),
                 names,
                 exec: Box::new(|t, op| ora_exec(&op.sql(t))),
-                _held: Box::new((tables, serial)),
+                _held: Box::new(tables),
             }
         }
         LiveSource::Mongo => {
@@ -7054,8 +7052,7 @@ fn ids_read_all(dir: &std::path::Path) -> Vec<i64> {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_ambiguity");
+    let _mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let table = unique_name("rivet_cdc_amb").to_lowercase();
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -7092,8 +7089,7 @@ fn mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_ambiguity");
+    let mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let table = unique_name("rivet_cdc_init_amb").to_lowercase();
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -7157,8 +7153,7 @@ fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + RIVET_PREV_RELEASE_BIN"]
 fn mysql_cdc_a_previous_release_stream_continues_beside_a_same_named_table() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_ambiguity");
+    let _mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let table = unique_name("rivet_cdc_amb_up").to_lowercase();
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -7200,8 +7195,7 @@ fn mysql_cdc_a_previous_release_stream_continues_beside_a_same_named_table() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_only_another_database_holds_is_still_captured() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_ambiguity");
+    let _mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let table = unique_name("rivet_cdc_elsewhere").to_lowercase();
     let other = OtherDb::with(&format!("amb_else_{}", std::process::id()), &table, &[]);
     let d = tempfile::tempdir().unwrap();
@@ -7220,8 +7214,7 @@ fn mysql_cdc_a_bare_name_only_another_database_holds_is_still_captured() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_cdc_a_bare_name_beside_its_qualified_twin_is_refused() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let _serial = cross_process_serial("mysql_cdc_ambiguity");
+    let _mysql_cdc = needs::<InTurn<MysqlCdc>>();
     let table = unique_name("rivet_cdc_twin").to_lowercase();
     let mut c = conn();
     c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
@@ -9393,17 +9386,17 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
-#[ignore = "live: requires docker compose pg18-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
@@ -9411,14 +9404,14 @@ fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)
