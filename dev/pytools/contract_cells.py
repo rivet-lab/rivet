@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools import generated_regions, registry  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
-MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml", "docs/sabotage-matrix.yaml")
+MATRICES = ("docs/sabotage-matrix.yaml",)
 BEGIN = generated_regions.CONTRACT
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"
@@ -128,9 +128,7 @@ def engine_variants(root: Path) -> frozenset[str]:
 
 
 def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: str | None) -> str:
-    """A cell's ignore reason: its own `ignore:`, else gate-only on the second database its body reaches, else the stand, or under `ignore_reason: service` the engine's service (its stream service when the row `needs: [mode_cdc]`) and the row's `state:`."""
-    if "ignore" in row[key]:
-        return row[key]["ignore"]
+    """A cell's ignore reason: gate-only on the second database its body reaches, else the stand, or under `ignore_reason: service` the engine's service (its stream service when the row `needs: [mode_cdc]`) and the row's `state:`."""
     if second:
         return f"{GATE_ONLY}: requires the {second} service"
     style = matrix.get("ignore_reason", "stand")
@@ -447,8 +445,8 @@ def row_cells(root: Path, files: Tree, rel: str, matrix: dict, row: dict, keyed:
     """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>` or `<engine>_<name>`; a row of two or more engines without a body is refused."""
     tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
     own = sorted(k for k, c in row.items() if isinstance(c, dict) and "ignore" in c)
-    if own and not matrix.get("own_ignore_reasons"):
-        raise MatrixError(f"{rel} row {row['id']}: the {own} cells carry an `ignore:`; this matrix derives every reason (only a matrix with `own_ignore_reasons: true` takes one)")
+    if own:
+        raise MatrixError(f"{rel} row {row['id']}: the {own} cells carry an `ignore:`; this matrix derives every reason")
     body = row.get("body")
     if body is None:
         if len(tests) >= 2:

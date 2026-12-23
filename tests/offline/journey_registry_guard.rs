@@ -8,7 +8,7 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 
 use super::doc_commands_guard::{parsed_commands_of, user_pages};
-use super::journey_registry::{Exit, Journey, Parsed, REGISTRY, Step, Unhappy, read};
+use super::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
 
 /// The text of the committed registry.
 fn committed_text() -> String {
@@ -64,11 +64,20 @@ const BEGIN: &str = "// @generated begin: RIVET_JOURNEY_CELLS_WRITE=1 cargo test
 /// The line that closes it.
 const END: &str = "// @generated end";
 
-/// The cells of every journey that has a walk: one `#[test]` per engine the seam gives it.
+/// The cells of every journey: one `#[test]` per engine the seam gives it, one alone for a journey that reads no source.
 fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
     let manifest = include_str!("../../Cargo.toml");
     let mut out = String::new();
-    for journey in journeys.iter().filter(|j| j.start().is_some()) {
+    for journey in journeys {
+        let start = journey.start();
+        let start = start.unwrap_or_else(|| panic!("{}: no walk; name its `Start`", journey.id));
+        if start == Start::Nothing {
+            let id = &journey.id;
+            out.push_str(&format!(
+                "#[test]\n#[ignore = \"live: the built binary alone\"]\nfn {id}() {{\n    walk_the_binary(\"{id}\")\n}}\n\n"
+            ));
+            continue;
+        }
         let given = engines(cells, journey);
         for kind in SourceType::ALL {
             let (id, key) = (&journey.id, kind.key_name());
@@ -93,7 +102,7 @@ fn with_cells(text: &str, cells: &str) -> String {
 }
 
 #[test]
-fn every_walked_journey_has_its_generated_cells() {
+fn every_journey_has_its_generated_cells() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CELLS);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {CELLS}: {e}"));
     let want = with_cells(&text, &cells_text(&committed(), &capability_cells()));

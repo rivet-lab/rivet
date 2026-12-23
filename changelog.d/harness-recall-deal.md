@@ -1,0 +1,1 @@
+- **Harness only: Nightly Recall deals its seeds into shards by the seconds the last green runs took and keeps seeds that share cells together.** The plan job reads the logs of the last three green runs; when it cannot, it deals by cell counts as before. Every hosted seed is still graded once, on the same cells. **What to do:** nothing.

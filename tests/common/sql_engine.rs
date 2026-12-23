@@ -377,6 +377,26 @@ impl SqlEngine {
         }
     }
 
+    /// The timestamp-without-zone column type, microseconds kept.
+    pub fn timestamp(self) -> &'static str {
+        match self {
+            SqlEngine::Mysql => "DATETIME(6)",
+            SqlEngine::Pg => "TIMESTAMP",
+            SqlEngine::Mssql => "DATETIME2(6)",
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "TIMESTAMP(6)",
+        }
+    }
+
+    /// `text` (`YYYY-MM-DD HH:MM:SS.ffffff`) as a literal of [`SqlEngine::timestamp`].
+    pub fn timestamp_literal(self, text: &str) -> String {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("TIMESTAMP '{text}'"),
+            _ => format!("'{text}'"),
+        }
+    }
+
     /// The widest integer column type range chunking accepts as its key (Oracle: `NUMBER(18)`).
     pub fn range_int(self) -> &'static str {
         match self {
@@ -388,13 +408,7 @@ impl SqlEngine {
 
     /// The column definitions of [`SqlEngine::table`], with integer columns of type `i`.
     fn standard_columns(self, i: &str) -> String {
-        let ts = match self {
-            SqlEngine::Mysql => "DATETIME(6)",
-            SqlEngine::Pg => "TIMESTAMP",
-            SqlEngine::Mssql => "DATETIME2(6)",
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => "TIMESTAMP(6)",
-        };
+        let ts = self.timestamp();
         let text = match self {
             SqlEngine::Mysql => "VARCHAR(64) CHARACTER SET utf8mb4",
             SqlEngine::Pg => "TEXT",

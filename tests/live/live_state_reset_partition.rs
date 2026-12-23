@@ -5,7 +5,7 @@
 //! Oracles: the ids the next run adds to an empty destination, against the rows inserted in the source,
 //! and the `export_state` / `export_progression` rows the state database holds, read with SQLite directly.
 
-use crate::common::need::PostgresState;
+use crate::common::need::{Mongo, PostgresState, needs};
 use crate::common::*;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rivet::config::SourceType;
@@ -260,9 +260,40 @@ fn partition_reset_full(kind: SourceType) {
     assert_eq!(delivered(dest.path()), (vec![1, 2, 3, 4, 5, 6], 6));
 }
 
-/// A reset of a plain incremental export clears its cursor and the next run delivers every row.
+/// A reset of an unpartitioned export clears its stored position and the next run delivers every row.
 fn partition_reset_plain(kind: SourceType) {
-    let engine = sql(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => reset_of_a_resume_export(kind),
+        LiveSource::Sql(e) => reset_of_a_plain_incremental_export(e),
+    }
+}
+
+/// MongoDB's `resume` position: a run after it delivers nothing, a run after the reset every document.
+fn reset_of_a_resume_export(kind: SourceType) {
+    let _mongo = needs::<Mongo>();
+    let db = unique_name("reset_resume");
+    MongoTest::connect(27017, &db).seed_int_id("t", 6);
+    let dest = Stages::fresh();
+    let rig = Rig::mongo_batch("t")
+        .export_named(&db)
+        .source_url(&mongo_url(kind, &db))
+        .mongo("page_size: 4, resume: true")
+        .dest_path(dest.path().to_path_buf());
+    let source: Vec<i64> = (1..=6).collect();
+    rig.run_ok();
+    assert_eq!(mongo_ids(dest.added().path()), source);
+    rig.run_ok();
+    assert_eq!(mongo_ids(dest.added().path()), Vec::<i64>::new());
+    assert_eq!(state_names(&rig, "t"), vec![db.clone()]);
+    reset(&rig, &db);
+    assert_eq!(state_names(&rig, "t"), Vec::<String>::new());
+    emptied(dest.path());
+    rig.run_ok();
+    assert_eq!(mongo_ids(dest.added().path()), source);
+}
+
+/// The stored cursor of a plain incremental export.
+fn reset_of_a_plain_incremental_export(engine: SqlEngine) {
     engine.alive();
     let (table, _guard) = three_days(engine);
     let dest = tempfile::tempdir().unwrap();
@@ -768,24 +799,54 @@ fn partition_reset_chunked(kind: SourceType) {
     assert_eq!(delivered(dest.path()), (vec![1, 2, 3, 4, 5, 6], 6));
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+/// The large family on a SQLite state.
+fn partition_reset_family(e: SqlEngine) {
+    reset_of_a_family_larger_than_the_open_file_limit(e, None)
+}
+
+/// The large family on a PostgreSQL state.
+fn partition_reset_family_pg_state(e: SqlEngine) {
+    reset_of_a_family_larger_than_the_open_file_limit(e, Some("family_pg"))
+}
+
+/// The live run of one partition on a SQLite state.
+fn partition_reset_child_lease(e: SqlEngine) {
+    reset_beside_a_run_of_one_partition(e, None)
+}
+
+/// The live run of one partition on a PostgreSQL state.
+fn partition_reset_child_lease_pg_state(e: SqlEngine) {
+    reset_beside_a_run_of_one_partition(e, Some("lease_pg"))
+}
+
+/// The changed granularity on a SQLite state.
+fn partition_reset_granularity(e: SqlEngine) {
+    reset_after_a_granularity_change_takes_every_partition(e, None)
+}
+
+/// The changed granularity on a PostgreSQL state.
+fn partition_reset_granularity_pg_state(e: SqlEngine) {
+    reset_after_a_granularity_change_takes_every_partition(e, Some("gran_pg"))
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_parent_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_parent(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_parent_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_parent(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_parent_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_parent(SourceType::Mssql)
@@ -793,28 +854,28 @@ fn partition_reset_parent_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_parent_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_parent(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_child(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_child(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_child(SourceType::Mssql)
@@ -822,28 +883,28 @@ fn partition_reset_child_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_child(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_unknown_child_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_unknown_child(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_unknown_child_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_unknown_child(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_unknown_child_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_unknown_child(SourceType::Mssql)
@@ -851,28 +912,28 @@ fn partition_reset_unknown_child_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_unknown_child_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_unknown_child(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_full_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_full(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_full_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_full(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_full_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_full(SourceType::Mssql)
@@ -880,28 +941,28 @@ fn partition_reset_full_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_full_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_full(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_plain_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_plain(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_plain_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_plain(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_plain_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_plain(SourceType::Mssql)
@@ -909,86 +970,93 @@ fn partition_reset_plain_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_plain_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_plain(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
+fn partition_reset_plain_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    partition_reset_plain(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Postgres), None)
+    partition_reset_family(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mysql), None)
+    partition_reset_family(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mssql), None)
+    partition_reset_family(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Oracle), None)
+    partition_reset_family(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_pg_state_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Postgres), Some("family_pg"))
+    partition_reset_family_pg_state(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_pg_state_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mysql), Some("family_pg"))
+    partition_reset_family_pg_state(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires mssql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_pg_state_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mssql), Some("family_pg"))
+    partition_reset_family_pg_state(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_family_pg_state_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Oracle), Some("family_pg"))
+    partition_reset_family_pg_state(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_respelled_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_respelled(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_respelled_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_respelled(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_respelled_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_respelled(SourceType::Mssql)
@@ -996,28 +1064,28 @@ fn partition_reset_respelled_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_respelled_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_respelled(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_cross_source_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_cross_source(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_cross_source_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_cross_source(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_cross_source_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_cross_source(SourceType::Mssql)
@@ -1025,86 +1093,86 @@ fn partition_reset_cross_source_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_cross_source_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_cross_source(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Postgres), None)
+    partition_reset_child_lease(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Mysql), None)
+    partition_reset_child_lease(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Mssql), None)
+    partition_reset_child_lease(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Oracle), None)
+    partition_reset_child_lease(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_pg_state_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Postgres), Some("lease_pg"))
+    partition_reset_child_lease_pg_state(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_pg_state_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Mysql), Some("lease_pg"))
+    partition_reset_child_lease_pg_state(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires mssql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_pg_state_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Mssql), Some("lease_pg"))
+    partition_reset_child_lease_pg_state(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_child_lease_pg_state_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_beside_a_run_of_one_partition(sql(SourceType::Oracle), Some("lease_pg"))
+    partition_reset_child_lease_pg_state(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_labels_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_labels(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_labels_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_labels(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_labels_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_labels(SourceType::Mssql)
@@ -1112,89 +1180,86 @@ fn partition_reset_labels_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_labels_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_labels(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Postgres), None)
+    partition_reset_granularity(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mysql), None)
+    partition_reset_granularity(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mssql), None)
+    partition_reset_granularity(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Oracle), None)
+    partition_reset_granularity(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires postgres + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_pg_state_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    reset_after_a_granularity_change_takes_every_partition(
-        sql(SourceType::Postgres),
-        Some("gran_pg"),
-    )
+    partition_reset_granularity_pg_state(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires mysql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_pg_state_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mysql), Some("gran_pg"))
+    partition_reset_granularity_pg_state(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires mssql + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_pg_state_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mssql), Some("gran_pg"))
+    partition_reset_granularity_pg_state(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle + postgres-state"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_granularity_pg_state_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Oracle), Some("gran_pg"))
+    partition_reset_granularity_pg_state(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_inspect_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_inspect(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_inspect_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_inspect(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_inspect_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_inspect(SourceType::Mssql)
@@ -1202,28 +1267,28 @@ fn partition_reset_inspect_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_inspect_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_inspect(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_chunked_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     partition_reset_chunked(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_chunked_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     partition_reset_chunked(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_chunked_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     partition_reset_chunked(SourceType::Mssql)
@@ -1231,7 +1296,7 @@ fn partition_reset_chunked_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn partition_reset_chunked_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     partition_reset_chunked(SourceType::Oracle)
