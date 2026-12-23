@@ -83,6 +83,60 @@ pub enum KeysetFanOut {
     IdRanges,
 }
 
+/// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
+const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \
+     range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The remedy a SQL Server keyset key refusal ends with, where an override delivers a finer timestamp in nanoseconds.
+const MSSQL_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
+     (a timestamp finer than a microsecond needs the `timestamp_ns` / `timestamp_tz_ns` \
+     column override), range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The remedy an Oracle keyset key refusal ends with, where no `columns:` override lifts the catalog's refusal.
+const ORACLE_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
+     (a TIMESTAMP finer than a microsecond, a NUMBER with a scale and a FLOAT stay refused \
+     whatever `columns:` delivers them as: key on a TIMESTAMP(6), a whole-number NUMBER or a text \
+     column), range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The key types a keyset key refusal lists where the cursor reads the common ones.
+const KEYSET_KEY_TYPES: &str = "integer / float / string / timestamp / date / uuid";
+
+/// What keyset paging on an engine asks of a key, and the words its refusal uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysetRules {
+    /// Why a key the catalog declares wider than delivered is refused whatever `columns:` delivers it as, `None` where the delivery decides.
+    pub catalog_fact_refusals: Option<CatalogFactRefusals>,
+    /// Whether a number delivered as exact decimal text sorts as the stored value.
+    pub exact_number_text_keys: bool,
+    /// Whether a decimal with no fractional digits keys a seek.
+    pub whole_decimal_keys: bool,
+    /// Why a binary float cannot key a seek, `None` where it can.
+    pub binary_float_refusal: Option<&'static str>,
+    /// Why a timestamp with a time zone cannot key a seek, `None` where it can.
+    pub zoned_timestamp_refusal: Option<&'static str>,
+    /// Why an enum cannot key a seek, `None` where it can.
+    pub enum_refusal: Option<&'static str>,
+    /// Whether JSON keys a seek in the server's own order.
+    pub json_keys: bool,
+    /// Why a `uuid` override on the key cannot seek, `None` where it can.
+    pub uuid_override_refusal: Option<&'static str>,
+    /// Whether chunked mode pages by a unique key when the table has no single-integer primary key.
+    pub pages_unique_key_without_int_pk: bool,
+    /// The key types the cursor reads, as the refusal lists them.
+    pub types: &'static str,
+    /// The remedy the key refusal ends with.
+    pub remedy: &'static str,
+}
+
+/// The causes a key is refused by the catalog's own fact, whatever `columns:` delivers it as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogFactRefusals {
+    /// The cause for a timestamp finer than a microsecond.
+    pub finer_timestamp: &'static str,
+    /// The cause for a number with a scale or a float.
+    pub inexact_number: &'static str,
+}
+
 /// How an engine reads a configured table name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableNames {
@@ -257,6 +311,9 @@ pub trait EngineCapabilities {
     /// How a keyset export fans out across `parallel` workers.
     fn keyset_fan_out(self) -> KeysetFanOut;
 
+    /// What keyset paging asks of a key on this engine.
+    fn keyset_rules(self) -> KeysetRules;
+
     /// The `source.mongo:` options this engine honours, `None` where the block is ignored.
     fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig>;
 
@@ -419,6 +476,90 @@ impl EngineCapabilities for SourceType {
                 KeysetFanOut::KeyRanges
             }
             SourceType::Mongo => KeysetFanOut::IdRanges,
+        }
+    }
+
+    fn keyset_rules(self) -> KeysetRules {
+        match self {
+            SourceType::Postgres => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: true,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mysql => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: Some(
+                    "is an ENUM or SET, which sorts by member position, not by the label the cursor binds",
+                ),
+                json_keys: false,
+                uuid_override_refusal: Some(
+                    "on MySQL the seek would bind the rendered hex text against the stored bytes \
+                     (or a case-sensitive collation) and skip or repeat rows",
+                ),
+                pages_unique_key_without_int_pk: true,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mssql => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: MSSQL_KEYSET_KEY_REMEDY,
+            },
+            SourceType::Oracle => KeysetRules {
+                catalog_fact_refusals: Some(CatalogFactRefusals {
+                    finer_timestamp: "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                    inexact_number: "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                }),
+                exact_number_text_keys: true,
+                whole_decimal_keys: true,
+                binary_float_refusal: Some(
+                    "is a binary float, which is not a keyset key on Oracle",
+                ),
+                zoned_timestamp_refusal: Some(
+                    "is a timestamp with a time zone, which is not a keyset key on Oracle",
+                ),
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / \
+                        TIMESTAMP(0..6) without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned \
+                        TIMESTAMP or TIMESTAMP(7..9)",
+                remedy: ORACLE_KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mongo => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
         }
     }
 
@@ -1017,6 +1158,33 @@ mod tests {
                 "{engine:?}"
             );
         }
+    }
+
+    /// Each keyset fact and engine-only wording belongs to exactly the engines the product has always given it to.
+    #[test]
+    fn each_keyset_fact_holds_on_exactly_its_engines() {
+        use SourceType::{Mssql, Mysql, Oracle, Postgres};
+        let holding = |fact: fn(KeysetRules) -> bool| {
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| fact(e.keyset_rules()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(holding(|r| r.catalog_fact_refusals.is_some()), vec![Oracle]);
+        assert_eq!(holding(|r| r.exact_number_text_keys), vec![Oracle]);
+        assert_eq!(holding(|r| r.whole_decimal_keys), vec![Oracle]);
+        assert_eq!(holding(|r| r.binary_float_refusal.is_some()), vec![Oracle]);
+        assert_eq!(
+            holding(|r| r.zoned_timestamp_refusal.is_some()),
+            vec![Oracle]
+        );
+        assert_eq!(holding(|r| r.enum_refusal.is_some()), vec![Mysql]);
+        assert_eq!(holding(|r| r.json_keys), vec![Postgres]);
+        assert_eq!(holding(|r| r.uuid_override_refusal.is_some()), vec![Mysql]);
+        assert_eq!(holding(|r| r.pages_unique_key_without_int_pk), vec![Mysql]);
+        assert_eq!(holding(|r| r.types.starts_with("on Oracle:")), vec![Oracle]);
+        assert_eq!(holding(|r| r.remedy.contains("timestamp_ns")), vec![Mssql]);
+        assert_eq!(holding(|r| r.remedy.contains("stay refused")), vec![Oracle]);
     }
 
     /// The registry lists every mode and every standalone capability once.
