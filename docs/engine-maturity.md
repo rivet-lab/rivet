@@ -63,6 +63,7 @@ code does not count.
   - M3 (crash before ack, a large transaction crashed mid-flush);
   - M4 (a hostile logon NLS session);
   - M5 (every `cdc-evidence-matrix` cell sound or na);
+  - `rivet load` into ClickHouse (the snapshot and the changes, every captured type, a load killed after appending, a moved partition value, an added column, two tables, a re-baseline);
   - M8 (the reference page).
 - **Open for GA:**
   - redo not yet flushed at the bound;
@@ -71,7 +72,7 @@ code does not count.
   - `SEQUENCE#` across a log switch;
   - PDB point-in-time recovery;
   - LOB and other refused types;
-  - `rivet load` of an Oracle stream;
+  - `rivet load` of an Oracle stream into BigQuery and Snowflake (refused by code; ClickHouse loads it);
   - gate cells beyond the live module;
   - the full in-diff mutation run;
   - M9.

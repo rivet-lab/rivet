@@ -622,7 +622,7 @@ fn oracle_cdc_update_and_delete_carry_the_row() {
 }
 
 /// The types the preview captures, with edge values.
-fn type_table() -> OracleTable {
+pub(crate) fn type_table() -> OracleTable {
     cdc_table(
         "ora_ctypes",
         "id NUMBER(10) PRIMARY KEY, n_bare NUMBER, n_dec NUMBER(38,10), n_int NUMBER(9), \
@@ -633,7 +633,7 @@ fn type_table() -> OracleTable {
     )
 }
 
-fn seed_types(table: &str) {
+pub(crate) fn seed_types(table: &str) {
     for row in [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \

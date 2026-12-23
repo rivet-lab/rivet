@@ -179,7 +179,7 @@ scenarios:
   - id: load_cdc_append_twice
     what: "two CDC load cycles. Each terminal source run is recorded consumed exactly once — the second load must not re-append the first cycle. `loaded_source_run_ids` is a bound because the first, anchoring run captures nothing on SQL Server, and a run with no files is not recorded as consumed. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql]
-    refused: { oracle: cdc_load }
+    refused: { oracle: cdc_load_bigquery }
     gaps:
       mongo: "the runner has no change-stream driver for this engine"
     expect:
@@ -190,7 +190,7 @@ scenarios:
   - id: load_racing_an_active_run
     what: "a load fired while a source run is still `running` on the prefix. The in-flight run must NOT enter the skip set — its manifest can still grow, and recording it strands every part written afterwards. Warehouse-bound: BigQuery credentials, else a named skip."
     engines: [postgres, mysql, mssql]
-    refused: { oracle: cdc_load }
+    refused: { oracle: cdc_load_bigquery }
     gaps:
       mongo: "the runner has no change-stream driver for this engine"
     expect:

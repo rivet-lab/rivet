@@ -2605,6 +2605,10 @@ mod tests {
             (4, r#"{"lsn":"9/FFFFFFFF"}"#, 0, "old"),
             (5, r#"{"lsn":"A/0"}"#, 1, "win"),
             (5, r#"{"lsn":"A/0"}"#, -1, "snapshot"),
+            (6, r#"{"low_water":"5","commit_scn":"1000"}"#, 0, "win"),
+            (6, r#"{"low_water":"900","commit_scn":"999"}"#, 9, "old"),
+            (7, r#"{"low_water":"5","commit_scn":"1000"}"#, 1, "win"),
+            (7, r#"{"low_water":"5","commit_scn":"1000"}"#, 0, "old"),
         ];
         let changes = loader.quoted("t__changes");
         loader
@@ -2632,7 +2636,10 @@ mod tests {
             ))
             .unwrap();
         loader.query(&format!("DROP DATABASE {db}")).unwrap();
-        assert_eq!(got, "1\twin\n2\twin\n3\twin\n4\twin\n5\twin");
+        assert_eq!(
+            got,
+            "1\twin\n2\twin\n3\twin\n4\twin\n5\twin\n6\twin\n7\twin"
+        );
     }
 
     /// A `__pos` of no known shape, or a Mongo one without a clusterTime, fails the insert loudly.

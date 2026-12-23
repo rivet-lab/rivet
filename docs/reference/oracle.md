@@ -151,10 +151,10 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
   `TO_CHAR(col) AS col` to export the server's own text (infinity prints as `~`).
-- CDC (LogMiner) is a preview and runs only as a bounded drain to files, to the SCN
+- CDC (LogMiner) is a preview and runs only as a bounded drain, to the SCN
   current at open; continuous CDC (`until_current: false`, `rivet cdc --stream`) is refused at config load
-  (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export cannot feed a
-  `load:` block. A `TRUNCATE` (table, partition or subpartition) of a captured table
+  (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export loads
+  into ClickHouse only (a BigQuery or Snowflake `load:` block is refused). A `TRUNCATE` (table, partition or subpartition) of a captured table
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
   (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table

@@ -106,7 +106,7 @@ fn rivet_ok(args: &[&str], envs: &[(&str, &str)]) -> String {
 }
 
 /// Run rivet in `dir` (a generated config's relative paths resolve there) and return what it said, asserting it exited 0.
-fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+pub(crate) fn rivet_ok_in(dir: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     let out = run_rivet_in_dir(dir, args, envs);
     let said = format!(
         "{}{}",
@@ -1218,8 +1218,8 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
-/// warehouse named, says why, and the config it writes passes `check` and captures the
+/// Oracle CDC loads into ClickHouse only (ADR-0037): init writes no `load:` block with
+/// BigQuery named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
 pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let t = crate::live_cdc_oracledb::cdc_table(
@@ -1253,7 +1253,7 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
         (said, generated)
     };
 
-    // A warehouse named: no `load:` block, the reason in the file, no load promised.
+    // BigQuery named: no `load:` block, the reason in the file, no load promised.
     let wh = tempfile::tempdir().expect("config dir");
     let (said, generated) = init(
         wh.path(),

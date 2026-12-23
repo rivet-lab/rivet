@@ -1,6 +1,7 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
 use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
+use super::load::LoadTargetKind;
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
@@ -14,7 +15,6 @@ macro_rules! standalone_capabilities {
         $cb! {
             RangeSplit,
             PartitionBy,
-            CdcLoad,
             ContinuousCdc,
             CdcResumeWithoutCheckpoint,
             BaselineWithoutCheckpoint,
@@ -24,13 +24,14 @@ macro_rules! standalone_capabilities {
     };
 }
 
-/// Declares `Capability`: each export mode, then the standalone capabilities.
+/// Declares `Capability`: each export mode, a CDC load into each warehouse, then the standalone capabilities.
 macro_rules! capabilities {
     ($($variant:ident),+ $(,)?) => {
         /// What an engine can be asked to do; a variant added without an answer below fails to compile.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Capability {
             Mode(ExportMode),
+            CdcLoad(LoadTargetKind),
             $($variant),+
         }
     };
@@ -133,7 +134,7 @@ impl Capability {
             Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
             Capability::RangeSplit => "range_split".into(),
             Capability::PartitionBy => "partition_by".into(),
-            Capability::CdcLoad => "cdc_load".into(),
+            Capability::CdcLoad(target) => format!("cdc_load_{}", target.label()),
             Capability::ContinuousCdc => "continuous_cdc".into(),
             Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
             Capability::BaselineWithoutCheckpoint => "baseline_without_checkpoint".into(),
@@ -142,11 +143,12 @@ impl Capability {
         }
     }
 
-    /// Every capability once: each export mode, then each standalone one.
+    /// Every capability once: each export mode, a CDC load into each warehouse, then each standalone one.
     pub(crate) fn every() -> Vec<Capability> {
         ExportMode::ALL
             .into_iter()
             .map(Capability::Mode)
+            .chain(LoadTargetKind::ALL.map(Capability::CdcLoad))
             .chain(Self::STANDALONE)
             .collect()
     }
@@ -243,7 +245,8 @@ pub trait EngineCapabilities {
     fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig>;
 
     /// Whether a CDC stream from this engine can load into a warehouse.
-    fn cdc_load(self) -> Answer;
+    /// Whether `rivet load` takes this engine's change stream into `target`.
+    fn cdc_load(self, target: LoadTargetKind) -> Answer;
 
     /// Whether the CDC stream may run until stopped (`until_current: false`).
     fn continuous_cdc(self) -> Answer;
@@ -287,7 +290,7 @@ impl EngineCapabilities for SourceType {
             Capability::Mode(mode) => self.mode_answer(mode.as_str(), Some(mode)),
             Capability::RangeSplit => self.range_split(),
             Capability::PartitionBy => self.partition_by(),
-            Capability::CdcLoad => self.cdc_load(),
+            Capability::CdcLoad(target) => self.cdc_load(target),
             Capability::ContinuousCdc => self.continuous_cdc(),
             Capability::CdcResumeWithoutCheckpoint => self.cdc_resume_without_checkpoint(),
             Capability::BaselineWithoutCheckpoint => self.baseline_without_checkpoint(),
@@ -377,16 +380,25 @@ impl EngineCapabilities for SourceType {
         }
     }
 
-    fn cdc_load(self) -> Answer {
+    fn cdc_load(self, target: LoadTargetKind) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
                 Answer::Supported
             }
-            SourceType::Oracle => Answer::Refused(Refusal::new(
-                codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "loading an Oracle CDC stream is not supported yet: the Oracle CDC preview \
-                 captures to files only (ADR-0037); load its parts with your own tooling",
-            )),
+            SourceType::Oracle => match target {
+                LoadTargetKind::Clickhouse => Answer::Supported,
+                LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => {
+                    Answer::Refused(Refusal::new(
+                        codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                        format!(
+                            "loading an Oracle CDC stream into {} is not supported yet: the \
+                             Oracle CDC preview loads into ClickHouse only (ADR-0037); load its \
+                             parts with your own tooling",
+                            target.label()
+                        ),
+                    ))
+                }
+            },
         }
     }
 
@@ -674,9 +686,11 @@ mod tests {
                 "mode_chunked",
                 "mode_time_window",
                 "mode_cdc",
+                "cdc_load_bigquery",
+                "cdc_load_snowflake",
+                "cdc_load_clickhouse",
                 "range_split",
                 "partition_by",
-                "cdc_load",
                 "continuous_cdc",
                 "cdc_resume_without_checkpoint",
                 "baseline_without_checkpoint",
@@ -734,7 +748,7 @@ mod tests {
     /// Each standalone capability is refused by exactly the engines the product has always refused it on.
     #[test]
     fn each_standalone_capability_is_refused_by_exactly_its_engines() {
-        use SourceType::{Mongo, Mssql, Mysql, Oracle, Postgres};
+        use SourceType::{Mongo, Mssql, Mysql, Oracle};
         let refused_by = |c: Capability| {
             SourceType::ALL
                 .into_iter()
@@ -743,7 +757,13 @@ mod tests {
         };
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
         assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
-        assert_eq!(refused_by(Capability::CdcLoad), vec![Oracle]);
+        for (target, engines) in [
+            (LoadTargetKind::Bigquery, vec![Oracle]),
+            (LoadTargetKind::Snowflake, vec![Oracle]),
+            (LoadTargetKind::Clickhouse, vec![]),
+        ] {
+            assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
+        }
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
         assert_eq!(
             refused_by(Capability::CdcResumeWithoutCheckpoint),
@@ -765,7 +785,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Mysql]
         );
-        assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 
     /// Each engine names the CDC resources two exports cannot share, an omitted key as its default.
@@ -871,13 +890,13 @@ mod tests {
         }
     }
 
-    /// The registry lists every mode and every standalone capability once.
+    /// The registry lists every mode, every load target and every standalone capability once.
     #[test]
     fn every_capability_is_listed_once() {
         let all = Capability::every();
         assert_eq!(
             all.len(),
-            ExportMode::ALL.len() + Capability::STANDALONE.len()
+            ExportMode::ALL.len() + LoadTargetKind::ALL.len() + Capability::STANDALONE.len()
         );
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");

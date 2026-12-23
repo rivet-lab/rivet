@@ -5,6 +5,8 @@ use crate::config::SourceType;
 #[cfg(test)]
 use crate::config::capability::{Capability, EngineCapabilities as _};
 #[cfg(test)]
+use crate::config::load::LoadTargetKind;
+#[cfg(test)]
 use crate::load::cdc::*;
 use crate::load::target::Warehouse;
 
@@ -35,11 +37,13 @@ mod tests {
     const WAREHOUSES: [&dyn Warehouse; 2] =
         [&crate::bigquery::BigQuery, &crate::snowflake::Snowflake];
 
-    /// Every source engine a change log can come from.
+    /// Every source engine whose change log loads into a warehouse that merges it.
     fn engines() -> impl Iterator<Item = SourceType> {
-        SourceType::ALL
-            .into_iter()
-            .filter(|engine| engine.refusal(Capability::CdcLoad).is_none())
+        SourceType::ALL.into_iter().filter(|engine| {
+            engine
+                .refusal(Capability::CdcLoad(LoadTargetKind::Bigquery))
+                .is_none()
+        })
     }
 
     #[test]
