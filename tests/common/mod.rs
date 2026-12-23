@@ -464,16 +464,10 @@ pub fn host_unique_name(prefix: &str) -> String {
     ))
 }
 
-/// Cross-PROCESS serialization keyed by `name`.
-pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
-    held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
-}
-
 /// The stand's pgBouncer (one server connection) and the PostgreSQL behind it, held by one cell alone.
 pub struct Pooled {
     postgres: need::Held<need::Postgres>,
-    pooler: need::Held<need::PgBouncer>,
-    _alone: held_lock::HeldLock,
+    pooler: need::Sole<need::PgBouncer>,
 }
 
 impl Pooled {
@@ -493,15 +487,10 @@ impl Pooled {
     }
 }
 
-/// The one declaration of a pooler cell: PostgreSQL and pgBouncer, probed under the pooler's cross-process lock.
+/// The one declaration of a pooler cell: PostgreSQL, and pgBouncer alone.
 pub fn pgbouncer_alone() -> Pooled {
-    let _alone = cross_process_serial("pgbouncer");
-    let (postgres, pooler) = need::needs::<(need::Postgres, need::PgBouncer)>();
-    Pooled {
-        postgres,
-        pooler,
-        _alone,
-    }
+    let (postgres, pooler) = need::needs::<(need::Postgres, need::Alone<need::PgBouncer>)>();
+    Pooled { postgres, pooler }
 }
 
 /// Make the pooler's one server connection forget every prepared statement.
