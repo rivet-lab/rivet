@@ -210,16 +210,7 @@ pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> St
     format!("SELECT COUNT(*) FROM ({inner}) {alias}")
 }
 
-/// Presence probe for NULL chunk keys: one row iff `<col>` has any NULL. Replaces
-/// the old `COUNT(*) - COUNT(col)` full count in `bail_if_null_keyed` — the DB
-/// stops at the first NULL, and for a NOT NULL column the planner returns nothing
-/// without scanning, so the cold full-index scan that count forced (the seconds
-/// of upfront idle on a large chunked export) is gone. A nullable column with
-/// zero NULLs still yields no row, preserving the "detect on live data" intent.
-///
-/// Same bare-table-vs-wrap shape as [`aggregate_sql`]; `col` is dialect-quoted
-/// here. The probe is unordered ([`SqlEngine::select_first`]): the keyset
-/// `OFFSET/FETCH` limit form needs an `ORDER BY` it has no use for.
+/// One row iff `col` of the base query holds a NULL, read unordered so the server stops at the first one.
 pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &str) -> String {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
