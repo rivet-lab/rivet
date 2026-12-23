@@ -141,7 +141,7 @@ scenarios:
     mongo: { test: source_url_without_its_default_port_continues_mongo }
 
   - id: incremental_source_credentials_changed
-    what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused by the server and writes nothing. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`"
+    what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`"
     needs: [mode_incremental]
     postgres: { test: incremental_source_credentials_changed_postgres }
     mysql: { test: incremental_source_credentials_changed_mysql }

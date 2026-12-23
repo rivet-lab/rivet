@@ -6492,7 +6492,7 @@ define_scenarios! {
     TransitionIncrementalSourceCredentialsChanged => {
         matrix: ModeTransition,
         id: "incremental_source_credentials_changed",
-        what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused by the server and writes nothing. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`",
+        what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -8424,7 +8424,7 @@ define_scenarios! {
     SabotageEditTuningIncremental => {
         matrix: Sabotage,
         id: "edit_tuning_incremental",
-        what: "`tuning.batch_size` and `max_file_size` added between two runs with no reset, an incremental export that ran once and has three new source rows: the run continues, every source id declared once, and `validate` passes",
+        what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_tuning_is_edited_delivers_the_source", stem: "an_incremental_export_whose_tuning_is_edited_delivers_the_source" }),
@@ -8432,7 +8432,7 @@ define_scenarios! {
     SabotageEditDestinationPathFull => {
         matrix: Sabotage,
         id: "edit_destination_path_full",
-        what: "the destination path of a `mode: full` export edited between two runs with no reset: no cursor is stored, so the run is a full pass delivered to the new path, every source id declared once there, and `validate` passes; on MongoDB every document is declared there",
+        what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_export_whose_destination_path_is_edited_delivers_the_source", stem: "a_full_export_whose_destination_path_is_edited_delivers_the_source" }),

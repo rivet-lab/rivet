@@ -1296,7 +1296,7 @@ scenarios:
     oracle: { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle }
 
   - id: edit_tuning_incremental
-    what: "`tuning.batch_size` and `max_file_size` added between two runs with no reset, an incremental export that ran once and has three new source rows: the run continues, every source id declared once, and `validate` passes"
+    what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes"
     needs: [mode_incremental]
     postgres: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_postgres }
     mysql: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_mysql }
@@ -1304,7 +1304,7 @@ scenarios:
     oracle: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_oracle }
 
   - id: edit_destination_path_full
-    what: "the destination path of a `mode: full` export edited between two runs with no reset: no cursor is stored, so the run is a full pass delivered to the new path, every source id declared once there, and `validate` passes; on MongoDB every document is declared there"
+    what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes"
     postgres: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_postgres }
     mysql: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mysql }
     mssql: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mssql }

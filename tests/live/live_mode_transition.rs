@@ -720,9 +720,8 @@ fn sql_url_without_its_default_port_continues(e: SqlEngine) {
     );
 }
 
-/// Run `rig` once more after three source rows `ids` were added and require that it delivered exactly those.
-fn continues_with(e: SqlEngine, table: &str, rig: &Rig, dest: &Stages, ids: [i64; 3], after: &str) {
-    e.insert(table, ids[0]..=ids[2], 170, Some(10));
+/// Run `rig` and require that it delivered exactly the source rows `ids` added since the last run.
+fn delivers_only(e: SqlEngine, rig: &Rig, dest: &Stages, ids: [i64; 3], after: &str) {
     rig.run_ok();
     let got = delivered_ids(e, dest.added().path());
     assert!(
@@ -731,43 +730,48 @@ fn continues_with(e: SqlEngine, table: &str, rig: &Rig, dest: &Stages, ids: [i64
     );
 }
 
+/// An incremental export of a fresh table of ten rows that ran once: the engine's table, its guard, the destination and the rig.
+fn ran_once(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
+    e.alive();
+    let (table, guard) = e.table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    (table, guard, dest, rig)
+}
+
 /// The password of the source login rotated, then another login that reads the same table: the cursor is kept under both, and the old password is refused by the server.
 fn incremental_source_credentials_changed(e: SqlEngine) {
-    e.alive();
-    let (table, _guard) = e.table("mode_transition");
-    e.insert(&table, 1..=10, 180, Some(10));
+    let (table, _guard, dest, rig) = ran_once(e);
     let mut login = e.login(&table);
-    let old = login.url().to_string();
-    let dest = Stages::fresh();
-    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path()).source_url(&old);
+    let rig = rig.source_url(login.url());
     rig.run_ok();
     assert_eq!(
         delivered_ids(e, dest.added().path()),
         (1..=10).collect::<Vec<_>>()
     );
 
+    e.insert(&table, 11..=13, 170, Some(10));
     let rotated = login.rotate_password().to_string();
     let stale = rig.run();
+    let said = String::from_utf8_lossy(&stale.stderr);
     assert!(
-        !stale.status.success(),
-        "the rotated password was not rotated: the old one still runs"
+        !stale.status.success() && said.contains("RIVET_SOURCE_CONNECT_FAILED"),
+        "the old password was not refused at connect:\n{said}"
     );
-    assert!(dest.added().path().read_dir().unwrap().next().is_none());
+    assert!(delivered_ids(e, dest.added().path()).is_empty());
     let rig = rig.source_url(&rotated);
-    continues_with(e, &table, &rig, &dest, [11, 12, 13], "a rotated password");
+    delivers_only(e, &rig, &dest, [11, 12, 13], "a rotated password");
 
+    e.insert(&table, 14..=16, 170, Some(10));
     let other = e.login(&table);
     let rig = rig.source_url(other.url());
-    continues_with(e, &table, &rig, &dest, [14, 15, 16], "another login");
+    delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
 }
 
 /// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
 fn incremental_source_url_moved_between_slots(e: SqlEngine) {
-    e.alive();
-    let (table, _guard) = e.table("mode_transition");
-    e.insert(&table, 1..=10, 180, Some(10));
-    let dest = Stages::fresh();
-    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    let (table, _guard, dest, rig) = ran_once(e);
     rig.run_ok();
     assert_eq!(
         delivered_ids(e, dest.added().path()),
@@ -777,8 +781,9 @@ fn incremental_source_url_moved_between_slots(e: SqlEngine) {
     let secrets = tempfile::tempdir().unwrap();
     let file = secrets.path().join("db.url");
     std::fs::write(&file, e.url()).unwrap();
+    e.insert(&table, 11..=13, 170, Some(10));
     let rig = rig.source_url_file(file.to_str().unwrap());
-    continues_with(e, &table, &rig, &dest, [11, 12, 13], "`url_file:`");
+    delivers_only(e, &rig, &dest, [11, 12, 13], "`url_file:`");
 
     let rig = rig.source_url_env("MOVED_DATABASE_URL");
     e.insert(&table, 14..=16, 170, Some(10));
