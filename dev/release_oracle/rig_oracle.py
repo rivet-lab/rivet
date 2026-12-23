@@ -2024,11 +2024,12 @@ def grade_load(spec: dict) -> dict:
                               + ([f"__pos IS NOT NULL DESC, {pos_order(engine)} DESC"] if "__pos" in have else [])) + seq
             gone = " AND NOT coalesce(__is_deleted, false)" if "__is_deleted" in have else ""
             live_op = " AND coalesce(__op, '') <> 'delete'" if "__op" in have else ""
-            folded = (f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn "
-                      f"FROM wh_all) WHERE __rn = 1{live_op}{gone})")
+            latest = f"(SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY {kl} ORDER BY {order}) AS __rn FROM wh_all) WHERE __rn = 1)"
+            folded = f"(SELECT * FROM {latest} WHERE true{live_op}{gone})"
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM {folded}")
             notes.append("change-log layout: graded at the latest image per key")
         else:
+            latest = "wh_all"
             live = "WHERE NOT __is_deleted" if "__is_deleted" in have else ""
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT {keep} FROM wh_all {live}")
         if spec.get("delta") and not cdc and key:
@@ -2056,7 +2057,7 @@ def grade_load(spec: dict) -> dict:
                 src = f"(SELECT s.* FROM {src} s SEMI JOIN ({' UNION '.join(held)}) e ON {ek})"
                 notes.append(f"no snapshot leg: graded the keys the warehouse holds{' and every row the stream owed' if state else ''}")
             if "__is_deleted" in have:
-                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM wh_all WHERE __is_deleted) w ON {on}")
+                gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM {latest} WHERE __is_deleted) w ON {on}")
                 if gone:
                     notes.append(f"{gone} key(s) flagged __is_deleted still exist in the source")
         bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()

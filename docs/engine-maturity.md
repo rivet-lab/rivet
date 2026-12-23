@@ -65,12 +65,13 @@ code does not count.
   - M4 (a hostile logon NLS session);
   - M5 (every `cdc-evidence-matrix` cell sound or na);
   - `rivet load` into ClickHouse (the snapshot and the changes, every captured type, a load killed after appending, a moved partition value, an added column, two tables, a re-baseline);
+  - `rivet load` and `rivet compact` into BigQuery (both layouts, every captured type, crashes on the CDC leg, a config `rivet init` writes; on 2026-12-23 also about 1100 rows over three rounds of changes compared with Oracle in every column, 0 differences);
   - commits not yet on disk at the bound, and a checkpoint from before a PDB rewind (live cells);
   - long rows (`CSF`), one transaction across four log switches, a NOLOGGING direct-path insert
     (refused, exit 5): run by hand on 2026-12-23, no cell;
 - **Open for GA:**
   - LOB and other refused types;
-  - `rivet load` of an Oracle stream into BigQuery and Snowflake (refused by code; ClickHouse loads it);
+  - `rivet load` of an Oracle stream into Snowflake (refused by code);
   - gate cells beyond the live module;
   - the driver: Oracle has published no stable `oracledb` crate, only betas;
   - M9.

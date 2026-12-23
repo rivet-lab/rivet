@@ -535,10 +535,11 @@ struct Captured {
     rowid_stable: bool,
 }
 
-/// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere.
+/// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere and for an UPDATE that changed no value, whose redo names no row.
 pub(crate) fn row_identity(
     rowid: Option<&str>,
     stable: bool,
+    unchanged: bool,
     owner: &str,
     table: &str,
 ) -> Result<Option<String>> {
@@ -553,6 +554,7 @@ pub(crate) fn row_identity(
         {
             Ok(Some(r.to_string()))
         }
+        _ if unchanged => Ok(None),
         other => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_UNDECODABLE,
             "oracle cdc: LogMiner gave a change to heap table `{owner}.{table}` no row id ({}). \
@@ -1402,6 +1404,7 @@ impl OracleChangeStream {
         };
         let mut before = Vec::with_capacity(t.columns.len());
         let mut after = Vec::with_capacity(t.columns.len());
+        let mut unchanged = op == ChangeOp::Update;
         for (j, (name, kind)) in t.columns.iter().enumerate() {
             let present: u8 = text(presence_slot(j))?
                 .and_then(|s| s.parse().ok())
@@ -1438,6 +1441,9 @@ impl OracleChangeStream {
                     }),
                 }
             };
+            if let (Some(old), Some(new)) = (b, a) {
+                unchanged &= text(value_slot(j, old))? == text(value_slot(j, new))?;
+            }
             if let Some(side) = b {
                 before.push(value(side)?);
             }
@@ -1446,7 +1452,13 @@ impl OracleChangeStream {
             }
         }
         let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
-        let row_id = row_identity(text(9)?.as_deref(), t.rowid_stable, &owner, &table)?;
+        let row_id = row_identity(
+            text(9)?.as_deref(),
+            t.rowid_stable,
+            unchanged,
+            &owner,
+            &table,
+        )?;
         Ok(Mined {
             commit,
             sequence: text(1)?.and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -2394,21 +2406,27 @@ mod tests {
     #[test]
     fn a_row_identity_is_the_rowid_of_a_stable_table_and_its_absence_is_refused() {
         assert_eq!(
-            row_identity(Some("AAAVrgAAYAABQk7AAB"), true, "R", "T").unwrap(),
+            row_identity(Some("AAAVrgAAYAABQk7AAB"), true, false, "R", "T").unwrap(),
             Some("AAAVrgAAYAABQk7AAB".to_string())
         );
         for unstable in [Some("AAAVrgAAYAABQk7AAB"), Some("AAAVrnAAAAAAAAAAAA"), None] {
-            assert_eq!(row_identity(unstable, false, "R", "T").unwrap(), None);
+            assert_eq!(
+                row_identity(unstable, false, false, "R", "T").unwrap(),
+                None
+            );
         }
         for missing in [None, Some("AAAVrnAAAAAAAAAAAA"), Some("AAAVrn")] {
-            let e = row_identity(missing, true, "R", "T").expect_err("refused");
+            let e = row_identity(missing, true, false, "R", "T").expect_err("refused");
             assert_eq!(
                 crate::error::error_code(&e),
                 Some("RIVET_SOURCE_CDC_UNDECODABLE"),
                 "{missing:?}"
             );
             assert!(e.to_string().contains("heap table `R.T` no row id"), "{e}");
+            assert_eq!(row_identity(missing, true, true, "R", "T").unwrap(), None);
         }
+        let kept = row_identity(Some("AAAVrgAAYAABQk7AAB"), true, true, "R", "T").unwrap();
+        assert_eq!(kept.as_deref(), Some("AAAVrgAAYAABQk7AAB"));
     }
 
     #[test]

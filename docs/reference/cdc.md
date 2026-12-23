@@ -866,7 +866,8 @@ moved into it, and rivet orders it before that row's insert. It tells the two
 rows apart by LogMiner's `ROW_ID`, so rows whose other columns are equal (a
 junction table) keep every row. On a heap table without row movement, a change
 whose `ROW_ID` is missing is refused (`RIVET_SOURCE_CDC_UNDECODABLE`) rather than
-guessed.
+guessed. An UPDATE that changed no value (NULL written over a trailing NULL) has no
+`ROW_ID` either; it moves no key and is delivered.
 
 What this does not handle:
 

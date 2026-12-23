@@ -320,6 +320,50 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
     );
 }
 
+/// NULL written over a trailing NULL: the redo names no row, and the change is delivered, alone and between two key moves of its row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table(
+        "ora_noop",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE, note NVARCHAR2(20)",
+    );
+    let name = t.name();
+    ora_exec(&format!(
+        "INSERT INTO {name} (id, v, bd) SELECT level, level * 10, BINARY_DOUBLE_NAN FROM dual CONNECT BY level <= 3"
+    ));
+    let ckpt = d.path().join("cdc.ckpt");
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    ora_exec(&format!("UPDATE {name} SET note = NULL WHERE id = 2"));
+    ora_exec(&format!(
+        "BEGIN UPDATE {name} SET id = id + 10; UPDATE {name} SET note = NULL WHERE id = 12; \
+         UPDATE {name} SET id = 23 - id; END;"
+    ));
+    let out = d.path().join("out");
+    rig(&t, &ckpt, &out).run_ok();
+    let changes = read_cdc_changes(&out);
+    let unmoved: Vec<_> = changes
+        .iter()
+        .filter(|c| c.op == "update")
+        .map(|c| (c.id, c.v))
+        .collect();
+    assert_eq!(unmoved, vec![(2, 20), (12, 20)], "{changes:?}");
+    let keyed: Vec<CdcChange> = changes
+        .into_iter()
+        .map(|c| CdcChange {
+            v: c.v * 1000 + c.id,
+            ..c
+        })
+        .collect();
+    assert_eq!(
+        deduped_current_sum(keyed, SourceType::Oracle),
+        10_012 + 20_011 + 30_010,
+        "deduped by (__pos, __seq), the capture holds exactly the source's rows"
+    );
+}
+
 /// Rows that differ ONLY in their key, renumbered by one statement.
 #[test]
 #[ignore = "live: requires docker compose stand"]
