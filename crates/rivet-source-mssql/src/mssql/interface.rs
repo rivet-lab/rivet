@@ -24,6 +24,10 @@ impl EngineInterface for MssqlEngine {
         SourceType::Mssql
     }
 
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
+    }
+
     fn connect(
         &self,
         url: &str,

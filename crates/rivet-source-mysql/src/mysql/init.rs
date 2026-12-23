@@ -5,7 +5,7 @@ use crate::error::Result;
 
 use crate::types::ColumnOverrides;
 
-use super::{ColumnInfo, TableInfo};
+use crate::source::init::{self, ColumnInfo, TableInfo};
 
 /// Introspection SQL, parameterized with `?` binds (prepared statements) so identifiers never enter the SQL text.
 const LIST_TABLES_SQL: &str = "SELECT TABLE_NAME FROM information_schema.TABLES \
@@ -22,7 +22,7 @@ const COLUMNS_SQL: &str = "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_KEY, IS_NULLABL
      ORDER BY ORDINAL_POSITION";
 
 /// Database to list tables from: `--schema` if set, else non-empty path segment in the URL.
-pub(super) fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<String> {
+fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<String> {
     if let Some(s) = schema_cli {
         let s = s.trim();
         if !s.is_empty() {
@@ -39,28 +39,25 @@ pub(super) fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) 
 }
 
 /// Open the one connection shared across the whole init run (`list_tables` plus every per-table `introspect`.
-pub(super) fn connect(
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-) -> Result<mysql::PooledConn> {
-    let pool = crate::source::mysql::connect_pool(url, tls)?;
+fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<mysql::PooledConn> {
+    let pool = super::connect_pool(url, tls)?;
     Ok(pool.get_conn()?)
 }
 
 /// Switch the session's default database so the introspection queries (scoped to `DATABASE()`) read `--schema` instead of the URL's database.
-pub(super) fn use_database(conn: &mut mysql::PooledConn, database: &str) -> Result<()> {
+fn use_database(conn: &mut mysql::PooledConn, database: &str) -> Result<()> {
     let escaped = database.replace('`', "``");
     conn.query_drop(format!("USE `{escaped}`"))?;
     Ok(())
 }
 
 /// Tables and views in a MySQL database (`information_schema`; `TABLE_SCHEMA` is the database name).
-pub(super) fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<String>> {
+fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<String>> {
     let rows: Vec<String> = conn.exec(LIST_TABLES_SQL, (database,))?;
     Ok(rows)
 }
 
-pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<super::Introspected> {
+fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introspected> {
     let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> =
         conn.exec_first(TABLE_STATS_SQL, (table,))?;
     let (row_estimate, total_bytes) = match row_and_size {
@@ -86,7 +83,7 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
         conn.exec(COLUMNS_SQL, (table,))?;
 
     if rows.is_empty() {
-        return Err(super::table_not_found(table));
+        return Err(init::table_not_found(table));
     }
 
     let mut columns: Vec<ColumnInfo> = rows
@@ -106,12 +103,12 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
             },
         )
         .collect();
-    let unreadable = super::probe_keyset_refusals(
+    let unreadable = init::probe_keyset_refusals(
         SourceType::Mysql,
         &mut columns,
-        crate::source::mysql::type_mappings_on(
+        super::type_mappings_on(
             conn,
-            &super::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
+            &init::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),
         ),
         || Ok(Vec::new()),
@@ -131,8 +128,8 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
 }
 
 /// First-run density probe (#148) — MySQL is the primary target.
-pub(super) fn density_probe(conn: &mut mysql::PooledConn, info: &mut super::TableInfo) {
-    use super::density::*;
+fn density_probe(conn: &mut mysql::PooledConn, info: &mut init::TableInfo) {
+    use init::density::*;
     use mysql::prelude::Queryable;
 
     let catalog = info.row_estimate;
@@ -187,7 +184,7 @@ pub(super) fn density_probe(conn: &mut mysql::PooledConn, info: &mut super::Tabl
         });
         return;
     };
-    if super::density::catalog_claim_trusted(catalog, max.saturating_sub(min).saturating_add(1)) {
+    if init::density::catalog_claim_trusted(catalog, max.saturating_sub(min).saturating_add(1)) {
         info.density = Some(DensityProbe {
             rows: catalog,
             density: 0.0,
@@ -223,7 +220,7 @@ pub(super) fn density_probe(conn: &mut mysql::PooledConn, info: &mut super::Tabl
         }
     }
     let sampled: i64 = counts.iter().sum();
-    if !super::density::probe_trustworthy(sampled, offsets.len()) {
+    if !init::density::probe_trustworthy(sampled, offsets.len()) {
         info.density = Some(DensityProbe {
             rows: catalog,
             density: 0.0,
@@ -247,7 +244,7 @@ pub(super) fn density_probe(conn: &mut mysql::PooledConn, info: &mut super::Tabl
 }
 
 /// Read one `--table` of the URL's database and probe its density; a `--schema` naming another database is refused.
-pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+fn introspect_table(req: &init::TableRequest<'_>) -> Result<TableInfo> {
     let mut conn = connect(req.url, req.tls)?;
     if let Some(db) = req.schema {
         if let Some(url_db) = resolve_database_for_listing(req.url, None).ok()
@@ -263,16 +260,13 @@ pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<
         }
         use_database(&mut conn, db)?;
     }
-    let mut info = super::require_readable(introspect(&mut conn, req.name)?)?;
+    let mut info = init::require_readable(introspect(&mut conn, req.name)?)?;
     density_probe(&mut conn, &mut info);
     Ok(info)
 }
 
 /// Read every table of the URL's database the filter keeps, probing each one's density; a `--schema` naming another database is refused.
-pub(super) fn scan(
-    req: &super::engine::ScanRequest<'_>,
-    unreadable: &mut Vec<String>,
-) -> Result<Vec<TableInfo>> {
+fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec<TableInfo>> {
     let db = resolve_database_for_listing(req.url, req.schema)?;
     if req.schema.map(str::trim).is_some_and(|s| !s.is_empty())
         && let Some(url_db) = resolve_database_for_listing(req.url, None).ok()
@@ -286,13 +280,13 @@ pub(super) fn scan(
         );
     }
     let mut conn = connect(req.url, req.tls)?;
-    let names = super::retain_filtered(
-        super::catalog_order(list_tables(&mut conn, &db)?),
+    let names = init::retain_filtered(
+        init::catalog_order(list_tables(&mut conn, &db)?),
         req.filter,
     );
     let mut out = Vec::with_capacity(names.len());
     for n in names {
-        if let Some(mut info) = super::scan_step(introspect(&mut conn, &n), unreadable)? {
+        if let Some(mut info) = init::scan_step(introspect(&mut conn, &n), unreadable)? {
             density_probe(&mut conn, &mut info);
             out.push(info);
         }
@@ -301,14 +295,34 @@ pub(super) fn scan(
 }
 
 /// The scope a schema scan reports: the database it lists.
-pub(super) fn schema_scope(url: &str, schema: Option<&str>) -> Result<String> {
+fn schema_scope(url: &str, schema: Option<&str>) -> Result<String> {
     let db = resolve_database_for_listing(url, schema)?;
     Ok(format!("MySQL database \"{db}\""))
 }
 
 /// The scope a single-table discovery reports.
-pub(super) fn table_scope(info: &TableInfo) -> String {
+fn table_scope(info: &TableInfo) -> String {
     format!("table `{}`", info.table)
+}
+
+/// What `rivet init` reads from and writes for MySQL.
+pub(super) fn answers() -> init::InitEngine {
+    init::InitEngine {
+        introspect_table,
+        scan,
+        schema_scope,
+        table_scope,
+        header_names_schema: false,
+        relation_names_schema: false,
+        path_names_schema: false,
+        unquoted: init::Unquoted::AsWritten,
+        cdc_baseline: init::CdcBaseline::Recipes,
+        cdc_stream: init::CdcStream::ServerId,
+        full_reads_table: false,
+        table_only: false,
+        standby_drains_unbounded: false,
+        wide_rows_one_worker: true,
+    }
 }
 
 #[cfg(test)]

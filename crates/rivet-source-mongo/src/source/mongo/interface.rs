@@ -24,6 +24,10 @@ impl EngineInterface for MongoEngine {
         SourceType::Mongo
     }
 
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
+    }
+
     fn connect(
         &self,
         url: &str,

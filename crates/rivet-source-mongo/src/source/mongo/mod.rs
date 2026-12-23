@@ -21,6 +21,7 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod init;
 mod interface;
 mod preflight;
 pub use interface::MongoEngine;

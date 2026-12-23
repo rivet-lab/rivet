@@ -1,14 +1,14 @@
-//! SQL Server introspection for `rivet init` (parity with [`super::postgres`] / [`super::mysql`]).
+//! SQL Server introspection for `rivet init` (parity with the PostgreSQL and MySQL engines).
 
+use super::MssqlSource;
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::catalog::Catalog;
-use crate::source::mssql::MssqlSource;
 
 use crate::types::ColumnOverrides;
 
-use super::{ColumnInfo, TableInfo};
+use crate::source::init::{self, ColumnInfo, TableInfo};
 
 /// Record (row) separator folded into the aggregated scalar — ASCII 30 (RS).
 const RS: char = '\u{1e}';
@@ -16,15 +16,12 @@ const RS: char = '\u{1e}';
 const US: char = '\u{1f}';
 
 /// Open the one connection shared across the whole init run (`list_tables` plus every per-table `introspect`.
-pub(super) fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<MssqlSource> {
+fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<MssqlSource> {
     MssqlSource::connect_with_tls(url, tls)
 }
 
 /// Base tables and views in a SQL Server schema (`information_schema.TABLES`), without the system objects SQL Server ships (`IsMSShipped`, e.g.
-pub(super) fn list_tables(
-    conn: &mut dyn crate::source::Source,
-    schema: &str,
-) -> Result<Vec<String>> {
+fn list_tables(conn: &mut dyn crate::source::Source, schema: &str) -> Result<Vec<String>> {
     let shipped = seeded!("mssql-shipped-tables-scaffolded", ">= 0", "= 0");
     let sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), TABLE_NAME), CHAR(30)) WITHIN GROUP (ORDER BY TABLE_NAME) \
@@ -45,11 +42,7 @@ pub(super) fn list_tables(
     Ok(names)
 }
 
-pub(super) fn introspect(
-    conn: &mut MssqlSource,
-    schema: &str,
-    table: &str,
-) -> Result<super::Introspected> {
+fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init::Introspected> {
     let schema_lit = schema.replace('\'', "''");
     let table_lit = table.replace('\'', "''");
 
@@ -110,15 +103,15 @@ pub(super) fn introspect(
     let mut columns: Vec<ColumnInfo> = agg.as_deref().map(parse_columns_agg).unwrap_or_default();
 
     if columns.is_empty() {
-        return Err(super::table_not_found(&format!("{schema}.{table}")));
+        return Err(init::table_not_found(&format!("{schema}.{table}")));
     }
     let probe = Catalog::type_mappings(
         conn,
-        &super::select_all(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
+        &init::select_all(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
         &ColumnOverrides::default(),
     );
-    let unreadable = super::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
-        crate::source::mssql::finer_than_microsecond_columns(conn, schema, table)
+    let unreadable = init::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
+        super::finer_than_microsecond_columns(conn, schema, table)
     })?;
 
     let info = TableInfo {
@@ -167,32 +160,29 @@ fn catalog_type(data_type: &str) -> String {
 }
 
 /// Read one `--table`, its schema `dbo` when none is named.
-pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+fn introspect_table(req: &init::TableRequest<'_>) -> Result<TableInfo> {
     let mut conn = connect(req.url, req.tls)?;
-    let mut info = super::require_readable(introspect(
+    let mut info = init::require_readable(introspect(
         &mut conn,
-        &super::mssql_table_schema(req.schema.unwrap_or("public")),
+        &table_schema(req.schema.unwrap_or("public")),
         req.name,
     )?)?;
-    super::mark_mssql_catalog_exact(&mut info);
+    mark_catalog_exact(&mut info);
     Ok(info)
 }
 
 /// Read every table of the schema the filter keeps, `dbo` when none is named.
-pub(super) fn scan(
-    req: &super::engine::ScanRequest<'_>,
-    unreadable: &mut Vec<String>,
-) -> Result<Vec<TableInfo>> {
-    let sch = super::named_schema(req.schema).unwrap_or("dbo");
+fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec<TableInfo>> {
+    let sch = init::named_schema(req.schema).unwrap_or("dbo");
     let mut conn = connect(req.url, req.tls)?;
-    let names = super::retain_filtered(
-        super::catalog_order(list_tables(&mut conn, sch)?),
+    let names = init::retain_filtered(
+        init::catalog_order(list_tables(&mut conn, sch)?),
         req.filter,
     );
     let mut out = Vec::with_capacity(names.len());
     for n in names {
-        if let Some(mut info) = super::scan_step(introspect(&mut conn, sch, &n), unreadable)? {
-            super::mark_mssql_catalog_exact(&mut info);
+        if let Some(mut info) = init::scan_step(introspect(&mut conn, sch, &n), unreadable)? {
+            mark_catalog_exact(&mut info);
             out.push(info)
         }
     }
@@ -200,19 +190,104 @@ pub(super) fn scan(
 }
 
 /// The scope a schema scan reports: the schema, `dbo` when none is named.
-pub(super) fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
-    let sch = super::named_schema(schema).unwrap_or("dbo");
+fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
+    let sch = init::named_schema(schema).unwrap_or("dbo");
     Ok(format!("SQL Server schema \"{sch}\""))
 }
 
 /// The scope a single-table discovery reports.
-pub(super) fn table_scope(info: &TableInfo) -> String {
+fn table_scope(info: &TableInfo) -> String {
     format!("table [{}].[{}]", info.schema, info.table)
+}
+
+/// Default SQL Server schema when the user passes a bare table name.
+fn table_schema(parsed_schema: &str) -> String {
+    if parsed_schema == "public" {
+        "dbo".to_string()
+    } else {
+        parsed_schema.to_string()
+    }
+}
+
+/// Record that `sys.partitions` gave the row count.
+fn mark_catalog_exact(info: &mut TableInfo) {
+    let method = if info.row_estimate > 0 {
+        init::density::EstimateMethod::CatalogExact
+    } else {
+        init::density::EstimateMethod::Unverified
+    };
+    info.density = Some(init::density::DensityProbe {
+        rows: info.row_estimate,
+        density: 0.0,
+        method,
+        catalog_rows: info.row_estimate,
+        k: 0,
+        w: 0,
+    });
+}
+
+/// What `rivet init` reads from and writes for SQL Server.
+pub(super) fn answers() -> init::InitEngine {
+    init::InitEngine {
+        introspect_table,
+        scan,
+        schema_scope,
+        table_scope,
+        header_names_schema: true,
+        relation_names_schema: true,
+        path_names_schema: false,
+        unquoted: init::Unquoted::AsWritten,
+        cdc_baseline: init::CdcBaseline::Snapshot,
+        cdc_stream: init::CdcStream::CaptureInstance,
+        full_reads_table: false,
+        table_only: false,
+        standby_drains_unbounded: false,
+        wide_rows_one_worker: false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn table(row_estimate: i64) -> TableInfo {
+        TableInfo {
+            schema: "dbo".into(),
+            table: "t".into(),
+            row_estimate,
+            total_bytes: None,
+            columns: Vec::new(),
+            density: None,
+            cdc_capture_instance: None,
+            cdc_unmineable: None,
+        }
+    }
+
+    /// #148 (roast 2026-08-09): mark_catalog_exact must NOT stamp catalog-exact on a 0 (a VIEW or stats-unavailable table yields 0.
+    #[test]
+    fn mssql_catalog_exact_only_for_a_positive_count() {
+        use init::density::EstimateMethod;
+        let mut base = table(500_000);
+        mark_catalog_exact(&mut base);
+        assert_eq!(
+            base.density.as_ref().unwrap().method,
+            EstimateMethod::CatalogExact,
+            "a positive sys.partitions count IS catalog-exact"
+        );
+        let mut view = table(0);
+        mark_catalog_exact(&mut view);
+        assert_eq!(
+            view.density.as_ref().unwrap().method,
+            EstimateMethod::Unverified,
+            "0 from a view / no-stats is UNKNOWN, not an audited exact 0"
+        );
+    }
+
+    #[test]
+    fn mssql_table_schema_defaults_public_placeholder_to_dbo() {
+        assert_eq!(table_schema("public"), "dbo");
+        assert_eq!(table_schema("sales"), "sales");
+    }
 
     /// `DATA_TYPE = 'timestamp'` on SQL Server is `rowversion`, never a time.
     #[test]
@@ -224,14 +299,14 @@ mod tests {
         let cols = parse_columns_agg(&agg);
         let ty = |n: &str| cols.iter().find(|c| c.name == n).unwrap().data_type.clone();
         assert_eq!(ty("rv"), "rowversion");
-        assert!(!super::super::is_timestamp_type(&ty("rv")));
-        assert!(super::super::is_timestamp_type(&ty("seen_at")));
+        assert!(!init::is_timestamp_type(&ty("rv")));
+        assert!(init::is_timestamp_type(&ty("seen_at")));
     }
 
     /// Guard the whole init-introspection SQL against Msg 9829.
     #[test]
     fn every_string_agg_uses_nvarchar_max_to_survive_wide_tables() {
-        let src = include_str!("mssql.rs");
+        let src = include_str!("init.rs");
         let production = src.split("#[cfg(test)]").next().unwrap();
         for (i, line) in production.lines().enumerate() {
             if line.contains("STRING_AGG(") && !line.trim_start().starts_with("//") {
