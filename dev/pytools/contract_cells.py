@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools import generated_regions, registry  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
-MATRICES = ("docs/mode-transition-matrix.yaml", "docs/sabotage-matrix.yaml")
+MATRICES = ("docs/sabotage-matrix.yaml",)
 BEGIN = generated_regions.CONTRACT
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"

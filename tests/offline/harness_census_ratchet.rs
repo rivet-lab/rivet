@@ -48,7 +48,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 398 -> 374 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; its 24 prose na cells are deleted.
 // 374 -> 342 (2026-12-22): docs/load-mode-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
 // 342 -> 300 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 300; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 300 -> 288 (2026-12-23): docs/mode-transition-matrix.yaml is generated from the scenario registry; the 12 prose na cells of its four one-engine rows are now the text of those rows.
+const PROSE_NA_CEILING: u64 = 288; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
