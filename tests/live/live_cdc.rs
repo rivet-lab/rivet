@@ -9386,17 +9386,17 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
-#[ignore = "live: requires docker compose pg18-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
@@ -9404,14 +9404,14 @@ fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)
