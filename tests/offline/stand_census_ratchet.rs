@@ -64,7 +64,8 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
 // 2895 -> 2874 (2026-12-22): the generated chunking cells carry one derived reason each.
 // 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
-const IGNORE_REASON_PIN: usize = 1766; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 1766 -> 1763 (2026-12-23): the stale-estimate cells carry the generated reason (-4); the MongoDB log-gone cell of the CDC row has its own (+1).
+const IGNORE_REASON_PIN: usize = 1763; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.
