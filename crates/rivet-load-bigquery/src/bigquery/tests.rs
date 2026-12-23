@@ -1,4 +1,5 @@
 use super::*;
+use crate::bq_rest::RowPolicy;
 use crate::bq_rest::stand::StandApi as _;
 use crate::types::target::TargetStatus;
 
@@ -1080,6 +1081,72 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
     }
 }
 
+/// Live: a full load with a renamed column keeps the row access policies of the table it replaces, and one through which this credential does not see every row is refused with the table unchanged.
+#[test]
+#[ignore = "live: needs a BigQuery project + ADC"]
+fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
+    };
+    let (dataset, bucket) = stand_dataset_and_bucket();
+    let mut loader = BigQueryLoader::new(project, dataset.clone());
+    loader.renames = vec![("i_d".to_string(), "id".to_string())];
+    let loader = loader;
+    let select = "SELECT i_d FROM UNNEST([10, 11, 12]) AS i_d";
+    let uri = export_fixture(&loader, &bucket, "keeps_policies", select);
+    let table = format!("rivet_bq_live_policies_{}_0", std::process::id());
+    let fqtn = loader.fqtn(&table);
+    let run = |sql: String| loader.run_sql(&sql, "fixture", &table);
+    let seen = || {
+        let api = loader.api()?;
+        let rows = api.table_num_rows(&dataset, &table)?;
+        anyhow::Ok((rows, api.row_access_policies(&dataset, &table)?))
+    };
+    let load = || {
+        crate::load::run_load(
+            &loader,
+            &table,
+            &[typed("id", BqType::Int64)],
+            std::slice::from_ref(&uri),
+            Some(3),
+            None,
+            crate::load::Ownership::Own,
+        )
+    };
+    let made = run(format!(
+        "CREATE TABLE `{fqtn}` AS SELECT 1 AS id; \
+         EXECUTE IMMEDIATE FORMAT(\"CREATE ROW ACCESS POLICY all_rows ON `{fqtn}` GRANT TO ('%s:%s') FILTER USING (TRUE)\", \
+         IF(ENDS_WITH(SESSION_USER(), 'gserviceaccount.com'), 'serviceAccount', 'user'), SESSION_USER()); \
+         CREATE ROW ACCESS POLICY one ON `{fqtn}` GRANT TO ('allAuthenticatedUsers') FILTER USING (id = 11 AND 'a\\\"b' != '');"
+    ));
+    let before = seen();
+    let loaded = load();
+    let after = seen();
+    let narrowed = run(format!("DROP ROW ACCESS POLICY all_rows ON `{fqtn}`"));
+    let (shown, refused, kept) = (seen(), load(), seen());
+    let staging = loader.api().and_then(|api| {
+        api.table_metadata(
+            &dataset,
+            &format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING),
+        )
+    });
+    let _ = run(format!("DROP TABLE IF EXISTS `{fqtn}`"));
+    made.expect("the table and its policies");
+    narrowed.expect("one policy left");
+    let (before, after) = (before.expect("read"), after.expect("read"));
+    assert_eq!(loaded.expect("the load").rows_loaded, 3);
+    assert_eq!((before.0, after.0), (Some(1), Some(3)));
+    assert!(
+        matches!(&before.1, crate::bq_rest::RowPolicies::Read(p) if p.len() == 2),
+        "{before:?}"
+    );
+    assert_eq!(after.1, before.1, "names, filters and grantees");
+    let said = format!("{:#}", refused.expect_err("the credential sees one row"));
+    assert!(said.contains("was not replaced and keeps"), "{said}");
+    assert_eq!(kept.expect("read"), shown.expect("read"));
+    assert_eq!(staging.expect("read"), None, "no copy is left");
+}
+
 /// THE live proof of the REST transport, needing no GCS fixture.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
@@ -1458,7 +1525,7 @@ enum Job {
     FailsWith(&'static str, &'static str),
 }
 
-/// A scripted project `p`, dataset `d`: `tables` are (name, `tables.get` resource), a name not listed is absent, and each query job ends as `job` says for its statement.
+/// A scripted project `p`, dataset `d`: `tables` are (name, `tables.get` resource), a name not listed is absent, `<name>/rowAccessPolicies` and its `/<policy>:getIamPolicy` are answered the same way (an `{"error"` body is a 403, none is no policy), and each query job ends as `job` says for its statement, a dry run's number being whether row policies apply.
 fn world(tables: &'static [(&'static str, &'static str)], job: fn(&str) -> Job) -> Stand {
     let results = std::sync::Mutex::new(std::collections::HashMap::<String, u64>::new());
     Stand::start(move |seen, _| {
@@ -1466,7 +1533,18 @@ fn world(tables: &'static [(&'static str, &'static str)], job: fn(&str) -> Job) 
             .path
             .strip_prefix("/bigquery/v2/projects/p/datasets/d/tables/");
         match (seen.method.as_str(), table) {
-            ("GET", Some(name)) if name.ends_with("/rowAccessPolicies") => return json(200, "{}"),
+            ("GET" | "POST", Some(name)) if name.contains("/rowAccessPolicies") => {
+                let body = tables
+                    .iter()
+                    .find(|(t, _)| *t == name)
+                    .map_or("{}", |(_, r)| r);
+                let status = if body.starts_with(r#"{"error""#) {
+                    403
+                } else {
+                    200
+                };
+                return json(status, body);
+            }
             ("GET", Some(name)) => {
                 let found = tables.iter().find(|(t, _)| *t == name);
                 return found.map_or(
@@ -1489,6 +1567,15 @@ fn world(tables: &'static [(&'static str, &'static str)], job: fn(&str) -> Job) 
             .as_str()
             .unwrap_or("");
         let status = match job(sql) {
+            Job::Scalar(n) if seen.body["configuration"]["dryRun"] == true => {
+                let applied = n > 0;
+                return json(
+                    200,
+                    &format!(
+                        r#"{{"status":{{"state":"DONE"}},"statistics":{{"rowLevelSecurityStatistics":{{"rowLevelSecurityApplied":{applied}}}}}}}"#
+                    ),
+                );
+            }
             Job::Scalar(n) => {
                 results.lock().unwrap().insert(id.clone(), n);
                 r#"{"state":"DONE"}"#.to_string()
@@ -1898,6 +1985,167 @@ fn a_full_load_leaves_the_table_expiry_as_it_was() {
         (Some(&never), &never),
     ] {
         assert_eq!(unwanted_expiry("p.d.t", before, after), None);
+    }
+}
+
+/// `t` with two row access policies: one filters on a quoted text and names a deleted principal beside a live one, one is granted to nobody.
+const POLICIED: &[(&str, &str)] = &[
+    ("t", r#"{"type":"TABLE","numRows":"2"}"#),
+    ("t__rivet_staging", r#"{"type":"TABLE","numRows":"2"}"#),
+    (
+        "t/rowAccessPolicies",
+        r#"{"rowAccessPolicies":[
+            {"rowAccessPolicyReference":{"policyId":"eu"},"filterPredicate":"region = \"a\\\"b\""},
+            {"rowAccessPolicyReference":{"policyId":"nobody"},"filterPredicate":"TRUE"}]}"#,
+    ),
+    (
+        "t/rowAccessPolicies/eu:getIamPolicy",
+        r#"{"bindings":[{"role":"roles/bigquery.filteredDataViewer","members":["group:eu@x","deleted:user:gone@x?uid=1","allAuthenticatedUsers"]}]}"#,
+    ),
+    (
+        "t/rowAccessPolicies/nobody:getIamPolicy",
+        r#"{"etag":"ACAB"}"#,
+    ),
+];
+
+/// A table's row access policies stand on the counted copy before it replaces the table, and the copy shows no row to anyone while it fills.
+#[test]
+fn a_full_load_puts_the_row_access_policies_on_the_copy_before_it_replaces_the_table() {
+    let stand = world(POLICIED, |_| Job::Scalar(0));
+    let specs = [typed("id", BqType::Int64)];
+    on(&stand)
+        .materialize("t", &specs, &uris(), Some(2))
+        .unwrap();
+    let sql = statements(&stand);
+    let copy = "`p.d.t__rivet_staging`";
+    assert_eq!(sql.len(), 7, "{sql:#?}");
+    assert_eq!(sql[0], format!("DROP TABLE IF EXISTS {copy};"));
+    assert_eq!(sql[1], format!("CREATE TABLE {copy} (\n  `id` INT64\n);"));
+    assert!(
+        sql[2].contains("CREATE ROW ACCESS POLICY `rivet_hold_while_loading` ON `p.d.t__rivet_staging` GRANT TO (%T)"),
+        "{}",
+        sql[2]
+    );
+    assert!(
+        sql[3].starts_with(&format!("LOAD DATA INTO {copy} (")),
+        "{}",
+        sql[3]
+    );
+    assert_eq!(
+        sql[4],
+        format!(
+            "CREATE ROW ACCESS POLICY `eu` ON {copy}\nGRANT TO (\"group:eu@x\", \"allAuthenticatedUsers\")\nFILTER USING (region = \"a\\\"b\");\n\
+             CREATE ROW ACCESS POLICY `nobody` ON {copy}\nFILTER USING (TRUE);\n\
+             DROP ROW ACCESS POLICY `rivet_hold_while_loading` ON {copy};"
+        )
+    );
+    assert_eq!(
+        sql[5],
+        format!("CREATE OR REPLACE TABLE `p.d.t` CLONE {copy};")
+    );
+    assert_eq!(sql[6], sql[0]);
+}
+
+/// Policies that appear or go away while the copy fills are the ones it ends with.
+#[test]
+fn the_copy_takes_the_policies_the_table_has_when_it_is_replaced() {
+    let policy = RowPolicy {
+        id: "p".into(),
+        filter: "TRUE".into(),
+        members: vec!["deleted:user:a?uid=1".into()],
+    };
+    let create = "CREATE ROW ACCESS POLICY `p` ON `s`\nFILTER USING (TRUE);";
+    let one = std::slice::from_ref(&policy);
+    assert_eq!(build_policies_sql("s", &[], false), None);
+    assert_eq!(build_policies_sql("s", one, false).as_deref(), Some(create));
+    assert_eq!(
+        build_policies_sql("s", one, true).unwrap(),
+        format!("{create}\nDROP ROW ACCESS POLICY `rivet_hold_while_loading` ON `s`;")
+    );
+    assert_eq!(
+        build_policies_sql("s", &[], true).as_deref(),
+        Some("DROP ALL ROW ACCESS POLICIES ON `s`;")
+    );
+}
+
+/// A credential that may not read the policies is refused before any write when the table has some, and loads as before when it has none.
+#[test]
+fn a_full_load_that_cannot_read_the_policies_is_refused_only_over_a_table_that_has_some() {
+    const DENIED: &[(&str, &str)] = &[
+        ("t", r#"{"type":"TABLE","numRows":"2"}"#),
+        ("t__rivet_staging", r#"{"type":"TABLE","numRows":"2"}"#),
+        (
+            "t/rowAccessPolicies",
+            r#"{"error":{"message":"Access Denied: no list","errors":[{"reason":"accessDenied"}]}}"#,
+        ),
+    ];
+    let specs = [typed("id", BqType::Int64)];
+    let probe = "SELECT 1 FROM `p.d.t` LIMIT 1";
+    let stand = world(DENIED, |_| Job::Scalar(1));
+    let refused = on(&stand)
+        .materialize("t", &specs, &uris(), Some(2))
+        .unwrap_err();
+    let said = format!("{refused:#}");
+    let coded = refused.downcast_ref::<crate::error::CodedError>();
+    assert_eq!(
+        coded.map(|c| c.code()),
+        Some("RIVET_LOAD_WAREHOUSE_ACCESS_DENIED")
+    );
+    assert_eq!(statements(&stand), [probe], "nothing is written");
+    assert!(
+        said.contains("Access Denied: no list") && said.contains("roles/bigquery.dataOwner"),
+        "{said}"
+    );
+
+    let stand = world(DENIED, |_| Job::Scalar(0));
+    on(&stand)
+        .materialize("t", &specs, &uris(), Some(2))
+        .unwrap();
+    let sql = statements(&stand);
+    assert!(sql.iter().all(|s| !s.contains("POLIC")), "{sql:?}");
+    assert!(sql.iter().any(|s| s.contains(" CLONE ")), "{sql:?}");
+}
+
+/// A clone BigQuery refuses over the policies leaves no copy behind and says what the credential lacks.
+#[test]
+fn a_refused_clone_drops_the_copy_and_names_the_policies() {
+    let stand = world(POLICIED, |sql| match sql.contains(" CLONE ") {
+        true => Job::FailsWith("accessDenied", "User does not have full access"),
+        false => Job::Scalar(0),
+    });
+    let failed = on(&stand)
+        .materialize("t", &[typed("id", BqType::Int64)], &uris(), Some(2))
+        .unwrap_err();
+    let said = format!("{failed:#}");
+    assert!(
+        said.contains("`p.d.t` was not replaced and keeps its rows and row access policies")
+            && said.contains("User does not have full access"),
+        "{said}"
+    );
+    assert_eq!(
+        statements(&stand).last().unwrap(),
+        "DROP TABLE IF EXISTS `p.d.t__rivet_staging`;"
+    );
+}
+
+/// The probe of a table that requires a partition filter filters on its partition column.
+#[test]
+fn the_policy_probe_satisfies_a_required_partition_filter() {
+    let shape = |column: Option<&str>, required| TableShape {
+        partition: Some(time_key(column, Granularity::Day)),
+        require_partition_filter: required,
+        ..TableShape::default()
+    };
+    for (shape, filter) in [
+        (TableShape::default(), ""),
+        (shape(Some("ts"), false), ""),
+        (shape(Some("ts"), true), " WHERE `ts` IS NULL"),
+        (shape(None, true), " WHERE `_PARTITIONTIME` IS NULL"),
+    ] {
+        assert_eq!(
+            build_policy_probe_sql("t", &shape),
+            format!("SELECT 1 FROM `t`{filter} LIMIT 1")
+        );
     }
 }
 
