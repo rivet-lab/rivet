@@ -371,7 +371,11 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             server_id: a.server_id,
             slot: a.slot,
             capture_instance: a.capture_instance,
-            ..CdcOpts::of(source_type, a.table.clone())
+            engine: source_type,
+            canonical_json: false,
+            configured_tables: a.table.clone(),
+            keyed_tables: Vec::new(),
+            resolved_grants: None,
         },
     };
     let Some(dir) = a.output else {

@@ -780,6 +780,19 @@ mod tests {
         assert!(!refused_by(Capability::CdcLoad).contains(&Postgres));
     }
 
+    /// One server pins its log for a reader and one engine gained nanoseconds; every other engine answers no.
+    #[test]
+    fn one_engine_pins_its_log_and_one_gained_nanoseconds() {
+        let those = |ask: fn(SourceType) -> bool| -> Vec<SourceType> {
+            SourceType::ALL.into_iter().filter(|e| ask(*e)).collect()
+        };
+        assert_eq!(
+            those(SourceType::pins_log_for_reader),
+            [SourceType::Postgres]
+        );
+        assert_eq!(those(SourceType::gained_nanoseconds), [SourceType::Mssql]);
+    }
+
     /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with.
     #[test]
     fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {

@@ -854,7 +854,7 @@ pub fn spill_dir_for(
     })
 }
 
-/// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept and a continuous run is one the engine can serve.
+/// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept, a continuous run is one the engine can serve and the options are the engine's own.
 pub fn create_change_stream(
     engine: &dyn crate::source::engine_interface::EngineInterface,
     cfg: &CdcConfig,
@@ -2024,6 +2024,7 @@ mod engine_identity {
         CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream, source_type_from_url,
     };
     use crate::config::SourceType;
+    use crate::config::capability::{Capability, EngineCapabilities as _};
     use crate::source::engine_interface::ReadsNothing;
 
     #[test]
@@ -2040,31 +2041,55 @@ mod engine_identity {
         assert!(source_type_from_url("redis://h").is_err());
     }
 
-    /// An engine opens a stream only for options of its own source type.
+    /// The first refusal of a stream opened on `engine` with the options of `asked`.
+    fn refused(
+        engine: SourceType,
+        asked: SourceType,
+        drain: DrainMode,
+    ) -> (Option<&'static str>, String) {
+        let cfg = CdcConfig {
+            url: "mysql://h/d".into(),
+            checkpoint: None,
+            config_dir: std::path::PathBuf::from("."),
+            drain,
+            tls: None,
+            opts: CdcOpts::of(asked, Vec::new()),
+        };
+        let got = create_change_stream(&ReadsNothing(engine), &cfg, PeekBound::Unbounded);
+        let err = got.err().expect("the test engine opens nothing");
+        let code = err
+            .downcast_ref::<crate::error::CodedError>()
+            .map(|c| c.code());
+        (code, format!("{err:#}"))
+    }
+
+    /// An engine opens a stream only for options of its own source type, asked after what the run may not do at all.
     #[test]
     fn an_engine_handed_the_options_of_another_is_refused_by_name() {
+        let other = crate::error::codes::INTERNAL_SOURCE_INVARIANT.id;
         for engine in SourceType::ALL {
             for asked in SourceType::ALL {
-                let cfg = CdcConfig {
-                    url: "mysql://h/d".into(),
-                    checkpoint: None,
-                    config_dir: std::path::PathBuf::from("."),
-                    drain: DrainMode::BoundedAtOpen,
-                    tls: None,
-                    opts: CdcOpts::of(asked, Vec::new()),
-                };
-                let got = create_change_stream(&ReadsNothing(engine), &cfg, PeekBound::Unbounded);
-                let msg = format!("{:#}", got.err().expect("the test engine opens nothing"));
-                let want = if engine == asked {
-                    "the test engine reads nothing".to_string()
-                } else {
+                let (code, text) = refused(engine, asked, DrainMode::BoundedAtOpen);
+                if engine == asked {
+                    assert!(text.contains("the test engine reads nothing"), "{text}");
+                    continue;
+                }
+                assert_eq!(code, Some(other), "{text}");
+                assert_eq!(
+                    text,
                     format!(
                         "{} cdc: the change stream was handed the knobs of a {} source",
                         engine.label(),
                         asked.label()
                     )
-                };
-                assert!(msg.contains(&want), "{msg}");
+                );
+                let continuous = asked.refusal(Capability::ContinuousCdc);
+                let (code, _) = refused(engine, asked, DrainMode::from_until_current(false));
+                assert_eq!(
+                    code,
+                    Some(continuous.map_or(other, |r| r.code.id)),
+                    "{engine:?} {asked:?}"
+                );
             }
         }
     }
