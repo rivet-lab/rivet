@@ -328,25 +328,33 @@ def make_gate_argv(target: str) -> list[str] | None:
     return call.group(1).split() if call else None
 
 
-def _nightly_gate_stages_self_test() -> None:
-    """No part of the Nightly Gate that runs the per-run gate selects a stage the table places in the devbox half."""
-    import yaml
-
+def devbox_stages_of_parts(parts: Sequence[Mapping[str, object]]) -> dict[str, list[str]]:
+    """The devbox-half stages each part that runs the per-run gate selects, by part name; an island part is not read."""
     from .halves import STAGE_HALF
 
-    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
-    ran = 0
-    for part in wf["jobs"]["part"]["strategy"]["matrix"]["part"]:
-        argv = make_gate_argv(part["target"])
+    found: dict[str, list[str]] = {}
+    for part in parts:
+        argv = make_gate_argv(str(part["target"]))
         if argv is None or "--island" in argv:
             continue
-        ran += 1
         names = stage_names(argv)
         assert names, f"Nightly Gate part {part['name']} (make {part['target']}) selects no stage"
-        devbox = [n for n in names if STAGE_HALF[n] == DEVBOX]
-        assert not devbox, f"Nightly Gate part {part['name']} (make {part['target']}) runs devbox-half stages on a hosted runner: {devbox}"
-    assert ran, "no part of the Nightly Gate runs the per-run gate"
-    print(f"self-test ok: {ran} Nightly Gate part(s) run the per-run gate and select no devbox-half stage")
+        found[str(part["name"])] = [n for n in names if STAGE_HALF[n] == DEVBOX]
+    return found
+
+
+def _nightly_gate_stages_self_test() -> None:
+    """No part of the Nightly Gate selects a stage the table places in the devbox half; a planted part that runs the whole gate is caught."""
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
+    parts = wf["jobs"]["part"]["strategy"]["matrix"]["part"]
+    assert parts, "the Nightly Gate has no part"
+    planted = devbox_stages_of_parts([*parts, {"name": "planted", "target": "release-oracle-full"}])
+    assert planted.pop("planted"), "a planted part that runs the whole gate selects no devbox-half stage"
+    bad = {name: stages for name, stages in planted.items() if stages}
+    assert not bad, f"Nightly Gate parts run devbox-half stages on a hosted runner: {bad}"
+    print(f"self-test ok: {len(parts)} Nightly Gate part(s) select no devbox-half stage; a planted whole-gate part is caught")
 
 
 def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str]) -> list[str]:
