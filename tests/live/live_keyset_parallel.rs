@@ -1184,7 +1184,7 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_ps", 2000);
     let rig = crash_rig(Rig::pg_batch(&format!("public.{table}")));
     rig.run_ok();
@@ -1210,7 +1210,7 @@ fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sequential_keyset_crash_resumed_in_parallel_exports_every_row_once() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_sp", 2000);
     let rig = Rig::pg_batch(&format!("public.{table}")).restage(
         "chunked",

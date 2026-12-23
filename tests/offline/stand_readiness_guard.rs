@@ -741,11 +741,7 @@ fn an_opt_in_entry_is_judged_by_the_entry_not_the_port() {
 
 /// Each live helper run against the stand this process reads, one `STRANGER_MARK` line per helper saying whether it refused.
 fn probe_every_live_helper(mysql: &str) {
-    let helpers: [(&str, &dyn Fn() -> String); 4] = [
-        ("require_alive", &|| {
-            env::require_alive(env::LiveService::Mysql);
-            "returned".to_string()
-        }),
+    let helpers: [(&str, &dyn Fn() -> String); 3] = [
         ("needs", &|| {
             need::needs::<need::Mysql>();
             "returned".to_string()
@@ -799,7 +795,6 @@ fn every_live_helper_refuses_a_stranger_on_the_entry_port() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     println!("{stdout}");
     for (helper, stranger) in [
-        ("require_alive", "mysql 5.5.62"),
         ("needs", "mysql 5.5.62"),
         ("pg_modern_alive", "postgres 12.22"),
         ("require_url_reachable", "mysql 5.5.62"),
