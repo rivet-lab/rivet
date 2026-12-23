@@ -303,8 +303,8 @@ impl<'a> ExportRequest<'a> {
 pub const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
 pub trait Source: Send {
-    /// The engine this source reads, which the override table is keyed by; `None` for a source that is no engine.
-    fn source_type(&self) -> Option<crate::config::SourceType>;
+    /// What this source's engine knows about its column types, as the override table asks it.
+    fn types(&self) -> &'static dyn crate::types::EngineTypes;
 
     /// Execute `request.query` and stream batches into `sink`.
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
@@ -543,13 +543,10 @@ pub fn refuse_override_wire_mismatch(
         }
         log::debug!(target: "rivet::source", "override table probe ended without a verdict: {e:#}");
     }
-    if source_type == crate::config::SourceType::Mongo {
+    let Ok(dialect) = crate::sql::dialect::SqlEngine::try_from(source_type) else {
         return Ok(());
-    }
-    let probe = query::first_row_probe_sql(
-        crate::sql::dialect::SqlEngine::try_from(source_type)?,
-        base_query,
-    );
+    };
+    let probe = query::first_row_probe_sql(dialect, base_query);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {

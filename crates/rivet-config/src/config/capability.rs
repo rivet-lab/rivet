@@ -4,7 +4,7 @@ use super::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_
 use super::load::LoadTargetKind;
 use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
-use crate::error::{Code, codes};
+use crate::error::{Code, ConnectHints, codes};
 use crate::runner::{BatchRunner, UnitPhase};
 use rivet_core::facade::change_order;
 use rivet_core::facade::sql::dialect::quote_for_source;
@@ -57,12 +57,22 @@ pub struct Refusal {
     pub why: String,
 }
 
-/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, and the port a URL that names none means.
+/// What ties stored progress to the table it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressIdentity {
+    /// The table's name.
+    Name,
+    /// The incarnation the server lists for the name: a table dropped and made again is another one.
+    Incarnation,
+}
+
+/// How an engine's connection URL is spelled: the scheme rivet writes, the other schemes it reads, the port a URL that names none means, and whether its `options` can set a `search_path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UrlForm {
     pub(crate) scheme: &'static str,
     pub(crate) aliases: &'static [&'static str],
     pub(crate) default_port: u16,
+    pub(crate) sets_search_path: bool,
 }
 
 /// How an engine cuts one keyset export for `parallel` workers.
@@ -74,9 +84,63 @@ pub enum KeysetFanOut {
     IdRanges,
 }
 
+/// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
+const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \
+     range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The remedy a SQL Server keyset key refusal ends with, where an override delivers a finer timestamp in nanoseconds.
+const MSSQL_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
+     (a timestamp finer than a microsecond needs the `timestamp_ns` / `timestamp_tz_ns` \
+     column override), range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The remedy an Oracle keyset key refusal ends with, where no `columns:` override lifts the catalog's refusal.
+const ORACLE_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
+     (a TIMESTAMP finer than a microsecond, a NUMBER with a scale and a FLOAT stay refused \
+     whatever `columns:` delivers them as: key on a TIMESTAMP(6), a whole-number NUMBER or a text \
+     column), range-chunk an integer `chunk_column:`, or use `mode: full`.";
+
+/// The key types a keyset key refusal lists where the cursor reads the common ones.
+const KEYSET_KEY_TYPES: &str = "integer / float / string / timestamp / date / uuid";
+
+/// What keyset paging on an engine asks of a key, and the words its refusal uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysetRules {
+    /// Why a key the catalog declares wider than delivered is refused whatever `columns:` delivers it as, `None` where the delivery decides.
+    pub catalog_fact_refusals: Option<CatalogFactRefusals>,
+    /// Whether a number delivered as exact decimal text sorts as the stored value.
+    pub exact_number_text_keys: bool,
+    /// Whether a decimal with no fractional digits keys a seek.
+    pub whole_decimal_keys: bool,
+    /// Why a binary float cannot key a seek, `None` where it can.
+    pub binary_float_refusal: Option<&'static str>,
+    /// Why a timestamp with a time zone cannot key a seek, `None` where it can.
+    pub zoned_timestamp_refusal: Option<&'static str>,
+    /// Why an enum cannot key a seek, `None` where it can.
+    pub enum_refusal: Option<&'static str>,
+    /// Whether JSON keys a seek in the server's own order.
+    pub json_keys: bool,
+    /// Why a `uuid` override on the key cannot seek, `None` where it can.
+    pub uuid_override_refusal: Option<&'static str>,
+    /// Whether chunked mode pages by a unique key when the table has no single-integer primary key.
+    pub pages_unique_key_without_int_pk: bool,
+    /// The key types the cursor reads, as the refusal lists them.
+    pub types: &'static str,
+    /// The remedy the key refusal ends with.
+    pub remedy: &'static str,
+}
+
+/// The causes a key is refused by the catalog's own fact, whatever `columns:` delivers it as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogFactRefusals {
+    /// The cause for a timestamp finer than a microsecond.
+    pub finer_timestamp: &'static str,
+    /// The cause for a number with a scale or a float.
+    pub inexact_number: &'static str,
+}
+
 /// How an engine reads a configured table name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TableNames {
+pub enum TableNames {
     /// `schema.table`, where a bare name matches any schema.
     Qualified,
     /// The whole text is the name; a dot is part of it.
@@ -161,29 +225,37 @@ pub(crate) fn url_form(engine: SourceType) -> UrlForm {
             scheme: "postgresql",
             aliases: &["postgres"],
             default_port: 5432,
+            sets_search_path: true,
         },
         SourceType::Mysql => UrlForm {
             scheme: "mysql",
             aliases: &[],
             default_port: 3306,
+            sets_search_path: false,
         },
         SourceType::Mssql => UrlForm {
             scheme: "sqlserver",
             aliases: &["mssql"],
             default_port: 1433,
+            sets_search_path: false,
         },
         SourceType::Oracle => UrlForm {
             scheme: "oracle",
             aliases: &[],
             default_port: 1521,
+            sets_search_path: false,
         },
         SourceType::Mongo => UrlForm {
             scheme: "mongodb",
             aliases: &["mongodb+srv"],
             default_port: 27017,
+            sets_search_path: false,
         },
     }
 }
+
+/// The TLS hint of an engine that encrypts only when asked.
+const SQL_TLS_HINT: &str = "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only).";
 
 /// The server-side resources a CDC export of `engine` with this `cdc:` block holds alone, defaults filled in.
 pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -> Vec<CdcResource> {
@@ -209,7 +281,7 @@ pub(crate) fn cdc_resources(engine: SourceType, cdc: Option<&CdcExportConfig>) -
 }
 
 /// How `engine` reads a configured table name.
-pub(crate) fn table_names(engine: SourceType) -> TableNames {
+pub fn table_names(engine: SourceType) -> TableNames {
     match engine {
         SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
             TableNames::Qualified
@@ -241,10 +313,18 @@ pub trait EngineCapabilities {
     /// How a keyset export fans out across `parallel` workers.
     fn keyset_fan_out(self) -> KeysetFanOut;
 
+    /// What keyset paging asks of a key on this engine.
+    fn keyset_rules(self) -> KeysetRules;
+
     /// The `source.mongo:` options this engine honours, `None` where the block is ignored.
     fn honoured_mongo_options(self, block: Option<&MongoConfig>) -> Option<&MongoConfig>;
 
-    /// Whether a CDC stream from this engine can load into a warehouse.
+    /// Why a delivered export cannot be recounted at the source, or `None` when it can.
+    fn recount_gap(self) -> Option<&'static str>;
+
+    /// What ties an export's stored progress to the table it was read from.
+    fn progress_identity(self) -> ProgressIdentity;
+
     /// Whether `rivet load` takes this engine's change stream into `target`.
     fn cdc_load(self, target: LoadTargetKind) -> Answer;
 
@@ -256,6 +336,15 @@ pub trait EngineCapabilities {
 
     /// Whether a CDC baseline (`cdc.initial` / `cdc.backfill`) may omit `cdc.checkpoint:`.
     fn baseline_without_checkpoint(self) -> Answer;
+
+    /// Whether the server retains the change log for a reader, in a slot that also holds its resume position.
+    fn pins_log_for_reader(self) -> bool;
+
+    /// Whether an earlier release loaded this engine's times at microseconds where this one delivers nanoseconds.
+    fn gained_nanoseconds(self) -> bool;
+
+    /// What `until_current: false` means on this engine, said in the continuous-model warning.
+    fn continuous_shape(self) -> &'static str;
 
     /// Whether `cdc.publication` means anything on this engine.
     fn cdc_publication(self) -> Answer;
@@ -277,6 +366,9 @@ pub trait EngineCapabilities {
         latin: &str,
         cdc_recovery: &str,
     ) -> String;
+
+    /// What to tell the operator when a connect to this engine fails.
+    fn connect_hints(self) -> ConnectHints;
 
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
@@ -346,6 +438,24 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn recount_gap(self) -> Option<&'static str> {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                None
+            }
+            SourceType::Mongo => Some("a MongoDB source has no SQL to count with"),
+        }
+    }
+
+    fn progress_identity(self) -> ProgressIdentity {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                ProgressIdentity::Name
+            }
+            SourceType::Mongo => ProgressIdentity::Incarnation,
+        }
+    }
+
     fn partition_by(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
@@ -368,6 +478,90 @@ impl EngineCapabilities for SourceType {
                 KeysetFanOut::KeyRanges
             }
             SourceType::Mongo => KeysetFanOut::IdRanges,
+        }
+    }
+
+    fn keyset_rules(self) -> KeysetRules {
+        match self {
+            SourceType::Postgres => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: true,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mysql => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: Some(
+                    "is an ENUM or SET, which sorts by member position, not by the label the cursor binds",
+                ),
+                json_keys: false,
+                uuid_override_refusal: Some(
+                    "on MySQL the seek would bind the rendered hex text against the stored bytes \
+                     (or a case-sensitive collation) and skip or repeat rows",
+                ),
+                pages_unique_key_without_int_pk: true,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mssql => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: MSSQL_KEYSET_KEY_REMEDY,
+            },
+            SourceType::Oracle => KeysetRules {
+                catalog_fact_refusals: Some(CatalogFactRefusals {
+                    finer_timestamp: "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                    inexact_number: "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as",
+                }),
+                exact_number_text_keys: true,
+                whole_decimal_keys: true,
+                binary_float_refusal: Some(
+                    "is a binary float, which is not a keyset key on Oracle",
+                ),
+                zoned_timestamp_refusal: Some(
+                    "is a timestamp with a time zone, which is not a keyset key on Oracle",
+                ),
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / \
+                        TIMESTAMP(0..6) without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned \
+                        TIMESTAMP or TIMESTAMP(7..9)",
+                remedy: ORACLE_KEYSET_KEY_REMEDY,
+            },
+            SourceType::Mongo => KeysetRules {
+                catalog_fact_refusals: None,
+                exact_number_text_keys: false,
+                whole_decimal_keys: false,
+                binary_float_refusal: None,
+                zoned_timestamp_refusal: None,
+                enum_refusal: None,
+                json_keys: false,
+                uuid_override_refusal: None,
+                pages_unique_key_without_int_pk: false,
+                types: KEYSET_KEY_TYPES,
+                remedy: KEYSET_KEY_REMEDY,
+            },
         }
     }
 
@@ -440,6 +634,37 @@ impl EngineCapabilities for SourceType {
                      change since the last one",
                 ))
             }
+        }
+    }
+
+    fn pins_log_for_reader(self) -> bool {
+        match self {
+            SourceType::Postgres => true,
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
+        }
+    }
+
+    fn gained_nanoseconds(self) -> bool {
+        match self {
+            SourceType::Mssql => true,
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+                false
+            }
+        }
+    }
+
+    fn continuous_shape(self) -> &'static str {
+        match self {
+            SourceType::Mysql => "blocks on the binlog and stays up until stopped",
+            SourceType::Mongo => {
+                "blocks on the change stream awaiting events and stays up until stopped \
+                 (it ends only if the stream is invalidated or closed)"
+            }
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => concat!(
+                "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
+                "this engine it is one unbounded pass, not a daemon; run it under ",
+                "a supervisor that restarts it, or use the scheduler model instead",
+            ),
         }
     }
 
@@ -526,6 +751,31 @@ impl EngineCapabilities for SourceType {
             SourceType::Mongo => {
                 format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
             }
+        }
+    }
+
+    fn connect_hints(self) -> ConnectHints {
+        match self {
+            SourceType::Postgres => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that pg_hba.conf permits your client IP. The user also needs SELECT on the target tables and USAGE on the schema.",
+            },
+            SourceType::Mysql => ConnectHints {
+                tls: SQL_TLS_HINT,
+                auth: "Verify the user/password and that the user has SELECT grants on the target tables. MySQL `GRANT SELECT ON db.* TO 'user'@'host'` plus `FLUSH PRIVILEGES`.",
+            },
+            SourceType::Mssql => ConnectHints {
+                tls: "TLS handshake failed. SQL Server forces TLS on the login handshake; set `tls.ca_file: /path/to/ca-bundle.pem` to trust a private CA, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the SQL login/password and that the login maps to a database user with SELECT on the target tables (`GRANT SELECT ON dbo.tbl TO [user]`). Check you are pointed at the right database — contained-DB users and server logins are resolved differently.",
+            },
+            SourceType::Oracle => ConnectHints {
+                tls: "TLS handshake failed. Oracle over TLS uses `tcps`: check the listener's TCPS port and that its certificate chains to a public CA in the bundle compiled into the driver (not the system trust store; a private `tls.ca_file` is not supported yet).",
+                auth: "Verify the user/password (ORA-01017) and that the URL path is the SERVICE name (not a SID). The user needs CREATE SESSION and SELECT on the target tables; SELECT_CATALOG_ROLE (or SELECT on V$SYSSTAT and V$SYSTEM_EVENT) lets rivet read source-harm counters and governor pressure; row estimates come from ALL_TABLES and need no extra grant.",
+            },
+            SourceType::Mongo => ConnectHints {
+                tls: "TLS handshake failed. If the MongoDB server has no TLS, set `tls.mode: disable` (trusted networks only); for a private CA set `tls.ca_file: /path/to/ca-bundle.pem`, or `tls.accept_invalid_certs: true` for a self-signed dev cert.",
+                auth: "Verify the user/password and `authSource`. MongoDB scopes users to an auth database — add `?authSource=admin` (or the DB where the user was created) to the connection URL, and grant the user the `read` role on the target database.",
+            },
         }
     }
 
@@ -785,6 +1035,44 @@ mod tests {
         );
     }
 
+    /// One server pins its log for a reader and one engine gained nanoseconds; every other engine answers no.
+    #[test]
+    fn one_engine_pins_its_log_and_one_gained_nanoseconds() {
+        let those = |ask: fn(SourceType) -> bool| -> Vec<SourceType> {
+            SourceType::ALL.into_iter().filter(|e| ask(*e)).collect()
+        };
+        assert_eq!(
+            those(SourceType::pins_log_for_reader),
+            [SourceType::Postgres]
+        );
+        assert_eq!(those(SourceType::gained_nanoseconds), [SourceType::Mssql]);
+    }
+
+    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with.
+    #[test]
+    fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {
+        use ProgressIdentity::{Incarnation, Name};
+        use TableNames::{Literal, Qualified};
+        assert_eq!(
+            SourceType::ALL.map(table_names),
+            [Qualified, Qualified, Qualified, Qualified, Literal]
+        );
+        assert_eq!(
+            SourceType::ALL.map(SourceType::progress_identity),
+            [Name, Name, Name, Name, Incarnation]
+        );
+        assert_eq!(
+            SourceType::ALL.map(SourceType::recount_gap),
+            [
+                None,
+                None,
+                None,
+                None,
+                Some("a MongoDB source has no SQL to count with")
+            ]
+        );
+    }
+
     /// Each engine names the CDC resources two exports cannot share, an omitted key as its default.
     #[test]
     fn each_engine_names_the_cdc_resources_an_export_holds_alone() {
@@ -888,6 +1176,33 @@ mod tests {
         }
     }
 
+    /// Each keyset fact and engine-only wording belongs to exactly the engines the product has always given it to.
+    #[test]
+    fn each_keyset_fact_holds_on_exactly_its_engines() {
+        use SourceType::{Mssql, Mysql, Oracle, Postgres};
+        let holding = |fact: fn(KeysetRules) -> bool| {
+            SourceType::ALL
+                .into_iter()
+                .filter(|e| fact(e.keyset_rules()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(holding(|r| r.catalog_fact_refusals.is_some()), vec![Oracle]);
+        assert_eq!(holding(|r| r.exact_number_text_keys), vec![Oracle]);
+        assert_eq!(holding(|r| r.whole_decimal_keys), vec![Oracle]);
+        assert_eq!(holding(|r| r.binary_float_refusal.is_some()), vec![Oracle]);
+        assert_eq!(
+            holding(|r| r.zoned_timestamp_refusal.is_some()),
+            vec![Oracle]
+        );
+        assert_eq!(holding(|r| r.enum_refusal.is_some()), vec![Mysql]);
+        assert_eq!(holding(|r| r.json_keys), vec![Postgres]);
+        assert_eq!(holding(|r| r.uuid_override_refusal.is_some()), vec![Mysql]);
+        assert_eq!(holding(|r| r.pages_unique_key_without_int_pk), vec![Mysql]);
+        assert_eq!(holding(|r| r.types.starts_with("on Oracle:")), vec![Oracle]);
+        assert_eq!(holding(|r| r.remedy.contains("timestamp_ns")), vec![Mssql]);
+        assert_eq!(holding(|r| r.remedy.contains("stay refused")), vec![Oracle]);
+    }
+
     /// The registry lists every mode, every load target and every standalone capability once.
     #[test]
     fn every_capability_is_listed_once() {
@@ -899,6 +1214,32 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
+    }
+
+    /// Each engine's connect hints name what that engine alone needs; PostgreSQL and MySQL share the TLS one.
+    #[test]
+    fn each_engine_answers_a_failed_connect_with_its_own_hints() {
+        let [pg, mysql, mssql, oracle, mongo] = SourceType::ALL.map(SourceType::connect_hints);
+        for (hint, says) in [
+            (
+                pg.tls,
+                "or `tls.mode: require` to encrypt without verifying",
+            ),
+            (mssql.tls, "SQL Server forces TLS on the login handshake"),
+            (
+                oracle.tls,
+                "public CA in the bundle compiled into the driver (not the system trust store",
+            ),
+            (mongo.tls, "If the MongoDB server has no TLS"),
+            (pg.auth, "pg_hba.conf"),
+            (mysql.auth, "FLUSH PRIVILEGES"),
+            (mssql.auth, "GRANT SELECT ON dbo.tbl"),
+            (oracle.auth, "SELECT_CATALOG_ROLE"),
+            (mongo.auth, "?authSource=admin"),
+        ] {
+            assert!(hint.contains(says), "{says}: {hint}");
+        }
+        assert_eq!(pg.tls, mysql.tls);
     }
 
     #[test]

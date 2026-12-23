@@ -7,9 +7,10 @@ use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType,
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, resolve_checkpoint, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, MONGO_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, resolve_checkpoint, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
@@ -22,6 +23,10 @@ pub struct MongoEngine;
 impl EngineInterface for MongoEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Mongo
+    }
+
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MongoEngine
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
@@ -78,49 +83,39 @@ impl EngineInterface for MongoEngine {
         })
     }
 
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &CellRules::AS_READ
+    }
+
     fn open_change_stream(
         &self,
         url: &str,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Mongo {
-                canonical,
-                configured_tables,
-                keyed_tables,
-                resolved_grants,
-            } => {
-                if let Some(p) = cfg.checkpoint.as_deref() {
-                    Position::load(std::path::Path::new(p))?;
-                }
-                Ok(Box::new(
-                    super::cdc::MongoChangeStream::open(
-                        url,
-                        cfg.tls.as_ref(),
-                        cfg.checkpoint.as_deref(),
-                        *canonical,
-                        cfg.drain,
-                        configured_tables,
-                        keyed_tables,
-                        resolved_grants.as_deref(),
-                    )
-                    .map_err(|e| {
-                        if super::cdc::error_names_its_own_cause(&e) {
-                            e
-                        } else {
-                            with_setup_hint(e, MONGO_CDC_HINT)
-                        }
-                    })?,
-                ))
-            }
-            other @ (CdcEngineOpts::Mysql { .. }
-            | CdcEngineOpts::Postgres { .. }
-            | CdcEngineOpts::Mssql { .. }
-            | CdcEngineOpts::Oracle { .. }) => {
-                Err(opts_of_another_engine(SourceType::Mongo, other))
-            }
+        let opts = &cfg.opts;
+        if let Some(p) = cfg.checkpoint.as_deref() {
+            Position::load(std::path::Path::new(p))?;
         }
+        Ok(Box::new(
+            super::cdc::MongoChangeStream::open(
+                url,
+                cfg.tls.as_ref(),
+                cfg.checkpoint.as_deref(),
+                opts.canonical_json,
+                cfg.drain,
+                &opts.configured_tables,
+                &opts.keyed_tables,
+                opts.resolved_grants.as_deref(),
+            )
+            .map_err(|e| {
+                if super::cdc::error_names_its_own_cause(&e) {
+                    e
+                } else {
+                    with_setup_hint(e, MONGO_CDC_HINT)
+                }
+            })?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,

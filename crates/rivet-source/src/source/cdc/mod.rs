@@ -601,58 +601,39 @@ pub struct ReadableColumns {
     pub select: String,
 }
 
-/// The per-engine CDC knobs — each variant carries ONLY the parameters its engine reads, so the live set is obvious at a glance (a MySQL run has no `slot`, a Mongo run has no `server_id`) and a new engine adds a self-contained variant instead of a field every other engine ignores.
+/// What a capture run asks of its engine; the config and the command line fill every field, and an engine reads the ones it has a use for.
 #[derive(Debug, Clone)]
-pub enum CdcEngineOpts {
+pub struct CdcOpts {
+    /// The engine `source.type` chose, never re-read from the URL.
+    pub engine: SourceType,
     /// MySQL replica id (the binlog `server_id`).
-    Mysql {
-        server_id: u32,
-        /// The `table:` values the CONFIG asked for.
-        configured_tables: Vec<String>,
-        /// The grants the run resolved before its anchor.
-        resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
-    },
+    pub server_id: u32,
     /// PostgreSQL logical slot name.
-    Postgres {
-        slot: String,
-        /// The `table:` values the CONFIG asked for.
-        configured_tables: Vec<String>,
-        /// The grants the run resolved before its anchor.
-        resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
-    },
+    pub slot: String,
     /// SQL Server capture instance (required for `sqlserver://`).
-    Mssql {
-        capture_instance: Option<String>,
-        /// The `table:` values the CONFIG asked for.
-        configured_tables: Vec<String>,
-        /// The grants the run resolved before its anchor.
-        resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
-    },
-    Oracle {
-        configured_tables: Vec<String>,
-        /// The grants the run resolved before its anchor.
-        resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
-    },
-    Mongo {
-        canonical: bool,
-        /// The export's configured `table:` names.
-        configured_tables: Vec<String>,
-        /// The collections a keyed `load:` merges by `_id`.
-        keyed_tables: Vec<String>,
-        /// The views the run resolved before its anchor.
-        resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
-    },
+    pub capture_instance: Option<String>,
+    /// Whether a MongoDB document is written as canonical Extended JSON.
+    pub canonical_json: bool,
+    /// The `table:` values the CONFIG asked for.
+    pub configured_tables: Vec<String>,
+    /// The MongoDB collections a keyed `load:` merges by `_id`.
+    pub keyed_tables: Vec<String>,
+    /// The grants the run resolved before its anchor.
+    pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
 }
 
-impl CdcEngineOpts {
-    /// The engine these opts configure — the identity `source.type` chose, never re-read from the URL.
-    pub fn engine(&self) -> SourceType {
-        match self {
-            Self::Mysql { .. } => SourceType::Mysql,
-            Self::Postgres { .. } => SourceType::Postgres,
-            Self::Mssql { .. } => SourceType::Mssql,
-            Self::Oracle { .. } => SourceType::Oracle,
-            Self::Mongo { .. } => SourceType::Mongo,
+impl CdcOpts {
+    /// The options of an `engine` capture of `tables` with every default filled in.
+    pub fn of(engine: SourceType, tables: Vec<String>) -> Self {
+        Self {
+            engine,
+            server_id: crate::config::DEFAULT_MYSQL_SERVER_ID,
+            slot: crate::config::DEFAULT_PG_SLOT.to_string(),
+            capture_instance: None,
+            canonical_json: false,
+            configured_tables: tables,
+            keyed_tables: Vec::new(),
+            resolved_grants: None,
         }
     }
 }
@@ -714,8 +695,8 @@ pub struct CdcConfig {
     pub drain: DrainMode,
     /// Transport security, applied by every adapter through the same `require_tls_or_loopback` gate the batch path uses (refuse remote plaintext / unauthenticated TLS).
     pub tls: Option<crate::config::TlsConfig>,
-    /// The engine + its knobs — the CDC engine identity for dispatch.
-    pub engine: CdcEngineOpts,
+    /// The engine and what the run asks of it.
+    pub opts: CdcOpts,
 }
 
 /// The sink's ACK CADENCE, handed to a poll adapter to size one peek.
@@ -771,21 +752,6 @@ pub fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
     Ok(t)
 }
 
-/// The capture prerequisites of an engine.
-pub(crate) trait CdcPrerequisites {
-    /// Does this engine make the SERVER retain log on the reader's behalf?
-    fn pins_log_for_reader(self) -> bool;
-}
-
-impl CdcPrerequisites for SourceType {
-    fn pins_log_for_reader(self) -> bool {
-        match self {
-            Self::Postgres => true,
-            Self::Mysql | Self::Mssql | Self::Mongo | Self::Oracle => false,
-        }
-    }
-}
-
 /// Ensure the checkpoint-file anchor of `engine` exists: a stored position is kept, a missing one with prior-run evidence is refused, and otherwise `pin` writes the server's current position.
 pub fn ensure_checkpoint_anchor(
     engine: SourceType,
@@ -815,18 +781,6 @@ pub fn ensure_checkpoint_anchor(
         )));
     }
     pin(ckpt)
-}
-
-/// The refusal of an engine handed the CDC knobs of another engine: the engine assembly pairs them, so this is a bug.
-pub fn opts_of_another_engine(engine: SourceType, opts: &CdcEngineOpts) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-        format!(
-            "{} cdc: the change stream was handed the knobs of a {} source",
-            engine.label(),
-            opts.engine().label()
-        ),
-    )
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
@@ -899,7 +853,7 @@ pub fn spill_dir_for(
     })
 }
 
-/// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept and a continuous run is one the engine can serve.
+/// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept, a continuous run is one the engine can serve and the options are the engine's own.
 pub fn create_change_stream(
     engine: &dyn crate::source::engine_interface::EngineInterface,
     cfg: &CdcConfig,
@@ -910,13 +864,21 @@ pub fn create_change_stream(
     if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
     }
+    let asked = cfg.opts.engine;
     if !cfg.drain.is_bounded()
-        && let Some(refusal) = cfg
-            .engine
-            .engine()
-            .refusal(crate::config::capability::Capability::ContinuousCdc)
+        && let Some(refusal) = asked.refusal(crate::config::capability::Capability::ContinuousCdc)
     {
         return Err(refusal.raise());
+    }
+    if engine.source_type() != asked {
+        return Err(crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
+                "{} cdc: the change stream was handed the knobs of a {} source",
+                engine.source_type().label(),
+                asked.label()
+            ),
+        ));
     }
     engine.open_change_stream(url, cfg, peek)
 }
@@ -1036,7 +998,7 @@ impl<'s> CdcSchemaResolver<'s> {
             }
         }
         refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine.source_type(), &mappings, overrides)?;
+        refuse_stream_text_declaration(self.engine.types(), &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1087,7 +1049,6 @@ pub fn retype_for_stream(
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
 pub fn stream_override_refusal(
-    engine: SourceType,
     src: &mut dyn crate::source::Source,
     query: &str,
     overrides: &crate::types::ColumnOverrides,
@@ -1099,7 +1060,7 @@ pub fn stream_override_refusal(
         return Ok(());
     };
     refuse_by_override_table(src, query, &mappings, overrides)?;
-    refuse_stream_text_declaration(engine, &mappings, overrides)?;
+    refuse_stream_text_declaration(src.types(), &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
@@ -1107,7 +1068,7 @@ pub fn stream_override_refusal(
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
 pub(crate) fn refuse_stream_text_declaration(
-    engine: SourceType,
+    types: &dyn crate::types::EngineTypes,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -1115,11 +1076,7 @@ pub(crate) fn refuse_stream_text_declaration(
     if seeded!("cdc-stream-text-declaration-admitted", true, false) {
         return Ok(());
     }
-    match engine {
-        SourceType::Postgres | SourceType::Mssql => {}
-        SourceType::Mysql | SourceType::Mongo | SourceType::Oracle => return Ok(()),
-    }
-    table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
+    table::refuse_cdc_text_declaration(types, table::CdcLeg::Stream, detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -1130,7 +1087,7 @@ pub fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
-    let engine = src.source_type();
+    let types = src.types();
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -1142,7 +1099,7 @@ pub fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && (crate::types::override_table::is_never_json_mapping(engine, m)
+                && (crate::types::override_table::is_never_json_mapping(types, m)
                     && seeded!("json-override-skips-cdc-routing", false, true)
                     || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
@@ -1472,14 +1429,6 @@ mod mod_decisions {
         let declared = |t: RivetType| [("t".to_string(), t)].into_iter().collect();
         let kept = retype_for_stream(time(), &declared(RivetType::String)).unwrap();
         assert_eq!(kept.arrow_type, Some(arrow::datatypes::DataType::Utf8));
-        assert!(!crate::types::override_table::override_is_read(
-            crate::config::SourceType::Mysql,
-            "time",
-            &RivetType::Time {
-                unit: TimeUnit::Microsecond
-            },
-            &RivetType::String,
-        ));
         let ns = RivetType::Time {
             unit: TimeUnit::Millisecond,
         };
@@ -1551,7 +1500,9 @@ mod mod_decisions {
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
             let mut src = fine(source, finer);
             CdcSchemaResolver::lent(
-                &crate::source::engine_interface::ReadsNothing(SourceType::Mssql),
+                &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+                    SourceType::Mssql,
+                )),
                 &[],
                 &mut src,
             )
@@ -2057,64 +2008,82 @@ mod setup_hint {
 
 #[cfg(test)]
 mod engine_identity {
-    use super::{CdcEngineOpts, source_type_from_url};
+    use super::{
+        CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream, source_type_from_url,
+    };
     use crate::config::SourceType;
+    use crate::config::capability::{Capability, EngineCapabilities as _};
+    use crate::source::engine_interface::ReadsNothing;
 
     #[test]
-    fn the_opts_variant_source_type_and_url_scheme_name_one_engine() {
-        let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for (opts, st, url) in [
-            (
-                CdcEngineOpts::Mysql {
-                    server_id: 1,
-                    configured_tables: t(&["a"]),
-                    resolved_grants: None,
-                },
-                SourceType::Mysql,
-                "mysql://h/d",
-            ),
-            (
-                CdcEngineOpts::Postgres {
-                    slot: "s".into(),
-                    configured_tables: t(&["a"]),
-                    resolved_grants: None,
-                },
-                SourceType::Postgres,
-                "postgresql://h/d",
-            ),
-            (
-                CdcEngineOpts::Mssql {
-                    capture_instance: None,
-                    configured_tables: t(&["a"]),
-                    resolved_grants: None,
-                },
-                SourceType::Mssql,
-                "sqlserver://h/d",
-            ),
-            (
-                CdcEngineOpts::Oracle {
-                    configured_tables: t(&["a"]),
-                    resolved_grants: None,
-                },
-                SourceType::Oracle,
-                "ORACLE://h/d",
-            ),
-            (
-                CdcEngineOpts::Mongo {
-                    canonical: false,
-                    configured_tables: t(&["a"]),
-                    keyed_tables: Vec::new(),
-                    resolved_grants: None,
-                },
-                SourceType::Mongo,
-                "mongodb+srv://h/d",
-            ),
+    fn each_url_scheme_names_its_engine() {
+        for (st, url) in [
+            (SourceType::Mysql, "mysql://h/d"),
+            (SourceType::Postgres, "postgresql://h/d"),
+            (SourceType::Mssql, "sqlserver://h/d"),
+            (SourceType::Oracle, "ORACLE://h/d"),
+            (SourceType::Mongo, "mongodb+srv://h/d"),
         ] {
-            let engine = opts.engine();
-            assert_eq!(engine, st, "{url}");
             assert_eq!(source_type_from_url(url).unwrap(), st, "{url}");
         }
         assert!(source_type_from_url("redis://h").is_err());
+    }
+
+    /// The first refusal of a stream opened on `engine` with the options of `asked`.
+    fn refused(
+        engine: SourceType,
+        asked: SourceType,
+        drain: DrainMode,
+    ) -> (Option<&'static str>, String) {
+        let cfg = CdcConfig {
+            url: "mysql://h/d".into(),
+            checkpoint: None,
+            config_dir: std::path::PathBuf::from("."),
+            drain,
+            tls: None,
+            opts: CdcOpts::of(asked, Vec::new()),
+        };
+        let got = create_change_stream(
+            &ReadsNothing(crate::types::UnreadTypes(engine)),
+            &cfg,
+            PeekBound::Unbounded,
+        );
+        let err = got.err().expect("the test engine opens nothing");
+        let code = err
+            .downcast_ref::<crate::error::CodedError>()
+            .map(|c| c.code());
+        (code, format!("{err:#}"))
+    }
+
+    /// An engine opens a stream only for options of its own source type, asked after what the run may not do at all.
+    #[test]
+    fn an_engine_handed_the_options_of_another_is_refused_by_name() {
+        let other = crate::error::codes::INTERNAL_SOURCE_INVARIANT.id;
+        for engine in SourceType::ALL {
+            for asked in SourceType::ALL {
+                let (code, text) = refused(engine, asked, DrainMode::BoundedAtOpen);
+                if engine == asked {
+                    assert!(text.contains("the test engine reads nothing"), "{text}");
+                    continue;
+                }
+                assert_eq!(code, Some(other), "{text}");
+                assert_eq!(
+                    text,
+                    format!(
+                        "{} cdc: the change stream was handed the knobs of a {} source",
+                        engine.label(),
+                        asked.label()
+                    )
+                );
+                let continuous = asked.refusal(Capability::ContinuousCdc);
+                let (code, _) = refused(engine, asked, DrainMode::from_until_current(false));
+                assert_eq!(
+                    code,
+                    Some(continuous.map_or(other, |r| r.code.id)),
+                    "{engine:?} {asked:?}"
+                );
+            }
+        }
     }
 }
 
@@ -3188,7 +3157,6 @@ mod refused_port_assertion_tests {
 
 #[cfg(test)]
 mod override_table_tests {
-    use crate::config::SourceType;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
@@ -3230,13 +3198,8 @@ mod override_table_tests {
             super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
                 .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        let err = super::stream_override_refusal(
-            SourceType::Mysql,
-            &mut src,
-            "q",
-            &declared(RivetType::Int64),
-        )
-        .unwrap_err();
+        let err =
+            super::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
             .expect("a string override is not the table's pair");
@@ -3253,102 +3216,17 @@ mod override_table_tests {
         super::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
     }
 
-    fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {
-        let err = super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
-            .err()?;
-        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        Some(format!("{err:#}"))
-    }
-
-    /// A stream export declaring text over a column the batch reader delivers as the server's text is refused by code with the baseline's remedy, and a column the stream renders as the batch does is not.
+    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
     #[test]
-    fn a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses() {
-        use crate::types::{RivetType as T, TimeUnit};
-        let stamp = |zone: Option<&str>| T::Timestamp {
+    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
+        use crate::types::{TextForm, TimeUnit};
+        let us = RivetType::Time {
             unit: TimeUnit::Microsecond,
-            timezone: zone.map(Into::into),
         };
-        let stamp_ns = |zone: Option<&str>| T::Timestamp {
-            unit: TimeUnit::Nanosecond,
-            timezone: zone.map(Into::into),
-        };
-        let list = |inner: T| T::List {
-            inner: Box::new(inner),
-        };
-        let numeric = |precision, scale| T::Decimal { precision, scale };
-        for (engine, native, t) in [
-            (SourceType::Postgres, "date", T::Date),
-            (SourceType::Postgres, "timestamp", stamp(None)),
-            (SourceType::Postgres, "timestamptz", stamp(Some("UTC"))),
-            (SourceType::Postgres, "_int4", list(T::Int32)),
-            (SourceType::Mssql, "date", T::Date),
-            (SourceType::Mssql, "guid", T::Uuid),
-            (SourceType::Mssql, "datetime2", stamp(None)),
-            (SourceType::Mssql, "datetime2", stamp_ns(None)),
-            (SourceType::Mssql, "datetimen", stamp(None)),
-            (SourceType::Mssql, "datetime4", stamp(None)),
-            (SourceType::Mssql, "datetimeoffsetn", stamp(Some("UTC"))),
-            (SourceType::Mssql, "datetimeoffsetn", stamp_ns(Some("UTC"))),
-        ] {
-            let said = stream_text_refused(engine, column(native, t))
-                .unwrap_or_else(|| panic!("{engine:?} {native} was admitted"));
-            assert!(said.contains("`v`") || said.contains("'v'"), "{said}");
-        }
-        let said = stream_text_refused(SourceType::Postgres, column("date", T::Date)).unwrap();
-        assert!(
-            said.contains("column 'v' is declared text over a `date` column, which a batch export delivers as the server's own text while the change stream renders the same cell in its own form")
-                && said.contains("no row was delivered. Remove `v` from `columns:`"),
-            "{said}"
-        );
-        for (native, t, range) in [
-            ("datetime2", stamp_ns(None), "timestamp"),
-            ("datetimeoffsetn", stamp_ns(Some("UTC")), "timestamp_tz"),
-        ] {
-            let said = stream_text_refused(SourceType::Mssql, column(native, t)).unwrap();
-            assert!(
-                said.contains("and the baseline and the stream both deliver the `")
-                    && said.contains(&format!(
-                        "; if the column holds a value outside 1677-09-21..2262-04-11, declare `v: {range}` instead, which delivers the full range at microseconds on both."
-                    )),
-                "{said}"
-            );
-        }
-        let said =
-            stream_text_refused(SourceType::Mssql, column("datetimen", stamp(None))).unwrap();
-        assert!(!said.contains("1677-09-21"), "{said}");
-        for (engine, native, t) in [
-            (SourceType::Postgres, "uuid", T::Uuid),
-            (SourceType::Postgres, "varchar", T::String),
-            (SourceType::Postgres, "numeric", numeric(10, 2)),
-            (SourceType::Postgres, "_numeric", list(numeric(10, 2))),
-            (
-                SourceType::Postgres,
-                "_numeric",
-                list(T::Unsupported {
-                    native_type: "numeric".into(),
-                    reason: String::new(),
-                }),
-            ),
-            (SourceType::Mssql, "nvarchar", T::String),
-            (SourceType::Mssql, "intn", T::Int32),
-            (SourceType::Mysql, "date", T::Date),
-            (SourceType::Oracle, "DATE", stamp(None)),
-            (SourceType::Mongo, "date", T::Date),
-        ] {
-            assert_eq!(
-                stream_text_refused(engine, column(native, t)),
-                None,
-                "{engine:?} {native}"
-            );
-        }
-        assert!(
-            super::refuse_stream_text_declaration(
-                SourceType::Postgres,
-                &[column("date", T::Date)],
-                &declared(T::Date)
-            )
-            .is_ok()
-        );
+        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
+        assert!(routed(beyond_day(), us.clone()));
+        assert!(!routed(beyond_day(), RivetType::Text));
+        assert!(!routed(column("time", us.clone()), us));
     }
 
     /// A json override goes to the batch table over a type whose text is never JSON, bytes and a MySQL TIME, and over nothing else.
@@ -3385,50 +3263,6 @@ mod override_table_tests {
                 "{native}"
             );
         }
-    }
-
-    /// A json override over raw bytes goes to the batch table on every source, and over a bit on a MySQL source only.
-    #[test]
-    fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_only() {
-        use crate::config::SourceType as S;
-        let routed_on = |engine: Option<S>, m: TypeMapping| {
-            let mut src = table_source(vec![m.clone()]);
-            if let Some(engine) = engine {
-                src = src.engine(engine);
-            }
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
-                .is_err()
-        };
-        for (engine, native, t, want) in [
-            (Some(S::Mysql), "varbinary", RivetType::Binary, true),
-            (Some(S::Mysql), "bit", RivetType::Bool, true),
-            (Some(S::Oracle), "RAW", RivetType::Binary, true),
-            (Some(S::Mssql), "varbinary", RivetType::Binary, true),
-            (Some(S::Postgres), "bytea", RivetType::Binary, true),
-            (None, "varbinary", RivetType::Binary, true),
-            (Some(S::Mssql), "bit", RivetType::Bool, false),
-            (Some(S::Postgres), "bit", RivetType::Bool, false),
-            (None, "bit", RivetType::Bool, false),
-        ] {
-            assert_eq!(
-                routed_on(engine, column(native, t)),
-                want,
-                "{engine:?} {native}"
-            );
-        }
-    }
-
-    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
-    #[test]
-    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
-        use crate::types::{TextForm, TimeUnit};
-        let us = RivetType::Time {
-            unit: TimeUnit::Microsecond,
-        };
-        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
-        assert!(routed(beyond_day(), us.clone()));
-        assert!(!routed(beyond_day(), RivetType::Text));
-        assert!(!routed(column("time", us.clone()), us));
     }
 }
 

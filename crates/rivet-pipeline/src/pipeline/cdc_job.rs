@@ -4,9 +4,10 @@ use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
 use super::summary::RunSummary;
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::capability::EngineCapabilities as _;
+use crate::config::{Config, ExportConfig};
 use crate::error::Result;
-use crate::source::cdc::{CdcConfig, CdcEngineOpts, DrainMode};
+use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
 use crate::state::StateStore;
 
 /// The byte-rollover budget one export runs under.
@@ -250,7 +251,7 @@ fn file_anchor_of(
     export: &ExportConfig,
     config_path: &str,
 ) -> Option<(std::path::PathBuf, crate::state::ProgressKey, String)> {
-    if config.source.source_type == SourceType::Postgres {
+    if config.source.source_type.pins_log_for_reader() {
         return None;
     }
     let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
@@ -345,24 +346,6 @@ pub(super) fn record_file_anchor(
 /// The grants every part of a `columns_from: grants` run takes, read once before the anchor.
 pub(super) type RunGrants =
     std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>;
-
-/// What `until_current: false` means on `engine`, said in the continuous-model warning.
-fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
-    match engine {
-        crate::config::SourceType::Mysql => "blocks on the binlog and stays up until stopped",
-        crate::config::SourceType::Mongo => {
-            "blocks on the change stream awaiting events and stays up until stopped \
-             (it ends only if the stream is invalidated or closed)"
-        }
-        crate::config::SourceType::Postgres
-        | crate::config::SourceType::Mssql
-        | crate::config::SourceType::Oracle => concat!(
-            "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
-            "this engine it is one unbounded pass, not a daemon; run it under ",
-            "a supervisor that restarts it, or use the scheduler model instead",
-        ),
-    }
-}
 
 /// Read the account's grants once for a `columns_from: grants` MySQL, PostgreSQL, SQL Server, Oracle or MongoDB CDC run.
 pub fn resolve_grants(
@@ -762,63 +745,30 @@ fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
     }
 }
 
-/// The MongoDB engine options of a CDC run.
-fn mongo_engine_opts(
-    engines: crate::source::engine_interface::Engines,
-    config: &Config,
-    export: &ExportConfig,
-    configured_tables: Vec<String>,
-    resolved_grants: Option<RunGrants>,
-) -> CdcEngineOpts {
-    CdcEngineOpts::Mongo {
-        canonical: config
-            .source
-            .mongo
-            .as_ref()
-            .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
-        configured_tables,
-        keyed_tables: (engines.of)(config.source.source_type).cdc_keyed_tables(config, export),
-        resolved_grants,
-    }
-}
-
-/// The engine-specific options of a CDC capture, from the config and the tables it routes.
-fn cdc_engine_opts(
+/// The options of a CDC capture, from the config and the tables it routes.
+fn cdc_opts(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     cdc: &crate::config::CdcExportConfig,
     configured_tables: Vec<String>,
-    grants: Option<RunGrants>,
-) -> CdcEngineOpts {
-    match config.source.source_type {
-        crate::config::SourceType::Mysql => CdcEngineOpts::Mysql {
-            server_id: cdc
-                .server_id
-                .unwrap_or(crate::config::DEFAULT_MYSQL_SERVER_ID),
-            configured_tables,
-            resolved_grants: grants,
-        },
-        crate::config::SourceType::Postgres => CdcEngineOpts::Postgres {
-            slot: cdc
-                .slot
-                .clone()
-                .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string()),
-            configured_tables,
-            resolved_grants: grants,
-        },
-        crate::config::SourceType::Mssql => CdcEngineOpts::Mssql {
-            capture_instance: cdc.capture_instance.clone(),
-            configured_tables,
-            resolved_grants: grants,
-        },
-        crate::config::SourceType::Oracle => CdcEngineOpts::Oracle {
-            configured_tables,
-            resolved_grants: grants,
-        },
-        crate::config::SourceType::Mongo => {
-            mongo_engine_opts(engines, config, export, configured_tables, grants)
-        }
+    resolved_grants: Option<RunGrants>,
+) -> CdcOpts {
+    let engine = config.source.source_type;
+    let defaults = CdcOpts::of(engine, configured_tables);
+    CdcOpts {
+        server_id: cdc.server_id.unwrap_or(defaults.server_id),
+        slot: cdc.slot.clone().unwrap_or(defaults.slot),
+        capture_instance: cdc.capture_instance.clone(),
+        canonical_json: config
+            .source
+            .mongo
+            .as_ref()
+            .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
+        keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
+        resolved_grants,
+        engine: defaults.engine,
+        configured_tables: defaults.configured_tables,
     }
 }
 
@@ -907,7 +857,7 @@ fn run_cdc_inner(
     let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
-        let shape = continuous_shape(config.source.source_type);
+        let shape = config.source.source_type.continuous_shape();
         log::warn!(
             concat!(
                 "cdc: `until_current: false` opts into the continuous model, which on {:?} {}. ",
@@ -944,7 +894,7 @@ fn run_cdc_inner(
                     .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir)),
                 drain: DrainMode::from_until_current(cdc.until_current),
                 tls: config.source.tls.clone(),
-                engine: cdc_engine_opts(
+                opts: cdc_opts(
                     engines,
                     config,
                     export,
@@ -1873,10 +1823,10 @@ mod tests {
     fn the_continuous_model_is_described_by_the_engine_that_runs_it() {
         use crate::config::SourceType as S;
         assert_eq!(
-            continuous_shape(S::Mysql),
+            S::Mysql.continuous_shape(),
             "blocks on the binlog and stays up until stopped"
         );
-        let mongo = continuous_shape(S::Mongo);
+        let mongo = S::Mongo.continuous_shape();
         assert!(
             mongo.starts_with("blocks on the change stream awaiting events")
                 && mongo.ends_with("(it ends only if the stream is invalidated or closed)"),
@@ -1884,7 +1834,8 @@ mod tests {
         );
         for engine in [S::Postgres, S::Mssql, S::Oracle] {
             assert!(
-                continuous_shape(engine)
+                engine
+                    .continuous_shape()
                     .starts_with("removes the open-time ceiling but STILL EXITS ON CATCH-UP"),
                 "{engine:?}"
             );

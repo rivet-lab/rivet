@@ -9,7 +9,7 @@
 //! this file covers the "no panic on pathological inputs" subset that runs
 //! inside regular `cargo test`.
 
-use rivet::config::{Config, resolve_vars};
+use rivet_config::facade::config::{Config, resolve_vars};
 
 #[test]
 fn pathological_yaml_does_not_panic() {
@@ -42,16 +42,16 @@ fn pathological_yaml_does_not_panic() {
 
 #[test]
 fn pathological_placeholder_inputs_do_not_panic() {
-    let inputs: &[&str] = &[
-        "",
-        "${",
-        "${}",
-        "${A",
-        "${A}${B}${C}${D}",
-        "prefix ${NO_CLOSE and ${OTHER} tail",
-        "${",
-        "${nested ${value}}",
-        "${🚀}",
+    let inputs: &[(&str, Option<&str>)] = &[
+        ("", Some("")),
+        ("${", Some("${")),
+        ("${}", Some("")),
+        ("${A", Some("${A")),
+        ("${A}${B}${C}${D}", Some("abcd")),
+        ("prefix ${NO_CLOSE and ${OTHER} tail", None),
+        ("${", Some("${")),
+        ("${nested ${value}}", Some("?}")),
+        ("${🚀}", None),
     ];
     let mut params = std::collections::HashMap::new();
     params.insert("A".into(), "a".into());
@@ -61,7 +61,8 @@ fn pathological_placeholder_inputs_do_not_panic() {
     params.insert("OTHER".into(), "o".into());
     params.insert("nested ${value".into(), "?".into()); // keys are literal
 
-    for s in inputs {
-        let _ = resolve_vars(s, Some(&params));
+    for (input, resolved) in inputs {
+        let got = resolve_vars(input, Some(&params)).ok();
+        assert_eq!(got.as_deref(), *resolved, "{input}");
     }
 }

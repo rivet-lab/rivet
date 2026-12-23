@@ -237,7 +237,7 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_oracle_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(SourceType::Oracle, &cases);
+    let wrong = wrong_rows(&crate::source::oracle::OracleEngine, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),

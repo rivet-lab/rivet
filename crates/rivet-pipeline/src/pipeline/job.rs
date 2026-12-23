@@ -4,7 +4,6 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{DiagnosticLevel, ExtractionStrategy, ResolvedRunPlan, validate_plan};
 use crate::source::mysql_wire::zero_date_warning;
-use crate::sql::dialect::SqlEngine;
 use crate::state::{ProgressClaim, StateStore};
 
 use super::BatchRunner;
@@ -779,7 +778,7 @@ fn reconcile_source_count(
         return None;
     }
 
-    let engine = plan.sql_engine().unwrap_or(SqlEngine::Postgres);
+    let engine = crate::sql::dialect::spelled_dialect(plan.source.source_type);
     let count_sql = crate::sql::select_over(
         engine,
         &crate::sql::count_expr(engine, None),
@@ -4599,7 +4598,7 @@ mod harm_bracket_tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     static TEMP_FILES: AtomicI64 = AtomicI64::new(0);
-    const NOTHING: ReadsNothing = ReadsNothing(SourceType::Postgres);
+    const NOTHING: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
 
     /// A PostgreSQL engine whose every connect reports 500 more temp files than the one before.
     struct Spilling;
@@ -4607,6 +4606,10 @@ mod harm_bracket_tests {
     impl EngineInterface for Spilling {
         fn source_type(&self) -> SourceType {
             SourceType::Postgres
+        }
+
+        fn types(&self) -> &dyn crate::types::EngineTypes {
+            &crate::types::UnreadTypes(SourceType::Postgres)
         }
 
         fn init(&self) -> crate::source::init::InitEngine {
@@ -4666,6 +4669,10 @@ mod harm_bracket_tests {
 
         fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> crate::error::Result<()> {
             NOTHING.ensure_cdc_anchor(anchor)
+        }
+
+        fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {
+            NOTHING.cdc_cell_rules()
         }
 
         fn open_change_stream(

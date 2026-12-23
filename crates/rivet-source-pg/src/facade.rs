@@ -15,17 +15,12 @@ pub mod source {
         };
         pub mod cdc {
             pub use crate::source::postgres::cdc::{
-                Domains, drop_slot, parse_test_decoding, pg_slot_missing_refusal, slot_exists,
+                Domains, drop_slot, parse_test_decoding, slot_exists,
             };
         }
         pub mod column_grants {
             pub use crate::source::postgres::column_grants::{
                 readable_columns, readable_columns_of,
-            };
-        }
-        pub mod slot_retention {
-            pub use crate::source::postgres::slot_retention::{
-                PG_RETAINED_WAL_FAIL_BYTES, mib, pg_foreign_slots_warning, pg_retained_wal_warning,
             };
         }
     }

@@ -25,7 +25,7 @@ cargo test
 # → example: cargo test: ~1360 passed, ~60 ignored (~32 suites, ~3s) — counts drift; check your local footer
 ```
 
-Each integration file under `tests/` maps to one domain:
+Each integration file under `tests/` or `crates/*/tests/` maps to one domain:
 
 | File | Domain | QA backlog task |
 |------|--------|-----------------|

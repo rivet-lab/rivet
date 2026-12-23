@@ -293,7 +293,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 17 -> 26 (2026-10-07): three open-defect rows (P-18, P-22, an edited query filter) are
     // pinned on PostgreSQL only; their MySQL, SQL Server and Oracle cells are gaps.
     // Lowered 26 -> 0 (2026-10-08): Oracle cells through the shared generators, the three open-defect rows on every SQL engine, the shared-name range cell on the second Oracle instance.
-    ("docs/mode-transition-matrix.yaml", 0),
+    // Raised 0 -> 4 (2026-12-23): incremental_login_picks_another_schema, an open defect that skips rows, has no cell on the four SQL engines (owner 2026-12-23).
+    ("docs/mode-transition-matrix.yaml", 4),
     // Operator contract: the 2026-10-07 CLI sweep by hand, one row per finding, each cell
     // asserting the correct behaviour (open defects acknowledged in known_red.py).
     // Lowered 46 -> 4 (round two): the four that stay are the Oracle and MongoDB cells of the two
