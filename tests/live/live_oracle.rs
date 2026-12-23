@@ -1693,6 +1693,34 @@ fn check_reads_a_query_cursor_range_from_the_query() {
     );
 }
 
+/// `rivet check` reports the row count, row width and key index the Oracle catalog holds.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_reports_the_catalog_facts_of_an_oracle_table() {
+    let _oracle = needs::<Oracle>();
+    let t = seed_oracle_numeric_table(10);
+    ora_exec(&format!(
+        "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{}'); END;",
+        t.name()
+    ));
+    let facts = |column: &str| {
+        let check = Rig::oracle_batch(t.name())
+            .mode("incremental")
+            .export_line(&format!("cursor_column: {column}"))
+            .run_after(&["check", "--json"], &[], Pairing::SameRefusal)
+            .preflight;
+        let d: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        let d = &d["diagnostic"];
+        (
+            d["row_estimate"].as_i64(),
+            d["avg_row_bytes"].as_i64().is_some_and(|n| n > 0),
+            d["uses_index"].as_bool(),
+        )
+    };
+    assert_eq!(facts("ID"), (Some(10), true, Some(true)));
+    assert_eq!(facts("NAME"), (Some(10), true, Some(false)));
+}
+
 /// `rivet init <init_args> -o rivet.yaml` then `rivet run`, both asserted green; returns the dir and the scaffold.
 fn init_and_run(init_args: &[&str]) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();

@@ -153,6 +153,11 @@ fn oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal() {
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
 
+/// The checkpoint file as JSON.
+fn checkpoint(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_resume_captures_only_new_changes() {
@@ -160,12 +165,24 @@ fn oracle_cdc_resume_captures_only_new_changes() {
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cres", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
+    let low_water = || {
+        checkpoint(&ckpt)["low_water"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    let anchored = low_water();
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
     ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
     let out1 = d.path().join("out1");
     rig(&t, &ckpt, &out1).run_ok();
     assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert"), (2, "insert")]));
+    assert!(
+        low_water() > anchored,
+        "a run that delivered changes moves the redo it reads next forward"
+    );
 
     ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", t.name()));
     ora_exec(&format!("UPDATE {} SET v = 11 WHERE id = 1", t.name()));
@@ -584,9 +601,7 @@ fn oracle_cdc_anchor_under_concurrent_commits_never_records_low_water_zero() {
         .map(|i| {
             let ckpt = d.path().join(format!("cdc{i}.ckpt"));
             rig(&t, &ckpt, &d.path().join(format!("out{i}"))).run_ok();
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-            v["low_water"].as_str().unwrap().to_string()
+            checkpoint(&ckpt)["low_water"].as_str().unwrap().to_string()
         })
         .collect();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
