@@ -206,6 +206,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `fuzz.rs` | the `rivet` binary crate, behind feature `fuzzing` (it names engine modules, which Rule 7 keeps out of `rivet-pipeline`) | none | engine items `fuzz.rs:31` (`source::postgres::cdc`), `:39` (`source::mongo::cdc`), `:63` (`preflight::table_from_simple_query`, `preflight/postgres.rs:247`); `:76` (`pipeline::strip_chunked_recovery_hint`); `lib.rs` gates it with `#[cfg(feature = "fuzzing")]` | 6 |
 | `error.rs` | `rivet-core` | `categorize_source_error` and `source_error_hint` move in from `preflight`; the `#[cfg(test)]` `error::assert_coded` moves behind the testkit seam | crate table (*Decision*) | 1 |
 | `engine.rs` | `rivet-core` | none | crate table (`SourceType` and its pure methods) | 1 |
+| `change_order.rs` | `rivet-core` | moved from `source/cdc/order.rs` | code edges: none; read by `config/capability.rs` (layer 2) and by the target crates, which name no source module for it | ADR-0042 closing (2026-12-22) |
 | `scalar.rs` | `rivet-core` | none | crate table | 1 |
 | `secret.rs` | `rivet-core` | none | crate table (`Secret`); it uses `redact` and `url_text` (their rows) | 1 |
 | `sql.rs` | `rivet-core` | none | crate table (the SQL dialect); `sql/dialect.rs` imports `SourceType` from `engine` | 1 |

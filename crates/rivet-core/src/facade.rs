@@ -4,6 +4,12 @@ pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe};
 }
+pub mod change_order {
+    pub use crate::change_order::{
+        Dialect, Key, MONGO, MYSQL, ORACLE, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
+        clickhouse_legacy_refusal, clickhouse_version_expr, key,
+    };
+}
 pub mod engine {
     pub use crate::engine::SourceType;
     pub use crate::{enum_with_all, enum_with_variant_names};

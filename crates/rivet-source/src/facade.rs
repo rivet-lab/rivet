@@ -56,12 +56,6 @@ pub mod source {
                 table_matches,
             };
         }
-        pub mod order {
-            pub use crate::source::cdc::order::{
-                Dialect, Key, MONGO, MYSQL, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
-                clickhouse_legacy_refusal, clickhouse_version_expr, key,
-            };
-        }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
                 GuardUnit, MovedIn, PartitionGuard, split_move,
