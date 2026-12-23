@@ -273,7 +273,9 @@ Steps 1 to 6 hold on `main` at 0952ff34 and their rows are removed: the engine c
 
 33 tests ran on both builds apart from that set, and their result is in the PR that adds this section: the back-off under load, the PostgreSQL standby, the all-stops debris tables and the open defects.
 
-Not covered: the BigQuery and Snowflake cells, the checks that need the DuckDB extensions, the SQL Server availability group and readable secondary, the Oracle `latin1` name cell, the 1M-row pressure test, and two cells that need a Google credential. The comparison with release 0.34.0 is separate: it grades changes made before the split.
+The BigQuery cells ran against live BigQuery: 73 tests pass on both builds, and the exit codes of their 356 calls are equal. The tests check the loaded tables; the tables of the two builds were not compared with each other.
+
+Not covered: the Snowflake cells, the checks that need the DuckDB extensions, the SQL Server availability group and readable secondary, the Oracle `latin1` name cell, the 1M-row pressure test, and two cells that need a Google credential. The comparison with release 0.34.0 is separate: it grades changes made before the split.
 
 ## Relation to other ADRs
 
