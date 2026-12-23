@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
 };
@@ -91,6 +92,9 @@ pub trait EngineInterface: Sync {
 
     /// Ensure the change stream's resume anchor exists.
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()>;
+
+    /// What this engine's change stream does to a captured cell before it is built.
+    fn cdc_cell_rules(&self) -> &'static CellRules;
 
     /// This engine's change stream for `cfg` at the resolved `url`, after the shared open checks passed.
     fn open_change_stream(
@@ -290,6 +294,10 @@ impl EngineInterface for ReadsNothing {
         Err(anyhow::Error::new(std::io::Error::other(
             "the test engine reads nothing",
         )))
+    }
+
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &CellRules::AS_READ
     }
 
     fn open_change_stream(

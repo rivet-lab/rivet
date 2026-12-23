@@ -77,9 +77,9 @@ pub mod source {
         }
         pub mod value {
             pub use crate::source::cdc::value::{
-                CellRefusal, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE, build_column,
-                cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix, prints_stamp_text,
-                stamp_iso_nanos, stamp_text,
+                CellRefusal, CellRules, MysqlCellFix, RivetValue, WireLabels, ZERO_DATE,
+                build_column, cells_checksum, is_buildable, iso_nanos_zone, mysql_cell_fix,
+                prints_stamp_text, stamp_iso_nanos, stamp_text,
             };
         }
         pub mod sink {

@@ -32,6 +32,38 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         repeats: "",
     };
 
+/// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: crate::source::cdc::value::mysql_cell_fix,
+        reprints: |_| false,
+        text: batch_text,
+    };
+
+/// A date or datetime as the batch export's text of it, every other cell untouched.
+fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    use chrono::{Datelike, Timelike};
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match v {
+        RivetValue::DateTime(d) => {
+            seeded!(
+                "cdc-timestamp-text-is-the-batch-text",
+                RivetValue::DateTime(d),
+                RivetValue::Bytes(
+                    crate::types::mysql_datetime_text(
+                        (d.year(), d.month(), d.day()),
+                        (d.hour(), d.minute(), d.second()),
+                        d.nanosecond() / 1_000,
+                    )
+                    .into_bytes()
+                )
+            )
+        }
+        v => v,
+    }
+}
+
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,

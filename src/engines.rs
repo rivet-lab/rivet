@@ -53,6 +53,7 @@ pub mod without_oracle {
     use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
     use crate::error::Result;
     use crate::source::Source;
+    use crate::source::cdc::value::CellRules;
     use crate::source::cdc::{
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
@@ -124,6 +125,10 @@ pub mod without_oracle {
             ensure_checkpoint_anchor(SourceType::Oracle, anchor.checkpoint, anchor.prior, |_| {
                 Err(oracle_feature_missing())
             })
+        }
+
+        fn cdc_cell_rules(&self) -> &'static CellRules {
+            &CellRules::AS_READ
         }
 
         fn open_change_stream(
@@ -338,6 +343,9 @@ mod without_oracle_tests {
 #[cfg(test)]
 #[cfg(feature = "oracle")]
 mod override_table_tests;
+
+#[cfg(test)]
+mod cdc_cell_rules_tests;
 
 #[cfg(test)]
 mod column_grants_dispatch_tests {

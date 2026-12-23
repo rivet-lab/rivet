@@ -7,6 +7,7 @@ use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType,
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
     ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
@@ -79,6 +80,10 @@ impl EngineInterface for OracleEngine {
             anchor.prior,
             |ckpt| super::cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
         )
+    }
+
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &super::cdc::CELL_RULES
     }
 
     fn open_change_stream(
