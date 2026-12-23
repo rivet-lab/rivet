@@ -3,10 +3,11 @@
 use super::{RunSummary, commit};
 use crate::error::Result;
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
-use crate::source::mongo::MongoSource;
+use crate::source::engine_interface::{Engines, KeyRange};
 use crate::state::StateStore;
 
 pub(crate) fn run_mongo_parallel(
+    engines: Engines,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: &StateStore,
@@ -22,21 +23,13 @@ pub(crate) fn run_mongo_parallel(
         ))
     })?;
 
-    let (ranges, pinned) = {
-        let mut probe = MongoSource::connect(
-            url.expose(),
-            plan.source.tls.as_ref(),
-            plan.source.mongo.as_ref(),
-        )?;
-        if let Some(incarnation) = plan.collection_incarnation.as_deref() {
-            probe.pin_incarnation(collection, incarnation);
-        }
-        probe.confirm_collection(collection)?;
-        (
-            probe.sample_id_ranges(collection, parallel)?,
-            probe.pinned(),
-        )
-    };
+    let ranges = (engines.of)(plan.source.source_type).split_key_ranges(
+        url.expose(),
+        &plan.source,
+        collection,
+        plan.collection_incarnation.as_deref(),
+        parallel,
+    )?;
     log::info!(
         "export '{}': parallel `_id`-range read — {} range(s), page size {}",
         plan.export_name,
@@ -54,11 +47,10 @@ pub(crate) fn run_mongo_parallel(
 
     let (shared_dest, shared_ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let fan = super::fan_in::FanIn::default();
+    let range_count = ranges.len();
     std::thread::scope(|s| {
-        for (w, range) in ranges.iter().enumerate() {
+        for (w, range) in ranges.into_iter().enumerate() {
             let (url, key_plan, stamp, ext, fan_r) = (&url, &key_plan, &stamp, &shared_ext, &fan);
-            let pinned = pinned.clone();
-            let (lo, hi) = (range.0.clone(), range.1.clone());
             let dest = std::sync::Arc::clone(&shared_dest);
             fan.spawn(s, format!("worker {w}"), move || {
                 range_worker_pages(
@@ -68,9 +60,7 @@ pub(crate) fn run_mongo_parallel(
                     kp,
                     stamp,
                     w,
-                    lo,
-                    hi,
-                    pinned,
+                    range,
                     dest,
                     ext,
                     fan_r,
@@ -105,7 +95,7 @@ pub(crate) fn run_mongo_parallel(
     log::info!(
         "export '{}': parallel complete — {} range(s), {} rows",
         plan.export_name,
-        ranges.len(),
+        range_count,
         summary.total_rows
     );
 
@@ -120,22 +110,14 @@ fn range_worker_pages(
     kp: &KeysetPlan,
     stamp: &str,
     worker: usize,
-    lo: mongodb::bson::Bson,
-    hi: mongodb::bson::Bson,
-    pinned: std::collections::HashMap<String, Vec<u8>>,
+    range: Box<dyn KeyRange>,
     dest: std::sync::Arc<Box<dyn crate::destination::Destination>>,
     ext: &str,
     fan: &super::fan_in::FanIn,
 ) -> Result<()> {
     #[expect(clippy::as_conversions)]
     let unit = commit::UnitId::Chunk(worker as i64);
-    let src = MongoSource::connect(url, plan.source.tls.as_ref(), plan.source.mongo.as_ref())?
-        .with_id_range(lo, hi);
-    let mut src = seeded!(
-        "mongo-parallel-worker-pins-its-own-uuid",
-        src,
-        src.with_pinned(pinned)
-    );
+    let mut src = range.open(url)?;
 
     let mut last: Option<String> = None;
     let mut page = 0usize;
@@ -156,7 +138,7 @@ fn range_worker_pages(
             plan.export_name, stamp, worker, page, ext
         );
         let (parts, p) = super::unit_driver::drive_page(
-            &mut src,
+            &mut *src,
             plan,
             super::unit_driver::PageSpec {
                 key_plan,
