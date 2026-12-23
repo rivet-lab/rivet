@@ -17,17 +17,19 @@ fn reserved_column_is_refused(e: SqlEngine, kind: WarehouseKind, column: &str) {
         SqlEngine::Mysql => ("BOOLEAN", ["0", "1"]),
         SqlEngine::Mssql => ("BIT", ["0", "1"]),
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => ("BIT", ["0", "1"]),
+        SqlEngine::Oracle => ("NUMBER(1)", ["0", "1"]),
     };
+    let (key, cell) = (e.int64(), e.col(column));
     let (table, _guard) = e.create(
         "rsv",
-        &format!("id BIGINT PRIMARY KEY, {column} {ty}, v INT"),
+        &format!("id {key} PRIMARY KEY, {cell} {ty}, v {key}"),
     );
     w.adopt(&table);
-    e.exec(&format!(
-        "INSERT INTO {table} (id, {column}, v) VALUES (1, {}, 10), (2, {}, 20)",
-        flags[0], flags[1]
-    ));
+    for (id, flag) in [(1, flags[0]), (2, flags[1])] {
+        e.exec(&format!(
+            "INSERT INTO {table} (id, {cell}, v) VALUES ({id}, {flag}, {id}0)"
+        ));
+    }
     let rig = reserved_rig(&w, e, &table, false);
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);
@@ -53,10 +55,26 @@ fn reserved_column_is_refused(e: SqlEngine, kind: WarehouseKind, column: &str) {
     rig.run_ok();
     w.load(&rig);
     assert_eq!(
-        w.pairs(&rig, &table, "id", "v", false, false),
+        w.pairs(
+            &rig,
+            &table,
+            &landed(e, "id"),
+            &landed(e, "v"),
+            false,
+            false
+        ),
         vec![(1, 10), (2, 20)],
         "`mode: full` delivers the rows the incremental load refused"
     );
+}
+
+/// The unquoted column `name` as `e`'s catalog spells it, which is how it lands.
+fn landed(e: SqlEngine, name: &str) -> String {
+    if e.folds_upper() {
+        name.to_uppercase()
+    } else {
+        name.to_string()
+    }
 }
 
 /// The incremental rig of `table` into `w`, keyed on `id`, with the oracle off (`UNGRADED`); a base-and-buffer layout when `base` is set.
@@ -65,7 +83,7 @@ fn reserved_rig(w: &Warehouse, e: SqlEngine, table: &str, base: bool) -> Rig {
     let rig = if base {
         w.shape_base_buffer(rig, "id")
     } else {
-        w.shape(rig, "id")
+        w.shape(rig, &landed(e, "id"))
     };
     rig.no_oracle(UNGRADED)
 }
@@ -179,7 +197,7 @@ fn reserved_column_is_refused_by_compact_into_snowflake_mssql() {
     );
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -200,6 +218,14 @@ fn reserved_column_is_refused_into_clickhouse_mysql() {
 fn reserved_column_is_refused_into_clickhouse_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     reserved_column_is_refused_into_clickhouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reserved_column_is_refused_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    reserved_column_is_refused_into_clickhouse(SourceType::Oracle)
 }
 
 #[test]
@@ -223,6 +249,14 @@ fn reserved_column_is_refused_into_bigquery_mssql() {
     reserved_column_is_refused_into_bigquery(SourceType::Mssql)
 }
 
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reserved_column_is_refused_into_bigquery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    reserved_column_is_refused_into_bigquery(SourceType::Oracle)
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_snowflake_postgres() {
@@ -242,6 +276,14 @@ fn reserved_column_is_refused_into_snowflake_mysql() {
 fn reserved_column_is_refused_into_snowflake_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     reserved_column_is_refused_into_snowflake(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn reserved_column_is_refused_into_snowflake_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    reserved_column_is_refused_into_snowflake(SourceType::Oracle)
 }
 
 // @generated end

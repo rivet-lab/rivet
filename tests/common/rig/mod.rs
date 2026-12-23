@@ -1085,6 +1085,34 @@ impl Drop for MssqlCdcTable {
 }
 
 impl CdcScenario {
+    /// `kind`'s scenario over `(id, v)` shaped by `shape`, with `1..=rows` at the source before anything is anchored; a warehouse table gets a name of its own.
+    pub fn seeded(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
+        const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+        let by_id = |rig: Rig, _: &str| shape(rig, "id");
+        let mut scn = match super::LiveSource::of(kind) {
+            super::LiveSource::Sql(super::SqlEngine::Pg) => {
+                return Self::pg_seeded_with(label, COLS, 1..=rows, by_id);
+            }
+            super::LiveSource::Sql(super::SqlEngine::Mysql) => Self::mysql_with(label, COLS, by_id),
+            super::LiveSource::Sql(super::SqlEngine::Mssql) => Self::mssql_with(label, COLS, by_id),
+            #[cfg(feature = "oracle")]
+            super::LiveSource::Sql(super::SqlEngine::Oracle) => Self::oracle_with(label, by_id),
+            super::LiveSource::Mongo => {
+                let collection = super::unique_name(label);
+                Self::mongo_collection_with(label, &collection, |rig, _| shape(rig, "_id"))
+            }
+        };
+        for id in 1..=rows {
+            scn.insert(id);
+        }
+        scn
+    }
+
     /// `cols` is the column spec, e.g. `"id INT PRIMARY KEY, v BIGINT"`.
     pub fn mysql(label: &str, cols: &str) -> Self {
         let s = Self::mysql_with(label, cols, |r, _| r);

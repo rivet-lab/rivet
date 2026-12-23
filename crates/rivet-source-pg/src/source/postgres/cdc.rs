@@ -18,6 +18,18 @@ use crate::source::postgres::td_line::{
     self, split_qualified_ident, split_top_level_commas, utf8_len,
 };
 
+/// How a PostgreSQL transaction buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "pg",
+        subject: "a single transaction",
+        unit: "transaction",
+        label: "pg-tx",
+        repeats: " Expect this line once per peek until the sink acks past the commit: a \
+                  slot peek does not consume, so an un-acked transaction is re-read (and \
+                  re-spilled) on the next pass.",
+    };
+
 /// The type a column holds now: its label, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnNow {
@@ -789,7 +801,7 @@ impl PgChangeStream {
         })?;
         self.refuse_grants_moved()?;
         let n_rows = rows.len();
-        let mut tx = TxBuffer::new(crate::config::SourceType::Postgres, self.spill_dir.clone());
+        let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         let mut stopped_to_spool = false;
         let mut yielded_any = false;
         for r in rows {
@@ -2566,6 +2578,24 @@ fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
 
 #[cfg(test)]
 mod tests {
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "pg",
+                "a single transaction",
+                "transaction",
+                "pg-tx",
+                " Expect this line once per peek until the sink acks past the commit: a \
+                  slot peek does not consume, so an un-acked transaction is re-read (and \
+                  re-spilled) on the next pass.",
+            ]
+        );
+    }
+
     /// A failed slot drop is retried, pausing once per retry, until it succeeds.
     #[test]
     fn a_slot_drop_that_fails_then_succeeds_is_retried_until_it_does() {

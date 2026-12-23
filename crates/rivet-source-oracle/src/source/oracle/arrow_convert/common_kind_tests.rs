@@ -453,7 +453,7 @@ fn only_a_number_of_the_text_kind_is_labelled_plain_decimal() {
 fn an_override_wins_over_the_kind() {
     let overrides = ColumnOverrides::from([("c".to_string(), dec(18, 2))]);
     let got = crate::types::resolve_column(
-        crate::config::SourceType::Oracle,
+        &crate::source::oracle::OracleEngine,
         &overrides,
         "c",
         "number(10,0)",

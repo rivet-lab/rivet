@@ -193,8 +193,7 @@ fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + toxiproxy"]
 fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
-    let _guard_toxi = toxiproxy_guard();
-    let (mysql, toxi) = needs::<(MysqlCdc, Toxiproxy)>();
+    let (mysql, toxi) = needs::<(MysqlCdc, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     let d = tempfile::tempdir().unwrap();
@@ -319,8 +318,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
 #[test]
 #[ignore = "live: requires docker compose --profile cdc mysql-cdc + fake-gcs + toxiproxy"]
 fn gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber() {
-    let _guard_toxi = toxiproxy_guard();
-    let (_mysql, (gcs, toxi)) = needs::<(MysqlCdc, (FakeGcs, Toxiproxy))>();
+    let (_mysql, (gcs, toxi)) = needs::<(MysqlCdc, (FakeGcs, Alone<Toxiproxy>))>();
     let front = ensure_toxi_front(&toxi, &gcs);
     let direct = gcs.url();
 

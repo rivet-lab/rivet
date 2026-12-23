@@ -639,24 +639,24 @@ fn a_stored_cursor_on_another_destination_is_refused_oracle() {
     a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Destination);
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn nullable_cursor_is_refused_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     nullable_cursor_is_refused(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn nullable_cursor_is_refused_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     nullable_cursor_is_refused(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn nullable_cursor_is_refused_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     nullable_cursor_is_refused(sql(SourceType::Mssql))
@@ -664,28 +664,28 @@ fn nullable_cursor_is_refused_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn nullable_cursor_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     nullable_cursor_is_refused(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn unrenderable_cursor_is_refused_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     unrenderable_cursor_is_refused(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn unrenderable_cursor_is_refused_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     unrenderable_cursor_is_refused(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn unrenderable_cursor_is_refused_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     unrenderable_cursor_is_refused(sql(SourceType::Mssql))
@@ -693,7 +693,7 @@ fn unrenderable_cursor_is_refused_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn unrenderable_cursor_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     unrenderable_cursor_is_refused(sql(SourceType::Oracle))

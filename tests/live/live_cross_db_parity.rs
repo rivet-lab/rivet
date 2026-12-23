@@ -1,337 +1,81 @@
-//! Cross-database parity tests.
-//!
-//! QA backlog Task 3.3.  Run the logically-same export against Postgres and
-//! MySQL seeded with identical data and assert the outputs agree on the
-//! observable contract: row count, column count, and the set of primary-key
-//! values present.  Any difference is either a real dialect bug or a
-//! documented deviation; today we assume parity is the contract.
-//!
-//! Out of scope here:
-//!   - exact column type equivalence beyond decimals (one body below holds
-//!     `decimal(p,s)` -> `Decimal128(p,s)` on every engine; the rest of the
-//!     type families are per-engine goldens).
-//!   - timestamp precision parity (drivers differ on microsecond rounding).
-//!
-//! This file proves the *core* parity: no row loss, no phantom row duplication.
+//! One seed exported from every SQL engine: the rows and the decimal types that reach Parquet do not depend on the engine.
 
-use crate::common::need::{Mssql, Mysql, Postgres, needs};
+use std::path::Path;
+
 use crate::common::*;
 use arrow::array::types::Decimal128Type;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::DataType;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use arrow::util::display::array_value_to_string;
+use rivet::config::SourceType;
 
-fn export_to_parquet_local(
-    url: &str,
-    source_type: &str,
-    query: &str,
-    out_dir: &std::path::Path,
-) -> std::path::PathBuf {
-    let export_name = unique_name("qa33");
-    let base = match source_type {
-        "postgres" => Rig::pg_batch(&export_name),
-        "mysql" => Rig::mysql_batch(&export_name),
-        other => panic!("parity helper knows postgres|mysql, got {other}"),
-    };
-    let rig = base
-        .source_url(url)
-        .query(query)
-        .mode("full")
-        .export_line("columns:")
-        .export_line("  amount: decimal(12,2)")
-        .dest_path(out_dir.to_path_buf());
-    let out = rig.run_args(&["--export", &export_name]);
-    assert!(
-        out.status.success(),
-        "rivet ({source_type}) exited {}; stderr:\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
-    );
-    let files = files_with_extension(out_dir, "parquet");
-    assert_eq!(files.len(), 1, "expected one parquet for {source_type}");
-    files.into_iter().next().unwrap()
-}
-
-fn read_total_rows(path: &std::path::Path) -> usize {
-    let bytes = std::fs::read(path).unwrap();
-    ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
-        .unwrap()
-        .build()
-        .unwrap()
-        .map(|b| b.unwrap().num_rows())
-        .sum()
-}
-
-fn read_id_set(path: &std::path::Path) -> std::collections::BTreeSet<i64> {
-    use arrow::array::{Array, AsArray};
-    let bytes = std::fs::read(path).unwrap();
-    let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
-        .unwrap()
-        .build()
-        .unwrap();
-    let mut out = std::collections::BTreeSet::new();
-    for batch in reader {
-        let batch = batch.unwrap();
-        let col = batch.column_by_name("id").expect("id column");
-        if let Some(a) = col.as_primitive_opt::<arrow::datatypes::Int64Type>() {
-            for i in 0..a.len() {
-                if !a.is_null(i) {
-                    out.insert(a.value(i));
-                }
-            }
-        } else {
-            panic!("id column must decode as Int64");
+/// `(id, name, amount)` of every row under `dir` in canonical text, by id, a row delivered twice twice; the column names match in either case.
+fn id_name_amount(dir: &Path) -> Vec<(i64, String, String)> {
+    let mut rows = Vec::new();
+    for b in read_all_parts(dir) {
+        let schema = b.schema();
+        let text = |name: &str, row: usize| {
+            let at = schema
+                .fields()
+                .iter()
+                .position(|f| f.name().eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
+            array_value_to_string(b.column(at), row).expect("a printable cell")
+        };
+        for i in 0..b.num_rows() {
+            let id = canon_num(&text("id", i)).parse().expect("an integer id");
+            rows.push((id, text("name", i), canon_num(&text("amount", i))));
         }
     }
-    out
+    rows.sort();
+    rows
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
-    let (pg, mysql) = needs::<(Postgres, Mysql)>();
-
+/// Forty rows, the same on every engine, reach Parquet row for row in full and in range-chunked mode, so any two engines deliver equal exports; an empty table writes no file.
+fn one_seed_exports_alike(e: SqlEngine) {
+    e.alive();
     const ROWS: i64 = 40;
-
-    let pg_table = seed_pg_numeric_table(ROWS);
-    let my_table = seed_mysql_numeric_table(ROWS);
-
-    let pg_out = tempfile::tempdir().unwrap();
-    let my_out = tempfile::tempdir().unwrap();
-
-    let pg_path = export_to_parquet_local(
-        &pg.url(),
-        "postgres",
-        &format!(
-            "SELECT id, name, amount FROM {} ORDER BY id",
-            pg_table.name()
-        ),
-        pg_out.path(),
+    let columns = format!(
+        "id {} PRIMARY KEY, name VARCHAR(20) NOT NULL, amount {} NOT NULL",
+        e.int64(),
+        e.decimal(12, 2)
     );
-    let my_path = export_to_parquet_local(
-        &mysql.url(),
-        "mysql",
-        &format!(
-            "SELECT id, name, amount FROM {} ORDER BY id",
-            my_table.name()
-        ),
-        my_out.path(),
-    );
-
-    // 1. Same row count.
-    let pg_rows = read_total_rows(&pg_path);
-    let my_rows = read_total_rows(&my_path);
-    assert_eq!(
-        pg_rows, my_rows,
-        "Postgres vs MySQL row count mismatch: pg={pg_rows}, mysql={my_rows}"
-    );
-    assert_eq!(pg_rows, usize::try_from(ROWS).unwrap());
-
-    // 2. Same id set.
-    let pg_ids = read_id_set(&pg_path);
-    let my_ids = read_id_set(&my_path);
-    assert_eq!(
-        pg_ids,
-        my_ids,
-        "Postgres vs MySQL id set mismatch; \
-         pg\\mysql={:?}, mysql\\pg={:?}",
-        pg_ids.difference(&my_ids).collect::<Vec<_>>(),
-        my_ids.difference(&pg_ids).collect::<Vec<_>>()
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_and_mysql_empty_exports_behave_identically() {
-    let (_pg, _mysql) = needs::<(Postgres, Mysql)>();
-
-    let pg_table = seed_pg_numeric_table(0);
-    let my_table = seed_mysql_numeric_table(0);
-
-    let pg_out = tempfile::tempdir().unwrap();
-    let my_out = tempfile::tempdir().unwrap();
-
-    // Run both exports — must both exit 0 and both produce zero files
-    // (documented behaviour: zero rows → no file, see live_parquet_roundtrip.rs).
-    {
-        let export_name = unique_name("qa33pg_empty");
-        let rig = Rig::pg_batch(&export_name)
-            .query(&format!("SELECT id FROM {}", pg_table.name()))
-            .mode("full")
-            .dest_path(pg_out.path().to_path_buf());
-        assert!(rig.run_args(&["--export", &export_name]).status.success());
-    }
-    {
-        let export_name = unique_name("qa33my_empty");
-        let rig = Rig::mysql_batch(&export_name)
-            .query(&format!("SELECT id FROM {}", my_table.name()))
-            .mode("full")
-            .dest_path(my_out.path().to_path_buf());
-        assert!(rig.run_args(&["--export", &export_name]).status.success());
-    }
-
-    assert!(files_with_extension(pg_out.path(), "parquet").is_empty());
-    assert!(files_with_extension(my_out.path(), "parquet").is_empty());
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
-    // Chunked execution exercises a different SQL shaping path
-    // (`build_chunk_query_sql` with the dialect-appropriate identifier
-    // quoting).  Assert row count parity under that path too — AND id-set
-    // equality: the range/BETWEEN chunk path splits the id space at chunk
-    // boundaries (here 6|7, 13|14, 20|21, 27|28 for contiguous ids 0..29 at
-    // chunk_size 7), so a boundary off-by-one that DROPS chunk[i].end while
-    // DUPLICATING chunk[i+1].start nets to the same physical count and slips
-    // past a count-only assertion. count==ROWS catches a net-duplication;
-    // the id-set == {0..ROWS} catches any dropped id; together they prove
-    // exactly-once. (keyset already has this lock via read_uid_set; the
-    // BETWEEN path did not — see the data-correctness audit.)
-    let (pg, mysql) = needs::<(Postgres, Mysql)>();
-
-    const ROWS: i64 = 30;
-
-    let pg_table = seed_pg_numeric_table(ROWS);
-    let my_table = seed_mysql_numeric_table(ROWS);
-
-    let pg_out = tempfile::tempdir().unwrap();
-    let my_out = tempfile::tempdir().unwrap();
-
-    for (url, src, table_name, out_dir, tag) in [
-        (
-            &pg.url(),
-            "postgres",
-            pg_table.name().to_string(),
-            pg_out.path().to_path_buf(),
-            "pg",
-        ),
-        (
-            &mysql.url(),
-            "mysql",
-            my_table.name().to_string(),
-            my_out.path().to_path_buf(),
-            "my",
-        ),
+    let (table, _guard) = e.create("parity", &columns);
+    let amount = |i: i64| format!("{}.{}", i * 3 / 2, if i % 2 == 0 { "00" } else { "50" });
+    e.insert_rows(&table, "id, name, amount", 0..=ROWS - 1, |i| {
+        format!("({i}, 'row_{i}', {})", amount(i))
+    });
+    let seed: Vec<_> = (0..ROWS)
+        .map(|i| (i, format!("row_{i}"), canon_num(&amount(i))))
+        .collect();
+    for (mode, lines, parts) in [
+        ("full", &[][..], 1),
+        ("chunked", &["chunk_column: id", "chunk_size: 7"][..], 6),
     ] {
-        let export_name = unique_name(&format!("qa33_{tag}_chunk"));
-        let base = match src {
-            "postgres" => Rig::pg_batch(&export_name),
-            "mysql" => Rig::mysql_batch(&export_name),
-            other => panic!("parity loop knows postgres|mysql, got {other}"),
-        };
-        let rig = base
-            .source_url(url)
-            .query(&format!("SELECT id, name, amount FROM {table_name}"))
-            .mode("chunked")
-            .export_line("chunk_column: id")
-            .export_line("chunk_size: 7")
-            .export_line("columns:")
-            .export_line("  amount: decimal(12,2)")
-            .dest_path(out_dir.clone());
-        let out = rig.run_args(&["--export", &export_name]);
-        assert!(
-            out.status.success(),
-            "rivet ({src}) chunked exited {}; stderr:\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr),
+        let query = format!("SELECT id, name, amount FROM {table}");
+        let held = if e.folds_upper() { "AMOUNT" } else { "amount" };
+        let declared = format!("columns: {{ {held}: \"decimal(12,2)\" }}");
+        let rig = e
+            .staged(e.rig(&table).query(&query), mode, lines)
+            .export_line(&declared);
+        rig.run_ok();
+        assert_eq!(
+            id_name_amount(&rig.out_dir()),
+            seed,
+            "{mode}: the rows of the seed"
+        );
+        assert_eq!(
+            files_with_extension(&rig.out_dir(), "parquet").len(),
+            parts,
+            "{mode}: parts"
         );
     }
-
-    let sum = |dir: &std::path::Path| -> usize {
-        files_with_extension(dir, "parquet")
-            .iter()
-            .map(|p| read_total_rows(p))
-            .sum()
-    };
-    // Union of per-file id sets — re-reads the destination Parquet, not rivet's
-    // own counters. A dropped boundary row leaves a hole here even when the
-    // physical count is restored by a duplicate elsewhere.
-    let union_ids = |dir: &std::path::Path| -> std::collections::BTreeSet<i64> {
-        files_with_extension(dir, "parquet")
-            .iter()
-            .flat_map(|p| read_id_set(p))
-            .collect()
-    };
-    let expected: std::collections::BTreeSet<i64> = (0..ROWS).collect();
-
-    assert_eq!(
-        sum(pg_out.path()),
-        usize::try_from(ROWS).unwrap(),
-        "pg chunked total row count mismatch (net duplication or loss)"
-    );
-    assert_eq!(
-        union_ids(pg_out.path()),
-        expected,
-        "pg chunked id-set must equal source 0..{ROWS} — a missing id is a boundary DROP"
-    );
-    assert_eq!(
-        sum(my_out.path()),
-        usize::try_from(ROWS).unwrap(),
-        "mysql chunked total row count mismatch (net duplication or loss)"
-    );
-    assert_eq!(
-        union_ids(my_out.path()),
-        expected,
-        "mysql chunked id-set must equal source 0..{ROWS} — a missing id is a boundary DROP"
-    );
-}
-
-/// Head-to-head parity extended to SQL Server: PG and MSSQL, seeded identically
-/// (`id 0..ROWS`, `amount = id*1.5`), must export the same row count and the same
-/// `id`-set. Closes the MSSQL cell of `docs/cross-config-matrix.yaml::cross_db_parity`
-/// — previously MSSQL only had its own independent differential, never a
-/// cross-engine agreement check.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn pg_and_mssql_full_exports_agree_on_row_count_and_id_set() {
-    let (pg, _mssql) = needs::<(Postgres, Mssql)>();
-    const ROWS: i64 = 500;
-
-    let pg_table = seed_pg_numeric_table(ROWS);
-    let ms_table = seed_mssql_numeric_table(ROWS);
-
-    let pg_out = tempfile::tempdir().unwrap();
-    let pg_path = export_to_parquet_local(
-        &pg.url(),
-        "postgres",
-        &format!("SELECT id, name, amount FROM {}", pg_table.name()),
-        pg_out.path(),
-    );
-
-    // MSSQL through its own constructor (mssql_batch already carries the tls
-    // opt-in the old inline yaml spelled by hand).
-    let ms_out = tempfile::tempdir().unwrap();
-    let ms_path = {
-        let export_name = unique_name("qa33ms");
-        let rig = Rig::mssql_batch(&export_name)
-            .query(&format!(
-                "SELECT id, name, amount FROM dbo.{}",
-                ms_table.name()
-            ))
-            .mode("full")
-            .dest_path(ms_out.path().to_path_buf());
-        let out = rig.run_args(&["--export", &export_name]);
-        assert!(
-            out.status.success(),
-            "mssql export failed; stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        files_with_extension(ms_out.path(), "parquet")
-            .into_iter()
-            .next()
-            .expect("one mssql parquet")
-    };
-
-    assert_eq!(
-        read_total_rows(&pg_path),
-        read_total_rows(&ms_path),
-        "PG and MSSQL must export equal row counts"
-    );
-    assert_eq!(
-        read_id_set(&pg_path),
-        read_id_set(&ms_path),
-        "PG and MSSQL must export equal id-sets"
+    let (empty, _guard) = e.create("parity_empty", &columns);
+    let rig = e.rig(&empty).mode("full");
+    rig.run_ok();
+    assert!(
+        files_with_extension(&rig.out_dir(), "parquet").is_empty(),
+        "an empty table writes no part"
     );
 }
 
@@ -434,3 +178,36 @@ fn a_decimal_column_keeps_its_catalog_precision_and_scale_mssql() {
 fn a_decimal_column_keeps_its_catalog_precision_and_scale_oracle() {
     a_decimal_column_keeps_its_catalog_precision_and_scale(SqlEngine::Oracle);
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn one_seed_exports_alike_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    one_seed_exports_alike(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn one_seed_exports_alike_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    one_seed_exports_alike(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn one_seed_exports_alike_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    one_seed_exports_alike(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn one_seed_exports_alike_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    one_seed_exports_alike(sql(SourceType::Oracle))
+}
+
+// @generated end

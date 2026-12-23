@@ -1,11 +1,11 @@
 [package]
-name = "rivet-config"
-version = "0.34.0"
+name = "rivet-cli-config"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's config layer: the config model and its parsing, tuning profiles, enrichment, quality checks and the journal (ADR-0044)."
+description = "Rivet's config layer: the config model and its parsing, tuning profiles, enrichment, quality checks and the journal. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_config"
@@ -33,8 +33,8 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1
 postgres-native-tls = "0.5"
 reqsign = "0.16"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-env = { path = "../rivet-env", version = "=0.34.0" }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
 # JSON Schema generation for `rivet schema config` and the
 # `schemas/rivet.schema.json` checked-in artifact (v0.7.3 P0.1/P0.2).
 # `derive` feature gives us `#[derive(JsonSchema)]`; the `preserve_order`
@@ -50,8 +50,8 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 [dev-dependencies]
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 proptest = "1"
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]

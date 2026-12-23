@@ -79,6 +79,8 @@ pub mod without_oracle {
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
+    use crate::source::preflight::{ExportProbe, ProbedSource};
+    use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub struct OracleFeatureMissing;
@@ -112,6 +114,10 @@ pub mod without_oracle {
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
             SourceType::Oracle
+        }
+
+        fn types(&self) -> &dyn EngineTypes {
+            &UnreadTypes(SourceType::Oracle)
         }
 
         fn init(&self) -> InitEngine {
@@ -361,6 +367,16 @@ mod without_oracle_tests {
             crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
         }
     }
+
+    /// A build without the `oracle` feature answers type questions as Oracle and reads no override.
+    #[test]
+    fn the_types_of_an_oracle_source_without_the_feature_read_nothing() {
+        use crate::types::override_table::Kind;
+        let types = OracleFeatureMissing.types();
+        assert_eq!(types.source_type(), crate::config::SourceType::Oracle);
+        assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
+        assert!(!types.reads_unmapped("NUMBER"));
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +497,9 @@ mod doctor_answers_tests {
         }
     }
 }
+
+#[cfg(feature = "oracle")]
+mod override_table_tests;
 
 #[cfg(test)]
 mod column_grants_dispatch_tests {

@@ -1534,7 +1534,7 @@ def _self_test() -> None:
         t0 = book.mark()
         assert not_rivets("loss: 2 rows", t0) == "", "a red the stand did not cause is rivet's"
         assert not_rivets("HTTP 503 from the warehouse", t0) == "a step did not reach the warehouse"
-        assert not_rivets("live test requires Mysql reachable on 127.0.0.1:3306.", t0).startswith("the stand was DOWN")
+        assert not_rivets("RIVET-STAND-DOWN mysql: live test requires Mysql reachable on 127.0.0.1:3306.", t0).startswith("the stand was DOWN")
         book.note(stand_health.WATCH + "state DB", stand_health.down("57P03 recovery"))
         assert not_rivets("loss: 2 rows", t0).startswith("the stand was DOWN (57P03 recovery)"), "a red that ran while the watchdog said DOWN is the stand's"
         clock[0] = 5.0
