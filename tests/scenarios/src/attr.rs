@@ -3633,7 +3633,7 @@ define_scenarios! {
         what: "Offline, for every engine of `SqlEngine::ALL` and every type: `rivet init` marks a column not usable as a keyset key exactly when the planner refuses it.",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/mod.rs",
+            file: "crates/rivet-source/src/source/init/table.rs",
             test: "init_and_the_planner_refuse_the_same_keyset_keys",
         }),
     };

@@ -104,6 +104,21 @@ pub mod source {
             RecordedKeyTypes, no_key_ranges,
         };
     }
+    pub mod init {
+        pub use crate::source::init::{
+            CdcBaseline, CdcStream, ColumnInfo, InitEngine, Introspected, ScanRequest, TableFilter,
+            TableInfo, TableRequest, Unquoted, catalog_order, is_coarse_stamp_type,
+            is_integer_type, is_timestamp_type, named_schema, oracle_without_driver,
+            probe_keyset_refusals, quoted_schema_table, require_readable, retain_filtered,
+            scan_step, select_all, table_not_found,
+        };
+        pub mod density {
+            pub use crate::source::init::density::{
+                DensityProbe, EstimateMethod, PROBE_K, PROBE_W, catalog_claim_trusted,
+                estimate_from_windows, probe_trustworthy, stratified_offsets,
+            };
+        }
+    }
     pub mod interval_iso {
         pub use crate::source::interval_iso::pg_interval_to_iso8601;
     }
@@ -112,7 +127,7 @@ pub mod source {
     }
     pub mod keyset_key {
         pub use crate::source::keyset_key::{
-            KeyShape, MICROSECOND_DIGITS, Wider, column_refusal, keyset_key_refusal,
+            KeyShape, MICROSECOND_DIGITS, Wider, keyset_key_refusal,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod samples {

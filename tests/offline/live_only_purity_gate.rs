@@ -288,8 +288,20 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
-    ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
+    (
+        "crates/rivet-source-mysql/src/mysql/init.rs::density_probe",
+        0,
+        0,
+        1,
+        1,
+    ),
+    (
+        "crates/rivet-source-pg/src/source/postgres/init.rs::density_probe",
+        0,
+        0,
+        1,
+        0,
+    ),
     (
         "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
@@ -1024,7 +1036,7 @@ fn live_only_bodies_decide_only_through_named_predicates() {
 /// rule and same failure shape as `rig_adoption_guard`'s downward test.
 ///
 /// RED-proven with the extraction this ledger exists to bank: deleting the `!`
-/// in `src/init/postgres.rs::density_probe` (the shape of moving a negation
+/// in `crates/rivet-source-pg/src/source/postgres/init.rs::density_probe` (the shape of moving a negation
 /// into `probe_trustworthy`'s caller) without lowering the row fails with
 /// `actual … not=0 < ceiling … not=1 — lower it`. It also fired for real
 /// while this gate was being written: four rows carried a `move ||` closure

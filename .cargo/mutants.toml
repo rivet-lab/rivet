@@ -291,7 +291,7 @@ exclude_re = [
     # `(Ok(()), Default::default())` is CAUGHT under `--lib --bins` by
     # a_reusable_plan_extracts_on_every_replay_from_the_stored_cursor and
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
-    # density_probe (init/mysql.rs, init/postgres.rs) takes a live DB connection
+    # density_probe (the init.rs of the mysql and pg engine crates) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
     # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is
     # extracted into pure, unit-tested helpers (stratified_offsets,
