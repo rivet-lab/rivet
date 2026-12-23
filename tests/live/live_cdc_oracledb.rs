@@ -1301,7 +1301,7 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
     assert!(err.contains("written against another database"), "{err}");
 }
 
-/// The capture account reads the PDB's incarnation, and a checkpoint from an earlier one is refused.
+/// The capture account reads the PDB's incarnation, as doctor reports, and a checkpoint from an earlier one is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
@@ -1309,10 +1309,21 @@ fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    let anchored = rig(&t, &ckpt, &d.path().join("anchor"));
+    anchored.run_ok();
+    let doctor = anchored.cli(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    for line in [
+        "[OK]  CDC tables — 1 table(s) capturable",
+        "[OK]  CDC supplemental logging — ALL COLUMNS logging on every captured table",
+        "[OK]  CDC redo mining — ARCHIVELOG + minimal supplemental logging (DBID ",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    assert!(!said.contains("cannot see a flashback"), "{said}");
     rewrite_checkpoint(&ckpt, |v| {
-        assert!(v["pdb_incarnation"].is_string(), "{v}");
-        v["pdb_incarnation"] = "1".into();
+        let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
+        v["pdb_incarnation"] = (at + 1).to_string().into();
     });
     let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
     assert!(err.contains("was rewound"), "{err}");

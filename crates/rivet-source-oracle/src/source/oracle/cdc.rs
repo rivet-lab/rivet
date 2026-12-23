@@ -206,16 +206,19 @@ impl OraIdentity {
             pdb_incarnation: get("pdb_incarnation"),
         })
     }
-}
 
-/// Why a rewind of the pluggable database goes unseen, and the grant that shows it.
-fn rewind_unseen(con_name: &str) -> String {
-    format!(
-        "oracle cdc: this account cannot read V$PDB_INCARNATION, so rivet cannot see a flashback or \
-         point-in-time recovery of the pluggable database {con_name}, after which the destination \
-         keeps changes the database no longer has. As SYSDBA in CDB$ROOT: GRANT SELECT ON \
-         v_$pdb_incarnation TO the capture user CONTAINER = ALL"
-    )
+    /// Why a rewind of this pluggable database goes unseen, and the grant that shows it; `None` when it is seen.
+    fn rewind_unseen(&self) -> Option<String> {
+        (!self.con_name.is_empty() && self.pdb_incarnation.is_none()).then(|| {
+            format!(
+                "oracle cdc: this account cannot read V$PDB_INCARNATION, so rivet cannot see a \
+                 flashback or point-in-time recovery of the pluggable database {}, after which \
+                 the destination keeps changes the database no longer has. As SYSDBA in \
+                 CDB$ROOT: GRANT SELECT ON v_$pdb_incarnation TO the capture user CONTAINER = ALL",
+                self.con_name
+            )
+        })
+    }
 }
 
 /// Judge a resume: a checkpoint from another database, incarnation or PDB is foreign.
@@ -253,6 +256,9 @@ pub(crate) fn identity_verdict(
             c.con_name, c.con_dbid, server.con_name, server.con_dbid
         ));
     }
+    if let Some(why) = server.rewind_unseen() {
+        return IdentityVerdict::Unverifiable(why);
+    }
     match (&c.pdb_incarnation, &server.pdb_incarnation) {
         (Some(was), Some(now)) if was != now => IdentityVerdict::Foreign(format!(
             "oracle cdc: the pluggable database {} was rewound (flashback or point-in-time \
@@ -260,9 +266,6 @@ pub(crate) fn identity_verdict(
              The destination may hold changes the database no longer has.",
             server.con_name
         )),
-        (_, None) if !server.con_name.is_empty() => {
-            IdentityVerdict::Unverifiable(rewind_unseen(&server.con_name))
-        }
         (None, Some(_)) => IdentityVerdict::Unverifiable(format!(
             "oracle cdc: this checkpoint does not record the incarnation of the pluggable \
              database {}, so this run cannot tell whether it was rewound since; the next \
@@ -1806,11 +1809,9 @@ pub fn prerequisites(
                     "ARCHIVELOG + minimal supplemental logging (DBID {})",
                     id.dbid
                 );
-                match id.pdb_incarnation {
-                    None if !id.con_name.is_empty() => {
-                        format!("{mined}; {}", rewind_unseen(&id.con_name))
-                    }
-                    _ => mined,
+                match id.rewind_unseen() {
+                    Some(why) => format!("{mined}; {why}"),
+                    None => mined,
                 }
             })
             .map_err(|e| format!("{e:#}")),
