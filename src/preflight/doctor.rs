@@ -1,3 +1,4 @@
+use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, DestinationType, SourceType};
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
@@ -236,8 +237,8 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
             all_ok = false;
             keep_first_transient(&mut transient, &e);
             let category = categorize_source_error(&e);
-            let hint =
-                source_error_hint(category, &e, &config.source.source_type).map(|h| h.to_string());
+            let hints = config.source.source_type.connect_hints();
+            let hint = source_error_hint(category, &e, hints).map(|h| h.to_string());
             emit_check(
                 &mut checks,
                 json,
@@ -790,7 +791,8 @@ mod tests {
             SourceType::Oracle,
             SourceType::Mongo,
         ] {
-            let hint = source_error_hint("error", &err, &engine).expect("a TLS hint");
+            let hint =
+                source_error_hint("error", &err, engine.connect_hints()).expect("a TLS hint");
             for named in hint.split("`tls.mode: ").skip(1) {
                 let mode = named.split('`').next().unwrap();
                 serde_yaml_ng::from_str::<crate::config::TlsMode>(mode).unwrap_or_else(|e| {
@@ -801,7 +803,7 @@ mod tests {
             }
         }
         assert_eq!(
-            source_error_hint("error", &err, &SourceType::Postgres),
+            source_error_hint("error", &err, SourceType::Postgres.connect_hints()),
             Some(
                 "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only)."
             )
