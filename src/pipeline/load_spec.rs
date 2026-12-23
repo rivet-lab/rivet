@@ -431,6 +431,40 @@ pub(crate) mod tests {
         )
     }
 
+    /// A run without its own mappings probes the source for the load spec only when a load is configured; a failed probe warns.
+    #[test]
+    fn a_run_without_its_mappings_probes_for_the_load_spec_only_under_a_configured_load() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let state = StateStore::open_in_memory().unwrap();
+        for (name, load, probed) in [
+            ("spec_probe_without_load", "", false),
+            (
+                "spec_probe_with_load",
+                "load: { target: bigquery, project: p, dataset: d }\n",
+                true,
+            ),
+        ] {
+            let yaml = yaml_of("postgres", load, "mode: full", "")
+                .replace("name: orders", &format!("name: {name}"));
+            let config = Config::from_yaml(&yaml).unwrap();
+            let summary = RunSummary::stub_for_testing("run-1", name);
+            record_after_run(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                &config.exports[0],
+                &state,
+                Path::new("."),
+                None,
+                &summary,
+            );
+            let warned = captured_warnings_mentioning(&format!(
+                "export '{name}': could not record the load spec"
+            ));
+            assert_eq!(!warned.is_empty(), probed, "{name}: {warned:?}");
+        }
+    }
+
     /// A state holding `columns` as the recorded load spec of `config`'s export `orders`.
     fn state_recording(config: &Config, columns: &[LoadSpecColumn]) -> StateStore {
         let state = StateStore::open_in_memory().unwrap();
