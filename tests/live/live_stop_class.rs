@@ -138,6 +138,31 @@ fn an_unknown_function_is_not_retried(engine: SqlEngine, names: &[&str]) {
     no_gaps(gaps, names.len(), "unknown function names");
 }
 
+/// MongoDB refuses `query:` itself: each `(words, sql)` of `statements` is refused by code with exit 1 and no retry before a server sees it, the message quoting `words` back.
+fn mongo_refuses_each_query(statements: &[(String, String)], what: &str) {
+    let _mongo = needs::<Mongo>();
+    let mut gaps = Vec::new();
+    for (words, sql) in statements {
+        probe(&mut gaps, words, || {
+            let out = Rig::mongo_batch("sc_query")
+                .source_url(&MongoTest::url(MONGO_PORT, "rivet"))
+                .query(sql)
+                .run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("retry 1/"), "{sql} was retried\n{said}");
+            assert!(
+                said.contains(words.as_str()),
+                "{sql} is not quoted back\n{said}"
+            );
+            assert_refused(
+                &out,
+                Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
+            );
+        });
+    }
+    no_gaps(gaps, statements.len(), what);
+}
+
 /// `name` as a quoted identifier in this engine's SQL.
 fn quoted(engine: SqlEngine, name: &str) -> String {
     match engine {
@@ -163,7 +188,17 @@ fn statement_quoting_data(engine: SqlEngine, table: &str, phrase: &str) -> Optio
 
 /// A server error that quotes a resolver's phrase as an operator name or as data fails the read with exit 1 and no retry.
 fn an_error_quoting_a_resolver_phrase_is_not_retried(kind: SourceType) {
-    let engine = sql(kind);
+    let engine = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => engine,
+        LiveSource::Mongo => {
+            let statements: Vec<_> = RESOLVER_PHRASES_AS_NAMES
+                .iter()
+                .chain(&RESOLVER_PHRASES_AS_DATA)
+                .map(|p| (p.to_string(), format!("SELECT '{p}' AS x FROM t")))
+                .collect();
+            return mongo_refuses_each_query(&statements, "queries quoting a resolver phrase");
+        }
+    };
     engine.alive();
     let (table, _guard) = engine.table("sc_quote");
     let id = engine.col("id");
@@ -196,19 +231,41 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried(kind: SourceType) {
     );
 }
 
+/// What the refusal of a database named `phrase` says on `kind`: the phrase in full from a server, the driver's own reason on MongoDB, the service name cut at its first space on Oracle.
+fn own_words_of_a_refused_database(kind: SourceType, phrase: &str) -> String {
+    match LiveSource::of(kind) {
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let sent = phrase.split(' ').next().expect("a first word");
+            format!("service \"{sent}\" is not registered")
+        }
+        LiveSource::Mongo => "illegal character in database name".to_string(),
+        LiveSource::Sql(_) => phrase.to_string(),
+    }
+}
+
 /// A server that answers the connect with a refusal naming a resolver's phrase is no host that failed to resolve: exit 1.
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final(kind: SourceType) {
-    let engine = sql(kind);
-    engine.alive();
-    let (server, _) = engine.url().rsplit_once('/').expect("a database path");
+    needs_source::<()>(kind);
+    let (rig, url): (Box<dyn Fn() -> Rig>, String) = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => (
+            Box::new(move || engine.rig("sc_reply")),
+            engine.url().to_string(),
+        ),
+        LiveSource::Mongo => (
+            Box::new(|| Rig::mongo_batch("sc_reply")),
+            MongoTest::url(MONGO_PORT, "rivet"),
+        ),
+    };
+    let (server, _) = url.rsplit_once('/').expect("a database path");
     let mut gaps = Vec::new();
     for phrase in RESOLVER_PHRASES_AS_NAMES {
         probe(&mut gaps, phrase, || {
-            let rig = engine
-                .rig("sc_reply")
-                .source_url(&format!("{server}/{}", phrase.replace(' ', "%20")));
+            let rig = rig().source_url(&format!("{server}/{}", phrase.replace(' ', "%20")));
             let out = rig.run();
             let said = String::from_utf8_lossy(&out.stderr);
+            let named = own_words_of_a_refused_database(kind, phrase);
+            assert!(said.contains(&named), "{phrase}: no `{named}`\n{said}");
             assert!(!said.contains("cannot resolve host"), "{phrase}\n{said}");
             assert_eq!(out.status.code(), Some(1), "{phrase}\n{said}");
         });
@@ -291,7 +348,16 @@ fn a_missing_collection_named_plainly_exits_by_its_code_mongo() {
 
 /// The operator-contract row `missing_column_exits_by_its_code` on the source `kind`.
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds(kind: SourceType) {
-    missing_column_exits_by_its_code(sql(kind), &COLUMNS_NAMED_FOR_A_FAILURE);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            missing_column_exits_by_its_code(engine, &COLUMNS_NAMED_FOR_A_FAILURE);
+        }
+        LiveSource::Mongo => {
+            let statements = COLUMNS_NAMED_FOR_A_FAILURE
+                .map(|word| (word.to_string(), format!("SELECT {word} FROM t")));
+            mongo_refuses_each_query(&statements, "queries over absent column names");
+        }
+    }
 }
 
 #[test]
@@ -373,7 +439,16 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
 
 /// The operator-contract row `unknown_function_named_for_a_resolver_is_not_retried` on the source `kind`.
 fn an_unknown_function_named_for_a_resolver_is_not_retried(kind: SourceType) {
-    an_unknown_function_is_not_retried(sql(kind), &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            an_unknown_function_is_not_retried(engine, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+        }
+        LiveSource::Mongo => {
+            let statements = FUNCTIONS_NAMED_FOR_A_RESOLVER
+                .map(|word| (word.to_string(), format!("SELECT {word}(id) AS x FROM t")));
+            mongo_refuses_each_query(&statements, "queries over unknown function names");
+        }
+    }
 }
 
 /// The operator-contract row `unresolvable_host_is_retryable` on the source `kind`.
@@ -501,7 +576,7 @@ fn an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does() {
     );
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -570,6 +645,13 @@ fn a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Postgres)
@@ -595,6 +677,13 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
 fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Mongo)
 }
 
 #[test]
@@ -628,6 +717,13 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Postgres)
@@ -645,6 +741,21 @@ fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mongo)
 }
 
 #[test]

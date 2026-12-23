@@ -72,6 +72,10 @@ define_matrix! {
         slug: "url-safety",
         header: "# URL and credential safety matrix: a password in a connection string survives the parse and reaches no output, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row that says every engine sweeps `SourceType::ALL` inside its one test. A row with an engine in its id grades that engine's own parser or server.\n# A row that runs once claims only what its test asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
     };
+    OperatorContract => {
+        slug: "operator-contract",
+        header: "# Operator-contract matrix: what rivet's exit codes, refusal texts and advice commands promise an operator, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# The rows come from the CLI sweeps by hand that began on 2026-10-07; `RESULTS n` is the finding's number there.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an\n# engine meets the condition in its own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -169,7 +173,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::Chunking
         | Matrix::Cdc
         | Matrix::CliFlag
-        | Matrix::UrlSafety => ("SourceType", Axis::Source.columns()),
+        | Matrix::UrlSafety
+        | Matrix::OperatorContract => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -295,7 +300,7 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities, the engines whose test or stand is still missing, the engines whose cell needs more than the stand, and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
@@ -305,6 +310,8 @@ pub struct Decl {
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
+    pub gaps: &'static [(SourceType, &'static str)],
+    pub stands: &'static [(SourceType, &'static str)],
     pub body: Body,
 }
 
@@ -362,11 +369,44 @@ impl Decl {
             .collect()
     }
 
-    /// The columns of the row's axis the capability seam does not refuse.
+    /// The columns the row owes a test and does not have, each with why: a missing test or stand, never a fact about the engine.
+    pub fn open_columns(&self) -> Vec<(Column, &'static str)> {
+        self.gaps
+            .iter()
+            .map(|&(s, why)| (Column::Source(s), why))
+            .collect()
+    }
+
+    /// The stand the cell of `column` needs beyond the compose stack, as its ignore reason; none for a cell the stack serves.
+    pub fn stand_of(&self, column: Column) -> Option<&'static str> {
+        self.stands
+            .iter()
+            .find(|&&(s, _)| Column::Source(s) == column)
+            .map(|&(_, stand)| stand)
+    }
+
+    /// Whether every engine under `gaps:` and `stands:` is a column the row has, named once in one of them and with a reason.
+    pub fn engine_notes_hold(&self) -> bool {
+        let refused = self.refused();
+        let columns = self.body.axis().columns();
+        let mut seen = Vec::new();
+        self.gaps.iter().chain(self.stands).all(|&(s, why)| {
+            let column = Column::Source(s);
+            let fresh = !seen.contains(&column);
+            seen.push(column);
+            fresh
+                && columns.contains(&column)
+                && !refused.contains(&column)
+                && !why.trim().is_empty()
+        })
+    }
+
+    /// The columns of the row's axis the capability seam does not refuse and no gap leaves open.
     fn supported(&self) -> Vec<Column> {
         let refused = self.refused();
+        let open = self.open_columns();
         let mut columns = self.body.axis().columns();
-        columns.retain(|c| !refused.contains(c));
+        columns.retain(|c| !refused.contains(c) && !open.iter().any(|(o, _)| o == c));
         columns
     }
 
@@ -460,7 +500,7 @@ impl Decl {
         }
     }
 
-    /// The per-engine test names, in both name orders, the row's refused columns would have; a fn of such a name contradicts the refusal.
+    /// The per-engine test names, in both name orders, the row's refused and open columns would have; a fn of such a name contradicts the refusal or the gap.
     pub fn refused_externals(&self) -> Vec<String> {
         let stem = match self.body {
             Body::ExternalPerSource(e) | Body::ExternalSourceFirst(e) => e.stem,
@@ -475,6 +515,7 @@ impl Decl {
         };
         self.refused()
             .into_iter()
+            .chain(self.open_columns().into_iter().map(|(c, _)| c))
             .flat_map(|c| [per_column(stem, c), column_first(stem, c)])
             .collect()
     }
@@ -529,6 +570,16 @@ macro_rules! needs_of {
     };
 }
 
+/// The `gaps:` or `stands:` of a row, none when the row declares none.
+macro_rules! engines_of {
+    () => {
+        &[]
+    };
+    ($engines:expr) => {
+        $engines
+    };
+}
+
 macro_rules! define_scenarios {
     ($($variant:ident => {
         matrix: $matrix:ident,
@@ -538,6 +589,8 @@ macro_rules! define_scenarios {
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
+        $(gaps: $gaps:expr,)?
+        $(stands: $stands:expr,)?
         body: $body:expr $(,)?
     };)+) => {
         /// One scenario row: the registry of every scenario-sourced matrix.
@@ -568,6 +621,8 @@ macro_rules! define_scenarios {
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
+                        gaps: engines_of!($($gaps)?),
+                        stands: engines_of!($($stands)?),
                         body: $body,
                     }),+
                 }
@@ -586,6 +641,19 @@ const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 
 /// What a CDC row over several tables of one export needs.
 const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
+
+/// What a row over a cursor needs.
+const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
+
+/// What a row over a chunked read needs.
+const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
+
+/// What a row over every strategy `mode: chunked` can fall to needs.
+const STRATEGIES: &[Capability] = &[
+    Capability::Mode(ExportMode::Incremental),
+    Capability::Mode(ExportMode::Chunked),
+    Capability::Mode(ExportMode::TimeWindow),
+];
 
 define_scenarios! {
     PrefixNoTrailingSlashNormalized => {
@@ -1748,16 +1816,6 @@ define_scenarios! {
         codes: &[codes::SOURCE_CDC_LOG_GAP],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo",
-        }),
-    };
-    RefusalSourceCdcLogGapACheckpointPastTheRetainedRedoIsRefusedByCodeOracle => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_log_gap__a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle",
-        what: "the condition of row `refusal_source_cdc_log_gap`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
             test: "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle",
         }),
     };
@@ -1963,8 +2021,9 @@ define_scenarios! {
     };
     RefusalLoadKeyColumnLandsInexact => {
         matrix: FailLoud,
+        also: &[Matrix::OperatorContract],
         id: "refusal_load_key_column_lands_inexact",
-        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again",
+        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused (exit 5) on every attempt and by `rivet check`, and touches no warehouse object; declaring the column `int64` under `columns:` and running the export again then delivers the source, ordered as a number, and reloading without that run is refused again. A PostgreSQL, MySQL or SQL Server numeric lands as an integer or a decimal, never as text; the classification is unit-tested at the shared seam (`preflight::key_admission`)",
         codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
         body: Body::External(External {
             file: "tests/live/live_load_key_admission.rs",
@@ -3897,8 +3956,9 @@ define_scenarios! {
         what: "`mode: chunked` over a table larger than chunk_size whose catalog estimate is stale and small: `check` names range chunking and `run` writes one part per chunk.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
             stem: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
         }),
     };
@@ -4938,46 +4998,54 @@ define_scenarios! {
     };
     CliInitModeFull => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_full",
         flag: "--mode",
         what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Full)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_full",
             stem: "the_config_init_writes_runs_full",
         }),
     };
     CliInitModeIncremental => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_incremental",
         what: "The config `rivet init --mode incremental` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Incremental)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_incremental",
             stem: "the_config_init_writes_runs_incremental",
         }),
     };
     CliInitModeChunked => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_chunked",
         what: "The config `rivet init --mode chunked` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_chunked",
             stem: "the_config_init_writes_runs_chunked",
         }),
     };
     CliInitModeCdc => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_cdc",
-        what: "The config `rivet init --mode cdc` writes runs as written.",
+        what: "The config `rivet init --mode cdc` writes runs as written, on SQL Server with the capture instance the catalog holds.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Cdc)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_cdc",
             stem: "the_config_init_writes_runs_cdc",
         }),
     };
@@ -6144,6 +6212,1022 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/offline/cli_contract.rs",
             test: "state_runs_refuses_a_missing_config_and_last_zero_tells_the_truth",
+        }),
+    };
+    ContractStaleChunkCheckpoint => {
+        matrix: OperatorContract,
+        id: "stale_chunk_checkpoint",
+        what: "RESULTS 1: a run without the checkpoint beside an unfinished checkpointed run is refused by code, and both named remedies deliver",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused",
+            stem: "a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused",
+        }),
+    };
+    ContractRunValidateExit => {
+        matrix: OperatorContract,
+        id: "run_validate_exit",
+        what: "RESULTS 2: `run --validate` over a failed verification exits 3 (RIVET_VALIDATE_FAILED) on every run, as `rivet validate` does on that prefix",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_fails_the_run_over_a_failed_validation",
+            stem: "run_validate_fails_the_run_over_a_failed_validation",
+        }),
+    };
+    ContractUnmeetableContentVerify => {
+        matrix: OperatorContract,
+        id: "unmeetable_content_verify",
+        what: "`verify: content` on a destination with no part MD5 is refused by code before extraction on `run --validate` / `--reconcile` and before verification on `rivet validate`; `check` warns; a plain run is unchanged",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unmeetable_content_verify_is_refused_before_the_run",
+            stem: "an_unmeetable_content_verify_is_refused_before_the_run",
+        }),
+    };
+    ContractUnmeetableContentVerifyBaseline => {
+        matrix: OperatorContract,
+        id: "unmeetable_content_verify_baseline",
+        what: "the same for a CDC stream whose first snapshot is pending: refused before the stream anchors, and delivers once `verify: size` is set",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unmeetable_content_verify_baseline_is_refused_before_the_anchor",
+            stem: "an_unmeetable_content_verify_baseline_is_refused_before_the_anchor",
+        }),
+    };
+    ContractRunValidateHoldsTheIncrementalCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_incremental_cursor",
+        what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_incremental_cursor",
+            stem: "run_validate_failure_holds_the_incremental_cursor",
+        }),
+    };
+    ContractRunValidateHoldsTheKeysetCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_keyset_cursor",
+        what: "the same for sequential keyset_incremental",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_keyset_cursor",
+            stem: "run_validate_failure_holds_the_keyset_cursor",
+        }),
+    };
+    ContractRunValidateHoldsTheParallelKeysetCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_parallel_keyset_cursor",
+        what: "the same for parallel keyset_incremental",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_parallel_keyset_cursor",
+            stem: "run_validate_failure_holds_the_parallel_keyset_cursor",
+        }),
+    };
+    ContractReadOnlyState => {
+        matrix: OperatorContract,
+        id: "read_only_state",
+        what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable",
+            stem: "a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable",
+        }),
+    };
+    ContractCdcRunLedgerRow => {
+        matrix: OperatorContract,
+        id: "cdc_run_ledger_row",
+        what: "RESULTS 3 (HDW-1): a CDC run over a state that refuses its run-status row is refused before it reads its stream (RIVET_STATE_NOT_WRITABLE, exit 1, nothing written), and delivers every change once the state is writable",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused",
+            stem: "a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused",
+        }),
+    };
+    ContractCursorWriteFails => {
+        matrix: OperatorContract,
+        id: "cursor_write_fails",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
+            stem: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
+        }),
+    };
+    ContractCursorColumnCaseCode => {
+        matrix: OperatorContract,
+        id: "cursor_column_case_code",
+        what: "2026-10-14 sweep P6: an incremental `cursor_column` spelled in another case than the column is refused RIVET_CONFIG_CURSOR_COLUMN_CASE (exit 1) twice, on engines whose quoted identifier fails the query as on those where it runs, and `cursor_column: v` delivers",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cursor_column_in_another_case_is_refused_by_code",
+            stem: "a_cursor_column_in_another_case_is_refused_by_code",
+        }),
+    };
+    ContractRunLeasePerSource => {
+        matrix: OperatorContract,
+        id: "run_lease_per_source",
+        what: "2026-10-15 gate class B: on one PostgreSQL state, a run of an export name on another source runs beside a live run of that name; a run on the same source is refused RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable); the live run delivers, then the refused command run again delivers. The lease key is one function for every engine (`run_lease_key`), so one cell that pairs PostgreSQL with MySQL grades it",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "one_export_name_runs_beside_itself_on_another_source_and_is_refused_on_the_same",
+        }),
+    };
+    ContractConcurrentFullRuns => {
+        matrix: OperatorContract,
+        id: "concurrent_full_runs",
+        what: "RESULTS 4: a second concurrent `full` run is refused, or the prefix holds each key once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_concurrent_full_run_does_not_double_the_prefix",
+            stem: "a_second_concurrent_full_run_does_not_double_the_prefix",
+        }),
+    };
+    ContractFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write",
+        what: "RESULTS 8: a run that never connected writes nothing over an earlier run's record, twice: before the first export it leaves its failed manifest (the only record there; `validate` exits 1) and the next one leaves that byte for byte; after a complete export it leaves the whole export (`_SUCCESS`, manifest), which `validate` still passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_never_connected_keeps_the_export_complete",
+            stem: "a_run_that_never_connected_keeps_the_export_complete",
+        }),
+    };
+    ContractFailedBeforeFirstWriteS3 => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_s3",
+        what: "RESULTS 8 on MinIO: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_s3",
+        }),
+    };
+    ContractFailedBeforeFirstWriteGcs => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_gcs",
+        what: "RESULTS 8 on fake-gcs: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_gcs",
+        }),
+    };
+    ContractFailedBeforeFirstWriteAzure => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_azure",
+        what: "RESULTS 8 on Azurite: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_azure",
+        }),
+    };
+    ContractFailedAfterAPart => {
+        matrix: OperatorContract,
+        id: "failed_after_a_part",
+        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_failed_after_a_part_withdraws_the_marker",
+            stem: "a_run_that_failed_after_a_part_withdraws_the_marker",
+        }),
+    };
+    ContractResumeFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "resume_failed_before_first_write",
+        what: "RESULTS 8 on a resume: a `--resume` that never connected leaves the prefix of the run that failed after its first chunk byte for byte: its parts and the failed manifest that names them",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was",
+            stem: "a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was",
+        }),
+    };
+    ContractForcedResumeBeside => {
+        matrix: OperatorContract,
+        id: "forced_resume_beside",
+        what: "RESULTS 12, the refusal's own words: `--resume --force` over a complete prefix runs as a plain run does (the table again, or on MongoDB `resume` the delta past the stored `_id`), the old parts stay byte for byte, and manifest.json names only the new ones",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_forced_resume_over_a_complete_prefix_lands_beside_it",
+            stem: "a_forced_resume_over_a_complete_prefix_lands_beside_it",
+        }),
+    };
+    ContractForcedResumeOverAMarker => {
+        matrix: OperatorContract,
+        id: "forced_resume_over_a_marker",
+        what: "docs/cloud-destinations.md, Resume: over a prefix that holds `_SUCCESS`, a `--resume --force` that never connected leaves the marker and manifest byte for byte; one that wrote a part and then failed withdraws the marker and leaves a failed manifest",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_forced_resume_keeps_the_marker_until_it_writes",
+            stem: "a_forced_resume_keeps_the_marker_until_it_writes",
+        }),
+    };
+    ContractWaveRetryAfterFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "wave_retry_after_failed_before_first_write",
+        what: "RESULTS 8 and `apply --resume`: the wave retry runs again the export whose last run never connected (the marker at its prefix is an earlier run's; the journal says the last run failed)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+            stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeForceRemedy => {
+        matrix: OperatorContract,
+        id: "resume_force_remedy",
+        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "resume_force_runs_over_a_complete_prefix",
+            stem: "resume_force_runs_over_a_complete_prefix",
+        }),
+    };
+    ContractRunInProgressCode => {
+        matrix: OperatorContract,
+        id: "run_in_progress_code",
+        what: "RESULTS 11: a second run beside a live checkpointed run is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), and the refused command run again delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_run_beside_a_live_checkpointed_run_is_refused_by_code",
+            stem: "a_second_run_beside_a_live_checkpointed_run_is_refused_by_code",
+        }),
+    };
+    ContractCdcRunInProgressCode => {
+        matrix: OperatorContract,
+        id: "cdc_run_in_progress_code",
+        what: "a second run of a `mode: cdc` export while the first holds its stream open (paused at `cdc_after_open`) is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), the first delivers, and the refused command run again delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_cdc_run_beside_a_live_one_is_refused_by_code",
+            stem: "a_second_cdc_run_beside_a_live_one_is_refused_by_code",
+        }),
+    };
+    ContractCdcHexEnumLabelDelivery => {
+        matrix: OperatorContract,
+        id: "cdc_hex_enum_label_delivery",
+        what: "an ENUM label MySQL writes as a hex literal (a binary-charset label of bytes that are not utf8mb3 text; the digits carry no zero padding) is delivered by a stream, its label read from the binlog table map, and the rig oracle grades the delivered rows against the source. No other engine has an ENUM label read from a catalog rendering: a PostgreSQL enum value arrives as its label text, and SQL Server, Oracle and MongoDB have no ENUM column",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql",
+        }),
+    };
+    ContractPlanUnreadableSource => {
+        matrix: OperatorContract,
+        id: "plan_unreadable_source",
+        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "plan_refuses_a_table_that_does_not_exist",
+            stem: "plan_refuses_a_table_that_does_not_exist",
+        }),
+    };
+    ContractPlanWrongPassword => {
+        matrix: OperatorContract,
+        id: "plan_wrong_password",
+        what: "RESULTS 10 (hand sweep): `plan` with a password the source rejects fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact (MongoDB on the stand has no access control and still refuses credentials it does not hold)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "plan_refuses_a_password_the_source_rejects",
+            stem: "plan_refuses_a_password_the_source_rejects",
+        }),
+    };
+    ContractMongoCdcStandaloneCode => {
+        matrix: OperatorContract,
+        id: "mongo_cdc_standalone_code",
+        what: "2026-10-14 sweep P6: `mode: cdc` over a standalone MongoDB is refused RIVET_SOURCE_CDC_PREREQUISITE (exit 1) twice, naming the standalone, with no raw driver dump",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo",
+        }),
+    };
+    ContractCheckRefusesWhatRunRefusesMissingCollection => {
+        matrix: OperatorContract,
+        id: "check_refuses_what_run_refuses_missing_collection",
+        what: "`check` and `run` both fail as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) over a MongoDB collection that does not exist (2026-10-14 sweep P6: `run` printed the sentence with no code)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "check_refuses_a_collection_that_does_not_exist_as_run_does_mongo",
+        }),
+    };
+    ContractDroppedSourceTableIsCoded => {
+        matrix: OperatorContract,
+        id: "dropped_source_table_is_coded",
+        what: "2026-10-16 (by hand, the pilot's shape): a run whose source table was dropped after a green run stops as RIVET_SOURCE_TABLE_NOT_FOUND (exit 1) on that run and the next, naming the export's `table:` and the remedy, while the sibling export of the same config delivers (`1 success · 1 failed`); 0.30.0 and 0.31.0 printed the raw driver error, uncoded on MySQL and PostgreSQL and RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, and `check` refused the same table as RIVET_SOURCE_QUERY_FAILED; a dropped MongoDB collection is RIVET_SOURCE_COLLECTION_NOT_FOUND, naming the collection and its own remedy",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers",
+            stem: "a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers",
+        }),
+    };
+    ContractUnusableStateUrl => {
+        matrix: OperatorContract,
+        id: "unusable_state_url",
+        what: "RESULTS 9: a `RIVET_STATE_URL` rivet cannot use is refused (RIVET_STATE_URL_SCHEME_UNSUPPORTED, exit 1); unsetting it runs on SQLite, and the corrected URL runs on PostgreSQL state (the postgres cell, which has the state server)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unusable_state_url_is_refused_and_each_remedy_runs",
+            stem: "an_unusable_state_url_is_refused_and_each_remedy_runs",
+        }),
+    };
+    ContractCorruptCheckpointCode => {
+        matrix: OperatorContract,
+        id: "corrupt_checkpoint_code",
+        what: "RESULTS 13: a corrupt CDC checkpoint is refused as RIVET_SOURCE_CDC_CHECKPOINT_INVALID (exit 5); restoring the file or the re-baseline delivers the source, and deleting the file alone is refused again under the same code (PostgreSQL: it runs, the slot is the anchor)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_corrupt_cdc_checkpoint_is_refused_by_code",
+            stem: "a_corrupt_cdc_checkpoint_is_refused_by_code",
+        }),
+    };
+    ContractRivetCdcCommandOnAnExportCheckpoint => {
+        matrix: OperatorContract,
+        id: "rivet_cdc_command_on_an_export_checkpoint",
+        what: "`rivet cdc --checkpoint` over the checkpoint a `mode: cdc` export owns is refused as RIVET_SOURCE_CDC_CHECKPOINT_SHARED (exit 5) before it reads or acks a change, the file present or lost; the export's own run then delivers every change",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "rivet_cdc_is_refused_the_checkpoint_an_export_owns",
+            stem: "rivet_cdc_is_refused_the_checkpoint_an_export_owns",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBears => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBearsRebaselinedBeforeTheSlotDrop => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop",
+        what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBearsRemedyIntoAWarehouse => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse",
+        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate",
+        }),
+    };
+    ContractCdcTruncateCode => {
+        matrix: OperatorContract,
+        id: "cdc_truncate_code",
+        what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server refuses the TRUNCATE of a captured table itself (Msg 4711), so the stream goes on and delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_truncate_is_refused_by_code",
+            stem: "a_cdc_truncate_is_refused_by_code",
+        }),
+    };
+    ContractLogGoneBeforeTheFirstChangesRun => {
+        matrix: OperatorContract,
+        id: "log_gone_before_the_first_changes_run",
+        what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Oracle, "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
+        ],
+        stands: &[
+            (SourceType::Mysql, "live: requires docker compose --profile replica"),
+            (SourceType::Mongo, "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "retained_changes_removed_before_the_first_changes_run_are_refused_by_code",
+            stem: "retained_changes_removed_before_the_first_changes_run_are_refused_by_code",
+        }),
+    };
+    ContractLogGoneAfterAChangesRun => {
+        matrix: OperatorContract,
+        id: "log_gone_after_a_changes_run",
+        what: "RESULTS 17: retained changes removed past a checkpoint a changes run advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Oracle, "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
+        ],
+        stands: &[
+            (SourceType::Mysql, "live: requires docker compose --profile replica"),
+            (SourceType::Mongo, "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "retained_changes_removed_after_a_changes_run_are_refused_by_code",
+            stem: "retained_changes_removed_after_a_changes_run_are_refused_by_code",
+        }),
+    };
+    ContractRefusedCdcRunLeavesASlot => {
+        matrix: OperatorContract,
+        id: "refused_cdc_run_leaves_a_slot",
+        what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_CDC_PREREQUISITE) leaves no replication slot, and creating the table then runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres",
+        }),
+    };
+    ContractRefusedChangesOnlyCdcRunLeavesASlot => {
+        matrix: OperatorContract,
+        id: "refused_changes_only_cdc_run_leaves_a_slot",
+        what: "the changes-only twin of RESULTS 15 (no baseline leg, so the capture open itself is the first writer): a first run refused for its prerequisite leaves no replication slot (PostgreSQL) and no checkpoint (the others), and the remedy then runs. The prerequisite is a table that does not exist (PostgreSQL, MySQL), a capture instance over part of the columns (SQL Server), a table without all-column logging (Oracle), a standalone server (MongoDB)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_refused_cdc_run_leaves_no_checkpoint",
+            stem: "a_refused_cdc_run_leaves_no_checkpoint",
+        }),
+    };
+    ContractFirstCdcRunRefusedAfterItsAnchor => {
+        matrix: OperatorContract,
+        id: "first_cdc_run_refused_after_its_anchor",
+        what: "RESULTS 16: a first CDC run (initial: snapshot) refused after its anchor was created (a `columns:` override its baseline leg cannot honour) releases what it created: no replication slot (PostgreSQL), no checkpoint file (the others), no captured-tables record; the corrected config then delivers the source",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Mongo, "no trigger is known: the baseline leg reads each document into one column and a `columns:` override names no column of it, so the file-anchor release is graded by the MySQL, SQL Server and Oracle cells; closes when something refuses the MongoDB baseline leg after its anchor"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_first_cdc_run_refused_after_its_anchor_releases_it",
+            stem: "a_first_cdc_run_refused_after_its_anchor_releases_it",
+        }),
+    };
+    ContractDoctorCdcPrerequisite => {
+        matrix: OperatorContract,
+        id: "doctor_cdc_prerequisite",
+        what: "`doctor` is not green for a CDC export whose prerequisite the run refuses (wal_level, a replica that does not relog, no capture instance, a standalone, no all-column logging)",
+        codes: &[],
+        needs: &[],
+        stands: &[
+            (SourceType::Mysql, "live+gate-only: docker compose --profile replica, with replication wired to mysql-replica-nolog :3310 (the stand does it; CI's E2E job does not)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "doctor_is_not_green_where_the_cdc_run_refuses",
+            stem: "doctor_is_not_green_where_the_cdc_run_refuses",
+        }),
+    };
+    ContractCheckDoctorRunRefuseAPartialCdcRowImage => {
+        matrix: OperatorContract,
+        id: "check_doctor_run_refuse_a_partial_cdc_row_image",
+        what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server), a table without all-column logging (Oracle); one function (SourceType::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline. PostgreSQL and MongoDB have no such setting: all three accept the stream, and an update of one column delivers the columns it left alone too",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/check_override_wire_cdc.rs",
+            body: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+            stem: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+        }),
+    };
+    ContractCheckDoctorRunRefuseACaptureInstanceThatMissesAColumnByName => {
+        matrix: OperatorContract,
+        id: "check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name",
+        what: "a SQL Server capture instance is judged against the table by column NAME: a column added after another was dropped leaves the counts equal and the new column uncaptured, and `check`, `doctor` and `run` refuse it with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) like any partial instance, while a drop alone is accepted. No other engine has a per-table list of captured columns that the table can drift from",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire_cdc.rs",
+            test: "a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql",
+        }),
+    };
+    ContractDoctorNamesACaptureInstanceTheCaptureJobHasNotReached => {
+        matrix: OperatorContract,
+        id: "doctor_names_a_capture_instance_the_capture_job_has_not_reached",
+        what: "`rivet doctor` tells three states of a SQL Server capture instance apart, each with its cause and remedy: an instance `cdc.change_tables` holds that the login may read but whose minimum LSN is still NULL names the capture job and `sp_cdc_start_job` after a bounded wait; an instance the login may not read (outside the gating role or without SELECT on a captured column) says `this login cannot read it` at once with the grants to give; a name the catalog does not hold says `cdc.change_tables has no capture instance with this name` at once with the `sp_cdc_enable_table` hint. No other engine has a capture instance",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire_cdc.rs",
+            test: "doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql",
+        }),
+    };
+    ContractMongoPageSizeRemedy => {
+        matrix: OperatorContract,
+        id: "mongo_page_size_remedy",
+        what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo",
+        }),
+    };
+    ContractRunMissingBucketS3 => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_s3",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_s3",
+        }),
+    };
+    ContractRunMissingBucketGcs => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_gcs",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_gcs",
+        }),
+    };
+    ContractRunMissingBucketAzure => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_azure",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_azure",
+        }),
+    };
+    ContractValidateMissingBucketS3 => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_s3",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_s3",
+        }),
+    };
+    ContractValidateMissingBucketGcs => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_gcs",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_gcs",
+        }),
+    };
+    ContractValidateMissingBucketAzure => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_azure",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_azure",
+        }),
+    };
+    ContractValidateEmptyPrefixS3 => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_s3",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3",
+        }),
+    };
+    ContractValidateEmptyPrefixGcs => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_gcs",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs",
+        }),
+    };
+    ContractValidateEmptyPrefixAzure => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_azure",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneLocal => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_local",
+        what: "`validate` on a local prefix with no manifest and no `_SUCCESS` where the state records a successful run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT naming the remedy (local)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/offline/validate_recorded_delivery.rs",
+            test: "a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneS3 => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_s3",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_s3",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneGcs => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_gcs",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_gcs",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneAzure => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_azure",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_azure",
+        }),
+    };
+    ContractCdcStdoutEmitsEachChangeOnce => {
+        matrix: OperatorContract,
+        id: "cdc_stdout_emits_each_change_once",
+        what: "RESULTS 16: three `rivet cdc --checkpoint` drains to stdout emit each change once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "cdc_to_stdout_emits_each_change_once",
+            stem: "cdc_to_stdout_emits_each_change_once",
+        }),
+    };
+    ContractCdcStdoutRefusesAPartialImage => {
+        matrix: OperatorContract,
+        id: "cdc_stdout_refuses_a_partial_image",
+        what: "`rivet cdc` without `--output` refuses a change whose row image carries fewer values than its column names in its after or its before image (MySQL binlog_row_image MINIMAL/NOBLOB, an MSSQL capture instance with fewer columns than the table, with or without --table) by RIVET_SOURCE_CDC_PREREQUISITE, prints no line for it and leaves the checkpoint short of it, so a repeat is refused the same way. Oracle refuses a table without all-column logging when it opens the stream, so there is no checkpoint either; PostgreSQL and MongoDB print an update of one column as the whole row or document, and PostgreSQL prints a delete by its key",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "cdc_to_stdout_refuses_a_partial_image",
+            stem: "cdc_to_stdout_refuses_a_partial_image",
+        }),
+    };
+    ContractCdcFilesRefuseAPartialBeforeImage => {
+        matrix: OperatorContract,
+        id: "cdc_files_refuse_a_partial_before_image",
+        what: "`rivet cdc --output` and `rivet run` with `mode: cdc` refuse an update whose before image carries fewer values than its column names under a whole after image (MySQL binlog_row_image NOBLOB with only a TEXT column changed, MINIMAL with every column set, a MINIMAL primary-key update) by RIVET_SOURCE_CDC_PREREQUISITE, write none of its values and leave the checkpoint short of it, so a repeat is refused the same way; the re-baseline the refusal names delivers the next change whole. MySQL only: a PostgreSQL before image is named by its replica identity's columns or is as wide as the relation, SQL Server delivers an update as its after image and skips the before image, an Oracle image is the whole row (all-column logging is required at open), and a MongoDB image is the fixed pair `_id` and `document`",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "cdc_to_files_refuses_a_partial_before_image_mysql",
+        }),
+    };
+    ContractInitConfigRunsCdcOnAStandby => {
+        matrix: OperatorContract,
+        id: "init_config_runs_cdc_on_a_standby",
+        what: "devbox E2: the config `rivet init --mode cdc` writes against a PostgreSQL standby runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "the_config_init_writes_runs_cdc_on_a_standby_postgres",
+        }),
+    };
+    ContractCheckNamesTheStrategyRunUses => {
+        matrix: OperatorContract,
+        id: "check_names_the_strategy_run_uses",
+        what: "RESULTS 20: `check` names the strategy `run` uses for `mode: chunked` with no chunk column",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "check_names_the_strategy_run_uses_for_chunked_with_no_column",
+            stem: "check_names_the_strategy_run_uses_for_chunked_with_no_column",
+        }),
+    };
+    ContractStandbyRefusalLeavesNothing => {
+        matrix: OperatorContract,
+        id: "standby_refusal_leaves_nothing",
+        what: "RESULTS 15 (standby twin): a bounded CDC run refused on a PostgreSQL standby leaves no slot, baseline or cdc_snapshot row, and `point at the primary` then runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_bounded_cdc_run_refused_on_a_standby_leaves_nothing_and_its_remedy_runs_postgres",
+        }),
+    };
+    ContractRangeChunkingNumber19 => {
+        matrix: OperatorContract,
+        id: "range_chunking_number_19",
+        what: "2026-10-06 finding: range chunking takes an Oracle NUMBER(19) integer primary key, and refuses a key value past the 64-bit range instead of slicing it",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle",
+        }),
+    };
+    ContractDecimalChunkColumnVerdictFollowsTheEstimate => {
+        matrix: OperatorContract,
+        id: "decimal_chunk_column_verdict_follows_the_estimate",
+        what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_decimal_chunk_column_is_refused_whatever_the_row_estimate",
+            stem: "a_decimal_chunk_column_is_refused_whatever_the_row_estimate",
+        }),
+    };
+    ContractKeylessTableVerdictFollowsTheEstimate => {
+        matrix: OperatorContract,
+        id: "keyless_table_verdict_follows_the_estimate",
+        what: "2026-10-09 finding: a `mode: chunked` config with no `chunk_column` over a table with no key is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_keyless_table_is_refused_whatever_the_row_estimate",
+            stem: "a_keyless_table_is_refused_whatever_the_row_estimate",
+        }),
+    };
+    ContractReservedSourceColumnClickhouse => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_clickhouse",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into ClickHouse is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_clickhouse",
+            stem: "reserved_column_is_refused_into_clickhouse",
+        }),
+    };
+    ContractReservedSourceColumnBigquery => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_bigquery",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_bigquery",
+            stem: "reserved_column_is_refused_into_bigquery",
+        }),
+    };
+    ContractReservedSourceColumnSnowflake => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_snowflake",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into Snowflake is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_snowflake",
+            stem: "reserved_column_is_refused_into_snowflake",
+        }),
+    };
+    ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
+        matrix: OperatorContract,
+        id: "load_primary_key_landing_finer_than_microsecond",
+        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_key_admission.rs",
+            body: "a_sub_microsecond_key_is_refused_into_clickhouse",
+            stem: "a_sub_microsecond_key_is_refused_into_clickhouse",
+        }),
+    };
+    ContractLoadKeyLandingCheckAgreesWithLoadOnCdc => {
+        matrix: OperatorContract,
+        id: "load_key_landing_check_agrees_with_load_on_cdc",
+        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_key_admission.rs",
+            test: "an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse",
+        }),
+    };
+    ContractLoadKeyLandingOfAQueryExport => {
+        matrix: OperatorContract,
+        id: "load_key_landing_of_a_query_export",
+        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_key_admission.rs",
+            body: "a_sub_microsecond_query_key_is_refused_into_clickhouse",
+            stem: "a_sub_microsecond_query_key_is_refused_into_clickhouse",
+        }),
+    };
+    ContractMissingRelationExitsByItsCode => {
+        matrix: OperatorContract,
+        id: "missing_relation_exits_by_its_code",
+        what: "2026-11-04 finding VP-8 (seam stop-class): a source table or collection the source does not hold is refused by its code (RIVET_SOURCE_TABLE_NOT_FOUND, RIVET_SOURCE_COLLECTION_NOT_FOUND) with exit 1 whatever words its name holds; a name with a transient word (login_timeouts, dns_zones, deadlock_log) exited 2 on SQL Server, Oracle and MongoDB because the exit was read from the message text that holds the name, and 1 on PostgreSQL and MySQL; the plain-named neighbours (users, orders_archive) exit 1 everywhere",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_missing_relation_exits_by_its_code_whatever_its_name_holds",
+            stem: "a_missing_relation_exits_by_its_code_whatever_its_name_holds",
+        }),
+    };
+    ContractMissingColumnExitsByItsCode => {
+        matrix: OperatorContract,
+        id: "missing_column_exits_by_its_code",
+        what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read with exit 1 whatever words its name holds (SQL Server and Oracle carry RIVET_SOURCE_QUERY_FAILED; PostgreSQL and MySQL raise the driver error uncoded today, so their cells assert the exit alone); the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_missing_column_exits_by_its_code_whatever_its_name_holds",
+            stem: "a_missing_column_exits_by_its_code_whatever_its_name_holds",
+        }),
+    };
+    ContractUnknownFunctionNamedForAResolverIsNotRetried => {
+        matrix: OperatorContract,
+        id: "unknown_function_named_for_a_resolver_is_not_retried",
+        what: "2026-12-08 (seam stop-class): a read that fails on a function the catalog does not hold, whose name holds the letters dns (dns_log, addns, dnsrecords), exits 1 with no retry; the retry text arm matched the bare token dns over the whole error chain, so MySQL 1305 and SQL Server 195 were retried with reconnects and exited 2; a PostgreSQL function is a typed permanent verdict already. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_unknown_function_named_for_a_resolver_is_not_retried",
+            stem: "an_unknown_function_named_for_a_resolver_is_not_retried",
+        }),
+    };
+    ContractAnErrorQuotingAResolverPhraseIsNotRetried => {
+        matrix: OperatorContract,
+        id: "an_error_quoting_a_resolver_phrase_is_not_retried",
+        what: "2026-12-08 (seam stop-class): a read that fails on a function or a value whose name or text holds a resolver's phrase (no such host, failed to lookup address, name or service not known) exits 1 with no retry; the phrase is read only at the connect seam, never out of a query error's text; SQL Server 245 and MySQL 1305 quoted the phrase and were retried with reconnects when the shared text arm read it. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_error_quoting_a_resolver_phrase_is_not_retried",
+            stem: "an_error_quoting_a_resolver_phrase_is_not_retried",
+        }),
+    };
+    ContractAServerRefusalQuotingAResolverPhraseExitsFinal => {
+        matrix: OperatorContract,
+        id: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+        what: "2026-12-08 (seam stop-class): a server that answers the connect with a refusal whose text quotes a resolver's phrase (a database named no such host) exits 1, no cannot resolve host hint; only a connect that never reached a server is marked unreachable. The phrase is quoted in full only on PostgreSQL, MySQL and SQL Server: the MongoDB driver refuses the database name itself (a space is an illegal character), and the Oracle listener is sent the service name cut at its first space",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+            stem: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+        }),
+    };
+    ContractUnresolvableHostIsRetryable => {
+        matrix: OperatorContract,
+        id: "unresolvable_host_is_retryable",
+        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_unresolvable_source_host_exits_retryable",
+            stem: "an_unresolvable_source_host_exits_retryable",
+        }),
+    };
+    ContractADestinationHostThatCannotResolveIsRetryable => {
+        matrix: OperatorContract,
+        id: "a_destination_host_that_cannot_resolve_is_retryable",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "a_clickhouse_load_to_an_unresolvable_host_exits_retryable",
+        }),
+    };
+    ContractADestinationConnectThatReachesNoServerKeepsItsExit => {
+        matrix: OperatorContract,
+        id: "a_destination_connect_that_reaches_no_server_keeps_its_exit",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "a_clickhouse_load_that_reaches_no_server_keeps_its_exit",
+        }),
+    };
+    ContractAStateHostThatCannotResolveIsRetryable => {
+        matrix: OperatorContract,
+        id: "a_state_host_that_cannot_resolve_is_retryable",
+        what: "2026-12-08 (seam stop-class): a PostgreSQL state backend whose host does not resolve exits 2 with RIVET_STATE_BACKEND_FAILED naming the host, as a source host that does not resolve does; the state refusal keeps the verdict of the connect seam instead of coding the text flat (on Linux the resolver's temporary failure exited 2 on main and 1 on the first branch)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does",
+        }),
+    };
+    ContractMssqlLockTimeoutExitsRetryable => {
+        matrix: OperatorContract,
+        id: "mssql_lock_timeout_exits_retryable",
+        what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock. MySQL 1205 and PostgreSQL 55P03 are typed verdicts the retry classifier reads, covered offline; an Oracle read does not wait on a row lock, and MongoDB has none",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
         }),
     };
 }
