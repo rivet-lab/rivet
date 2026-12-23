@@ -354,6 +354,7 @@ jobs:
         # graded cell failed on `No such container: rivet-duckdb` (2026-10-01..02).
         run: |
           export ${{ matrix.env }}=${{ matrix.tag }}
+          echo "${{ matrix.env }}=${{ matrix.tag }}" >> "$GITHUB_ENV"
           mkdir -p tests/.live-tmp
           uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-scout
           uv run --frozen python -m dev.release_oracle.stand_stacks up reader

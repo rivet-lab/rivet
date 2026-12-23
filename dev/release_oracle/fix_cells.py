@@ -23,7 +23,7 @@ A selection on the command line that matches no fix cell fails, naming what it d
 A fix commit that rewrote many cells mechanically (a port-env rename) credits
 every body it changed; FIX_SCOPE names, per commit, the one pattern of cells that
 commit is the fix for. A cell that fails on the previous release only because its
-stand was down (the `live test requires ... reachable on` panic, or the stand watchdog's
+stand was down (a `RIVET-STAND-DOWN` panic, or the stand watchdog's
 verdict over its run) is NOT PROVEN: INFRA, so the gate is NOT GRADED; bring the stand up and run it again.
 
 Each ledger entry is keyed by its fix commit. When the baseline moves to the next release the tag moves with it:
@@ -130,7 +130,7 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     ),
     "25b76fd9": (
         "a_store_error_in_a_failure_detail_never_carries_a_registered_credential",
-        "2026-11-25: #1065 lib test in src/pipeline/validate_manifest.rs, no live cell; closes when a live store cell masks a credential in a failure detail or the baseline moves past 0.33.0",
+        "2026-11-25: #1065 lib test in crates/rivet-pipeline/src/pipeline/validate_manifest.rs, no live cell; closes when a live store cell masks a credential in a failure detail or the baseline moves past 0.33.0",
     ),
     "696d5b20": (
         "a_columns_override_on_the_blob_columns_is_refused_or_read_never_ignored",
@@ -230,6 +230,14 @@ def fix_cells(seen: list[tuple[str, str, str]], scope: dict[str, tuple[str, str]
     return {name: f"{sha[:8]} {subject}" for sha, subject, name in live_cells(seen, scope)}
 
 
+def derive(tag: str) -> tuple[list, list, dict, dict, dict, dict[str, str]]:
+    """(fix commits, credited cells, GREEN_ON_PREV, FIX_SCOPE, NO_LIVE_CELL, cells) since `tag`: what the stage runs and the stand preflight asks servers for."""
+    fixed = fixes(tag)
+    seen = credited(fixed)
+    green, scope, nolive = active_ledgers(tag)
+    return fixed, seen, green, scope, nolive, fix_cells(seen, scope)
+
+
 def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
     """(sha, subject) of every `fixed` commit that has no cell among `kept`."""
     has = {sha for sha, _, _ in kept}
@@ -315,10 +323,7 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None) -> None:
         return
     try:
         tag = prev_tag(prev)
-        fixed = fixes(tag)
-        seen = credited(fixed)
-        green, scope, nolive = active_ledgers(tag)
-        cells = fix_cells(seen, scope)
+        fixed, seen, green, scope, nolive, cells = derive(tag)
     except (ValueError, subprocess.CalledProcessError) as e:
         led.failed("all", "-", SCEN, "-", f"fix cells: the set could not be derived: {e}", getattr(e, "stderr", "") or "")
         return
@@ -377,7 +382,7 @@ def _self_test() -> None:
     assert rows["gone"][0] == "FAIL" and "no verdict" in rows["gone"][1], rows["gone"]
     stale = grade({"red": "a1 fix"}, {"red": "FAIL"}, {}, {"red": "r", "old": "r"}, "v1.2.3")
     assert [(s, c, line.split(":")[0]) for s, c, line in stale] == [("FAIL", "red", "STALE"), ("FAIL", "old", "STALE")], stale
-    down = {"red": "live test requires MongoShard reachable on 127.0.0.1:27991."}
+    down = {"red": "RIVET-STAND-DOWN mongos: live test requires MongoShard reachable on 127.0.0.1:27991."}
     proof = {c: (s, line) for s, c, line in grade({"red": "a1 fix"}, {"red": "FAIL"}, {}, {}, "v1.2.3", down)}
     assert proof["red"][0] == "INFRA" and proof["red"][1].startswith("NOT PROVEN: red on v1.2.3 only because its stand was DOWN"), proof
     watched = stand_health.down("the state DB stopped answering")

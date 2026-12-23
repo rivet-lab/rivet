@@ -750,7 +750,25 @@ pub fn prepare_load(
         {
             eprintln!("{note}");
         }
-        return Ok(None);
+        return Ok(seeded!(
+            "empty-staging-empties-the-table",
+            (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                integrity: load::reconcile::LoadIntegrity {
+                    source_rows: Some(0),
+                    file_rows: 0,
+                    manifests: 0,
+                },
+                uris: Vec::new(),
+                source_run_ids: Vec::new(),
+                source_ident: String::new(),
+                active_at_fetch,
+                marker_active,
+                runs: new,
+                cleanable: Vec::new(),
+                ownership: ownership_of(state, target_fqtn, "load"),
+            }),
+            None
+        ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
     if let Some(s) = state

@@ -405,6 +405,9 @@ jobs:
           # target (PR #154 scored 35/47 MISSED on a lib-only run). Since the
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
+          # The tests of the changed modules start first, so a caught mutant stops early. Order only: every test still runs.
+          python3 .github/scripts/mutants_classify.py first pr.diff > "$RUNNER_TEMP/first.toml"
+          SUITE+=(--tool-config-file "mutants:$RUNNER_TEMP/first.toml")
           rc=0
           cargo mutants "${SCOPE[@]}" --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
             --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --in-place --test-tool nextest --timeout-multiplier 5 --minimum-test-timeout 300 -- "${SUITE[@]}" || rc=$?
@@ -657,7 +660,7 @@ jobs:
       # `check_uniqueness`, `check_memory`, … — 13 mutants in six other files).
       # "Only the one it names" is keyed on the SITE — (file, function) — since
       # the bare name is not an identity here: `density_probe` is defined in
-      # both src/init/mysql.rs and src/init/postgres.rs, and the name-keyed
+      # both crates/rivet-source-mysql/src/mysql/init.rs and crates/rivet-source-pg/src/source/postgres/init.rs, and the name-keyed
       # version of this check called that "1 function" and passed. Entries that
       # legitimately span files are declared in the checker's MULTI_SITE_OK.
       - name: Every exclusion triages exactly one real, declared site

@@ -1,15 +1,7 @@
 use crate::plan::analysis;
 pub(crate) mod cdc_health;
-pub(crate) mod cursor_expr;
 mod doctor;
 pub use rivet_load::facade::key_admission;
-mod mongo;
-mod mssql;
-mod mysql;
-#[cfg(feature = "oracle")]
-mod oracle;
-mod postgres;
-mod schema_error;
 pub mod type_report;
 pub use rivet_load::facade::type_report::load_type_reports;
 
@@ -23,44 +15,11 @@ use analysis::{
 };
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
-#[cfg(test)]
-use postgres::{extract_scan_type, parse_pg_row_estimate};
 
-use crate::config::{Config, ExportConfig, SourceType};
+use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::types::policy::TypePolicy;
 use crate::types::target::{ExportTarget, TargetStatus};
-
-/// Return the diagnostic for a single export without printing anything.
-pub(crate) fn get_export_diagnostic(
-    config: &Config,
-    export: &ExportConfig,
-) -> Result<ExportDiagnostic> {
-    let url = config.source.resolve_url()?;
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
-    crate::source::warn_if_tls_disabled(&config.source);
-    match config.source.source_type {
-        SourceType::Postgres => {
-            postgres::diagnose_export_pg(url, tls, export, config.source.columns_from_grants())
-        }
-        SourceType::Mysql => {
-            mysql::diagnose_export_mysql(url, tls, export, config.source.columns_from_grants())
-        }
-        SourceType::Mssql => {
-            mssql::diagnose_export_mssql(url, tls, export, config.source.columns_from_grants())
-        }
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => {
-            oracle::diagnose_export_oracle(url, tls, export, config.source.columns_from_grants())
-        }
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::diagnose_export_mongo(url, tls, export, config.source.mongo.as_ref())
-        }
-    }
-}
 
 /// Dedup identity for a destination, shared by `check`'s credential probe and `doctor`'s write probe.
 fn destination_identity(d: &crate::config::DestinationConfig) -> String {
@@ -143,17 +102,6 @@ impl TargetFailTally {
             }
         }
     }
-}
-
-/// Build one [`ExportDiagnostic`] per export via `diagnose`, collecting them (or short-circuiting on the first error).
-pub(super) fn collect_diagnostics<F>(
-    exports: &[&ExportConfig],
-    mut diagnose: F,
-) -> Result<Vec<ExportDiagnostic>>
-where
-    F: FnMut(&ExportConfig) -> Result<ExportDiagnostic>,
-{
-    exports.iter().map(|&e| diagnose(e)).collect()
 }
 
 /// The exports in this config the PLANNER would refuse, each with its reason.
@@ -280,27 +228,10 @@ pub fn check(
         );
     }
 
-    let url = config.source.resolve_url()?;
-
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
-    crate::source::warn_if_tls_disabled(&config.source);
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
-    let grants = config.source.columns_from_grants();
-    let diagnostics: Vec<ExportDiagnostic> = match config.source.source_type {
-        SourceType::Postgres => postgres::check_postgres(url, tls, &described, grants)?,
-        SourceType::Mysql => mysql::check_mysql(url, tls, &described, grants)?,
-        SourceType::Mssql => mssql::check_mssql(url, tls, &described, grants)?,
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => oracle::check_oracle(url, tls, &described, grants)?,
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => {
-            mongo::check_mongo(url, tls, &described, config.source.mongo.as_ref())?
-        }
-    };
-    let mut diagnostics = diagnostics;
+    let mut diagnostics =
+        crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
     if let Ok(state) = crate::state::StateStore::open(config_path) {
         for d in &mut diagnostics {
             if let Some(e) = described.iter().find(|e| e.name == d.export_name) {
@@ -691,7 +622,9 @@ mod tests {
         );
     }
     use super::*;
-    use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
+    use crate::config::{
+        DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType, SourceType,
+    };
     use crate::error::{categorize_source_error, source_error_hint};
     use doctor::{categorize_dest_error, destination_error_hint};
     use serde_json::Value;
@@ -1124,33 +1057,6 @@ mod tests {
     fn verdict_huge_no_index_is_unsafe() {
         let v = compute_verdict(Some(100_000_000), false, false, None, 1);
         assert!(matches!(v, HealthVerdict::Unsafe), "got: {v}");
-    }
-
-    #[test]
-    fn parse_pg_row_estimate_from_sort_plan() {
-        let plan = "Sort  (cost=12345.67..12456.78 rows=1000455 width=50)\n  ->  Seq Scan on orders  (cost=0.00..8765.43 rows=1000455 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(1_000_455));
-    }
-
-    #[test]
-    fn parse_pg_row_estimate_from_index_scan() {
-        let plan =
-            "Index Scan using idx_updated on orders  (cost=0.42..81676.36 rows=500000 width=50)";
-        assert_eq!(parse_pg_row_estimate(plan), Some(500_000));
-    }
-
-    #[test]
-    fn extract_scan_type_detects_seq_scan() {
-        let plan = "Sort  (cost=...)\n  ->  Seq Scan on users  (cost=...)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Seq Scan"), "expected Seq Scan, got: {st}");
-    }
-
-    #[test]
-    fn extract_scan_type_detects_index_scan() {
-        let plan = "Index Scan using users_pkey on users  (cost=0.42..123.45 rows=100 width=50)";
-        let st = extract_scan_type(plan);
-        assert!(st.contains("Index Scan"), "expected Index Scan, got: {st}");
     }
 
     #[test]

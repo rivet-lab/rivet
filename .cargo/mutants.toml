@@ -93,7 +93,7 @@ exclude_re = [
     # oracle-lied`, PR #273).
     #
     # The killer is `tests/offline/chunking_matrix_guard.rs`, which DERIVES the
-    # set of commit loops by scanning the TEXT of `src/pipeline` for
+    # set of commit loops by scanning the TEXT of `crates/rivet-pipeline/src/pipeline` for
     # `commit::record_part(` — deliberately, so a new runner cannot arrive
     # without a matrix column. cargo-mutants rewrites the body ON DISK, the
     # needle vanishes from the file, the derivation loses the name and the guard
@@ -107,11 +107,11 @@ exclude_re = [
     # containers read the directory they bind-mount (from a worktree the mysql and
     # mssql legs abort on that guard, so a proof run there covers postgres only —
     # which is what the first pass at this entry wrongly generalised from):
-    #   * parallel  — `parallel_chunked_crash_after_chunk_complete_resume_
-    #     finishes_with_no_duplicates` × {postgres, mysql, mssql}: 3 passed ->
+    #   * parallel  — `parallel_range_crash_resume_checkpoint_<engine>`
+    #     (then one hand test per engine) × {postgres, mysql, mssql}: 3 passed ->
     #     3 FAILED with the body stubbed to `Ok(())`;
-    #   * sequential — `chunked_crash_after_first_chunk_complete_resume_finishes_
-    #     export` × the same three: 3 passed -> 3 FAILED, and 3 passed again on
+    #   * sequential — `range_crash_after_commit_resume_checkpoint_<engine>`
+    #     (the same) × the same three: 3 passed -> 3 FAILED, and 3 passed again on
     #     revert (a clean tree confirmed, so the red is the stub and not drift).
     # The oracle is the destination re-read through DuckDB, not rivet's own exit
     # status or summary — so "success with nothing exported" cannot pass as an
@@ -291,7 +291,7 @@ exclude_re = [
     # `(Ok(()), Default::default())` is CAUGHT under `--lib --bins` by
     # a_reusable_plan_extracts_on_every_replay_from_the_stored_cursor and
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
-    # density_probe (init/mysql.rs, init/postgres.rs) takes a live DB connection
+    # density_probe (the init.rs of the mysql and pg engine crates) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
     # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is
     # extracted into pure, unit-tested helpers (stratified_offsets,
@@ -551,17 +551,15 @@ exclude_re = [
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace denied_by_server -> Option<String> with None$",
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace == with != in denied_by_server$",
     # grants_projection reads the readable columns on a live client; stub runs by hand 2026-11-19 (None, empty and "xyzzy" each RED in live_cdc_column_grants_postgres::a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres).
-    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace grants_projection -> Result<Option<String>> with .*$",
-    # check_postgres connects once and diagnoses each export; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres RED on the check output).
-    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace check_postgres -> Result<Vec<ExportDiagnostic>> with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source-pg/src/source/postgres/preflight\\.rs:\\d+:\\d+: replace grants_projection -> Result<Option<String>> with .*$",
     # 2026-12-09 ADR-0042 D5: the incremental-range branch of each live diagnose reads a server; flipping == to != was run by hand on a coalesce export (primary column NULL on one row) against a live stand and `check --json` cursor_min moved from the fallback value 2026-01-01 to 2026-02-01 on postgres, mysql, mssql and oracle.
-    "^src/preflight/postgres\\.rs:\\d+:\\d+: replace == with != in diagnose_pg$",
+    "^crates/rivet-source-pg/src/source/postgres/preflight\\.rs:\\d+:\\d+: replace == with != in facts_pg$",
     # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
-    "^src/preflight/mysql\\.rs:\\d+:\\d+: replace == with != in diagnose_mysql$",
+    "^crates/rivet-source-mysql/src/mysql/preflight\\.rs:\\d+:\\d+: replace == with != in facts_mysql$",
     # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
-    "^src/preflight/mssql\\.rs:\\d+:\\d+: replace == with != in diagnose_mssql$",
+    "^crates/rivet-source-mssql/src/mssql/preflight\\.rs:\\d+:\\d+: replace == with != in facts_mssql$",
     # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
-    "^src/preflight/oracle\\.rs:\\d+:\\d+: replace == with != in diagnose_oracle$",
+    "^crates/rivet-source-oracle/src/source/oracle/preflight\\.rs:\\d+:\\d+: replace == with != in facts_oracle$",
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
     "^crates/rivet-source-mysql/src/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
@@ -858,7 +856,7 @@ exclude_re = [
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int16 -> Option<i16>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int32 -> Option<i32>",
     "replace <impl crate::source::value_checksum::CellSource for PgCellSource<'_>>::int64 -> Option<i64>",
-    # `override_case_fail_oracle` (preflight/oracle.rs) is glue: it reads the result schema
+    # `override_case_fail_oracle` (rivet-source-oracle preflight.rs) is glue: it reads the result schema
     # from a live Oracle and hands it to the shared, unit-tested `refuse_override_case_miss`.
     # Stubbed Ok, `check_refuses_a_column_override_key_in_the_wrong_case` goes red
     # (RED-checked 2026-09-30).
@@ -1048,8 +1046,8 @@ exclude_re = [
     "replace AdcCredentials::user_for_test -> Self with ",
     "replace AdcCredentials::user_at_for_test -> Self with ",
     "replace isolated_loader_for_test -> AdcUserTokenLoader with ",
-    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
-    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
+    "^crates/rivet-env/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
+    "^crates/rivet-env/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
     "replace assert_engine_only_rows_are_declared with \\(\\)$",
     "replace assert_rows_are_declared with \\(\\)$",
     "replace == with != in assert_rows_are_declared$",

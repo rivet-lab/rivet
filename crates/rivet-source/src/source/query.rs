@@ -126,7 +126,7 @@ fn settle_predicates(
     last: Option<&str>,
     engine: SqlEngine,
 ) -> Vec<String> {
-    let threshold = settle_threshold(engine, after_secs);
+    let threshold = engine.seconds_ago(after_secs);
     let target = |pre: &str| match settle_column {
         Some(c) => format!("{pre}{}", quote_ident(engine, c)),
         None => cursor_expr(plan, pre, engine),
@@ -160,18 +160,6 @@ fn settle_predicates(
         ));
     }
     preds
-}
-
-/// `now − after_secs` on the source clock (every engine reads in a UTC session).
-fn settle_threshold(engine: SqlEngine, after_secs: u64) -> String {
-    match engine {
-        SqlEngine::Mysql => format!("(NOW() - INTERVAL {after_secs} SECOND)"),
-        SqlEngine::Postgres => format!("(now() - INTERVAL '{after_secs} seconds')"),
-        SqlEngine::Mssql => format!("DATEADD(SECOND, -{after_secs}, SYSUTCDATETIME())"),
-        SqlEngine::Oracle => {
-            format!("(SYS_EXTRACT_UTC(SYSTIMESTAMP) - NUMTODSINTERVAL({after_secs}, 'SECOND'))")
-        }
-    }
 }
 
 /// Pick the right query builder for an export request.
@@ -394,25 +382,12 @@ pub struct KeyOf<'a> {
 
 /// In-SQL literal for a key value, per dialect: the injection-safe inline form, never a bind param.
 pub fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf) -> String {
-    match engine {
-        SqlEngine::Mysql => escape_mysql_literal(value),
-        SqlEngine::Postgres => escape_pg_literal(value),
-        SqlEngine::Mssql => mssql_cursor_literal(value, of),
-        SqlEngine::Oracle => escape_oracle_literal(value),
-    }
+    engine.key_literal(value, of.base, of.expr)
 }
 
 /// `base` limited to its first row, as a derived table every dialect accepts.
 pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str) -> String {
-    match engine {
-        SqlEngine::Mssql => format!("SELECT TOP (1) * FROM ({base}) rivet_probe"),
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
-            format!(
-                "SELECT * FROM ({base}) rivet_probe {}",
-                page_limit(engine, 1)
-            )
-        }
-    }
+    engine.select_first(1, true, &format!("* FROM ({base}) rivet_probe"))
 }
 
 /// Produce the `>` right-hand side for the cursor predicate plus any bind value.
@@ -421,89 +396,6 @@ fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf) -> (String, Option<Stri
         Some(marker) => (marker.to_string(), Some(value.to_string())),
         None => (inline_literal(engine, value, of), None),
     }
-}
-
-/// Quote `s` as an Oracle VARCHAR2 literal (`'` doubled).
-pub(crate) fn escape_oracle_literal(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-/// A T-SQL literal: a timestamp (`T` or space form) is typed `DATETIME2(7)` in ISO `T` form (fraction rounded to 100 ns), so it parses the same under any `DATEFORMAT`.
-fn mssql_cursor_literal(value: &str, of: KeyOf) -> String {
-    use chrono::DurationRound;
-    let iso = value.replacen(' ', "T", 1);
-    let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f") else {
-        return mssql_text_literal(value, of);
-    };
-    let fitted = dt
-        .duration_round(chrono::TimeDelta::nanoseconds(100))
-        .map_or(iso, |r| {
-            let mut s = r.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
-            s.truncate(s.len() - 2);
-            s
-        });
-    format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&fitted))
-}
-
-/// A text key literal: plain `'…'` when ASCII, else `N'…'` read through `ISNULL` against the key itself so it takes the key's own type, code page and collation.
-fn mssql_text_literal(value: &str, of: KeyOf) -> String {
-    if seeded!("seek-literal-typed-by-value", true, false) {
-        return escape_mssql_literal(value);
-    }
-    let lit = escape_mssql_literal(value);
-    if value.is_ascii() {
-        return lit;
-    }
-    format!(
-        "ISNULL((SELECT TOP 1 {expr} FROM ({base}) {ty} WHERE 1 = 0), {lit})",
-        expr = of.expr,
-        base = of.base,
-        ty = derived(SqlEngine::Mssql, "_rivet_ty"),
-    )
-}
-
-/// Quote `s` as a T-SQL literal: `'…'` when ASCII, `N'…'` otherwise, `'` doubled.
-pub(crate) fn escape_mssql_literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 4);
-    out.push_str(if s.is_ascii() { "'" } else { "N'" });
-    for c in s.chars() {
-        if c == '\'' {
-            out.push('\'');
-        }
-        out.push(c);
-    }
-    out.push('\'');
-    out
-}
-
-/// Quote `s` as a MySQL `'…'` string literal, escaping `\` and `'` the MySQL default way (`\\`, `\'`).
-pub(crate) fn escape_mysql_literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str(r"\\"),
-            '\'' => out.push_str(r"\'"),
-            _ => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// Quote `s` as a Postgres `E'…'` string literal, escaping both `'` and `\`.
-pub(crate) fn escape_pg_literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 3);
-    out.push_str("E'");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str(r"\\"),
-            '\'' => out.push_str(r"\'"),
-            _ => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }
 
 #[cfg(test)]
@@ -664,15 +556,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_oracle_literal_is_varchar2_with_doubled_quotes() {
-        assert_eq!(escape_oracle_literal("it's"), "'it''s'");
-        assert_eq!(
-            escape_oracle_literal("2024-01-01T00:00:00.000000"),
-            "'2024-01-01T00:00:00.000000'"
-        );
-    }
-
     fn cursor_with(val: Option<&str>) -> CursorState {
         CursorState {
             export_name: "t".into(),
@@ -747,14 +630,6 @@ mod tests {
         assert_eq!(q.cursor_param.as_deref(), Some("42"));
     }
 
-    #[test]
-    fn a_mysql_literal_escapes_the_quote_and_the_backslash() {
-        assert_eq!(escape_mysql_literal("250001"), "'250001'");
-        assert_eq!(escape_mysql_literal("O'Brien"), r"'O\'Brien'");
-        assert_eq!(escape_mysql_literal(r"C:\tmp"), r"'C:\\tmp'");
-        assert_eq!(escape_mysql_literal("'; DROP --"), r"'\'; DROP --'");
-    }
-
     /// A page limit with a key plan builds a keyset page, bounded above for a parallel worker.
     #[test]
     fn a_page_limit_with_a_key_plan_builds_a_keyset_page() {
@@ -806,14 +681,6 @@ mod tests {
             build_incremental_query("SELECT * FROM t", Some(&plan), None, SqlEngine::Postgres).sql
         );
         assert_ne!(whole.sql, page.sql);
-    }
-
-    #[test]
-    fn escape_pg_literal_basic() {
-        assert_eq!(escape_pg_literal("hello"), r"E'hello'");
-        assert_eq!(escape_pg_literal("O'Brien"), r"E'O\'Brien'");
-        assert_eq!(escape_pg_literal(r"C:\tmp"), r"E'C:\\tmp'");
-        assert_eq!(escape_pg_literal(r"'; DROP --"), r"E'\'; DROP --'");
     }
 
     #[test]
@@ -1116,49 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mssql_timestamp_cursor_is_typed_so_a_datetime_column_accepts_it() {
-        assert_eq!(
-            mssql_cursor_literal("2024-01-01T10:00:00.456667", OF),
-            "CAST('2024-01-01T10:00:00.4566670' AS DATETIME2(7))"
-        );
-        assert_eq!(
-            mssql_cursor_literal("2024-01-01T10:00:00.123456789", OF),
-            "CAST('2024-01-01T10:00:00.1234568' AS DATETIME2(7))",
-            "a nanosecond fraction is rounded to the 100 ns DATETIME2 holds"
-        );
-        assert_eq!(
-            mssql_cursor_literal("250001", OF),
-            "'250001'",
-            "a number stays a plain literal"
-        );
-        assert_eq!(
-            mssql_cursor_literal("2024-01-01", OF),
-            "'2024-01-01'",
-            "a date stays a plain literal"
-        );
-        assert_eq!(mssql_cursor_literal("O'Brien", OF), "'O''Brien'");
-        assert_eq!(
-            mssql_cursor_literal("2024-05-10 10:00:00", OF),
-            "CAST('2024-05-10T10:00:00.0000000' AS DATETIME2(7))",
-            "a space-form timestamp is sent in the DATEFORMAT-independent T form"
-        );
-    }
-
-    const OF: KeyOf = KeyOf {
-        base: "SELECT * FROM t",
-        expr: "[k]",
-    };
-
-    #[test]
-    fn a_non_ascii_mssql_boundary_takes_the_keys_own_type() {
-        assert_eq!(
-            mssql_cursor_literal("Zoë", OF),
-            "ISNULL((SELECT TOP 1 [k] FROM (SELECT * FROM t) AS _rivet_ty WHERE 1 = 0), N'Zoë')"
-        );
-        assert_eq!(
-            mssql_cursor_literal("é'z", OF),
-            "ISNULL((SELECT TOP 1 [k] FROM (SELECT * FROM t) AS _rivet_ty WHERE 1 = 0), N'é''z')"
-        );
+    fn a_non_ascii_mssql_keyset_page_types_both_bounds_by_the_key() {
         let q = build_keyset_query_bounded(
             "SELECT * FROM t",
             "k",
@@ -1197,26 +1022,21 @@ mod tests {
             ),
             "SELECT * FROM (SELECT * FROM t) AS _rivet_split WHERE [k] > '1' AND [k] <= '9'"
         );
-        for v in ["abc", "Zoë", "é'z"] {
+        for (v, pg, mysql, oracle) in [
+            ("abc", "E'abc'", "'abc'", "'abc'"),
+            ("Zoë", "E'Zoë'", "'Zoë'", "'Zoë'"),
+            ("é'z", r"E'é\'z'", r"'é\'z'", "'é''z'"),
+        ] {
             let of = KeyOf {
                 base: "SELECT * FROM t",
                 expr: "k",
             };
-            assert_eq!(
-                inline_literal(SqlEngine::Postgres, v, of),
-                escape_pg_literal(v)
-            );
-            assert_eq!(
-                inline_literal(SqlEngine::Mysql, v, of),
-                escape_mysql_literal(v)
-            );
-            assert_eq!(
-                inline_literal(SqlEngine::Oracle, v, of),
-                escape_oracle_literal(v)
-            );
+            assert_eq!(inline_literal(SqlEngine::Postgres, v, of), pg);
+            assert_eq!(inline_literal(SqlEngine::Mysql, v, of), mysql);
+            assert_eq!(inline_literal(SqlEngine::Oracle, v, of), oracle);
             assert_eq!(
                 cursor_rhs(SqlEngine::Postgres, v, of),
-                (escape_pg_literal(v), None)
+                (pg.to_string(), None)
             );
             assert_eq!(
                 cursor_rhs(SqlEngine::Mysql, v, of),

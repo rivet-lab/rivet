@@ -28,7 +28,7 @@
 //!
 //! The parallel checkpoint path injects panic hooks at the same fault-point
 //! names as the sequential one (`after_chunk_file:N`, `after_chunk_complete:N`,
-//! see `src/pipeline/chunked/mod.rs` and `crates/rivet-core/src/test_hook.rs`), so C3 exercises
+//! see `crates/rivet-pipeline/src/pipeline/chunked/mod.rs` and `crates/rivet-core/src/test_hook.rs`), so C3 exercises
 //! recovery semantics across both paths with a single matrix.
 
 use crate::common::need::{DuckDb, Minio, Postgres};
@@ -62,85 +62,6 @@ fn manifest_column_checksums(dir: &std::path::Path) -> Option<Vec<serde_json::Va
 }
 
 // ─── C1: crash after chunk 0 complete → resume skips chunk 0 ─────────────────
-
-fn chunked_crash_after_first_chunk_complete_resume_finishes_export(state: &StateCell) {
-    // Crash after `complete_chunk_task` marks chunk 0 as done, before the loop
-    // advances to chunk 1.  On resume, chunk 0 must NOT re-run; total row count
-    // must equal the seeded count with no duplicates.
-    let _stand = state.needs::<(Postgres, DuckDb)>();
-
-    let table = seed_pg_numeric_table(150);
-    let export = unique_name("c1_crash_complete");
-    let rig = state
-        .rig(Rig::pg_batch(&export))
-        .query(&format!(
-            r#"SELECT id, name FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .duckdb_oracle();
-    let cfg = rig.config_path();
-
-    // ── Crash run ────────────────────────────────────────────────────────────
-    let crash = rig.run_args_env(
-        &["--export", &export],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_complete:0")],
-    );
-    assert!(
-        !crash.status.success(),
-        "crash run must exit non-zero; stderr:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-
-    // ── Post-crash state assertions ───────────────────────────────────────────
-    let run_id = state
-        .db(&cfg)
-        .chunk_run_id(&export)
-        .expect("chunk_run must exist after crash");
-    assert_eq!(
-        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
-        Some("completed"),
-        "chunk 0 must be 'completed' in state DB after crash at after_chunk_complete:0"
-    );
-    assert_eq!(
-        state.db(&cfg).chunk_task_status(&run_id, 1).as_deref(),
-        Some("pending"),
-        "chunk 1 must still be 'pending' after crash"
-    );
-
-    // ── Resume run ────────────────────────────────────────────────────────────
-    let resume = rig.run_args(&["--export", &export, "--resume"]);
-    assert!(
-        resume.status.success(),
-        "--resume must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&resume.stderr)
-    );
-
-    // ── Final state ──────────────────────────────────────────────────────────
-    assert_eq!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must be 'completed' after successful resume"
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        3,
-        "3 chunks × 1 run each = 3 manifest entries; chunk 0 must not be re-run"
-    );
-    // The DESTINATION is the oracle for rows. `manifest_total_rows` reads rivet's
-    // own ledger, so a run that miscounts agrees with itself; and a re-read
-    // through the parquet crate rivet writes with shares its codec. DuckDB shares
-    // neither. Distinct rides along because "no duplicates" is half the claim
-    // this test's own comment makes.
-    rig.assert_complete(
-        "id",
-        150,
-        "chunked crash+resume must deliver every seeded row exactly once",
-    );
-}
 
 /// Round-4: the DESTINATION manifest.json (the manifest-authoritative `rivet load`
 /// view) must declare EVERY committed chunk after a crash+resume — not just the
@@ -280,136 +201,6 @@ fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened(state: &StateCell) {
 // ─── Helpers shared with C3 ──────────────────────────────────────────────────
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
-
-fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates(
-    state: &StateCell,
-) {
-    // Parallel-checkpoint variant of C1: same `after_chunk_complete:0` fault
-    // point, but the run uses `parallel: 4` so the panic fires from a worker
-    // thread inside `std::thread::scope`.
-    //
-    // Important semantic note: `std::thread::scope` defers panic propagation
-    // until the scope joins, so the other workers continue until they exit
-    // their work loop naturally.  In practice this means by the time the
-    // process actually aborts, the surviving workers will usually have drained
-    // every remaining chunk — the pre-crash distribution of statuses is
-    // therefore *non-deterministic*.  We assert only what we can guarantee:
-    //
-    //   * Process exits non-zero (the panic was re-raised after join).
-    //   * Chunk 0 is 'completed' (the panic fires AFTER complete_chunk_task).
-    //   * `chunk_run` is NOT 'completed' (finalize_chunk_run_completed never
-    //     ran), so the resume code path actually has work to do — even if
-    //     every individual chunk_task happens to be done.
-    //
-    // The decisive invariant lives on the *resume* side: the resume must
-    // finalize the run and produce a manifest whose row total exactly equals
-    // the seeded count, with no double-counted completed chunks.
-    let _pg = state.needs::<Postgres>();
-
-    const ROW_COUNT: i64 = 400;
-    const CHUNK_SIZE: i64 = 50;
-    const EXPECTED_CHUNKS: i64 = ROW_COUNT / CHUNK_SIZE;
-
-    let table = seed_pg_numeric_table(ROW_COUNT);
-    let export = unique_name("c3_parallel_crash_complete");
-    let out = tempfile::tempdir().unwrap();
-    let rig = state
-        .rig(Rig::pg_batch(&export))
-        .query(&format!(
-            r#"SELECT id, name FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line(&format!(r#"chunk_size: {CHUNK_SIZE}"#))
-        .export_line("chunk_checkpoint: true")
-        .export_line("parallel: 4")
-        .dest_path(out.path().to_path_buf());
-    let cfg = rig.config_path();
-
-    // ── Crash run ────────────────────────────────────────────────────────────
-    let crash = rig.run_args_env(
-        &["--export", &export],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_complete:0")],
-    );
-    assert!(
-        !crash.status.success(),
-        "crash run must exit non-zero (worker panic propagated through scope); stderr:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-
-    // ── Post-crash snapshot: what we *can* guarantee ─────────────────────────
-    let run_id = state
-        .db(&cfg)
-        .chunk_run_id(&export)
-        .expect("chunk_run must exist after crash");
-    assert_eq!(
-        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
-        Some("completed"),
-        "chunk 0 must be 'completed' — panic fires AFTER complete_chunk_task succeeded"
-    );
-    assert_ne!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must NOT be 'completed' — finalize_chunk_run_completed never ran"
-    );
-    let (_completed_pre, _running_pre, _pending_pre, failed_pre) =
-        state.db(&cfg).chunk_task_status_counts(&run_id);
-    assert_eq!(
-        failed_pre, 0,
-        "no chunk_task should be 'failed' from a panic; got failed={failed_pre}"
-    );
-
-    // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-    // back-to-back sub-second runs must not collide — sleeping here would
-    // mask exactly that regression (matrix audit: sleep-masked class).
-
-    // ── Resume run ────────────────────────────────────────────────────────────
-    let resume = rig.run_args(&["--export", &export, "--resume"]);
-    assert!(
-        resume.status.success(),
-        "--resume must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&resume.stderr)
-    );
-
-    // ── Final invariants — these are the load-bearing ones ───────────────────
-    assert_eq!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must be 'completed' after parallel resume finalizes it"
-    );
-
-    let (completed_post, running_post, pending_post, failed_post) =
-        state.db(&cfg).chunk_task_status_counts(&run_id);
-    assert_eq!(
-        completed_post, EXPECTED_CHUNKS,
-        "after resume all {EXPECTED_CHUNKS} chunk_tasks must be 'completed' (got completed={completed_post}, running={running_post}, pending={pending_post}, failed={failed_post})"
-    );
-    assert_eq!(running_post, 0, "no chunk_task should remain 'running'");
-    assert_eq!(pending_post, 0, "no chunk_task should remain 'pending'");
-    assert_eq!(failed_post, 0, "no chunk_task should be 'failed'");
-
-    // The decisive invariant: already-completed chunks (including chunk 0)
-    // are NOT re-run on resume.  Total manifest rows == seeded count, and
-    // manifest entry count == EXPECTED_CHUNKS exactly.
-    assert_eq!(
-        state.db(&cfg).manifest_total_rows(&export),
-        ROW_COUNT,
-        "total manifest rows must equal seeded count — no double-counting of completed chunks"
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        EXPECTED_CHUNKS,
-        "exactly {EXPECTED_CHUNKS} manifest entries expected: no chunk re-recorded"
-    );
-
-    let parquet_files = files_with_extension(out.path(), "parquet");
-    assert!(
-        parquet_files.len() >= usize::try_from(EXPECTED_CHUNKS).unwrap(),
-        "at least {EXPECTED_CHUNKS} parquet files must exist; found {}: {parquet_files:?}",
-        parquet_files.len()
-    );
-}
 
 // ─── Finding #9: parallel-checkpoint resume reports the CUMULATIVE row total ──
 
@@ -1910,10 +1701,8 @@ fn a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres(state: &StateCell
 state_cells!(fn a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres);
 state_cells!(fn a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres);
 
-state_cells!(fn chunked_crash_after_first_chunk_complete_resume_finishes_export);
 state_cells!(fn chunked_crash_resume_writes_a_complete_destination_manifest);
 state_cells!(fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened);
-state_cells!(fn parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates);
 state_cells!(fn parallel_chunked_resume_reports_cumulative_total_rows_not_just_this_run);
 state_cells!(fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail);
 state_cells!(fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);
@@ -1939,41 +1728,99 @@ state_cells!(fn a_failed_rerun_retires_the_prior_success_marker_local);
 state_cells!(fn a_failed_rerun_retires_the_prior_success_marker_s3);
 state_cells!(fn a_chunk_run_whose_task_insert_failed_is_not_resumed_as_an_empty_success);
 
-/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again, every id survives and the surplus is declared.
-fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
+/// A seeded table of `rows` ids, chunked by 50 under a chunk checkpoint: its drop guard, the rig that exports it and the export's name.
+fn checkpointed_range(
+    kind: SourceType,
+    state: &StateCell,
+    rows: i64,
+    extra: &[&str],
+) -> (Box<dyn std::any::Any>, Rig, String) {
     let e = sql(kind);
-    let _duckdb = state.needs_source::<DuckDb>(kind);
     let columns = format!(
         "id {} PRIMARY KEY, name VARCHAR(20) NOT NULL",
         e.range_int()
     );
-    let (table, _guard) = e.create("c2_crash_src", &columns);
-    e.insert_rows(&table, "id, name", 1..=150, |i| format!("({i}, 'n{i}')"));
-    let export = unique_name("c2_crash_file");
-    let lines = [
+    let (table, guard) = e.create("range_crash_src", &columns);
+    e.insert_rows(&table, "id, name", 1..=rows, |i| format!("({i}, 'n{i}')"));
+    let export = unique_name("range_crash");
+    let lines: Vec<&str> = [
         "chunk_column: id",
         "chunk_size: 50",
         "chunk_checkpoint: true",
-    ];
+    ]
+    .iter()
+    .chain(extra)
+    .copied()
+    .collect();
     let rig = e
         .staged(state.rig(e.rig(&export)), "chunked", &lines)
         .query(&format!("SELECT id, name FROM {table}"));
-    let cfg = rig.config_path();
+    (guard, rig, export)
+}
 
-    let crash = rig.run_args_env(
-        &["--export", &export],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_file:0")],
-    );
+/// Run the export with a panic injected at `hook`, which must fail it, and hand back the id of the chunk run it left.
+fn crashed_chunk_run(state: &StateCell, rig: &Rig, export: &str, hook: &str) -> String {
+    let crash = rig.run_args_env(&["--export", export], &[("RIVET_TEST_PANIC_AT", hook)]);
     assert!(
         !crash.status.success(),
-        "crash run must exit non-zero; stderr:\n{}",
+        "the run crashed at {hook} must exit non-zero; stderr:\n{}",
         String::from_utf8_lossy(&crash.stderr)
     );
+    state
+        .db(&rig.config_path())
+        .chunk_run_id(export)
+        .expect("chunk_run must exist after crash")
+}
 
-    let run_id = state
-        .db(&cfg)
-        .chunk_run_id(&export)
-        .expect("chunk_run must exist after crash");
+/// `--resume` succeeds and closes the chunk run.
+fn resume_closes_the_chunk_run(state: &StateCell, rig: &Rig, export: &str) {
+    let resume = rig.run_args(&["--export", export, "--resume"]);
+    assert!(
+        resume.status.success(),
+        "--resume must succeed; stderr:\n{}",
+        String::from_utf8_lossy(&resume.stderr)
+    );
+    assert_eq!(
+        state
+            .db(&rig.config_path())
+            .chunk_run_status(export)
+            .as_deref(),
+        Some("completed"),
+        "chunk_run must be 'completed' after resume"
+    );
+}
+
+/// The state records `chunks` chunk files of `rows` rows in all, and the destination holds each of the ids 1..=`rows` once.
+fn every_chunk_landed_once(state: &StateCell, rig: &Rig, export: &str, chunks: i64, rows: i64) {
+    let cfg = rig.config_path();
+    assert_eq!(
+        state.db(&cfg).manifest_count(export),
+        chunks,
+        "one manifest entry per chunk: a finished chunk must not run again"
+    );
+    assert_eq!(
+        state.db(&cfg).manifest_total_rows(export),
+        rows,
+        "the manifest rows must equal the seeded rows"
+    );
+    assert_eq!(
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
+        rows,
+        "the destination must hold every seeded row once"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&rig.out_dir()),
+        (1..=rows).collect::<std::collections::BTreeSet<i64>>(),
+        "every seeded id must be at the destination"
+    );
+}
+
+/// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again, every id survives and the surplus is declared.
+fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
+    let _duckdb = state.needs_source::<DuckDb>(kind);
+    let (_guard, rig, export) = checkpointed_range(kind, state, 150, &[]);
+    let cfg = rig.config_path();
+    let run_id = crashed_chunk_run(state, &rig, &export, "after_chunk_file:0");
     assert_eq!(
         state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
         Some("running"),
@@ -1985,18 +1832,7 @@ fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: 
         "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded)"
     );
 
-    let resume = rig.run_args(&["--export", &export, "--resume"]);
-    assert!(
-        resume.status.success(),
-        "--resume must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&resume.stderr)
-    );
-
-    assert_eq!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must be 'completed' after resume"
-    );
+    resume_closes_the_chunk_run(state, &rig, &export);
     assert_eq!(
         state.db(&cfg).manifest_count(&export),
         4,
@@ -2023,6 +1859,48 @@ fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: 
         150,
         "150 distinct source ids must survive de-duplication — a hole here is row LOSS"
     );
+}
+
+/// Crash after the first chunk's task commits, then `--resume`: that chunk does not run again and every row lands once.
+fn range_checkpoint_resume_after_a_crash_after_commit(kind: SourceType, state: &StateCell) {
+    let _duckdb = state.needs_source::<DuckDb>(kind);
+    let (_guard, rig, export) = checkpointed_range(kind, state, 150, &[]);
+    let run_id = crashed_chunk_run(state, &rig, &export, "after_chunk_complete:0");
+    let db = state.db(&rig.config_path());
+    assert_eq!(
+        [0, 1].map(|chunk| db.chunk_task_status(&run_id, chunk)),
+        [Some("completed".to_string()), Some("pending".to_string())],
+        "the crash leaves chunk 0 completed and chunk 1 pending"
+    );
+    resume_closes_the_chunk_run(state, &rig, &export);
+    every_chunk_landed_once(state, &rig, &export, 3, 150);
+}
+
+/// A worker panics after the first chunk's task commits (the others may drain the rest before the process dies), then `--resume` closes the run: no chunk failed or ran twice and every row lands once.
+fn parallel_checkpoint_resume_after_a_crash_after_commit(kind: SourceType, state: &StateCell) {
+    let _duckdb = state.needs_source::<DuckDb>(kind);
+    let (_guard, rig, export) = checkpointed_range(kind, state, 400, &["parallel: 4"]);
+    let cfg = rig.config_path();
+    let run_id = crashed_chunk_run(state, &rig, &export, "after_chunk_complete:0");
+    assert_eq!(
+        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
+        Some("completed"),
+        "the panic fires after chunk 0 is completed"
+    );
+    assert_ne!(
+        state.db(&cfg).chunk_run_status(&export).as_deref(),
+        Some("completed"),
+        "the crashed run must leave its chunk_run open, or the resume has nothing to finish"
+    );
+    let (_, _, _, failed) = state.db(&cfg).chunk_task_status_counts(&run_id);
+    assert_eq!(failed, 0, "a panic marks no chunk_task 'failed'");
+    resume_closes_the_chunk_run(state, &rig, &export);
+    assert_eq!(
+        state.db(&cfg).chunk_task_status_counts(&run_id),
+        (8, 0, 0, 0),
+        "(completed, running, pending, failed) chunk tasks after the resume"
+    );
+    every_chunk_landed_once(state, &rig, &export, 8, 400);
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -2052,5 +1930,57 @@ fn range_crash_resume_checkpoint_oracle(state: &StateCell) {
 }
 #[cfg(feature = "oracle")]
 state_cells!(fn range_crash_resume_checkpoint_oracle);
+
+fn range_crash_after_commit_resume_checkpoint_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    range_checkpoint_resume_after_a_crash_after_commit(SourceType::Postgres, state)
+}
+state_cells!(fn range_crash_after_commit_resume_checkpoint_postgres);
+
+fn range_crash_after_commit_resume_checkpoint_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    range_checkpoint_resume_after_a_crash_after_commit(SourceType::Mysql, state)
+}
+state_cells!(fn range_crash_after_commit_resume_checkpoint_mysql);
+
+fn range_crash_after_commit_resume_checkpoint_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    range_checkpoint_resume_after_a_crash_after_commit(SourceType::Mssql, state)
+}
+state_cells!(fn range_crash_after_commit_resume_checkpoint_mssql);
+
+#[cfg(feature = "oracle")]
+fn range_crash_after_commit_resume_checkpoint_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    range_checkpoint_resume_after_a_crash_after_commit(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn range_crash_after_commit_resume_checkpoint_oracle);
+
+fn parallel_range_crash_resume_checkpoint_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_checkpoint_resume_after_a_crash_after_commit(SourceType::Postgres, state)
+}
+state_cells!(fn parallel_range_crash_resume_checkpoint_postgres);
+
+fn parallel_range_crash_resume_checkpoint_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_checkpoint_resume_after_a_crash_after_commit(SourceType::Mysql, state)
+}
+state_cells!(fn parallel_range_crash_resume_checkpoint_mysql);
+
+fn parallel_range_crash_resume_checkpoint_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_checkpoint_resume_after_a_crash_after_commit(SourceType::Mssql, state)
+}
+state_cells!(fn parallel_range_crash_resume_checkpoint_mssql);
+
+#[cfg(feature = "oracle")]
+fn parallel_range_crash_resume_checkpoint_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_checkpoint_resume_after_a_crash_after_commit(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn parallel_range_crash_resume_checkpoint_oracle);
 
 // @generated end

@@ -142,7 +142,7 @@ pub const MYSQL: Row = Row {
 };
 
 /// Oracle `{low_water, commit_scn}`, ordered by the commit SCN; not loadable.
-pub const ORACLE: Row = Row {
+pub(crate) const ORACLE: Row = Row {
     sniff: Sniff::Str("commit_scn"),
     parts: &[Part {
         field: "commit_scn",
@@ -190,7 +190,7 @@ pub const SQL_SERVER: Row = Row {
 };
 
 /// Every row, in the order a position's shape is matched.
-pub const ROWS: [&Row; 5] = [&MYSQL, &ORACLE, &MONGO, &POSTGRES, &SQL_SERVER];
+pub(crate) const ROWS: [&Row; 5] = [&MYSQL, &ORACLE, &MONGO, &POSTGRES, &SQL_SERVER];
 
 /// The numeric suffix of a binlog file name (`mysql-bin.000042` is 42).
 pub fn binlog_ordinal(name: &str) -> Option<u64> {

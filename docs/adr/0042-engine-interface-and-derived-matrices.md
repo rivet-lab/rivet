@@ -114,6 +114,8 @@ The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/in
 
 Amendment 2026-12-22 (temporal literals): how an engine spells a date or a timestamp literal so it parses whatever the session's date settings are (SQL Server `YYYYMMDD` and ISO `T`, Oracle `DATE` / `TIMESTAMP`) is one match of the dialect module, `temporal_form` behind `date_format()`, `date_literal()` and `timestamp_literal()`. The tables in `crates/rivet-plan/src/plan/partition.rs` (`date_literal`, `date_literal_format`) and `crates/rivet-plan/src/plan/contract.rs` (`time_window_query`) are gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`.
 
+Amendment 2026-12-23 (value literals and probe shapes): the SQL that `crates/rivet-core/src/sql.rs` and `crates/rivet-source/src/source/query.rs` still spelled per engine is answered by the dialect module: `SqlEngine::select_first()` (an unordered first `n` rows: `TOP` on SQL Server, `page_limit()` elsewhere; the bounded count, the NULL-key probe and the first-row probe are built from it), `SqlEngine::key_literal()` (the inline key literal, with the SQL Server typing by value and key), `SqlEngine::seconds_ago()` (the source clock of a settle window), the `COUNT` spelling `count_expr()` is built from, `row_estimate_sql()` (the row-estimate shape D5 names; `engine_interface.rs` is not used, since the text needs no source connection and the planner reads it from the dialect alone), and the `OFFSET 0 ROWS` a SQL Server derived table needs after a bare `ORDER BY`. The statements are byte for byte unchanged. 26 rows of `tests/offline/ledgers/engine-branches.txt` are gone and the dialect module's own engine sites grew by 20, so 6 engine decisions fewer are spelled.
+
 ### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
 `AdaptiveBatchController` (`src/source/batch_controller.rs`) stays the one place of the batch-size state machine. The first read call is `PROBE_BATCH_SIZE` (500) rows, and the per-engine floors stay as they are: Oracle `.max(1)`, MySQL and MSSQL `.max(PROBE_BATCH_SIZE)`, Postgres `.max(100)`. The owner decided this on 2026-12-08, and step 5 does not change it.
@@ -183,7 +185,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | resilience | 4 of 14 from `UnitPhase::ALL` (`guarantee_cells.rs`), 10 hand | `SourceType`, text; `runners:` keys from `BatchRunner::ALL` | 32 / 3 / 16 / 19 guarantee | fully generated for the crash rows, semi for the rest | the crash rows are guarantee x phase x runner x engine (D8) |
 | runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | semi-generated | most `na` say a runner has no such step |
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
-| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `Leftover::ALL` (ADR-0043 H8) |
+| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows become `CommonKind` |
@@ -221,7 +223,7 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - fuzz: a fuzz-target enum for its rows (the entry fns of `src/fuzz.rs`).
 - source-conformance: a `Source` method enum for its rows.
 - release-gate: a typed gate-check id for its rows.
-- scenario-artifact: a scenario enum for its rows and an artifact-class enum (`Leftover::ALL`) for its expectations.
+- scenario-artifact: a scenario registry for its rows and an artifact-class enum (`ArtifactClass::ALL`, `tests/scenarios/src/artifact.rs`) for its expectations. Not `Leftover::ALL`: that enum names what the rig oracle may find after a failed run, and the matrix counts the state rows, files and markers every scenario leaves.
 - cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
 
 #### Amendment 2026-12-13 (owner) - Duplicates, vacuous tests, typed outcome, candidates, decisions
@@ -291,17 +293,17 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
-| load-mode | S | scenario attribute | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`), replacing the hand `full`, `incremental`, `cdc` keys | `Capability::CdcLoad` | none |
+| load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
 | load-spec | A | `PartitionKind::ALL` x `Granularity::ALL` (to add; `PartitionForm`, `crates/rivet-config/src/config/load.rs:641`, carries data; `Granularity`, `load.rs:579`, has no `ALL`) | `LoadTargetKind::ALL` (`load.rs:145`) | an exhaustive `LoadTargetKind` answer for a partition kind (to add beside `PartitionKind`) | none |
-| mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
-| operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer | none |
+| mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows. 2026-12-23: the 58 hand rows moved first, as scenario rows; the derivation from `ModeClass::ALL` and `VerdictKind::ALL` is still owed | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
+| operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer; an engine whose test or stand is missing is not absent, its row names it under `gaps:` with the reason and it is a counted gap | none |
 | perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
-| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
+| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), derived in `tests/scenarios/src/crash.rs`; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
-| scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |
+| scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
 | type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
 | type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
@@ -458,7 +460,7 @@ ADR-0042 is closed when all of these hold on main:
 The owner's choices for the remaining rows:
 
 - Per-engine type facts (`crates/rivet-core/src/types/override_table.rs`, `NanosSource`) move to the engines, behind the engine interface; the type module does not become a home.
-- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates.
+- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates. Delivered 2026-12-22: `EngineInterface::init` returns the engine's `InitEngine`, each engine crate's `init.rs` reads its catalog, `crates/rivet-source/src/source/init/` holds the table facts and the steps every introspection shares, and the scaffold choices (`TableStrategy`) stay in `src/init/mod.rs`; 13 ledger rows deleted.
 - The per-engine preflight probes (`src/preflight/`) move into the engine crates after ADR-0044 extracts them.
 - Step 6 (Mongo parallel onto `run_keyset_parallel`) is a behaviour change, frozen until the ADR-0044 split is done; it is tracked on its own and is not part of this closing condition.
 

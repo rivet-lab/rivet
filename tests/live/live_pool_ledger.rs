@@ -28,7 +28,7 @@
 //! Needs postgres + BigQuery creds throughout, plus postgres-state + toxiproxy
 //! for the two proxied tests; each SKIPS without what it needs.
 
-use crate::common::need::{Postgres, PostgresState, Toxiproxy, needs};
+use crate::common::need::{Alone, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
 
 /// Six tables at pool 6: enough that every worker slot is occupied and the
@@ -62,8 +62,7 @@ fn a_pooled_load_through_a_throttled_ledger_loses_no_table() {
     let Some(bq) = BqLive::from_env("pool_ledger") else {
         return;
     };
-    let _lock = toxiproxy_guard();
-    let (state, toxi, _pg) = needs::<(PostgresState, Toxiproxy, Postgres)>();
+    let (state, toxi, _pg) = needs::<(PostgresState, Alone<Toxiproxy>, Postgres)>();
     let front = ensure_toxi_front(&toxi, &state);
 
     let pg = SqlEngine::Pg;
@@ -139,8 +138,7 @@ fn a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job() {
     let Some(bq) = BqLive::from_env("pool_topup") else {
         return;
     };
-    let _lock = toxiproxy_guard();
-    let (state, toxi, _pg) = needs::<(PostgresState, Toxiproxy, Postgres)>();
+    let (state, toxi, _pg) = needs::<(PostgresState, Alone<Toxiproxy>, Postgres)>();
     let front = ensure_toxi_front(&toxi, &state);
 
     let pg = SqlEngine::Pg;

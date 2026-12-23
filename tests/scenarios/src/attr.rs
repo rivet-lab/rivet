@@ -4,6 +4,7 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::load::LoadMode;
 
 macro_rules! define_matrix {
     ($($variant:ident => { slug: $slug:literal, header: $header:literal };)+) => {
@@ -45,7 +46,7 @@ define_matrix! {
     };
     Chunking => {
         slug: "chunking",
-        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
+        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, crates/rivet-pipeline/src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
     };
     Cdc => {
         slug: "cdc",
@@ -59,6 +60,10 @@ define_matrix! {
         slug: "cli-surface",
         header: "# CLI surface matrix: a contract every command with the flag honours, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `Leaf::ALL` of src/cli/roles.rs, the leaves of the clap tree. The rows that say `Every command` sweep the leaves whose clap arguments hold the flag,\n# so a new command, or a new flag on one, is graded with no edit here. The other rows each name one narrower test.\n\n"
     };
+    LoadMode => {
+        slug: "load-mode",
+        header: "# Load-mode matrix: how `rivet load` and `rivet compact` write to the warehouse, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `LoadMode::ALL` (crates/rivet-load/src/load_settings.rs). Most load modes have their own write contract, so every row runs once: it opens with the modes its subject serves\n# (`Every mode` for a shared seam), names one test and claims only what it asserts. A new load mode, engine or warehouse does not force a row.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
@@ -66,6 +71,18 @@ define_matrix! {
     UrlSafety => {
         slug: "url-safety",
         header: "# URL and credential safety matrix: a password in a connection string survives the parse and reaches no output, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row that says every engine sweeps `SourceType::ALL` inside its one test. A row with an engine in its id grades that engine's own parser or server.\n# A row that runs once claims only what its test asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
+    OperatorContract => {
+        slug: "operator-contract",
+        header: "# Operator-contract matrix: what rivet's exit codes, refusal texts and advice commands promise an operator, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# The rows come from the CLI sweeps by hand that began on 2026-10-07; `RESULTS n` is the finding's number there.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an\n# engine meets the condition in its own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
+    ModeTransition => {
+        slug: "mode-transition",
+        header: "# Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes\n# source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.\n# Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.\n# A row that runs once names one test on one engine, and says why the others have no cell.\n# The rows are scenarios. Every ordered pair of `ModeClass::ALL` and every `VerdictKind::ALL` as rows is ADR-0042's target and still owed.\n\n"
+    };
+    Resilience => {
+        slug: "resilience",
+        header: "# Resilience matrix: what a crash, an outage or a repeated run may leave and lose, over the batch exports and the faults every export shares, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `UnitPhase::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `batch_crash_*` row is a phase of `UnitPhase::ALL` (tests/scenarios/src/crash.rs): `holds:` lists the guarantees its body declares and each cell cites the one\n# the phase stands for. An engine column is that engine's default runner, `runners:` holds the others with crash cells, named `<engine>_<runner>`; a runner the capability seam refuses\n# on its engine, or whose run never reaches the phase, has no cell. The live cells are tests/live/resilience_batch_crash.rs.\n# Every other row is a scenario. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`; a `gap:` cell names a test that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# The CDC side is docs/cdc-matrix.yaml. The faults are injected by crates/rivet-core/src/test_hook.rs.\n\n"
     };
 }
 
@@ -76,6 +93,7 @@ pub enum Axis {
     Destination,
     Source,
     Command,
+    LoadMode,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -84,6 +102,7 @@ pub enum Column {
     Destination(DestinationType),
     Source(SourceType),
     Command(Leaf),
+    LoadMode(LoadMode),
 }
 
 impl Column {
@@ -93,6 +112,7 @@ impl Column {
             Column::Destination(d) => d.label(),
             Column::Source(s) => s.label(),
             Column::Command(l) => l.path(),
+            Column::LoadMode(m) => m.ledger_str(),
         }
     }
 
@@ -102,6 +122,7 @@ impl Column {
             Column::Destination(_) => "Destination",
             Column::Source(_) => "Source",
             Column::Command(_) => "Command",
+            Column::LoadMode(_) => "LoadMode",
         }
     }
 
@@ -111,6 +132,7 @@ impl Column {
             Column::Destination(d) => ("DestinationType", format!("{d:?}")),
             Column::Source(s) => ("SourceType", format!("{s:?}")),
             Column::Command(l) => ("Leaf", format!("{l:?}")),
+            Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
         }
     }
 }
@@ -120,7 +142,7 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source | Axis::Command => "columns",
+            Axis::Destination | Axis::Source | Axis::Command | Axis::LoadMode => "columns",
         }
     }
 
@@ -139,6 +161,11 @@ impl Axis {
                 .map(Column::Source)
                 .collect(),
             Axis::Command => Leaf::ALL.iter().copied().map(Column::Command).collect(),
+            Axis::LoadMode => LoadMode::ALL
+                .iter()
+                .copied()
+                .map(Column::LoadMode)
+                .collect(),
         }
     }
 }
@@ -148,12 +175,16 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
+        Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
         Matrix::FailLoud
         | Matrix::PoolSplit
         | Matrix::Chunking
         | Matrix::Cdc
         | Matrix::CliFlag
-        | Matrix::UrlSafety => ("SourceType", Axis::Source.columns()),
+        | Matrix::UrlSafety
+        | Matrix::OperatorContract
+        | Matrix::ModeTransition
+        | Matrix::Resilience => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -279,7 +310,7 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities, the engines whose test or stand is still missing, the engines whose cell needs more than the stand, and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
@@ -289,6 +320,8 @@ pub struct Decl {
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
+    pub gaps: &'static [(SourceType, &'static str)],
+    pub stands: &'static [(SourceType, &'static str)],
     pub body: Body,
 }
 
@@ -327,7 +360,9 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination | Axis::Command => self.needs.is_empty(),
+            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode => {
+                self.needs.is_empty()
+            }
         }
     }
 
@@ -339,16 +374,49 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) | Column::Command(_) => false,
+                Column::Destination(_) | Column::Command(_) | Column::LoadMode(_) => false,
             })
             .collect()
     }
 
-    /// The columns of the row's axis the capability seam does not refuse.
+    /// The columns the row owes a test and does not have, each with why: a missing test or stand, never a fact about the engine.
+    pub fn open_columns(&self) -> Vec<(Column, &'static str)> {
+        self.gaps
+            .iter()
+            .map(|&(s, why)| (Column::Source(s), why))
+            .collect()
+    }
+
+    /// The stand the cell of `column` needs beyond the compose stack, as its ignore reason; none for a cell the stack serves.
+    pub fn stand_of(&self, column: Column) -> Option<&'static str> {
+        self.stands
+            .iter()
+            .find(|&&(s, _)| Column::Source(s) == column)
+            .map(|&(_, stand)| stand)
+    }
+
+    /// Whether every engine under `gaps:` and `stands:` is a column the row has, named once in one of them and with a reason.
+    pub fn engine_notes_hold(&self) -> bool {
+        let refused = self.refused();
+        let columns = self.body.axis().columns();
+        let mut seen = Vec::new();
+        self.gaps.iter().chain(self.stands).all(|&(s, why)| {
+            let column = Column::Source(s);
+            let fresh = !seen.contains(&column);
+            seen.push(column);
+            fresh
+                && columns.contains(&column)
+                && !refused.contains(&column)
+                && !why.trim().is_empty()
+        })
+    }
+
+    /// The columns of the row's axis the capability seam does not refuse and no gap leaves open.
     fn supported(&self) -> Vec<Column> {
         let refused = self.refused();
+        let open = self.open_columns();
         let mut columns = self.body.axis().columns();
-        columns.retain(|c| !refused.contains(c));
+        columns.retain(|c| !refused.contains(c) && !open.iter().any(|(o, _)| o == c));
         columns
     }
 
@@ -442,7 +510,7 @@ impl Decl {
         }
     }
 
-    /// The per-engine test names, in both name orders, the row's refused columns would have; a fn of such a name contradicts the refusal.
+    /// The per-engine test names, in both name orders, the row's refused and open columns would have; a fn of such a name contradicts the refusal or the gap.
     pub fn refused_externals(&self) -> Vec<String> {
         let stem = match self.body {
             Body::ExternalPerSource(e) | Body::ExternalSourceFirst(e) => e.stem,
@@ -457,6 +525,7 @@ impl Decl {
         };
         self.refused()
             .into_iter()
+            .chain(self.open_columns().into_iter().map(|(c, _)| c))
             .flat_map(|c| [per_column(stem, c), column_first(stem, c)])
             .collect()
     }
@@ -511,6 +580,16 @@ macro_rules! needs_of {
     };
 }
 
+/// The `gaps:` or `stands:` of a row, none when the row declares none.
+macro_rules! engines_of {
+    () => {
+        &[]
+    };
+    ($engines:expr) => {
+        $engines
+    };
+}
+
 macro_rules! define_scenarios {
     ($($variant:ident => {
         matrix: $matrix:ident,
@@ -520,6 +599,8 @@ macro_rules! define_scenarios {
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
+        $(gaps: $gaps:expr,)?
+        $(stands: $stands:expr,)?
         body: $body:expr $(,)?
     };)+) => {
         /// One scenario row: the registry of every scenario-sourced matrix.
@@ -550,6 +631,8 @@ macro_rules! define_scenarios {
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
+                        gaps: engines_of!($($gaps)?),
+                        stands: engines_of!($($stands)?),
                         body: $body,
                     }),+
                 }
@@ -568,6 +651,34 @@ const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 
 /// What a CDC row over several tables of one export needs.
 const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcMultiTable];
+
+/// What a row over a cursor needs.
+const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
+
+/// What a row over a chunked read needs.
+const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
+
+/// What a row that switches between a chunked read and a cursor needs.
+const CHUNKED_AND_INCREMENTAL: &[Capability] = &[
+    Capability::Mode(ExportMode::Chunked),
+    Capability::Mode(ExportMode::Incremental),
+];
+
+/// What a row that switches from a time window to a cursor needs.
+const TIME_WINDOW_AND_INCREMENTAL: &[Capability] = &[
+    Capability::Mode(ExportMode::TimeWindow),
+    Capability::Mode(ExportMode::Incremental),
+];
+
+/// What a row over the stored partitions of an export needs.
+const PARTITIONS: &[Capability] = &[Capability::PartitionBy];
+
+/// What a row over every strategy `mode: chunked` can fall to needs.
+const STRATEGIES: &[Capability] = &[
+    Capability::Mode(ExportMode::Incremental),
+    Capability::Mode(ExportMode::Chunked),
+    Capability::Mode(ExportMode::TimeWindow),
+];
 
 define_scenarios! {
     PrefixNoTrailingSlashNormalized => {
@@ -906,7 +1017,7 @@ define_scenarios! {
         what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
         }),
     };
@@ -926,7 +1037,7 @@ define_scenarios! {
         what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
         }),
     };
@@ -1106,7 +1217,7 @@ define_scenarios! {
         what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "inspect_handlers_reject_an_unknown_export",
         }),
     };
@@ -1730,16 +1841,6 @@ define_scenarios! {
         codes: &[codes::SOURCE_CDC_LOG_GAP],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo",
-        }),
-    };
-    RefusalSourceCdcLogGapACheckpointPastTheRetainedRedoIsRefusedByCodeOracle => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_log_gap__a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle",
-        what: "the condition of row `refusal_source_cdc_log_gap`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
             test: "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle",
         }),
     };
@@ -1945,8 +2046,9 @@ define_scenarios! {
     };
     RefusalLoadKeyColumnLandsInexact => {
         matrix: FailLoud,
+        also: &[Matrix::OperatorContract],
         id: "refusal_load_key_column_lands_inexact",
-        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again",
+        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused (exit 5) on every attempt and by `rivet check`, and touches no warehouse object; declaring the column `int64` under `columns:` and running the export again then delivers the source, ordered as a number, and reloading without that run is refused again. A PostgreSQL, MySQL or SQL Server numeric lands as an integer or a decimal, never as text; the classification is unit-tested at the shared seam (`preflight::key_admission`)",
         codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
         body: Body::External(External {
             file: "tests/live/live_load_key_admission.rs",
@@ -2099,7 +2201,7 @@ define_scenarios! {
         what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "stale_error_without_force_is_rejected",
         }),
     };
@@ -2109,7 +2211,7 @@ define_scenarios! {
         what: "the condition of row `refusal_plan_artifact_stale`, graded by this body.",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "cursor_drift_detected_no_prior_state",
         }),
     };
@@ -2119,7 +2221,7 @@ define_scenarios! {
         what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop",
         codes: &[codes::PLAN_CHUNK_KEY_NULL],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "null_keyed_rows_in_integer_range_bail_not_silently_dropped",
         }),
     };
@@ -2209,7 +2311,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
         codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code",
         }),
     };
@@ -2219,7 +2321,7 @@ define_scenarios! {
         what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export",
         codes: &[codes::STATE_CHUNK_RUN_UNFINISHED],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check",
         }),
     };
@@ -2279,7 +2381,7 @@ define_scenarios! {
         what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "read_capped_boundary_is_exact",
         }),
     };
@@ -2289,7 +2391,7 @@ define_scenarios! {
         what: "the condition of row `refusal_dest_control_artifact_invalid`, graded by this body.",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code",
         }),
     };
@@ -2509,7 +2611,7 @@ define_scenarios! {
         what: "`--resume` over a complete prefix is refused by code, never re-run silently",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         body: Body::External(External {
-            file: "src/pipeline/finalize.rs",
+            file: "crates/rivet-pipeline/src/pipeline/finalize.rs",
             test: "the_resume_gate_and_needs_run_follow_the_prefix_verdict",
         }),
     };
@@ -2519,7 +2621,7 @@ define_scenarios! {
         what: "a written part short of its counted rows is an integrity stop by code, never a delivered part",
         codes: &[codes::DEST_PART_ROWS_MISMATCH],
         body: Body::External(External {
-            file: "src/pipeline/validate.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate.rs",
             test: "a_part_short_of_its_counted_rows_is_an_integrity_stop_by_code",
         }),
     };
@@ -2549,7 +2651,7 @@ define_scenarios! {
         what: "a row count past what the state store counts stops as an internal run invariant",
         codes: &[codes::INTERNAL_RUN_INVARIANT],
         body: Body::External(External {
-            file: "src/pipeline/unit_driver.rs",
+            file: "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
             test: "a_row_count_past_what_the_state_store_counts_is_refused",
         }),
     };
@@ -2599,7 +2701,7 @@ define_scenarios! {
         what: "a checksum mismatch or a malformed manifest hash stops as an internal value-converter failure",
         codes: &[codes::INTERNAL_VALUE_CONVERTER],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "a_checksum_mismatch_and_a_malformed_manifest_hash_carry_their_codes",
         }),
     };
@@ -2659,7 +2761,7 @@ define_scenarios! {
         what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body.",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/cdc_job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
             test: "a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
         }),
     };
@@ -2669,7 +2771,7 @@ define_scenarios! {
         what: "a planner probe bound that cannot be rendered on a non-empty table is refused by code",
         codes: &[codes::SOURCE_PROBE_UNREADABLE],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "unrenderable_bound_on_a_non_empty_table_is_an_error",
         }),
     };
@@ -2739,7 +2841,7 @@ define_scenarios! {
         what: "a run whose validation fails gives the exit and code `rivet validate` gives",
         codes: &[codes::VALIDATE_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/job.rs",
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
@@ -2864,7 +2966,7 @@ define_scenarios! {
         what: "TWO adjacent units hard-crash (no manifest): reconstruct must rebuild the FULL partition, never truncate. A leading gap must not answer None and re-sample (silent loss); an interior gap must not become an open-ended unit that re-covers a survivor (silent dup).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
         }),
     };
@@ -2874,7 +2976,7 @@ define_scenarios! {
         what: "the condition of row `reconstruct_survives_adjacent_crashes`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
         }),
     };
@@ -2884,7 +2986,7 @@ define_scenarios! {
         what: "A unit whose window was SYNTHESIZED by the adjacent-crash fill must run FRESH, never resume its stale per-unit checkpoint against the changed window (keyset would silently dup or lose; chunked would loudly bail). This includes the OPEN TAIL after a trailing adjacent crash: it widens with no filled hole, and the parallel keyset runner would skip the done hi=None range, so the tail is marked fresh iff its ordinal left no manifest. An exactly recovered single crash still resumes. The interior-fill half is asserted by `reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor`.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
         }),
     };
@@ -2894,7 +2996,7 @@ define_scenarios! {
         what: "the condition of row `fill_synthesized_unit_runs_fresh_not_stale_checkpoint`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
         }),
     };
@@ -2904,7 +3006,7 @@ define_scenarios! {
         what: "rivet validate must presence- and size-check EVERY split unit's parts, not just the canonical (last-writer) manifest, else a missing part of a non-last unit is invisible (silent loss, the trust oracle passes).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
         }),
     };
@@ -2914,7 +3016,7 @@ define_scenarios! {
         what: "The Form-B value-checksum and per-part row-count re-read must cover EVERY split unit, not just the canonical, else a value corruption or row mis-count in a non-last unit silently passes. The fold takes same-family split-window siblings and excludes foreign and plain ones.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_folds_every_same_family_split_sibling",
         }),
     };
@@ -2924,7 +3026,7 @@ define_scenarios! {
         what: "A plain export's older copy of the same family is not a split unit and is not folded into the re-read.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_leaves_a_plain_exports_history_alone",
         }),
     };
@@ -2934,7 +3036,7 @@ define_scenarios! {
         what: "A Failed or Interrupted attempt of a unit whose parts gc collected must not fail `validate --depth full` on a prefix whose successes are whole: the re-read folds only Success units of the export's own family. The live rows above assert the same over a finished split prefix on every engine that splits.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_skips_a_failed_sibling_attempt",
         }),
     };
@@ -2944,7 +3046,7 @@ define_scenarios! {
         what: "The completed-unit tiling of a --pool --split prefix counts only Success units of the export's own family: a foreign export sharing the prefix neither fills a gap (a _SUCCESS over missing rows) nor breaks a whole tiling (a false refusal).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling",
         }),
     };
@@ -2954,7 +3056,7 @@ define_scenarios! {
         what: "the condition of row `a_foreign_family_unit_never_tiles_the_range`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_break_a_whole_tiling",
         }),
     };
@@ -3024,7 +3126,7 @@ define_scenarios! {
         what: "Split declines what it cannot cut correctly (incremental cursor_column, append-only keyset_incremental, CDC, an engine that refuses range_split) on the FRESH path and on resume, where reconstruct must not resurrect a now-unsplittable split.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "incremental_and_cdc_exports_are_not_splittable",
         }),
     };
@@ -3034,7 +3136,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
         }),
     };
@@ -3044,7 +3146,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "the_range_split_is_declined_exactly_where_the_seam_refuses",
         }),
     };
@@ -3100,24 +3202,14 @@ define_scenarios! {
     };
     ChunkingKeysetResumeTwoRun => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "keyset_resume_two_run",
-        what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source.",
+        what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source. On MongoDB the same for `page_size` with `resume: true` over an integer `_id`.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset.rs",
             body: "keyset_resume_reads_only_new_keys",
             stem: "keyset_resume_two_run",
-        }),
-    };
-    ChunkingKeysetResumeTwoRunMongo => {
-        matrix: Chunking,
-        id: "keyset_resume_two_run__mongo",
-        what: "MongoDB: `page_size` with `resume: true`: the run after an insert adds only the new `_id`s; the manifest copies sum to the collection.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_mongo.rs",
-            test: "mongo_batch_resume_reads_only_new_since_last_run",
         }),
     };
     ChunkingKeysetCompositePrimaryKey => {
@@ -3182,7 +3274,7 @@ define_scenarios! {
         what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
         }),
     };
@@ -3222,7 +3314,7 @@ define_scenarios! {
         what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_sampler_read_runs_under_the_statement_timeout",
         }),
     };
@@ -3615,7 +3707,7 @@ define_scenarios! {
         what: "Offline, for every engine of `SqlEngine::ALL` and every type: `rivet init` marks a column not usable as a keyset key exactly when the planner refuses it.",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/mod.rs",
+            file: "crates/rivet-source/src/source/init/table.rs",
             test: "init_and_the_planner_refuse_the_same_keyset_keys",
         }),
     };
@@ -3687,6 +3779,7 @@ define_scenarios! {
     };
     ChunkingRangeCrashResumeCheckpoint => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "range_crash_resume_checkpoint",
         what: "`chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume`: the chunk runs again (at-least-once), the manifest declares the surplus and every id survives, on both state backends.",
         codes: &[],
@@ -3699,6 +3792,7 @@ define_scenarios! {
     };
     ChunkingRangeCrashResumeCheckpointOracleEveryHook => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "range_crash_resume_checkpoint__oracle_every_hook",
         what: "Oracle: every range-chunked runner (plain and checkpointed, sequential and parallel) faulted at its hooks and recovered loses no row, and a transient chunk write is retried.",
         codes: &[],
@@ -3754,6 +3848,7 @@ define_scenarios! {
     };
     ChunkingSnapshotFull => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "snapshot_full",
         what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs.",
         codes: &[],
@@ -3859,7 +3954,7 @@ define_scenarios! {
         what: "Offline: the cursor read-back takes a UInt64 value near u64::MAX from a batch.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/sink/cursor.rs",
+            file: "crates/rivet-pipeline/src/pipeline/sink/cursor.rs",
             test: "cursor_unsigned_integers_field_bug",
         }),
     };
@@ -3879,8 +3974,9 @@ define_scenarios! {
         what: "`mode: chunked` over a table larger than chunk_size whose catalog estimate is stale and small: `check` names range chunking and `run` writes one part per chunk.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
             stem: "a_stale_low_estimate_does_not_run_chunked_as_one_pass",
         }),
     };
@@ -4920,46 +5016,54 @@ define_scenarios! {
     };
     CliInitModeFull => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_full",
         flag: "--mode",
         what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Full)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_full",
             stem: "the_config_init_writes_runs_full",
         }),
     };
     CliInitModeIncremental => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_incremental",
         what: "The config `rivet init --mode incremental` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Incremental)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_incremental",
             stem: "the_config_init_writes_runs_incremental",
         }),
     };
     CliInitModeChunked => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_chunked",
         what: "The config `rivet init --mode chunked` writes runs as written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_chunked",
             stem: "the_config_init_writes_runs_chunked",
         }),
     };
     CliInitModeCdc => {
         matrix: CliFlag,
+        also: &[Matrix::OperatorContract],
         id: "init_mode_forced_cdc",
-        what: "The config `rivet init --mode cdc` writes runs as written.",
+        what: "The config `rivet init --mode cdc` writes runs as written, on SQL Server with the capture instance the catalog holds.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Cdc)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_operator_contract.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_config_init_writes_runs_cdc",
             stem: "the_config_init_writes_runs_cdc",
         }),
     };
@@ -5323,8 +5427,739 @@ define_scenarios! {
         what: "The gate of `rivet apply` refuses a plan whose source URL or keyword/value string holds a masked password and names the `url_env` remedy, unless the plan holds another way to the credential (url_env, password_env, a secret reference, host with user).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "redacted_url_gate_requires_a_recovery_path",
+        }),
+    };
+    LoadLoadModeOfEveryExportMode => {
+        matrix: LoadMode,
+        id: "load_mode_of_every_export_mode",
+        what: "Every mode: which load mode an export gets, for every `ExportMode` with and without `keyset_incremental`: `cdc` loads as cdc, `incremental` as incremental, `chunked` as incremental only with `keyset_incremental`, everything else as full.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load_settings.rs",
+            test: "load_mode_of_every_mode_with_and_without_keyset_incremental",
+        }),
+    };
+    LoadFullLoadsTheNewestSnapshotOnly => {
+        matrix: LoadMode,
+        id: "full_loads_the_newest_snapshot_only",
+        what: "full: of several staged runs `latest_full` selects the one that finished last, never all of them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_picks_the_newest_snapshot_not_all",
+        }),
+    };
+    LoadFullSelectionReadsNoLedger => {
+        matrix: LoadMode,
+        id: "full_selection_reads_no_ledger",
+        what: "full: `latest_full` selects the newest of two runs from the runs alone; it is given no record of what is already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_re_materializes_even_when_the_latest_is_already_loaded",
+        }),
+    };
+    LoadFullSelectsNothingFromAnEmptyStaging => {
+        matrix: LoadMode,
+        id: "full_selects_nothing_from_an_empty_staging",
+        what: "full: `latest_full` of no staged runs selects nothing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating",
+        }),
+    };
+    LoadModeFullEmptyStagingKeepsTheTable => {
+        matrix: LoadMode,
+        id: "full_empty_staging_keeps_the_table",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was",
+        }),
+    };
+    LoadContinuedKeyRunPlansAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_plans_as_append",
+        what: "incremental: a MongoDB `mode: full` export with `source.mongo.resume` plans an append ordered by `_id`; without `resume` it plans a full load with no cursor.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_mongo_resume_export_plans_an_append_ordered_by_its_id",
+        }),
+    };
+    LoadContinuedKeyRunLoadsAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_loads_as_append",
+        what: "incremental: MongoDB `source.mongo.resume` into ClickHouse: the second run's 500 new documents join the first 2000, and the table holds the collection's ids.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mongo_resume_export_into_clickhouse_accumulates_every_run",
+        }),
+    };
+    LoadAppendSelectsOnlyTheNewRunsParts => {
+        matrix: LoadMode,
+        id: "append_selects_only_the_new_runs_parts",
+        what: "Every mode: `select_load_keys` picks the part of the new run named by its manifest and not the file of the run already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_picks_only_the_new_runs_parts",
+        }),
+    };
+    LoadIncrementalViewRanksByCursor => {
+        matrix: LoadMode,
+        id: "incremental_view_ranks_by_cursor",
+        what: "incremental: on BigQuery and Snowflake the current-state view ranks each key's rows by the cursor, NULL cursors last, has `__is_deleted` always FALSE and no delete logic, and drops the meta columns.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
+        }),
+    };
+    LoadIncrementalViewQuotesIdentifiers => {
+        matrix: LoadMode,
+        id: "incremental_view_quotes_identifiers",
+        what: "incremental: the current-state view quotes its names the BigQuery way, and holds no backtick on Snowflake.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_quotes_identifiers_per_dialect",
+        }),
+    };
+    LoadCdcViewRanksByPositionThenSeq => {
+        matrix: LoadMode,
+        id: "cdc_view_ranks_by_position_then_seq",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, the current-state view ranks each key by `__pos`, then `__seq`, keeps the first, and flags a delete instead of dropping it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "every_warehouse_and_engine_orders_by_seq_last_and_drops_meta_columns",
+        }),
+    };
+    LoadCdcViewKeepsSnapshotRowsLive => {
+        matrix: LoadMode,
+        id: "cdc_view_keeps_snapshot_rows_live",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, a snapshot row (NULL `__op` and `__pos`) reads as live and ranks below every change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "snapshot_backfill_rows_are_live_and_rank_oldest_on_every_dialect",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__bigquery",
+        what: "cdc: the BigQuery view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__bigquery",
+        what: "cdc: `rivet compact` on BigQuery over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__snowflake",
+        what: "cdc: the Snowflake view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__snowflake",
+        what: "cdc: `rivet compact` on Snowflake over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedBigquery => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__bigquery",
+        what: "cdc: a MongoDB re-snapshot loaded into BigQuery over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_bigquery",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__snowflake",
+        what: "cdc: a MongoDB re-snapshot loaded into Snowflake over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_snowflake",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMysql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mysql",
+        what: "cdc: a MySQL stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncatePostgres => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__postgres",
+        what: "cdc: a PostgreSQL stream into ClickHouse is baselined again after its slot is dropped, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMssql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mssql",
+        what: "cdc: a SQL Server stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadDeleteIsATombstoneInTheView => {
+        matrix: LoadMode,
+        id: "delete_is_a_tombstone_in_the_view",
+        what: "cdc: a MongoDB delete is a row with `__is_deleted` true in the BigQuery and Snowflake views, and the updated document stays live.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_mongo_cdc_delete_flag",
+        }),
+    };
+    LoadLedgerRecordsTheRunsALoadConsumed => {
+        matrix: LoadMode,
+        id: "ledger_records_the_runs_a_load_consumed",
+        what: "incremental and cdc: a successful load records its extraction runs as loaded for its target table and for no other table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "store_load_records_run_and_marks_source_runs",
+        }),
+    };
+    LoadFailedLoadStaysRetryable => {
+        matrix: LoadMode,
+        id: "failed_load_stays_retryable",
+        what: "incremental and cdc: a failed load is recorded with the runs it tried and marks none of them loaded; a later success marks them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "failed_load_leaves_its_source_runs_retryable",
+        }),
+    };
+    LoadInitialSnapshotBackfillMysql => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mysql",
+        what: "cdc: `initial: snapshot` of a MySQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view, and the Snowflake base after `rivet compact`, hold as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mysql",
+        }),
+    };
+    LoadInitialSnapshotBackfillPostgres => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__postgres",
+        what: "cdc: `initial: snapshot` of a PostgreSQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_pg",
+        }),
+    };
+    LoadInitialSnapshotBackfillMongo => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mongo",
+        what: "cdc: `initial: snapshot` of a MongoDB table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mongo",
+        }),
+    };
+    LoadCompletedSnapshotIsNotTakenAgain => {
+        matrix: LoadMode,
+        id: "completed_snapshot_is_not_taken_again",
+        what: "cdc: when every table's snapshot is recorded as done, the snapshot plan is empty and keeps the evidence a resume needs.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
+            test: "snapshot_plan_all_done_snapshots_nothing_but_keeps_resume_evidence",
+        }),
+    };
+    LoadMultiplexTablesOnePlanPerTable => {
+        matrix: LoadMode,
+        id: "multiplex_tables_one_plan_per_table",
+        what: "cdc: a `tables:` export builds one load plan per table, each with its own warehouse table and its own staged prefix.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "build_plans_fans_a_multiplex_tables_export_out_to_one_plan_per_table",
+        }),
+    };
+    LoadFullOverwritesItsOwnTableOnly => {
+        matrix: LoadMode,
+        id: "full_overwrites_its_own_table_only",
+        what: "full: a load creates an absent table and overwrites one a rivet load wrote; a table with another clustering, one with no record of a rivet load, and a view are refused with nothing written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_overwrites_its_own_table_and_refuses_the_rest",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogIncremental => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__incremental",
+        what: "incremental: the first append over a table a full load wrote adopts it as `<table>__changes`, then appends and creates the view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_becomes_the_changelog_before_the_first_append",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogCdc => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__cdc",
+        what: "cdc: the first append over a table a full load wrote adopts it before it appends.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_is_adopted_on_the_cdc_path_too",
+        }),
+    };
+    LoadCleanupSourceEndToEndFull => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__full",
+        what: "full: a MySQL table loaded into BigQuery and Snowflake with `cleanup_source: true` equals the source in rows, distinct ids, NULL counts and types, and the staged files are gone; the values are compared on BigQuery.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_smoke_batch_mysql",
+        }),
+    };
+    LoadCleanupSourceEndToEndIncremental => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__incremental",
+        what: "incremental: two MySQL runs into BigQuery with `cleanup_source: true`: the view holds every row once at its newest cursor with no tombstone, and the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_incremental_dedup_mysql",
+        }),
+    };
+    LoadLoadIsTypedFromItsOwnRun => {
+        matrix: LoadMode,
+        id: "load_is_typed_from_its_own_run",
+        what: "full: on a state database shared by two configs whose exports have one name, the load of the MySQL export has the columns of its own run, not those of the PostgreSQL export that wrote the name last.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec_pin.rs",
+            test: "a_load_is_typed_from_its_own_run_not_from_the_last_writer_of_its_name",
+        }),
+    };
+    LoadEachRunKeepsItsOwnSpec => {
+        matrix: LoadMode,
+        id: "each_run_keeps_its_own_spec",
+        what: "Every mode: the state keeps the columns and key of each run, while the row by export name follows the last writer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "each_run_keeps_its_own_spec_while_the_by_name_row_follows_the_last_writer",
+        }),
+    };
+    LoadRunSpecBorrowsOnlyTheInitKey => {
+        matrix: LoadMode,
+        id: "run_spec_borrows_only_the_init_key",
+        what: "Every mode: a run that recorded no key takes the key `init` recorded, and never a key another run wrote.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "the_run_spec_borrows_an_init_recorded_key_but_never_another_runs",
+        }),
+    };
+    LoadPerTableLoadOverride => {
+        matrix: LoadMode,
+        id: "per_table_load_override",
+        what: "cdc: a `tables:` export takes a `load: tables:` block per table over the export's and the top-level one: partition, key and clustering.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_multiplex_export_takes_per_table_load_overrides",
+        }),
+    };
+    LoadOneLoadPerTableAtATime => {
+        matrix: LoadMode,
+        id: "one_load_per_table_at_a_time",
+        what: "Every mode: the load lease of a warehouse table (SQLite state) is refused to a second holder until the first drops it; another table's lease is free.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_lease.rs",
+            test: "a_second_load_of_the_same_table_waits_for_the_first_to_release",
+        }),
+    };
+    LoadByNamePlanDefersItsKeyFit => {
+        matrix: LoadMode,
+        id: "by_name_plan_defers_its_key_fit",
+        what: "incremental: a plan built from the spec by export name may name a key that spec lacks, and `check_spec_fit` then refuses it; a column named like a rivet meta column is refused in a cdc load and allowed in a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_by_name_plan_defers_its_key_fit_to_the_pin_and_still_owes_it",
+        }),
+    };
+    LoadInitRunLoadCompactPostgres => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__postgres",
+        what: "incremental: the config `rivet init --mode incremental` writes for a PostgreSQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_postgres",
+        }),
+    };
+    LoadInitRunLoadCompactMysql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mysql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a MySQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mysql",
+        }),
+    };
+    LoadInitRunLoadCompactMssql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mssql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a SQL Server table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mssql",
+        }),
+    };
+    LoadBaseAndBufferCycleMysql => {
+        matrix: LoadMode,
+        id: "base_and_buffer_cycle__mysql",
+        what: "cdc: under `backfill: auto` into BigQuery the baseline is a physical table with the flag as data, changes wait in `<table>__changes`, and compact merges them, keeps a delete as a flag, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags",
+        }),
+    };
+    LoadWholeTablePassByModeAndLayout => {
+        matrix: LoadMode,
+        id: "whole_table_pass_by_mode_and_layout",
+        what: "Every mode: which run is a whole-table pass: a full load, and a full leg of a cdc stream under the base-and-buffer layout; a cdc leg, a full leg under the view layout and an incremental run are not.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_whole_table_pass_is_a_full_load_or_a_base_and_buffer_baseline_leg",
+        }),
+    };
+    LoadEmptyFullRunReachesTheWarehouse => {
+        matrix: LoadMode,
+        id: "empty_full_run_reaches_the_warehouse",
+        what: "full: a run with no rows still reaches the warehouse write, with no files.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "an_empty_full_run_reaches_the_warehouse_write",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesMysql => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__mysql",
+        what: "cdc: a MySQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_mysql",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesPostgres => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__postgres",
+        what: "cdc: a PostgreSQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_postgres",
+        }),
+    };
+    LoadTableEmptyAtBaselineCompactsAsANoOp => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_compacts_as_a_no_op",
+        what: "cdc: the load of an empty MySQL baseline says it created the base empty, compact then exits 0 with nothing to merge, and a second load does not write the base again.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "a_table_empty_at_baseline_gets_an_empty_base_and_compact_says_the_no_op",
+        }),
+    };
+    LoadMissingBaseOfAnEmptyBaselineIsBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_of_an_empty_baseline_is_built",
+        what: "cdc: a state of rivet 0.31 or older, with the empty baseline recorded as loaded and no base, is healed by the next load, once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_base_an_empty_baseline_never_built_is_built_by_the_next_load",
+        }),
+    };
+    LoadMissingBaseThatMayHaveHeldRowsIsNotBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_that_may_have_held_rows_is_not_built",
+        what: "cdc: a missing base is not built empty when a compaction merged rows, two baselines ran, the baseline had rows, no baseline is recorded, or the layout is a view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_missing_base_that_may_have_held_rows_is_never_built_empty",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLivePostgres => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__postgres",
+        what: "cdc: a PostgreSQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_postgres",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMysql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mysql",
+        what: "cdc: a MySQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mysql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMssql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mssql",
+        what: "cdc: a SQL Server baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mssql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMongo => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mongo",
+        what: "cdc: a MongoDB baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mongo",
+        }),
+    };
+    LoadCompactMergeSqlFlagsAndPrunesBigquery => {
+        matrix: LoadMode,
+        id: "compact_merge_sql_flags_and_prunes__bigquery",
+        what: "cdc: the BigQuery MERGE of `rivet compact` flags a tombstone and never deletes, un-flags a row written again, inserts no unknown deleted key, and bounds the buffer and the base by the same constants.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/cdc_tests.rs",
+            test: "compact_merge_flags_deletes_and_prunes_both_sides_by_constants",
+        }),
+    };
+    LoadCompactCycleSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__postgres",
+        what: "cdc: a PostgreSQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_postgres",
+        }),
+    };
+    LoadCompactCycleSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mysql",
+        what: "cdc: a MySQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mysql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMssql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mssql",
+        what: "cdc: a SQL Server stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mssql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMongo => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mongo",
+        what: "cdc: a MongoDB stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mongo",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__postgres",
+        what: "incremental: a PostgreSQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_postgres",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__mysql",
+        what: "incremental: a MySQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_mysql",
+        }),
+    };
+    LoadWholeTablePassOverABufferedBaseIsRefused => {
+        matrix: LoadMode,
+        id: "whole_table_pass_over_a_buffered_base_is_refused",
+        what: "incremental and cdc: `refuse_stale_buffer` stops a whole-table pass while `<table>__changes` holds rows, or cannot be read, and names both recoveries; an empty or absent buffer and the view layout pass.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_whole_table_pass_over_a_buffered_base_is_refused_until_the_buffer_is_dealt_with",
+        }),
+    };
+    LoadRunAfterThePinnedOneIsRefused => {
+        matrix: LoadMode,
+        id: "run_after_the_pinned_one_is_refused",
+        what: "Every mode: a run that finished after the run the plan was typed from is refused for this cycle, and the refusal names both.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_run_that_finished_after_the_pinned_one_is_refused_this_cycle",
+        }),
+    };
+    LoadAppendSkipsTheRunsAlreadyLoaded => {
+        matrix: LoadMode,
+        id: "append_skips_the_runs_already_loaded",
+        what: "incremental and cdc: `select_runs` leaves out a run the ledger holds as loaded, and with no ledger entries selects every run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_append_modes_filter_loaded_and_load_all_when_stateless",
+        }),
+    };
+    LoadFullReloadsALoadedRun => {
+        matrix: LoadMode,
+        id: "full_reloads_a_loaded_run",
+        what: "full: `select_runs` selects the newest run even when the ledger holds it as loaded, and only that run when the ledger is empty.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_picks_the_latest_even_when_loaded_and_even_when_stateless",
+        }),
+    };
+    LoadFailedLedgerReadStopsAnAppend => {
+        matrix: LoadMode,
+        id: "failed_ledger_read_stops_an_append",
+        what: "Every mode: a failed read of the ledger is fatal to an incremental and a cdc load and not to a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "a_failed_ledger_read_stops_an_append_but_not_an_overwrite",
+        }),
+    };
+    LoadPartsFallBackToTheListing => {
+        matrix: LoadMode,
+        id: "parts_fall_back_to_the_listing",
+        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part",
+        }),
+    };
+    LoadTableBesideAChangelogIsRefused => {
+        matrix: LoadMode,
+        id: "table_beside_a_changelog_is_refused",
+        what: "incremental: a `<table>` beside an existing `<table>__changes` is refused, and nothing is renamed or appended.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_table_beside_an_existing_changelog_is_refused_untouched",
+        }),
+    };
+    LoadStagingNameIsReservedInEveryMode => {
+        matrix: LoadMode,
+        id: "staging_name_is_reserved_in_every_mode",
+        what: "Every mode of `LoadMode::ALL`: an export into `<table>__staging` beside an export into `<table>` is refused, in either order.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode",
+        }),
+    };
+    LoadTablesOutsideCdcIsRefused => {
+        matrix: LoadMode,
+        id: "tables_outside_cdc_is_refused",
+        what: "full: `tables:` on a `mode: full` export is refused when the config is read.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/tests/validation.rs",
+            test: "tables_outside_cdc_mode_is_rejected",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableBigquery => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__bigquery",
+        what: "full: a PostgreSQL table loaded into BigQuery, emptied at the source, exported and loaded again: the BigQuery table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_warehouse_table",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableClickhouse => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__clickhouse",
+        what: "full: a PostgreSQL table loaded into ClickHouse, truncated at the source, exported and loaded again: the ClickHouse table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_clickhouse_table",
         }),
     };
     CliSurfaceLastZeroEveryCommand => {
@@ -5343,7 +6178,7 @@ define_scenarios! {
         what: "`rivet metrics`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "show_metrics_unknown_export_bails_with_known_names",
         }),
     };
@@ -5353,7 +6188,7 @@ define_scenarios! {
         what: "`rivet journal`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "show_journal_unknown_export_bails_with_known_names",
         }),
     };
@@ -5373,7 +6208,7 @@ define_scenarios! {
         what: "The predicate `is_zero_row_request`: only a limit of 0 is a zero-row request.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "is_zero_row_request_only_for_last_zero",
         }),
     };
@@ -5395,6 +6230,1835 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/offline/cli_contract.rs",
             test: "state_runs_refuses_a_missing_config_and_last_zero_tells_the_truth",
+        }),
+    };
+    ContractStaleChunkCheckpoint => {
+        matrix: OperatorContract,
+        id: "stale_chunk_checkpoint",
+        what: "RESULTS 1: a run without the checkpoint beside an unfinished checkpointed run is refused by code, and both named remedies deliver",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused",
+            stem: "a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused",
+        }),
+    };
+    ContractRunValidateExit => {
+        matrix: OperatorContract,
+        id: "run_validate_exit",
+        what: "RESULTS 2: `run --validate` over a failed verification exits 3 (RIVET_VALIDATE_FAILED) on every run, as `rivet validate` does on that prefix",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_fails_the_run_over_a_failed_validation",
+            stem: "run_validate_fails_the_run_over_a_failed_validation",
+        }),
+    };
+    ContractUnmeetableContentVerify => {
+        matrix: OperatorContract,
+        id: "unmeetable_content_verify",
+        what: "`verify: content` on a destination with no part MD5 is refused by code before extraction on `run --validate` / `--reconcile` and before verification on `rivet validate`; `check` warns; a plain run is unchanged",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unmeetable_content_verify_is_refused_before_the_run",
+            stem: "an_unmeetable_content_verify_is_refused_before_the_run",
+        }),
+    };
+    ContractUnmeetableContentVerifyBaseline => {
+        matrix: OperatorContract,
+        id: "unmeetable_content_verify_baseline",
+        what: "the same for a CDC stream whose first snapshot is pending: refused before the stream anchors, and delivers once `verify: size` is set",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unmeetable_content_verify_baseline_is_refused_before_the_anchor",
+            stem: "an_unmeetable_content_verify_baseline_is_refused_before_the_anchor",
+        }),
+    };
+    ContractRunValidateHoldsTheIncrementalCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_incremental_cursor",
+        what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_incremental_cursor",
+            stem: "run_validate_failure_holds_the_incremental_cursor",
+        }),
+    };
+    ContractRunValidateHoldsTheKeysetCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_keyset_cursor",
+        what: "the same for sequential keyset_incremental",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_keyset_cursor",
+            stem: "run_validate_failure_holds_the_keyset_cursor",
+        }),
+    };
+    ContractRunValidateHoldsTheParallelKeysetCursor => {
+        matrix: OperatorContract,
+        id: "run_validate_holds_the_parallel_keyset_cursor",
+        what: "the same for parallel keyset_incremental",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "run_validate_failure_holds_the_parallel_keyset_cursor",
+            stem: "run_validate_failure_holds_the_parallel_keyset_cursor",
+        }),
+    };
+    ContractReadOnlyState => {
+        matrix: OperatorContract,
+        id: "read_only_state",
+        what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable",
+            stem: "a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable",
+        }),
+    };
+    ContractCdcRunLedgerRow => {
+        matrix: OperatorContract,
+        id: "cdc_run_ledger_row",
+        what: "RESULTS 3 (HDW-1): a CDC run over a state that refuses its run-status row is refused before it reads its stream (RIVET_STATE_NOT_WRITABLE, exit 1, nothing written), and delivers every change once the state is writable",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused",
+            stem: "a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused",
+        }),
+    };
+    ContractCursorWriteFails => {
+        matrix: OperatorContract,
+        id: "cursor_write_fails",
+        what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
+            stem: "a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0",
+        }),
+    };
+    ContractCursorColumnCaseCode => {
+        matrix: OperatorContract,
+        id: "cursor_column_case_code",
+        what: "2026-10-14 sweep P6: an incremental `cursor_column` spelled in another case than the column is refused RIVET_CONFIG_CURSOR_COLUMN_CASE (exit 1) twice, on engines whose quoted identifier fails the query as on those where it runs, and `cursor_column: v` delivers",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cursor_column_in_another_case_is_refused_by_code",
+            stem: "a_cursor_column_in_another_case_is_refused_by_code",
+        }),
+    };
+    ContractRunLeasePerSource => {
+        matrix: OperatorContract,
+        id: "run_lease_per_source",
+        what: "2026-10-15 gate class B: on one PostgreSQL state, a run of an export name on another source runs beside a live run of that name; a run on the same source is refused RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable); the live run delivers, then the refused command run again delivers. The lease key is one function for every engine (`run_lease_key`), so one cell that pairs PostgreSQL with MySQL grades it",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "one_export_name_runs_beside_itself_on_another_source_and_is_refused_on_the_same",
+        }),
+    };
+    ContractConcurrentFullRuns => {
+        matrix: OperatorContract,
+        id: "concurrent_full_runs",
+        what: "RESULTS 4: a second concurrent `full` run is refused, or the prefix holds each key once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_concurrent_full_run_does_not_double_the_prefix",
+            stem: "a_second_concurrent_full_run_does_not_double_the_prefix",
+        }),
+    };
+    ContractFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write",
+        what: "RESULTS 8: a run that never connected writes nothing over an earlier run's record, twice: before the first export it leaves its failed manifest (the only record there; `validate` exits 1) and the next one leaves that byte for byte; after a complete export it leaves the whole export (`_SUCCESS`, manifest), which `validate` still passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_never_connected_keeps_the_export_complete",
+            stem: "a_run_that_never_connected_keeps_the_export_complete",
+        }),
+    };
+    ContractFailedBeforeFirstWriteS3 => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_s3",
+        what: "RESULTS 8 on MinIO: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_s3",
+        }),
+    };
+    ContractFailedBeforeFirstWriteGcs => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_gcs",
+        what: "RESULTS 8 on fake-gcs: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_gcs",
+        }),
+    };
+    ContractFailedBeforeFirstWriteAzure => {
+        matrix: OperatorContract,
+        id: "failed_before_first_write_azure",
+        what: "RESULTS 8 on Azurite: the same, read back through the store; the run's `running` marker is gone too",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_that_never_connected_keeps_the_export_complete_azure",
+        }),
+    };
+    ContractFailedAfterAPart => {
+        matrix: OperatorContract,
+        id: "failed_after_a_part",
+        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_failed_after_a_part_withdraws_the_marker",
+            stem: "a_run_that_failed_after_a_part_withdraws_the_marker",
+        }),
+    };
+    ContractResumeFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "resume_failed_before_first_write",
+        what: "RESULTS 8 on a resume: a `--resume` that never connected leaves the prefix of the run that failed after its first chunk byte for byte: its parts and the failed manifest that names them",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was",
+            stem: "a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was",
+        }),
+    };
+    ContractForcedResumeBeside => {
+        matrix: OperatorContract,
+        id: "forced_resume_beside",
+        what: "RESULTS 12, the refusal's own words: `--resume --force` over a complete prefix runs as a plain run does (the table again, or on MongoDB `resume` the delta past the stored `_id`), the old parts stay byte for byte, and manifest.json names only the new ones",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_forced_resume_over_a_complete_prefix_lands_beside_it",
+            stem: "a_forced_resume_over_a_complete_prefix_lands_beside_it",
+        }),
+    };
+    ContractForcedResumeOverAMarker => {
+        matrix: OperatorContract,
+        id: "forced_resume_over_a_marker",
+        what: "docs/cloud-destinations.md, Resume: over a prefix that holds `_SUCCESS`, a `--resume --force` that never connected leaves the marker and manifest byte for byte; one that wrote a part and then failed withdraws the marker and leaves a failed manifest",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_forced_resume_keeps_the_marker_until_it_writes",
+            stem: "a_forced_resume_keeps_the_marker_until_it_writes",
+        }),
+    };
+    ContractWaveRetryAfterFailedBeforeFirstWrite => {
+        matrix: OperatorContract,
+        id: "wave_retry_after_failed_before_first_write",
+        what: "RESULTS 8 and `apply --resume`: the wave retry runs again the export whose last run never connected (the marker at its prefix is an earlier run's; the journal says the last run failed)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+            stem: "a_wave_retry_reruns_the_export_whose_last_run_never_connected",
+        }),
+    };
+    ContractResumeForceRemedy => {
+        matrix: OperatorContract,
+        id: "resume_force_remedy",
+        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "resume_force_runs_over_a_complete_prefix",
+            stem: "resume_force_runs_over_a_complete_prefix",
+        }),
+    };
+    ContractRunInProgressCode => {
+        matrix: OperatorContract,
+        id: "run_in_progress_code",
+        what: "RESULTS 11: a second run beside a live checkpointed run is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), and the refused command run again delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_run_beside_a_live_checkpointed_run_is_refused_by_code",
+            stem: "a_second_run_beside_a_live_checkpointed_run_is_refused_by_code",
+        }),
+    };
+    ContractCdcRunInProgressCode => {
+        matrix: OperatorContract,
+        id: "cdc_run_in_progress_code",
+        what: "a second run of a `mode: cdc` export while the first holds its stream open (paused at `cdc_after_open`) is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), the first delivers, and the refused command run again delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_second_cdc_run_beside_a_live_one_is_refused_by_code",
+            stem: "a_second_cdc_run_beside_a_live_one_is_refused_by_code",
+        }),
+    };
+    ContractCdcHexEnumLabelDelivery => {
+        matrix: OperatorContract,
+        id: "cdc_hex_enum_label_delivery",
+        what: "an ENUM label MySQL writes as a hex literal (a binary-charset label of bytes that are not utf8mb3 text; the digits carry no zero padding) is delivered by a stream, its label read from the binlog table map, and the rig oracle grades the delivered rows against the source. No other engine has an ENUM label read from a catalog rendering: a PostgreSQL enum value arrives as its label text, and SQL Server, Oracle and MongoDB have no ENUM column",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql",
+        }),
+    };
+    ContractPlanUnreadableSource => {
+        matrix: OperatorContract,
+        id: "plan_unreadable_source",
+        what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "plan_refuses_a_table_that_does_not_exist",
+            stem: "plan_refuses_a_table_that_does_not_exist",
+        }),
+    };
+    ContractPlanWrongPassword => {
+        matrix: OperatorContract,
+        id: "plan_wrong_password",
+        what: "RESULTS 10 (hand sweep): `plan` with a password the source rejects fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact (MongoDB on the stand has no access control and still refuses credentials it does not hold)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "plan_refuses_a_password_the_source_rejects",
+            stem: "plan_refuses_a_password_the_source_rejects",
+        }),
+    };
+    ContractMongoCdcStandaloneCode => {
+        matrix: OperatorContract,
+        id: "mongo_cdc_standalone_code",
+        what: "2026-10-14 sweep P6: `mode: cdc` over a standalone MongoDB is refused RIVET_SOURCE_CDC_PREREQUISITE (exit 1) twice, naming the standalone, with no raw driver dump",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo",
+        }),
+    };
+    ContractCheckRefusesWhatRunRefusesMissingCollection => {
+        matrix: OperatorContract,
+        id: "check_refuses_what_run_refuses_missing_collection",
+        what: "`check` and `run` both fail as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) over a MongoDB collection that does not exist (2026-10-14 sweep P6: `run` printed the sentence with no code)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "check_refuses_a_collection_that_does_not_exist_as_run_does_mongo",
+        }),
+    };
+    ContractDroppedSourceTableIsCoded => {
+        matrix: OperatorContract,
+        id: "dropped_source_table_is_coded",
+        what: "2026-10-16 (by hand, the pilot's shape): a run whose source table was dropped after a green run stops as RIVET_SOURCE_TABLE_NOT_FOUND (exit 1) on that run and the next, naming the export's `table:` and the remedy, while the sibling export of the same config delivers (`1 success · 1 failed`); 0.30.0 and 0.31.0 printed the raw driver error, uncoded on MySQL and PostgreSQL and RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, and `check` refused the same table as RIVET_SOURCE_QUERY_FAILED; a dropped MongoDB collection is RIVET_SOURCE_COLLECTION_NOT_FOUND, naming the collection and its own remedy",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers",
+            stem: "a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers",
+        }),
+    };
+    ContractUnusableStateUrl => {
+        matrix: OperatorContract,
+        id: "unusable_state_url",
+        what: "RESULTS 9: a `RIVET_STATE_URL` rivet cannot use is refused (RIVET_STATE_URL_SCHEME_UNSUPPORTED, exit 1); unsetting it runs on SQLite, and the corrected URL runs on PostgreSQL state (the postgres cell, which has the state server)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "an_unusable_state_url_is_refused_and_each_remedy_runs",
+            stem: "an_unusable_state_url_is_refused_and_each_remedy_runs",
+        }),
+    };
+    ContractCorruptCheckpointCode => {
+        matrix: OperatorContract,
+        id: "corrupt_checkpoint_code",
+        what: "RESULTS 13: a corrupt CDC checkpoint is refused as RIVET_SOURCE_CDC_CHECKPOINT_INVALID (exit 5); restoring the file or the re-baseline delivers the source, and deleting the file alone is refused again under the same code (PostgreSQL: it runs, the slot is the anchor)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_corrupt_cdc_checkpoint_is_refused_by_code",
+            stem: "a_corrupt_cdc_checkpoint_is_refused_by_code",
+        }),
+    };
+    ContractRivetCdcCommandOnAnExportCheckpoint => {
+        matrix: OperatorContract,
+        id: "rivet_cdc_command_on_an_export_checkpoint",
+        what: "`rivet cdc --checkpoint` over the checkpoint a `mode: cdc` export owns is refused as RIVET_SOURCE_CDC_CHECKPOINT_SHARED (exit 5) before it reads or acks a change, the file present or lost; the export's own run then delivers every change",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "rivet_cdc_is_refused_the_checkpoint_an_export_owns",
+            stem: "rivet_cdc_is_refused_the_checkpoint_an_export_owns",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBears => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBearsRebaselinedBeforeTheSlotDrop => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop",
+        what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres",
+        }),
+    };
+    ContractCdcValueUnderATypeNoCatalogBearsRemedyIntoAWarehouse => {
+        matrix: OperatorContract,
+        id: "cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse",
+        what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate",
+        }),
+    };
+    ContractCdcTruncateCode => {
+        matrix: OperatorContract,
+        id: "cdc_truncate_code",
+        what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server refuses the TRUNCATE of a captured table itself (Msg 4711), so the stream goes on and delivers",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_truncate_is_refused_by_code",
+            stem: "a_cdc_truncate_is_refused_by_code",
+        }),
+    };
+    ContractLogGoneBeforeTheFirstChangesRun => {
+        matrix: OperatorContract,
+        id: "log_gone_before_the_first_changes_run",
+        what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Oracle, "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
+        ],
+        stands: &[
+            (SourceType::Mysql, "live: requires docker compose --profile replica"),
+            (SourceType::Mongo, "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "retained_changes_removed_before_the_first_changes_run_are_refused_by_code",
+            stem: "retained_changes_removed_before_the_first_changes_run_are_refused_by_code",
+        }),
+    };
+    ContractLogGoneAfterAChangesRun => {
+        matrix: OperatorContract,
+        id: "log_gone_after_a_changes_run",
+        what: "RESULTS 17: retained changes removed past a checkpoint a changes run advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Oracle, "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
+        ],
+        stands: &[
+            (SourceType::Mysql, "live: requires docker compose --profile replica"),
+            (SourceType::Mongo, "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "retained_changes_removed_after_a_changes_run_are_refused_by_code",
+            stem: "retained_changes_removed_after_a_changes_run_are_refused_by_code",
+        }),
+    };
+    ContractRefusedCdcRunLeavesASlot => {
+        matrix: OperatorContract,
+        id: "refused_cdc_run_leaves_a_slot",
+        what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_CDC_PREREQUISITE) leaves no replication slot, and creating the table then runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres",
+        }),
+    };
+    ContractRefusedChangesOnlyCdcRunLeavesASlot => {
+        matrix: OperatorContract,
+        id: "refused_changes_only_cdc_run_leaves_a_slot",
+        what: "the changes-only twin of RESULTS 15 (no baseline leg, so the capture open itself is the first writer): a first run refused for its prerequisite leaves no replication slot (PostgreSQL) and no checkpoint (the others), and the remedy then runs. The prerequisite is a table that does not exist (PostgreSQL, MySQL), a capture instance over part of the columns (SQL Server), a table without all-column logging (Oracle), a standalone server (MongoDB)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_refused_cdc_run_leaves_no_checkpoint",
+            stem: "a_refused_cdc_run_leaves_no_checkpoint",
+        }),
+    };
+    ContractFirstCdcRunRefusedAfterItsAnchor => {
+        matrix: OperatorContract,
+        id: "first_cdc_run_refused_after_its_anchor",
+        what: "RESULTS 16: a first CDC run (initial: snapshot) refused after its anchor was created (a `columns:` override its baseline leg cannot honour) releases what it created: no replication slot (PostgreSQL), no checkpoint file (the others), no captured-tables record; the corrected config then delivers the source",
+        codes: &[],
+        needs: &[],
+        gaps: &[
+            (SourceType::Mongo, "no trigger is known: the baseline leg reads each document into one column and a `columns:` override names no column of it, so the file-anchor release is graded by the MySQL, SQL Server and Oracle cells; closes when something refuses the MongoDB baseline leg after its anchor"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_first_cdc_run_refused_after_its_anchor_releases_it",
+            stem: "a_first_cdc_run_refused_after_its_anchor_releases_it",
+        }),
+    };
+    ContractDoctorCdcPrerequisite => {
+        matrix: OperatorContract,
+        id: "doctor_cdc_prerequisite",
+        what: "`doctor` is not green for a CDC export whose prerequisite the run refuses (wal_level, a replica that does not relog, no capture instance, a standalone, no all-column logging)",
+        codes: &[],
+        needs: &[],
+        stands: &[
+            (SourceType::Mysql, "live+gate-only: docker compose --profile replica, with replication wired to mysql-replica-nolog :3310 (the stand does it; CI's E2E job does not)"),
+        ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "doctor_is_not_green_where_the_cdc_run_refuses",
+            stem: "doctor_is_not_green_where_the_cdc_run_refuses",
+        }),
+    };
+    ContractCheckDoctorRunRefuseAPartialCdcRowImage => {
+        matrix: OperatorContract,
+        id: "check_doctor_run_refuse_a_partial_cdc_row_image",
+        what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server), a table without all-column logging (Oracle); one function (SourceType::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline. PostgreSQL and MongoDB have no such setting: all three accept the stream, and an update of one column delivers the columns it left alone too",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/check_override_wire_cdc.rs",
+            body: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+            stem: "a_partial_cdc_row_image_is_refused_by_check_doctor_and_run",
+        }),
+    };
+    ContractCheckDoctorRunRefuseACaptureInstanceThatMissesAColumnByName => {
+        matrix: OperatorContract,
+        id: "check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name",
+        what: "a SQL Server capture instance is judged against the table by column NAME: a column added after another was dropped leaves the counts equal and the new column uncaptured, and `check`, `doctor` and `run` refuse it with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) like any partial instance, while a drop alone is accepted. No other engine has a per-table list of captured columns that the table can drift from",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire_cdc.rs",
+            test: "a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql",
+        }),
+    };
+    ContractDoctorNamesACaptureInstanceTheCaptureJobHasNotReached => {
+        matrix: OperatorContract,
+        id: "doctor_names_a_capture_instance_the_capture_job_has_not_reached",
+        what: "`rivet doctor` tells three states of a SQL Server capture instance apart, each with its cause and remedy: an instance `cdc.change_tables` holds that the login may read but whose minimum LSN is still NULL names the capture job and `sp_cdc_start_job` after a bounded wait; an instance the login may not read (outside the gating role or without SELECT on a captured column) says `this login cannot read it` at once with the grants to give; a name the catalog does not hold says `cdc.change_tables has no capture instance with this name` at once with the `sp_cdc_enable_table` hint. No other engine has a capture instance",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire_cdc.rs",
+            test: "doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql",
+        }),
+    };
+    ContractMongoPageSizeRemedy => {
+        matrix: OperatorContract,
+        id: "mongo_page_size_remedy",
+        what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo",
+        }),
+    };
+    ContractRunMissingBucketS3 => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_s3",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_s3",
+        }),
+    };
+    ContractRunMissingBucketGcs => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_gcs",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_gcs",
+        }),
+    };
+    ContractRunMissingBucketAzure => {
+        matrix: OperatorContract,
+        id: "run_missing_bucket_azure",
+        what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_run_into_a_missing_bucket_is_refused_by_code_azure",
+        }),
+    };
+    ContractValidateMissingBucketS3 => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_s3",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_s3",
+        }),
+    };
+    ContractValidateMissingBucketGcs => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_gcs",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_gcs",
+        }),
+    };
+    ContractValidateMissingBucketAzure => {
+        matrix: OperatorContract,
+        id: "validate_missing_bucket_azure",
+        what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_missing_bucket_azure",
+        }),
+    };
+    ContractValidateEmptyPrefixS3 => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_s3",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3",
+        }),
+    };
+    ContractValidateEmptyPrefixGcs => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_gcs",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs",
+        }),
+    };
+    ContractValidateEmptyPrefixAzure => {
+        matrix: OperatorContract,
+        id: "validate_empty_prefix_azure",
+        what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneLocal => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_local",
+        what: "`validate` on a local prefix with no manifest and no `_SUCCESS` where the state records a successful run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT naming the remedy (local)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/offline/validate_recorded_delivery.rs",
+            test: "a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneS3 => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_s3",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (s3)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_s3",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneGcs => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_gcs",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (gcs)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_gcs",
+        }),
+    };
+    ContractValidateRecordedDeliveryGoneAzure => {
+        matrix: OperatorContract,
+        id: "validate_recorded_delivery_gone_azure",
+        what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (azure)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "validate_fails_on_a_recorded_delivery_that_is_gone_azure",
+        }),
+    };
+    ContractCdcStdoutEmitsEachChangeOnce => {
+        matrix: OperatorContract,
+        id: "cdc_stdout_emits_each_change_once",
+        what: "RESULTS 16: three `rivet cdc --checkpoint` drains to stdout emit each change once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "cdc_to_stdout_emits_each_change_once",
+            stem: "cdc_to_stdout_emits_each_change_once",
+        }),
+    };
+    ContractCdcStdoutRefusesAPartialImage => {
+        matrix: OperatorContract,
+        id: "cdc_stdout_refuses_a_partial_image",
+        what: "`rivet cdc` without `--output` refuses a change whose row image carries fewer values than its column names in its after or its before image (MySQL binlog_row_image MINIMAL/NOBLOB, an MSSQL capture instance with fewer columns than the table, with or without --table) by RIVET_SOURCE_CDC_PREREQUISITE, prints no line for it and leaves the checkpoint short of it, so a repeat is refused the same way. Oracle refuses a table without all-column logging when it opens the stream, so there is no checkpoint either; PostgreSQL and MongoDB print an update of one column as the whole row or document, and PostgreSQL prints a delete by its key",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "cdc_to_stdout_refuses_a_partial_image",
+            stem: "cdc_to_stdout_refuses_a_partial_image",
+        }),
+    };
+    ContractCdcFilesRefuseAPartialBeforeImage => {
+        matrix: OperatorContract,
+        id: "cdc_files_refuse_a_partial_before_image",
+        what: "`rivet cdc --output` and `rivet run` with `mode: cdc` refuse an update whose before image carries fewer values than its column names under a whole after image (MySQL binlog_row_image NOBLOB with only a TEXT column changed, MINIMAL with every column set, a MINIMAL primary-key update) by RIVET_SOURCE_CDC_PREREQUISITE, write none of its values and leave the checkpoint short of it, so a repeat is refused the same way; the re-baseline the refusal names delivers the next change whole. MySQL only: a PostgreSQL before image is named by its replica identity's columns or is as wide as the relation, SQL Server delivers an update as its after image and skips the before image, an Oracle image is the whole row (all-column logging is required at open), and a MongoDB image is the fixed pair `_id` and `document`",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "cdc_to_files_refuses_a_partial_before_image_mysql",
+        }),
+    };
+    ContractInitConfigRunsCdcOnAStandby => {
+        matrix: OperatorContract,
+        id: "init_config_runs_cdc_on_a_standby",
+        what: "devbox E2: the config `rivet init --mode cdc` writes against a PostgreSQL standby runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "the_config_init_writes_runs_cdc_on_a_standby_postgres",
+        }),
+    };
+    ContractCheckNamesTheStrategyRunUses => {
+        matrix: OperatorContract,
+        id: "check_names_the_strategy_run_uses",
+        what: "RESULTS 20: `check` names the strategy `run` uses for `mode: chunked` with no chunk column",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "check_names_the_strategy_run_uses_for_chunked_with_no_column",
+            stem: "check_names_the_strategy_run_uses_for_chunked_with_no_column",
+        }),
+    };
+    ContractStandbyRefusalLeavesNothing => {
+        matrix: OperatorContract,
+        id: "standby_refusal_leaves_nothing",
+        what: "RESULTS 15 (standby twin): a bounded CDC run refused on a PostgreSQL standby leaves no slot, baseline or cdc_snapshot row, and `point at the primary` then runs",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_bounded_cdc_run_refused_on_a_standby_leaves_nothing_and_its_remedy_runs_postgres",
+        }),
+    };
+    ContractRangeChunkingNumber19 => {
+        matrix: OperatorContract,
+        id: "range_chunking_number_19",
+        what: "2026-10-06 finding: range chunking takes an Oracle NUMBER(19) integer primary key, and refuses a key value past the 64-bit range instead of slicing it",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle",
+        }),
+    };
+    ContractDecimalChunkColumnVerdictFollowsTheEstimate => {
+        matrix: OperatorContract,
+        id: "decimal_chunk_column_verdict_follows_the_estimate",
+        what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_decimal_chunk_column_is_refused_whatever_the_row_estimate",
+            stem: "a_decimal_chunk_column_is_refused_whatever_the_row_estimate",
+        }),
+    };
+    ContractKeylessTableVerdictFollowsTheEstimate => {
+        matrix: OperatorContract,
+        id: "keyless_table_verdict_follows_the_estimate",
+        what: "2026-10-09 finding: a `mode: chunked` config with no `chunk_column` over a table with no key is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_keyless_table_is_refused_whatever_the_row_estimate",
+            stem: "a_keyless_table_is_refused_whatever_the_row_estimate",
+        }),
+    };
+    ContractReservedSourceColumnClickhouse => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_clickhouse",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into ClickHouse is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_clickhouse",
+            stem: "reserved_column_is_refused_into_clickhouse",
+        }),
+    };
+    ContractReservedSourceColumnBigquery => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_bigquery",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_bigquery",
+            stem: "reserved_column_is_refused_into_bigquery",
+        }),
+    };
+    ContractReservedSourceColumnSnowflake => {
+        matrix: OperatorContract,
+        id: "reserved_source_column_snowflake",
+        what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into Snowflake is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reserved_column.rs",
+            body: "reserved_column_is_refused_into_snowflake",
+            stem: "reserved_column_is_refused_into_snowflake",
+        }),
+    };
+    ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
+        matrix: OperatorContract,
+        id: "load_primary_key_landing_finer_than_microsecond",
+        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_key_admission.rs",
+            body: "a_sub_microsecond_key_is_refused_into_clickhouse",
+            stem: "a_sub_microsecond_key_is_refused_into_clickhouse",
+        }),
+    };
+    ContractLoadKeyLandingCheckAgreesWithLoadOnCdc => {
+        matrix: OperatorContract,
+        id: "load_key_landing_check_agrees_with_load_on_cdc",
+        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_key_admission.rs",
+            test: "an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse",
+        }),
+    };
+    ContractLoadKeyLandingOfAQueryExport => {
+        matrix: OperatorContract,
+        id: "load_key_landing_of_a_query_export",
+        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_key_admission.rs",
+            body: "a_sub_microsecond_query_key_is_refused_into_clickhouse",
+            stem: "a_sub_microsecond_query_key_is_refused_into_clickhouse",
+        }),
+    };
+    ContractMissingRelationExitsByItsCode => {
+        matrix: OperatorContract,
+        id: "missing_relation_exits_by_its_code",
+        what: "2026-11-04 finding VP-8 (seam stop-class): a source table or collection the source does not hold is refused by its code (RIVET_SOURCE_TABLE_NOT_FOUND, RIVET_SOURCE_COLLECTION_NOT_FOUND) with exit 1 whatever words its name holds; a name with a transient word (login_timeouts, dns_zones, deadlock_log) exited 2 on SQL Server, Oracle and MongoDB because the exit was read from the message text that holds the name, and 1 on PostgreSQL and MySQL; the plain-named neighbours (users, orders_archive) exit 1 everywhere",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_missing_relation_exits_by_its_code_whatever_its_name_holds",
+            stem: "a_missing_relation_exits_by_its_code_whatever_its_name_holds",
+        }),
+    };
+    ContractMissingColumnExitsByItsCode => {
+        matrix: OperatorContract,
+        id: "missing_column_exits_by_its_code",
+        what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read with exit 1 whatever words its name holds (SQL Server and Oracle carry RIVET_SOURCE_QUERY_FAILED; PostgreSQL and MySQL raise the driver error uncoded today, so their cells assert the exit alone); the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_missing_column_exits_by_its_code_whatever_its_name_holds",
+            stem: "a_missing_column_exits_by_its_code_whatever_its_name_holds",
+        }),
+    };
+    ContractUnknownFunctionNamedForAResolverIsNotRetried => {
+        matrix: OperatorContract,
+        id: "unknown_function_named_for_a_resolver_is_not_retried",
+        what: "2026-12-08 (seam stop-class): a read that fails on a function the catalog does not hold, whose name holds the letters dns (dns_log, addns, dnsrecords), exits 1 with no retry; the retry text arm matched the bare token dns over the whole error chain, so MySQL 1305 and SQL Server 195 were retried with reconnects and exited 2; a PostgreSQL function is a typed permanent verdict already. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_unknown_function_named_for_a_resolver_is_not_retried",
+            stem: "an_unknown_function_named_for_a_resolver_is_not_retried",
+        }),
+    };
+    ContractAnErrorQuotingAResolverPhraseIsNotRetried => {
+        matrix: OperatorContract,
+        id: "an_error_quoting_a_resolver_phrase_is_not_retried",
+        what: "2026-12-08 (seam stop-class): a read that fails on a function or a value whose name or text holds a resolver's phrase (no such host, failed to lookup address, name or service not known) exits 1 with no retry; the phrase is read only at the connect seam, never out of a query error's text; SQL Server 245 and MySQL 1305 quoted the phrase and were retried with reconnects when the shared text arm read it. MongoDB refuses `query:` itself by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED, and quotes the words back",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_error_quoting_a_resolver_phrase_is_not_retried",
+            stem: "an_error_quoting_a_resolver_phrase_is_not_retried",
+        }),
+    };
+    ContractAServerRefusalQuotingAResolverPhraseExitsFinal => {
+        matrix: OperatorContract,
+        id: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+        what: "2026-12-08 (seam stop-class): a server that answers the connect with a refusal whose text quotes a resolver's phrase (a database named no such host) exits 1, no cannot resolve host hint; only a connect that never reached a server is marked unreachable. The phrase is quoted in full only on PostgreSQL, MySQL and SQL Server: the MongoDB driver refuses the database name itself (a space is an illegal character), and the Oracle listener is sent the service name cut at its first space",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+            stem: "a_server_refusal_quoting_a_resolver_phrase_exits_final",
+        }),
+    };
+    ContractUnresolvableHostIsRetryable => {
+        matrix: OperatorContract,
+        id: "unresolvable_host_is_retryable",
+        what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "an_unresolvable_source_host_exits_retryable",
+            stem: "an_unresolvable_source_host_exits_retryable",
+        }),
+    };
+    ContractADestinationHostThatCannotResolveIsRetryable => {
+        matrix: OperatorContract,
+        id: "a_destination_host_that_cannot_resolve_is_retryable",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "a_clickhouse_load_to_an_unresolvable_host_exits_retryable",
+        }),
+    };
+    ContractADestinationConnectThatReachesNoServerKeepsItsExit => {
+        matrix: OperatorContract,
+        id: "a_destination_connect_that_reaches_no_server_keeps_its_exit",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "a_clickhouse_load_that_reaches_no_server_keeps_its_exit",
+        }),
+    };
+    ContractAStateHostThatCannotResolveIsRetryable => {
+        matrix: OperatorContract,
+        id: "a_state_host_that_cannot_resolve_is_retryable",
+        what: "2026-12-08 (seam stop-class): a PostgreSQL state backend whose host does not resolve exits 2 with RIVET_STATE_BACKEND_FAILED naming the host, as a source host that does not resolve does; the state refusal keeps the verdict of the connect seam instead of coding the text flat (on Linux the resolver's temporary failure exited 2 on main and 1 on the first branch)",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does",
+        }),
+    };
+    ContractMssqlLockTimeoutExitsRetryable => {
+        matrix: OperatorContract,
+        id: "mssql_lock_timeout_exits_retryable",
+        what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock. MySQL 1205 and PostgreSQL 55P03 are typed verdicts the retry classifier reads, covered offline; an Oracle read does not wait on a row lock, and MongoDB has none",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_stop_class.rs",
+            test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
+        }),
+    };
+    TransitionFullThenIncremental => {
+        matrix: ModeTransition,
+        id: "full_then_incremental",
+        what: "MT1 — mode: full stores no cursor; the first incremental run is a full pass",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "full_then_incremental",
+            stem: "full_then_incremental",
+        }),
+    };
+    TransitionTimeWindowThenIncremental => {
+        matrix: ModeTransition,
+        id: "time_window_then_incremental",
+        what: "MT1 — time_window stores no cursor; full pass",
+        codes: &[],
+        needs: TIME_WINDOW_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "time_window_then_incremental",
+            stem: "time_window_then_incremental",
+        }),
+    };
+    TransitionRangeChunkedThenIncremental => {
+        matrix: ModeTransition,
+        id: "range_chunked_then_incremental",
+        what: "MT1 — range chunking (chunk_column + chunk_checkpoint) keeps chunk_task state, never a cursor; full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "range_chunked_then_incremental",
+            stem: "range_chunked_then_incremental",
+        }),
+    };
+    TransitionKeysetThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "keyset_then_incremental_same_key",
+        what: "MT2 — keyset without chunk_checkpoint still records its final high-water; incremental on the key continues",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_then_incremental_same_key",
+            stem: "keyset_then_incremental_same_key",
+        }),
+    };
+    TransitionKeysetCheckpointThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "keyset_checkpoint_then_incremental_same_key",
+        what: "MT2 — keyset with chunk_checkpoint (the init default); incremental on the key continues",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_checkpoint_then_incremental_same_key",
+            stem: "keyset_checkpoint_then_incremental_same_key",
+        }),
+    };
+    TransitionParallelKeysetThenIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "parallel_keyset_then_incremental_same_key",
+        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB the parallel reader stores no position, so `resume` after it is a full pass",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "parallel_keyset_then_incremental_same_key",
+            stem: "parallel_keyset_then_incremental_same_key",
+        }),
+    };
+    TransitionKeysetThenIncrementalOtherColumn => {
+        matrix: ModeTransition,
+        id: "keyset_then_incremental_other_column",
+        what: "MT3 — keyset on id, then incremental on server_time: refused, nothing exported; full pass after state reset (the field case)",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_then_incremental_other_column",
+            stem: "keyset_then_incremental_other_column",
+        }),
+    };
+    TransitionKeysetIncrementalKeyChange => {
+        matrix: ModeTransition,
+        id: "keyset_incremental_key_change",
+        what: "MT3 — keyset_incremental on id, then on another unique key: BOTH keyset runners (sequential, and parallel, which reads the anchor in its own call) refuse their own anchor",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_incremental_key_change",
+            stem: "keyset_incremental_key_change",
+        }),
+    };
+    TransitionIncrementalThenKeysetIncrementalSameKey => {
+        matrix: ModeTransition,
+        id: "incremental_then_keyset_incremental_same_key",
+        what: "MT2 — incremental on id, then keyset_incremental on id: continues from the incremental cursor",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_then_keyset_incremental_same_key",
+            stem: "incremental_then_keyset_incremental_same_key",
+        }),
+    };
+    TransitionIncrementalCursorChange => {
+        matrix: ModeTransition,
+        id: "incremental_cursor_change",
+        what: "MT3 — cursor_column changed without a reset: refused; full pass after state reset",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_cursor_change",
+            stem: "incremental_cursor_change",
+        }),
+    };
+    TransitionIncrementalSingleToCoalesce => {
+        matrix: ModeTransition,
+        id: "incremental_single_to_coalesce",
+        what: "MT3 — single_column → coalesce on the same primary changes the identity: refused (rows with a NULL primary were never exported)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_single_to_coalesce",
+            stem: "incremental_single_to_coalesce",
+        }),
+    };
+    TransitionIncrementalAddingSettle => {
+        matrix: ModeTransition,
+        id: "incremental_adding_settle",
+        what: "MT2 — adding settle keeps the identity: continues",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_adding_settle",
+            stem: "incremental_adding_settle",
+        }),
+    };
+    TransitionLegacyKeysetStateThenOtherColumn => {
+        matrix: ModeTransition,
+        id: "legacy_keyset_state_then_other_column",
+        what: "MT5 — a pre-v26 keyset cursor (no identity) is attributed to the keyset run that wrote it: refused",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "legacy_keyset_state_then_other_column",
+            stem: "legacy_keyset_state_then_other_column",
+        }),
+    };
+    TransitionLegacyIncrementalStateThenOtherColumn => {
+        matrix: ModeTransition,
+        id: "legacy_incremental_state_then_other_column",
+        what: "MT6 — a pre-v26 incremental cursor is attributed to the column the run's key descriptor (export_metrics.key_descriptor_json, v18+) names: refused; a row older than v18 records no identity anywhere — reset when changing the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "legacy_incremental_state_then_other_column",
+            stem: "legacy_incremental_state_then_other_column",
+        }),
+    };
+    TransitionResumedParallelKeysetThenIncremental => {
+        matrix: ModeTransition,
+        id: "resumed_parallel_keyset_then_incremental",
+        what: "P-22 — a parallel keyset run resumed after a crash records the run's highest key: incremental on the key delivers nothing again",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "resumed_parallel_keyset_then_incremental",
+            stem: "resumed_parallel_keyset_then_incremental",
+        }),
+    };
+    TransitionIncrementalSourceUrlRespelled => {
+        matrix: ModeTransition,
+        id: "incremental_source_url_respelled",
+        what: "P-18 — the same source spelled without its default port keeps its cursor: continues (the stored source key always names the port). On MongoDB the `resume` position is kept the same way",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "source_url_without_its_default_port_continues",
+            stem: "source_url_without_its_default_port_continues",
+        }),
+    };
+    TransitionIncrementalQueryFilterEdited => {
+        matrix: ModeTransition,
+        id: "incremental_query_filter_edited",
+        what: "MT8 — an edited `query:` filter under the same FROM is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the filter restored continues, `state reset` delivers the new filter's rows in full, `state accept` keeps the cursor (the new filter's rows above it only, journaled, and the run after it continues), another destination is refused again",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_filter_edited",
+            stem: "incremental_query_filter_edited",
+        }),
+    };
+    TransitionIncrementalQueryFilterEditedRefusal => {
+        matrix: ModeTransition,
+        id: "incremental_query_filter_edited_refusal",
+        what: "MT8 — the edited-filter refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_filter_edited_is_refused_twice",
+            stem: "incremental_query_filter_edited_is_refused_twice",
+        }),
+    };
+    TransitionIncrementalQueryCosmeticEditAccepted => {
+        matrix: ModeTransition,
+        id: "incremental_query_cosmetic_edit_accepted",
+        what: "MT8 — a cosmetic edit of the text after FROM (an alias renamed, two predicates swapped) is refused twice like any other edit; `rivet state accept` keeps the cursor, the acceptance is in the journal, and the next two runs continue from it",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_cosmetic_edit_is_refused_until_accepted",
+            stem: "incremental_query_cosmetic_edit_is_refused_until_accepted",
+        }),
+    };
+    TransitionIncrementalQueryParamValueChanges => {
+        matrix: ModeTransition,
+        id: "incremental_query_param_value_changes",
+        what: "MT8 — a `${param}` in the filter whose value changes between runs (by --param, then by the environment) is the same stream: the run continues from the stored cursor with no refusal and no new WARN line; an edit of the query text around the placeholder is refused twice",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_query_param_value_changes_between_runs",
+            stem: "incremental_query_param_value_changes_between_runs",
+        }),
+    };
+    TransitionIncrementalOtherSchemaSameTableRefusal => {
+        matrix: ModeTransition,
+        id: "incremental_other_schema_same_table_refusal",
+        what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "same_table_in_another_schema_is_refused_twice_postgres",
+        }),
+    };
+    TransitionIncrementalOtherSchemaSameTable => {
+        matrix: ModeTransition,
+        id: "incremental_other_schema_same_table",
+        what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "same_table_in_another_schema_is_another_stream_postgres",
+        }),
+    };
+    TransitionIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "incremental_repointed_at_another_table",
+        what: "one config repointed in place (table:): refused twice; full pass of the new table after state reset",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_repointed_at_another_table",
+            stem: "incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionIncrementalQueryRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "incremental_query_repointed_at_another_table",
+        what: "the rivet init shape (query:): a column added to the SELECT keeps the cursor; another FROM table is refused twice",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "stream_query_repoint",
+            stem: "incremental_query_repointed_at_another_table",
+        }),
+    };
+    TransitionKeysetIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "keyset_incremental_repointed_at_another_table",
+        what: "keyset_incremental high-water (Mongo: resume) repointed in place: refused twice",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "keyset_incremental_repointed_at_another_table",
+            stem: "keyset_incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionParallelKeysetIncrementalRepointedAtAnotherTable => {
+        matrix: ModeTransition,
+        id: "parallel_keyset_incremental_repointed_at_another_table",
+        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB the parallel reader stores no position, so nothing is refused and the other collection is read whole",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "parallel_keyset_incremental_repointed_at_another_table",
+            stem: "parallel_keyset_incremental_repointed_at_another_table",
+        }),
+    };
+    TransitionSharedNameAnotherTable => {
+        matrix: ModeTransition,
+        id: "shared_name_another_table",
+        what: "two configs, one export name, one state database, two tables: the second is refused twice until it has its own name (separate config files on a Postgres state; on SQLite the second config takes the first one's directory, where its state file lives)",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_shared_name_another_table",
+            stem: "incremental_shared_name_another_table",
+        }),
+    };
+    TransitionCrashedKeysetThenIncrementalFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_incremental_finish_the_run",
+        what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; the keyset settings restored finish the run, and incremental then continues from its high-water",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_incremental_finish_the_run",
+            stem: "crashed_keyset_then_incremental_finish_the_run",
+        }),
+    };
+    TransitionCrashedKeysetThenIncrementalReset => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_incremental_reset",
+        what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; `rivet state reset` abandons the run and incremental does a full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_incremental_reset",
+            stem: "crashed_keyset_then_incremental_reset",
+        }),
+    };
+    TransitionCrashedRangeChunkThenIncrementalFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_incremental_finish_the_run",
+        what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; the chunk settings restored finish the run, and incremental then does its MT1 full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_incremental_finish_the_run",
+            stem: "crashed_range_chunk_then_incremental_finish_the_run",
+        }),
+    };
+    TransitionCrashedRangeChunkThenIncrementalReset => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_incremental_reset",
+        what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; `rivet state reset-chunks` abandons the run and incremental does a full pass",
+        codes: &[],
+        needs: CHUNKED_AND_INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_incremental_reset",
+            stem: "crashed_range_chunk_then_incremental_reset",
+        }),
+    };
+    TransitionCrashedRangeChunkThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_range_chunk_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedRangeChunkThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_range_chunk_then_checkpoint_removed_reset",
+        what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; `rivet state reset-chunks` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_range_chunk_then_checkpoint_removed_reset",
+            stem: "crashed_range_chunk_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionAOneChunkRangeRunWithoutItsCheckpointIsRefusedAsItsOwnModeFinishTheRun => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "one_chunk_range_run_without_its_checkpoint_finished",
+            stem: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        }),
+    };
+    TransitionAOneChunkRangeRunWithoutItsCheckpointIsRefusedAsItsOwnModeReset => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; `rivet state reset-chunks` abandons the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "one_chunk_range_run_without_its_checkpoint_reset",
+            stem: "a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        }),
+    };
+    TransitionAOneChunkAutoKeysetRunWithoutItsCheckpointIsRefusedAsItsOwnModeFinishTheRun => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run",
+        what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is. One engine: only on MySQL does the planner page a unique key by keyset on its own (ADR-0020).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql",
+        }),
+    };
+    TransitionAOneChunkAutoKeysetRunWithoutItsCheckpointIsRefusedAsItsOwnModeReset => {
+        matrix: ModeTransition,
+        id: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset",
+        what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; `rivet state reset` abandons the run; the single pass then delivers the source as it is. One engine: only on MySQL does the planner page a unique key by keyset on its own (ADR-0020).",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql",
+        }),
+    };
+    TransitionCrashedKeysetThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_keyset_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedKeysetThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_keyset_then_checkpoint_removed_reset",
+        what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_keyset_then_checkpoint_removed_reset",
+            stem: "crashed_keyset_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionCrashedParallelKeysetThenCheckpointRemovedFinishTheRun => {
+        matrix: ModeTransition,
+        id: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+        what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+            stem: "crashed_parallel_keyset_then_checkpoint_removed_finish_the_run",
+        }),
+    };
+    TransitionCrashedParallelKeysetThenCheckpointRemovedReset => {
+        matrix: ModeTransition,
+        id: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+        what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint`: refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+            stem: "crashed_parallel_keyset_then_checkpoint_removed_reset",
+        }),
+    };
+    TransitionRangeChunkSharedNameAnotherSource => {
+        matrix: ModeTransition,
+        id: "range_chunk_shared_name_another_source",
+        what: "two configs, one export name, one state database, two databases: neither adopts the other's interrupted chunk run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "range_chunk_shared_name_another_source",
+            stem: "range_chunk_shared_name_another_source",
+        }),
+    };
+    TransitionPartitionResetParent => {
+        matrix: ModeTransition,
+        id: "partition_reset_parent",
+        what: "PR1 — `state reset -e <parent>` of an incremental `partition_by` export clears the cursor and progression rows of every stored partition (and the export's own); the next run into an empty destination delivers every source row, read back from the parquet",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_parent",
+            stem: "partition_reset_parent",
+        }),
+    };
+    TransitionPartitionResetChild => {
+        matrix: ModeTransition,
+        id: "partition_reset_child",
+        what: "PR2 — `state reset -e <parent>__<value>`, the name every cursor refusal prints, clears that partition only; the next run delivers that partition's rows and no other partition's",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child",
+            stem: "partition_reset_child",
+        }),
+    };
+    TransitionPartitionResetUnknownChild => {
+        matrix: ModeTransition,
+        id: "partition_reset_unknown_child",
+        what: "PR3 — `state reset -e <parent>__<value>` of a partition the state does not hold is refused with RIVET_CLI_EXPORT_UNKNOWN and changes no row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_unknown_child",
+            stem: "partition_reset_unknown_child",
+        }),
+    };
+    TransitionPartitionResetFull => {
+        matrix: ModeTransition,
+        id: "partition_reset_full",
+        what: "PR4 — mode full + `partition_by` keeps no cursor: `state reset` prints its line, changes no row, and the next run delivers every row again",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_full",
+            stem: "partition_reset_full",
+        }),
+    };
+    TransitionPartitionResetPlain => {
+        matrix: ModeTransition,
+        id: "partition_reset_plain",
+        what: "PR5 — a plain incremental export: `state reset` clears its one cursor row and the next run delivers every row; on MongoDB the same for the stored position of a `resume` export",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_plain",
+            stem: "partition_reset_plain",
+        }),
+    };
+    TransitionPartitionResetFamily => {
+        matrix: ModeTransition,
+        id: "partition_reset_family",
+        what: "PR6 — `state reset -e <parent>` of a family larger than the files one process may hold open (300 stored partitions, 256-file cap, SQLite state) clears every partition and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_family",
+            stem: "partition_reset_family",
+        }),
+    };
+    TransitionPartitionResetFamilyPgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_family_pg_state",
+        what: "PR7 — the same family on a Postgres state: every partition goes and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_family_pg_state",
+            stem: "partition_reset_family_pg_state",
+        }),
+    };
+    TransitionPartitionResetRespelled => {
+        matrix: ModeTransition,
+        id: "partition_reset_respelled",
+        what: "PR8 — partitions stored under the source spelled without its default port, with no boundary row, go with a reset of the parent and the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_respelled",
+            stem: "partition_reset_respelled",
+        }),
+    };
+    TransitionPartitionResetCrossSource => {
+        matrix: ModeTransition,
+        id: "partition_reset_cross_source",
+        what: "PR9 — a reset of the parent leaves the same-named export's partition of another source: its cursor row and boundary row stay",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_cross_source",
+            stem: "partition_reset_cross_source",
+        }),
+    };
+    TransitionPartitionResetChildLease => {
+        matrix: ModeTransition,
+        id: "partition_reset_child_lease",
+        what: "PR10 — a live run holding one partition's lease stops `state reset -e <parent>`: `--lock-wait 0` with RIVET_STATE_RUN_IN_PROGRESS, `--lock-wait 2` with RIVET_STATE_LOCK_TIMEOUT and \"nothing was done\", state untouched in both; a wait that outlasts the run clears every partition",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child_lease",
+            stem: "partition_reset_child_lease",
+        }),
+    };
+    TransitionPartitionResetChildLeasePgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_child_lease_pg_state",
+        what: "PR11 — the same live run on a Postgres state",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_child_lease_pg_state",
+            stem: "partition_reset_child_lease_pg_state",
+        }),
+    };
+    TransitionPartitionResetLabels => {
+        matrix: ModeTransition,
+        id: "partition_reset_labels",
+        what: "PR12 — a reset of the parent takes the stored names whose suffix is a day, month, year or null label and leaves an undeclared `<parent>__archive`, an impossible date and `<parent>__x__<date>` as they were; the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_labels",
+            stem: "partition_reset_labels",
+        }),
+    };
+    TransitionPartitionResetGranularity => {
+        matrix: ModeTransition,
+        id: "partition_reset_granularity",
+        what: "PR15 — an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_granularity",
+            stem: "partition_reset_granularity",
+        }),
+    };
+    TransitionPartitionResetGranularityPgState => {
+        matrix: ModeTransition,
+        id: "partition_reset_granularity_pg_state",
+        what: "PR16 — the same on a Postgres state: an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_granularity_pg_state",
+            stem: "partition_reset_granularity_pg_state",
+        }),
+    };
+    TransitionPartitionResetInspect => {
+        matrix: ModeTransition,
+        id: "partition_reset_inspect",
+        what: "PR13 — `state files|chunks|progression`, `journal` and `metrics` with `--export <parent>__typo` or a label the state does not hold are refused with RIVET_CLI_EXPORT_UNKNOWN (exit 1), and `state progression --export <held partition>` shows that partition",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_inspect",
+            stem: "partition_reset_inspect",
+        }),
+    };
+    TransitionPartitionResetChunked => {
+        matrix: ModeTransition,
+        id: "partition_reset_chunked",
+        what: "PR14 — a chunked export with `partition_by`: a reset of the parent clears the boundary of a partition whose chunk runs are of this source and keeps the boundary of a partition whose chunk runs are all of another source; the next run delivers every row",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_state_reset_partition.rs",
+            body: "partition_reset_chunked",
+            stem: "partition_reset_chunked",
+        }),
+    };
+    ResilienceChunkedCrashAfterChunkComplete => {
+        matrix: Resilience,
+        id: "chunked_crash_after_chunk_complete",
+        what: "`chunk_checkpoint`, a crash after a chunk's task commits, then `--resume`: the finished chunk does not run again and every row is delivered once, on both state backends.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "range_checkpoint_resume_after_a_crash_after_commit",
+            stem: "range_crash_after_commit_resume_checkpoint",
+        }),
+    };
+    ResilienceParallelChunkedCrashRecovery => {
+        matrix: Resilience,
+        id: "parallel_chunked_crash_recovery",
+        what: "`chunk_checkpoint` with `parallel: 4`, a worker panic after a chunk's task commits, then `--resume`: the run is finished, no chunk is recorded twice and every row is delivered once, on both state backends.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "parallel_checkpoint_resume_after_a_crash_after_commit",
+            stem: "parallel_range_crash_resume_checkpoint",
+        }),
+    };
+    ResilienceParallelKeysetCrashRecovery => {
+        matrix: Resilience,
+        id: "parallel_keyset_crash_recovery",
+        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "parallel_keyset_rerun_after_a_range_committed",
+            stem: "parallel_keyset_crash_recovery",
+        }),
+    };
+    ResilienceParallelKeysetOracleEveryHook => {
+        matrix: Resilience,
+        id: "parallel_keyset_crash_recovery__oracle_every_hook",
+        what: "Oracle: the parallel keyset runner faulted at a range's start, mid-range and after a range commits, then recovered, loses no row.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_parallel_keyset_runner_hook_loses_nothing_on_oracle",
+        }),
+    };
+    ResilienceMongoCrashAfterAPageCommits => {
+        matrix: Resilience,
+        id: "mongo_resume_crash_after_a_page_commits",
+        what: "MongoDB: `page_size` with `resume: true`, a crash after the first page's position commits, then a re-run: the manifests declare every document once, that page included.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_crash_recovery.rs",
+            test: "mongo_resume_crash_after_keyset_page_recovers_manifest_driven",
+        }),
+    };
+    ResiliencePartNameNoClobberBatch => {
+        matrix: Resilience,
+        id: "part_name_no_clobber_batch",
+        what: "six incremental runs back to back into one prefix, one new row each: no run overwrites another's part or manifest copy.",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "rapid_incremental_runs_keep_every_part",
+            stem: "rapid_incremental_runs_keep_every_part",
+        }),
+    };
+    ResilienceSigkillCommitWindow => {
+        matrix: Resilience,
+        id: "sigkill_commit_window",
+        what: "a real SIGKILL between the staged write and the rename leaves no half-committed file. One cell on PostgreSQL: the commit seam (crates/rivet-delivery/src/destination/local.rs, src/pipeline/commit.rs) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cli_flags.rs",
+            test: "sigkill_in_commit_window_leaves_no_committed_file",
+        }),
+    };
+    ResilienceDestinationOutageLoud => {
+        matrix: Resilience,
+        id: "destination_outage_loud",
+        what: "an S3 endpoint that cannot be reached fails the run, and an export of the same table to one that can be reached succeeds; the test itself reads only the two exit codes. One cell on PostgreSQL: the destination write seam (destination::create_destination, commit::write_part_file) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_chaos.rs",
+            test: "s3_export_recovers_when_destination_comes_back_after_transient_outage",
+        }),
+    };
+    ResilienceSourceConnectionCutMidRowRetried => {
+        matrix: Resilience,
+        id: "source_connection_cut_mid_row_retried",
+        what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once",
+        codes: &[],
+        gaps: &[
+            (
+                SourceType::Mssql,
+                "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06",
+            ),
+            (
+                SourceType::Mongo,
+                "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06",
+            ),
+            (
+                SourceType::Oracle,
+                "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06",
+            ),
+        ],
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_retry_and_faults.rs",
+                "tests/live/live_mysql_retry_and_faults.rs",
+            ],
+            stem: "export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
+        }),
+    };
+    ResilienceStateStoreWriteFailLoud => {
+        matrix: Resilience,
+        id: "state_store_write_fail_loud",
+        what: "a state store that cannot be written (SQLite rivet_state.db) fails the run loudly, never a success that skips the cursor. One cell on PostgreSQL: the state store (crates/rivet-state/src/state) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_resume.rs",
+            test: "incremental_export_with_unwritable_state_db_fails_loud_not_silent",
         }),
     };
 }

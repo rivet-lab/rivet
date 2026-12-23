@@ -31,8 +31,7 @@ fn postgres_primary_is_reachable() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn postgres_via_toxiproxy_is_reachable_after_proxy_registration() {
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let mut c = postgres::Client::connect(front.url(), NoTls).expect("pg via toxi");
@@ -44,8 +43,7 @@ fn postgres_via_toxiproxy_is_reachable_after_proxy_registration() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_via_toxiproxy_is_reachable_after_proxy_registration() {
-    let _g = toxiproxy_guard();
-    let (mysql, toxi) = needs::<(Mysql, Toxiproxy)>();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     use mysql::prelude::Queryable;

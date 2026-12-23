@@ -121,7 +121,7 @@ pub fn keyset_key_refusal(
 }
 
 /// The cause `column`, as the engine delivers it in `mappings`, cannot key a keyset seek; `None` when it can.
-pub fn column_refusal(
+pub(crate) fn column_refusal(
     source: SourceType,
     mappings: &[TypeMapping],
     declared_wider: &[(String, Wider)],
@@ -148,7 +148,7 @@ pub fn column_refusal(
 
 /// Samples the offline tests that sweep every Rivet type share.
 #[cfg(any(test, feature = "testkit"))]
-pub mod samples;
+pub(crate) mod samples;
 
 #[cfg(test)]
 mod tests {

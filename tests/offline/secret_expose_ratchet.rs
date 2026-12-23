@@ -23,19 +23,22 @@ const CEILINGS: &[(&str, usize)] = &[
     // 2026-12-17 raise 3 to 4: the url expose moved from crates/rivet-load/src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
     ("crates/rivet-load-clickhouse/src/clickhouse.rs", 4),
     ("crates/rivet-load-snowflake/src/snowflake_rest.rs", 4),
-    ("src/notify.rs", 1),
-    ("src/pipeline/apply_cmd.rs", 1),
-    ("src/pipeline/cdc/mod.rs", 1),
-    ("src/pipeline/cdc_job.rs", 6),
-    ("src/pipeline/cdc_release.rs", 2),
-    ("src/pipeline/incarnation.rs", 1),
-    ("src/pipeline/mongo_parallel.rs", 2),
+    ("crates/rivet-pipeline/src/notify.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/apply_cmd.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/cdc/mod.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/cdc_job.rs", 5),
+    ("crates/rivet-pipeline/src/pipeline/cdc_release.rs", 2),
+    ("crates/rivet-pipeline/src/pipeline/incarnation.rs", 1),
+    ("crates/rivet-pipeline/src/pipeline/mongo_parallel.rs", 2),
     ("crates/rivet-plan/src/plan/build.rs", 2),
+    // 2026-12-22: the two sites of src/preflight/mod.rs became this one; no new exposure.
+    ("crates/rivet-plan/src/plan/preflight.rs", 1),
+    // 2026-12-22: the load capture's site moved here from src/preflight/type_report.rs (3 to 2); no new exposure.
+    ("crates/rivet-plan/src/plan/type_probe.rs", 1),
     ("src/preflight/cdc_health.rs", 1),
     // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
     ("src/preflight/doctor.rs", 3),
-    ("src/preflight/mod.rs", 2),
-    ("src/preflight/type_report.rs", 3),
+    ("src/preflight/type_report.rs", 2),
     // 2026-12-21 0 to 2: two sites were hidden after a cfg(test) module or declaration; no new exposure.
     ("crates/rivet-source/src/source/mod.rs", 2),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),

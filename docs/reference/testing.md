@@ -119,7 +119,7 @@ RIVET_TEST_PANIC_AT=after_file_write rivet run --config ... --export ...
 # → process panics between dest.write() and record_file()
 ```
 
-Valid point names are listed in `src/pipeline/single.rs` inline comments;
+Valid point names are listed in `crates/rivet-pipeline/src/pipeline/single.rs` inline comments;
 see also `dev/CRASH_MATRIX.md` and [ADR-0001](../adr/0001-state-update-invariants.md).
 Cost when the env var is unset: one relaxed atomic load per call, roughly
 a nanosecond.
@@ -134,7 +134,7 @@ a nanosecond.
 | `mysql_connect` / `seed_mysql_numeric_table` / `MysqlTable` | MySQL analogue |
 | `write_config` / `run_rivet` / `run_rivet_export` | Spawn the freshly-built `rivet` binary (`CARGO_BIN_EXE_rivet`) with a temp YAML config |
 | `ensure_toxi_front` / `toxi_add_latency` / `toxi_disable` / `toxi_enable` / `toxi_reset_toxics` | Minimal Toxiproxy admin client over raw `TcpStream` (no `reqwest` blocking runtime) |
-| `toxiproxy_guard` | Cross-process `flock(2)` lock on `$TMPDIR/rivet_qa_toxiproxy.lock` — serialises Toxiproxy mutations across cargo's parallel integration test binaries |
+| `Alone<Toxiproxy>` | A cell declares it in `needs`; no other cell uses Toxiproxy until it ends, and `ensure_toxi_front` takes only its handle, so a toxic cannot be added without it |
 | `ensure_minio_bucket` / `ensure_gcs_bucket` | Idempotent bucket creation via `docker compose exec minio mc` and fake-gcs HTTP API |
 | `files_with_extension` | Enumerate files produced by rivet under a test's tempdir |
 
@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < host_env < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -275,9 +275,12 @@ pair (`--no-capture`) for that.
 
 `module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
 crate from the ADR-0044 placement table, which must place every module of `LAYERS`
-exactly once. A reference from a `rivet-core` module to a module outside it fails,
-from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
-name a crate above it. A module outside a crate (`rivet-core` and every crate above it)
+exactly once. That a crate names no crate above it is not a test of this guard: rustc
+refuses a path to a crate with no manifest edge, `cargo deny check` refuses a manifest
+edge the `[bans]` wrappers do not list, and the `Check (macOS)` job of `ci.yml`
+(`cargo check --workspace --all-targets --locked`) compiles the `cfg(target_os = "macos")`
+code that the Linux jobs never build.
+A module outside a crate (`rivet-core` and every crate above it)
 that names a test-gated item or module of it fails unless that item is gated
 `#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
 list pins it. The names read are the item's own path, the path a `pub use` (named or
@@ -294,13 +297,11 @@ below).
 Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
 in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
 `rivet-source` may reference only its own crate's modules and those of the crates its
-manifest's `[dependencies]` name, directly or through another extracted crate (code and
-test alike). A crate with a facade (`unreachable_pub = "deny"` in its manifest and a `lib.rs` whose
+manifest's `[dependencies]` name (code and test alike); the compiler and `cargo deny
+check` hold that, not this guard. A crate with a facade (`unreachable_pub = "deny"` in its manifest and a `lib.rs` whose
 only `pub mod` is `facade`, ADR-0044 *Crate facades*) holds its modules private and lists what other crates and tests name in
 its `facade` module; the compiler rejects an unlisted `pub` item, and the layer guard reads
-`facade::<module>::Item` as `<module>::Item`. `tests/offline/cross_crate_pub_guard.rs` reads
-every extracted crate without a facade: a `pub` item that no file outside its crate names
-fails unless `PUB_UNNAMED_OUTSIDE` pins it with a dated reason.
+`facade::<module>::Item` as `<module>::Item`.
 
 ### The release build never turns `testkit` on
 
