@@ -275,7 +275,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | Matrix | Src | Rows derived from | Columns derived from | Absent cells from | ADR-0044 |
 |---|---|---|---|---|---|
 | attestation | R | published claims, each tagged on the test that grades it | none | none | none |
-| behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config | - | - | none |
+| behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config. Done 2026-12-23: the tests of the `mode_*` rows were already rows of chunking and cli-flag, so nothing moved to cycle | - | - | none |
 | cdc-axis | A | config fields from `schema_for!(CdcExportConfig)` (`crates/rivet-config/src/config/cdc.rs:42`, derives `JsonSchema`); crash points from `CdcPhase::ALL` (to add); shape axes as scenario rows | none; coverage from the scenario attribute of each body | none | none |
 | cdc-cli-surface | P | the `cdc` arguments of the clap tree (`Commands`, `src/cli/args.rs:62`) | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `Capability::Mode(Cdc)`; an engine-owned flag by `CdcOption::owner` (to add) | none |
 | cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
@@ -285,7 +285,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
 | cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
-| cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |
+| cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source). 2026-12-23: the hand rows moved first, as scenario rows; the derivation from the leaf fields is still owed | `SourceType::ALL` | capability answer of the field's capability | none |
 | csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |

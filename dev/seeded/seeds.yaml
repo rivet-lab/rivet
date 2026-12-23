@@ -1416,8 +1416,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - apply_config_partitions_like_run_postgres
-          - apply_pool_partitions_like_run_postgres
+          - apply_forms_partition_like_run_postgres
           - a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres
       mysql:
         cells: [apply_forms_partition_like_run_mysql]
@@ -2794,15 +2793,15 @@ seeds:
     switch: query-prefix-cut-mid-character
     engines:
       postgres:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_postgres]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_postgres]
       mysql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mysql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mysql]
       mssql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mssql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mssql]
       oracle:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_oracle]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_oracle]
       mongo:
-        cells: [a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mongo]
       lib:
         cells:
           - "lib:a_keyword_prefix_is_stripped_only_from_text_that_starts_with_it"
@@ -3878,7 +3877,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql
@@ -3898,7 +3897,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql

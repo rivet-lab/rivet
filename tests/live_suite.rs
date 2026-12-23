@@ -160,6 +160,8 @@ mod live_crash_recovery;
 
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
+#[path = "live/live_cross_config.rs"]
+mod live_cross_config;
 #[path = "live/live_cross_db_parity.rs"]
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]
