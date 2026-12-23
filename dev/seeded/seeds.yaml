@@ -6355,7 +6355,7 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
       oracle:
-        na: "the Oracle nanosecond refusal is worded by NanosSource::Oracle, which names no CDC baseline and no stream-only advice"
+        na: "the Oracle nanosecond refusal is worded by the Oracle converter with an empty text-scope clause, which names no CDC baseline and no stream-only advice"
   - name: oracle-object-refusal-names-no-remedy
     class: "the Oracle refusal of an object or collection column names a remedy rivet does not run, or none, so the operator cannot follow it"
     history: "2026-11-28: the text said `select their attributes in a query:` and named nothing for a collection or an SDO_GEOMETRY; it now names the forms a live cell runs and the functions Oracle documents"
