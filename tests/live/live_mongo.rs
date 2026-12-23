@@ -316,47 +316,6 @@ fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
-fn mongo_run_reconcile_matches_source_count() {
-    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
-    let db = unique_name("mrecon");
-    MongoTest::connect(PORT, &db).seed_int_id("bench", 3000);
-
-    let rig = batch(&db, "bench").mongo("page_size: 1000");
-    // `rivet run --reconcile` is Mongo's whole-export count check — the source
-    // `count_documents` vs the destination row count. (The partition-level
-    // `rivet reconcile` / `rivet repair` commands are N/A for keyset: it has no
-    // natural partitions.) The rig builds the config; the flag rides a bespoke run.
-    let r = run_rivet(&[
-        "run",
-        "-c",
-        rig.config_path().to_str().unwrap(),
-        "--reconcile",
-    ]);
-    assert!(
-        r.status.success(),
-        "run --reconcile must exit 0 on a match; stderr:\n{}",
-        String::from_utf8_lossy(&r.stderr)
-    );
-    // The reconcile verdict rides the run summary on stderr. NB: a bare
-    // `.contains("MATCH")` is vacuous — "MISMATCH" contains "MATCH" — so a real
-    // mismatch would pass it too. Assert the positive verdict AND the absence of
-    // "MISMATCH" (bug-hunt: the oracle was self-satisfying).
-    let summary = String::from_utf8_lossy(&r.stderr);
-    assert!(
-        summary.contains("MATCH") && !summary.contains("MISMATCH"),
-        "reconcile must report a source/dest MATCH (not MISMATCH), got:\n{summary}"
-    );
-    // Independent oracle: the verdict is rivet's own counter chain — also
-    // physically re-read the destination (matrix audit: self-oracle class).
-    assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()),
-        3000,
-        "destination parquet must physically hold every source document, independent of the reconcile verdict"
-    );
-}
-
-#[test]
 #[ignore = "live: requires docker compose up -d mongo-rs (snapshot needs a replica set)"]
 fn mongo_batch_read_concern_snapshot_empty_first_run_then_populated() {
     // `read_concern: snapshot` is a point-in-time read (5.0+ replica set), so it

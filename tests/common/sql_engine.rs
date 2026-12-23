@@ -60,10 +60,15 @@ pub struct SeededFull {
 
 /// A full export of `kind` over a source holding the keys `1..=n`, delivering into a directory DuckDB reads.
 pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
-    let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match LiveSource::of(kind)
-    {
+    seeded_full_with::<need::DuckDb>(kind, n).0
+}
+
+/// [`seeded_full`] of a cell that needs the services `N`, DuckDB among them, and their handles.
+pub fn seeded_full_with<N: need::Needs>(kind: SourceType, n: i64) -> (SeededFull, N::Held) {
+    let driver = LiveSource::of(kind);
+    let held = need::needs_source::<N>(kind);
+    let (rig, key, parts, source): (Rig, _, _, Box<dyn std::any::Any>) = match driver {
         LiveSource::Sql(e) => {
-            e.alive_with::<need::DuckDb>();
             let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
             let (table, guard) = e.create("seeded_full", &columns);
             e.insert_rows(&table, "id, name", 1..=n, |i| format!("({i}, 'n{i}')"));
@@ -73,7 +78,6 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
             (rig, "id", Some(1), guard)
         }
         LiveSource::Mongo => {
-            need::needs::<(need::Mongo, need::DuckDb)>();
             let db = unique_name("seeded_full");
             let url = mongo_url(kind, &db);
             let source = super::MongoTest::connect_url(&url, &db);
@@ -88,12 +92,13 @@ pub fn seeded_full(kind: SourceType, n: i64) -> SeededFull {
             (rig, "_id", None, Box::new(guard))
         }
     };
-    SeededFull {
+    let seeded = SeededFull {
         rig: rig.mode("full").duckdb_oracle(),
         key,
         parts,
         _source: source,
-    }
+    };
+    (seeded, held)
 }
 
 /// The SQL engine of `kind`, for a body whose matrix row grades no MongoDB cell.

@@ -7,8 +7,8 @@ use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
-    Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario, codes_without_a_row,
-    matrix_columns,
+    Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
+    codes_without_a_row, matrix_columns,
 };
 use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::{UnitPhase, crash, guarantees};
@@ -58,7 +58,7 @@ fn registry() -> serde_json::Value {
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
                     let (id, kind) = id_and_kind(*matrix, &d);
-                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "gaps": gaps, "cells": cells })
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "cells": cells })
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
@@ -429,12 +429,18 @@ fn a_row_is_listed_by_its_matrix_and_the_matrices_it_names_and_owes_codes_throug
     assert!(!row.listed_in(Matrix::Chunking));
     row.codes = &[codes::STATE_CDC_TABLE_REJOINED];
     let named = [codes::STATE_CDC_TABLE_REJOINED];
-    assert!(codes_without_a_row(&named, &[row]).is_empty());
+    assert!(codes_without_a_row(Matrix::FailLoud, &named, &[row]).is_empty());
     let mut open = row;
     open.body = Body::Open("no test yet");
-    assert_eq!(codes_without_a_row(&named, &[open]), [named[0].id]);
+    assert_eq!(
+        codes_without_a_row(Matrix::FailLoud, &named, &[open]),
+        [named[0].id]
+    );
     row.also = &[];
-    assert_eq!(codes_without_a_row(&named, &[row]), [named[0].id]);
+    assert_eq!(
+        codes_without_a_row(Matrix::FailLoud, &named, &[row]),
+        [named[0].id]
+    );
 }
 
 #[test]
@@ -605,7 +611,7 @@ fn every_refusal_integrity_and_internal_code_has_a_fail_loud_row() {
         .count();
     assert!(owed >= 80, "read only {owed} owed codes");
     assert_eq!(
-        codes_without_a_row(codes::ALL, &rows).join("\n"),
+        codes_without_a_row(Matrix::FailLoud, codes::ALL, &rows).join("\n"),
         "",
         "codes of kind refusal, integrity or internal that no fail-loud row names"
     );
@@ -622,7 +628,7 @@ fn the_code_guard_names_a_refusal_with_no_row_and_a_code_whose_kind_changed() {
     let named = |kind| {
         let mut all = codes::ALL.to_vec();
         all.push(probe(kind));
-        codes_without_a_row(&all, &rows).contains(&"RIVET_GUARD_PROBE")
+        codes_without_a_row(Matrix::FailLoud, &all, &rows).contains(&"RIVET_GUARD_PROBE")
     };
     assert!(
         named(ErrorKind::Refusal),
@@ -637,4 +643,39 @@ fn the_code_guard_names_a_refusal_with_no_row_and_a_code_whose_kind_changed() {
         "an internal code with no row is named"
     );
     assert!(!named(ErrorKind::Usage), "a usage code owes no row");
+}
+
+/// Every stop with a way out, a refusal or a busy code, has a sabotage row that walks it or counts the walk as a gap.
+#[test]
+fn every_refusal_and_busy_code_has_a_sabotage_row() {
+    let rows: Vec<Decl> = Scenario::ALL.iter().map(|s| s.decl()).collect();
+    assert_eq!(
+        codes_without_a_row(Matrix::Sabotage, codes::ALL, &rows).join("\n"),
+        "",
+        "codes of kind refusal or busy that no sabotage row names"
+    );
+    let named = |kind| {
+        let probe = Code {
+            id: "RIVET_GUARD_PROBE",
+            kind,
+            action: "a probe",
+        };
+        !codes_without_a_row(Matrix::Sabotage, &[probe], &rows).is_empty()
+    };
+    assert!(named(ErrorKind::Refusal) && named(ErrorKind::Busy));
+    assert!(!named(ErrorKind::Integrity) && !named(ErrorKind::Usage));
+}
+
+#[test]
+fn a_row_open_on_every_engine_has_a_gap_per_column_the_seam_does_not_refuse() {
+    let mut row = per_source_row(&[Capability::RangeSplit]);
+    row.body = Body::OpenSource("no test yet");
+    let supported = SourceType::ALL
+        .iter()
+        .filter(|s| s.refusal(Capability::RangeSplit).is_none())
+        .count();
+    let open = row.open_columns();
+    assert_eq!(open.len(), supported);
+    assert!(open.iter().all(|(_, why)| *why == "no test yet"));
+    assert!(row.cells().is_empty() && row.open().is_some());
 }
