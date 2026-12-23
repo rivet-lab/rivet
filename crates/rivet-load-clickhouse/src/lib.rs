@@ -14,7 +14,6 @@ mod clickhouse;
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::error;
-pub(crate) use rivet_core::facade::host_env;
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(test)]
@@ -24,5 +23,6 @@ pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_env::facade::host_env;
 pub(crate) use rivet_load::facade::load;
 pub(crate) use rivet_source::source;

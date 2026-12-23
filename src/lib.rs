@@ -138,7 +138,6 @@ pub mod cli;
 pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
-pub(crate) use rivet_core::facade::host_env;
 pub use rivet_core::facade::redact;
 pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
@@ -156,6 +155,7 @@ pub(crate) use rivet_core::facade::test_num;
 pub(crate) use rivet_core::facade::test_stub;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_env::facade::host_env;
 pub(crate) use rivet_plan::facade::plan;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only).
