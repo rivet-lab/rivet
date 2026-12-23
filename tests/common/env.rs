@@ -473,9 +473,10 @@ pub fn require_url_reachable(url: &str, service: &str) {
         None => stand::readiness::outside_registry(service, host, port),
     };
     if let stand::readiness::Readiness::Down(down) = readiness {
-        panic!(
+        let text = format!(
             "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
+        panic!("{}", need::marked(service, &text));
     }
 }
 

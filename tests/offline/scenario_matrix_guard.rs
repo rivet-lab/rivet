@@ -5,6 +5,7 @@ use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario, codes_without_a_row,
     matrix_columns,
@@ -44,19 +45,46 @@ fn registry() -> serde_json::Value {
                             let live = d.live().zip(c.column.map(Column::spelling)).map(|(live, (_, variant))| {
                                 serde_json::json!({ "file": live.file, "body": live.body, "variant": variant })
                             });
-                            serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper, "live": live })
+                            let stand = c.column.and_then(|column| d.stand_of(column));
+                            serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper, "live": live, "stand": stand })
                         })
+                        .collect();
+                    let gaps: Vec<serde_json::Value> = d
+                        .open_columns()
+                        .iter()
+                        .map(|(c, why)| serde_json::json!({ "column": c.label(), "why": why }))
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
                     let (id, kind) = id_and_kind(*matrix, &d);
-                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "gaps": gaps, "cells": cells })
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "rows": rows })
         })
         .collect();
-    serde_json::json!({ "matrices": matrices })
+    serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+}
+
+/// The scenario-artifact matrix as the generator reads it: the classes and every scenario with the engines it is refused on, whether it streams, and its expectations.
+fn artifacts() -> serde_json::Value {
+    let classes: Vec<serde_json::Value> = ArtifactClass::ALL
+        .iter()
+        .map(|c| serde_json::json!({ "id": c.id(), "what": c.what() }))
+        .collect();
+    let rows: Vec<serde_json::Value> = SCENARIOS
+        .iter()
+        .map(|s| {
+            let refused: Vec<(&str, String)> = SourceType::ALL
+                .iter()
+                .filter_map(|&e| s.refused(e).map(|n| (e.label(), cell(e, n).capability)))
+                .collect();
+            let expect: Vec<(&str, String)> = s.expect.iter().map(|(c, n)| (c.id(), n.spelling())).collect();
+            serde_json::json!({ "id": s.id, "what": s.what, "refused": refused, "streams": s.streams(), "expect": expect })
+        })
+        .collect();
+    let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();
+    serde_json::json!({ "header": HEADER, "engines": engines, "classes": classes, "rows": rows })
 }
 
 /// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
@@ -199,7 +227,7 @@ fn external_violations(d: &Decl, fns: &HashSet<String>) -> Vec<String> {
         .filter(|test| fns.contains(test))
         .map(|test| {
             format!(
-                "{}: `fn {test}` exists for a column the capability seam refuses",
+                "{}: `fn {test}` exists for a column the capability seam refuses or a gap leaves open",
                 d.id
             )
         });
@@ -231,6 +259,11 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
                 live.body
             );
         }
+        assert!(
+            d.engine_notes_hold(),
+            "{}: `gaps:` or `stands:` names an engine twice, one the row has no column for, or gives no reason",
+            d.id
+        );
         for matrix in std::iter::once(&d.matrix).chain(d.also) {
             assert!(
                 ids.insert((*matrix, d.id)),
@@ -278,6 +311,8 @@ fn per_source_row(needs: &'static [Capability]) -> Decl {
         what: "a fixture",
         codes: &[],
         needs,
+        gaps: &[],
+        stands: &[],
         body: Body::ExternalPerSource(ExternalPerSource {
             files: &["tests/live/chunking_stand.rs"],
             stem: "fixture_stem",
@@ -466,6 +501,8 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
         what: "a fixture",
         codes: &[],
         needs: &[],
+        gaps: &[],
+        stands: &[],
         body,
     };
     let per_column = row(Body::Destination(record_column));
@@ -508,6 +545,8 @@ fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
         what: "a fixture",
         codes: &[],
         needs: &[],
+        gaps: &[],
+        stands: &[],
         body: Body::Source(record_engine),
     };
     let columns: Vec<_> = row.cells().iter().map(|c| c.column).collect();

@@ -104,7 +104,7 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
         Some(db) => rig.on_state(db.url()),
         None => rig,
     };
-    rig.stopped(Parked::APartCommitted, Stop::Kill, &[]);
+    rig.stopped(Parked::APartCommitted, Stop::Kill, &[], &[]);
     rig.edit_state(
         &format!(
             "UPDATE state_lease SET holder = {holder_sql}, expires_at = now() + interval '{KEPT_S} seconds' \

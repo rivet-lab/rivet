@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools import contract_cells, generated_regions  # noqa: E402
+from dev.pytools import contract_cells, generated_regions, scenario_artifacts  # noqa: E402
 from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 
 BEGIN = generated_regions.SCENARIO
@@ -20,6 +20,7 @@ STATE_PARAM = "&StateCell"
 CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
 MAX_WIDTH = 100
 SUITE = "tests/offline_suite.rs"
+ARTIFACTS = "docs/scenario-artifact-matrix.yaml"
 MOD_LINE = '#[path = "offline/scenario_cells.rs"]\nmod scenario_cells;\n'
 
 
@@ -47,11 +48,63 @@ def matrix_text(matrix: dict) -> str:
             (cell,) = row["cells"]
             out.append(f"    varies: none\n    cell: {{ test: {cell['test']} }}\n")
         else:
-            columns = [c["column"] for c in row["cells"]]
+            why = {g["column"]: g["why"] for g in row.get("gaps", [])}
+            tests = {c["column"]: c["test"] for c in row["cells"]}
+            columns = [c for c in matrix["columns"] if c in tests or c in why]
             whole = [c for c in matrix["columns"] if c in columns or not row.get("needs")]
-            if columns != whole:
-                raise AxisError(f"{name}/{row['id']}: cells {columns} are not the columns {matrix['columns']}")
-            out.extend(f"    {c['column']}: {{ test: {c['test']} }}\n" for c in row["cells"])
+            if columns != whole or [c for c in columns if c in tests] != list(tests) or tests.keys() & why.keys():
+                raise AxisError(f"{name}/{row['id']}: cells {list(tests)} and gaps {list(why)} are not the columns {matrix['columns']}")
+            out.extend(f"    {c}: {{ gap: {json.dumps(why[c], ensure_ascii=False)} }}\n" if c in why else f"    {c}: {{ test: {tests[c]} }}\n" for c in columns)
+        out.append("\n")
+    return "".join(out).rstrip("\n") + "\n"
+
+
+def artifact_text(artifacts: dict) -> str:
+    """The scenario-artifact matrix the artifact registry makes, in the shape dev/pytools/scenario_artifacts.py reads."""
+    out = [artifacts["header"], "version: 1\n\n", f"engines: [{', '.join(artifacts['engines'])}]\n", "\nartifact_classes:\n"]
+    for c in artifacts["classes"]:
+        out.append(f"  - id: {c['id']}\n    what: {json.dumps(c['what'], ensure_ascii=False)}\n")
+    out.append("\nscenarios:\n")
+    for row in artifacts["rows"]:
+        refused = {engine for engine, _ in row["refused"]}
+        gaps = {e: scenario_artifacts.driver_gap(e, row["streams"]) for e in artifacts["engines"] if e not in refused}
+        driven = [e for e, why in gaps.items() if why is None]
+        if not driven:
+            raise AxisError(f"{row['id']}: the runner drives it on no engine")
+        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"    engines: [{', '.join(driven)}]\n")
+        if row["refused"]:
+            out.append(f"    refused: {{ {', '.join(f'{engine}: {need}' for engine, need in row['refused'])} }}\n")
+        if len(driven) < len(gaps):
+            out.append("    gaps:\n")
+            out.extend(f"      {e}: {json.dumps(why)}\n" for e, why in gaps.items() if why is not None)
+        out.append("    expect:\n")
+        out.extend(f"      {key}: {value}\n" for key, value in row["expect"])
+        out.append("\n")
+    return "".join(out).rstrip("\n") + "\n"
+
+
+def artifact_text(artifacts: dict) -> str:
+    """The scenario-artifact matrix the artifact registry makes, in the shape dev/pytools/scenario_artifacts.py reads."""
+    out = [artifacts["header"], "version: 1\n\n", f"engines: [{', '.join(artifacts['engines'])}]\n", "\nartifact_classes:\n"]
+    for c in artifacts["classes"]:
+        out.append(f"  - id: {c['id']}\n    what: {json.dumps(c['what'], ensure_ascii=False)}\n")
+    out.append("\nscenarios:\n")
+    for row in artifacts["rows"]:
+        refused = {engine for engine, _ in row["refused"]}
+        gaps = {e: scenario_artifacts.driver_gap(e, row["streams"]) for e in artifacts["engines"] if e not in refused}
+        driven = [e for e, why in gaps.items() if why is None]
+        if not driven:
+            raise AxisError(f"{row['id']}: the runner drives it on no engine")
+        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"    engines: [{', '.join(driven)}]\n")
+        if row["refused"]:
+            out.append(f"    refused: {{ {', '.join(f'{engine}: {need}' for engine, need in row['refused'])} }}\n")
+        if len(driven) < len(gaps):
+            out.append("    gaps:\n")
+            out.extend(f"      {e}: {json.dumps(why)}\n" for e, why in gaps.items() if why is not None)
+        out.append("    expect:\n")
+        out.extend(f"      {key}: {value}\n" for key, value in row["expect"])
         out.append("\n")
     return "".join(out).rstrip("\n") + "\n"
 
@@ -91,13 +144,13 @@ def cells_text(current: str, matrices: list[dict]) -> str | None:
 
 
 def live_rows(registry: dict) -> dict[str, list[dict]]:
-    """Each live body file and the cells the registry generates into it, in registry order."""
+    """Each live body file and the cells the registry generates into it, in registry order; a row several matrices list makes its cells once."""
     out: dict[str, list[dict]] = {}
     for matrix in registry["matrices"]:
         for row in matrix["rows"]:
             for c in row["cells"]:
-                if c.get("live"):
-                    out.setdefault(c["live"]["file"], []).append(c)
+                if c.get("live") and c not in (cells := out.setdefault(c["live"]["file"], [])):
+                    cells.append(c)
     return out
 
 
@@ -117,7 +170,7 @@ def live_cell(known: tuple, rel: str, text: str, c: dict) -> contract_cells.Cell
     if escapes:
         raise AxisError(f"{where}: `{body}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const")
     second = contract_cells.second_service(seconds, variants, text, body, variant)
-    reason = contract_cells.reason({}, {"id": c["test"], key: {}}, key, {}, second)
+    reason = c.get("stand") or contract_cells.reason({}, {"id": c["test"], key: {}}, key, {}, second)
     return contract_cells.Cell(c["test"], body, (engine,), reason, key if key in features else None, variant, len(types) == 2)
 
 
@@ -147,6 +200,8 @@ def wanted(root: Path, registry: dict) -> dict[str, str | None]:
     matrices = registry["matrices"]
     cells = root / CELLS
     out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
+    if "artifacts" in registry:
+        out[ARTIFACTS] = artifact_text(registry["artifacts"])
     out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
     return out | live_files(root, registry)
 
@@ -216,6 +271,7 @@ FIXTURE = {
                 {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
                 {"id": "a_needing", "what": "bodies elsewhere, a column refused", "axis": "columns", "needs": ["range_split"], "cells": [cell("local", "t_each_local", None)]},
                 {"id": "an_open", "what": "no test yet", "axis": "once", "gap": "no stand: \"x\"", "cells": []},
+                {"id": "a_part_open", "what": "one column has no test yet", "axis": "columns", "gaps": [{"column": "local", "why": "no \"y\""}], "cells": [cell("s3", "t_part_s3", None)]},
             ],
         }
     ]
@@ -276,6 +332,12 @@ def live_self_test() -> None:
         write(root, kept)
         text = (root / LIVE_FILE).read_text()
         assert "fn b_row_mysql(state: &StateCell) {\n    let _driven = Driven::stack(SourceType::Mysql);\n    keeps(SourceType::Mysql, state)\n}\nstate_cells!(fn b_row_mysql);\n" in text and "a_row" not in text, text
+        twice = {"matrices": kept["matrices"] + [dict(kept["matrices"][0], slug="also")]}
+        assert live_files(root, twice) == live_files(root, kept), "a row two matrices list makes its cells once"
+        stood = live_registry("holds", "d_row", ["Mysql", "Mongo"])
+        stood["matrices"][0]["rows"][0]["cells"][1]["stand"] = "live+gate-only: a replica"
+        text = live_files(root, stood)[LIVE_FILE]
+        assert '#[ignore = "live+gate-only: a replica"]\nfn d_row_mongo() {\n    let _driven = Driven::gate_only(' in text and text.count("a replica") == 1, text
         none = {"matrices": [dict(kept["matrices"][0], rows=[])]}
         assert any(LIVE_FILE in m for m in stale(root, none)), "a region no row generates is stale"
         write(root, none)
@@ -286,6 +348,43 @@ def live_self_test() -> None:
             except AxisError:
                 continue
             raise AssertionError(f"{case}: generated without a refusal")
+
+
+ARTIFACT_FIXTURE = {
+    "header": "# header\n\n",
+    "engines": ["postgres", "mongo"],
+    "classes": [{"id": "parts_on_disk", "what": "the parts"}, {"id": "success_marker", "what": "the marker"}],
+    "rows": [
+        {"id": "a_clean", "what": "one: \"run\"", "refused": [], "streams": True, "expect": [["parts_on_disk", '">0"'], ["success_marker", "1"]]},
+        {"id": "a_needing", "what": "a refused engine", "refused": [["mongo", "mode_chunked"]], "streams": False, "expect": [["parts_on_disk", "[]"]]},
+    ],
+}
+
+
+def artifact_self_test() -> None:
+    """The artifact matrix over a fixture, read back by the runner that executes it."""
+    text = artifact_text(ARTIFACT_FIXTURE)
+    declared, classes, (clean, needing) = scenario_artifacts.parse_matrix(text)
+    assert (declared, classes) == (["postgres", "mongo"], ["parts_on_disk", "success_marker"]), text
+    assert (clean.engines, clean.gaps, clean.expect) == (["postgres"], {"mongo": scenario_artifacts.driver_gap("mongo", True)}, {"parts_on_disk": ">0", "success_marker": "1"}), clean
+    assert (needing.engines, needing.gaps, needing.expect) == (["postgres"], {}, {"parts_on_disk": "[]"}), needing
+    assert "    engines: [postgres]\n    refused: { mongo: mode_chunked }\n    expect:\n" in text, text
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "docs").mkdir()
+        (root / "tests/offline").mkdir(parents=True)
+        (root / SUITE).write_text("// suite\n")
+        registry = {"matrices": [], "artifacts": ARTIFACT_FIXTURE}
+        write(root, registry)
+        assert stale(root, registry) == [], stale(root, registry)
+        (root / ARTIFACTS).write_text(text.replace("success_marker: 1", "success_marker: 0"))
+        assert "(row `a_clean`)" in stale(root, registry)[0], stale(root, registry)
+    nowhere = dict(ARTIFACT_FIXTURE, engines=["oracle"], rows=ARTIFACT_FIXTURE["rows"][:1])
+    try:
+        artifact_text(nowhere)
+    except AxisError:
+        return
+    raise AssertionError("a scenario the runner drives nowhere: generated without a refusal")
 
 
 def self_test() -> None:
@@ -309,6 +408,7 @@ def self_test() -> None:
         assert '  - id: a_once\n    kind: behaviour\n    what: "one body"\n' in text and text.count("kind:") == 1, text
         assert "    needs: [range_split]\n    local: { test: t_each_local }\n" in text and "t_each_s3" not in text, text
         assert '  - id: an_open\n    what: "no test yet"\n    varies: none\n    cell: { gap: "no stand: \\"x\\"" }\n' in text, text
+        assert '    local: { gap: "no \\"y\\"" }\n    s3: { test: t_part_s3 }\n' in text, text
         assert "t_external" not in rust and "t_each" not in rust, "a body elsewhere has no wrapper"
         (root / "docs/destination-matrix.yaml").write_text(text.replace("a_per_column_on_s3", "other"))
         assert "(row `a_per_column`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
@@ -334,7 +434,9 @@ def self_test() -> None:
     graded = {"matrices": [dict(entry, rows=[dict(entry["rows"][5], cells=entry["rows"][0]["cells"])])]}
     unknown = {"matrices": [dict(entry, rows=[dict(needing, cells=[cell("gcs", "t_each_gcs", None)])])]}
     disordered = {"matrices": [dict(entry, rows=[dict(needing, cells=[cell("s3", "t_each_s3", None), cell("local", "t_each_local", None)])])]}
-    cases = {"an open row with a test": graded, "a row with a missing column": short, "a row named twice": twice, "a column the matrix does not have": unknown, "columns out of order": disordered}
+    part = entry["rows"][6]
+    both = {"matrices": [dict(entry, rows=[dict(part, gaps=part["gaps"] + [{"column": "s3", "why": "z"}])])]}
+    cases = {"an open row with a test": graded, "an open column with a test": both, "a row with a missing column": short, "a row named twice": twice, "a column the matrix does not have": unknown, "columns out of order": disordered}
     for case, registry in cases.items():
         try:
             matrix_text(registry["matrices"][0])
@@ -350,6 +452,7 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["--self-test"]:
             self_test()
+            artifact_self_test()
             return 0
         if argv not in ([], ["--write"]):
             print(__doc__, file=sys.stderr)

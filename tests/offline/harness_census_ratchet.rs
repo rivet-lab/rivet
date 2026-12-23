@@ -14,7 +14,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 2026-12-17: ADR-0043 H14 step 2 joins the stand-verify batch and cdc SQL lists into one list for the one seed (197 -> 195).
 // 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (195 -> 194).
 // 193 -> 189 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const ENGINE_LIST_CEILING: u64 = 189; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 189 -> 188 (2026-12-22): ADR-0043 H4, the `services=` port lists of the gate's rig tests are gone.
+const ENGINE_LIST_CEILING: u64 = 188; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
@@ -28,7 +29,8 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 5199 -> 5195 (2026-12-18): prose comments deleted from the live cells the step-3 PR touches.
 // 5195 -> 4850 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, one body per scenario (ADR-0043 H11).
 // 4023 -> 3766 (2026-12-22): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const COPIED_LINE_CEILING: u64 = 3703; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 3685 -> 3657 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its new arms share one rig builder.
+const COPIED_LINE_CEILING: u64 = 3657; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -45,7 +47,9 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1340; // ratchet-pin: harness-copied-cras
 // 406 -> 398 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
 // 398 -> 374 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; its 24 prose na cells are deleted.
 // 374 -> 342 (2026-12-22): docs/load-mode-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
-const PROSE_NA_CEILING: u64 = 342; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 342 -> 300 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
+// 300 -> 288 (2026-12-23): docs/mode-transition-matrix.yaml is generated from the scenario registry; the 12 prose na cells of its four one-engine rows are now the text of those rows.
+const PROSE_NA_CEILING: u64 = 288; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -65,7 +69,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 293 -> 258 (2026-12-22): docs/cdc-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, so rows split into one row per test took their tests out of the count, and no test was deleted.
 // 258 -> 250 (2026-12-22): docs/cli-flag-matrix.yaml is generated from the scenario registry; two time-window tests are generated cells now, and the other six left the count because the census counts only rows naming two or more tests; no other test was deleted.
 // 250 -> 249 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, and no test was deleted.
-const HAND_CELL_CEILING: u64 = 249; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 249 -> 246 (2026-12-23): the stale-estimate cells are generated (-4); the MongoDB log-gone cell of the CDC row is a hand test again (+1).
+const HAND_CELL_CEILING: u64 = 246; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

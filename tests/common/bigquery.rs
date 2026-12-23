@@ -495,6 +495,7 @@ impl BqLive {
         let unique = super::unique_name(label);
         let (dataset, owned) = match std::env::var("RIVET_TEST_BQ_DATASET") {
             Ok(shared) => (shared, false),
+            Err(_) if super::need::answering() => (super::registry::stand_bq_tmp("listed"), false),
             Err(_) => {
                 let safe: String = unique
                     .chars()

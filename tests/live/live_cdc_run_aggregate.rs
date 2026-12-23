@@ -140,8 +140,7 @@ fn cdc_entry_counts_the_snapshot_legs_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::mssql_with("agg_legs_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot")
@@ -164,8 +163,7 @@ fn cdc_entry_counts_the_snapshot_legs_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_entry_counts_the_snapshot_legs_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     the_entry_counts_the_snapshot_legs(
         CdcScenario::oracle_with("agg_legs_ora", |r, _| r.cdc_line("initial: snapshot")),
         &[],

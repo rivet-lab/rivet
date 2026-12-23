@@ -41,7 +41,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 782 -> 780 (2026-12-18): three hand Mongo cells of live_mode_transition.rs wrote `MongoTest::url(27017, ..)`; the one `LiveSource::Mongo` arm of tests/common/sql_engine.rs writes it for all of them.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
 // 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
-const PORT_LITERAL_PIN: usize = 673; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 673 -> 650 (2026-12-22): ADR-0043 H4, the gate's skip-on-down probes and the `services=` port lists are gone.
+const PORT_LITERAL_PIN: usize = 650; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -63,10 +64,13 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
 // 2895 -> 2874 (2026-12-22): the generated chunking cells carry one derived reason each.
 // 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
-const IGNORE_REASON_PIN: usize = 1766; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 1766 -> 1763 (2026-12-23): the stale-estimate cells carry the generated reason (-4); the MongoDB log-gone cell of the CDC row has its own (+1).
+// 1763 -> 1541 (2026-12-23): the generated mode-transition cells carry the generated reason, the stand, not the service.
+const IGNORE_REASON_PIN: usize = 1541; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
-const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
+// 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.
+const NEXTEST_NAME_PIN: usize = 3; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
 
 /// What the stand's compose files declare: service names, container names and published host ports.
 struct Compose {
@@ -230,6 +234,17 @@ fn port_hits(line: &str, prev: &str, rules: &PortRules, ports: &BTreeSet<u16>) -
         .count()
 }
 
+/// `config` without the groups dev/pytools/nextest_groups.py generates.
+fn hand_written(config: &str) -> String {
+    let (head, rest) = config
+        .split_once("# @generated begin: python3 -m dev.pytools.nextest_groups --write\n")
+        .expect("the generated groups open");
+    let (_, tail) = rest
+        .split_once("# @generated end\n")
+        .expect("the generated groups close");
+    format!("{head}{tail}")
+}
+
 /// The census over the files it is given as `(path, text)` pairs plus the nextest config text.
 fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Counts {
     let rules = port_rules(compose);
@@ -315,7 +330,7 @@ fn the_stand_census_never_grows() {
         "read both files",
     );
     let nextest = super::nonvacuity::subject_text(NEXTEST);
-    let got = measure(&files, &nextest, &compose);
+    let got = measure(&files, &hand_written(&nextest), &compose);
     let rows = [
         ("port literals", got.ports, PORT_LITERAL_PIN),
         (
@@ -392,7 +407,10 @@ fn the_census_counts_what_the_compose_files_declare() {
             "url = 'http://localhost:6000'\nname = 'rivet-duck'\n",
         ),
     ];
-    let got = measure(&files, "filter = 'test(=a::b) or test(/c/)'", &compose);
+    let config = hand_written(
+        "filter = 'test(=a::b) or test(/c/)'\n# @generated begin: python3 -m dev.pytools.nextest_groups --write\ntest(=d::e)\n# @generated end\n",
+    );
+    let got = measure(&files, &config, &compose);
     assert_eq!(
         got,
         Counts {

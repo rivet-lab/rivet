@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+pub mod artifact;
 pub mod attr;
 pub mod leftover;
 pub mod side;

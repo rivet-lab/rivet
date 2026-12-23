@@ -1,11 +1,11 @@
 [package]
-name = "rivet-plan"
-version = "0.34.0"
+name = "rivet-cli-plan"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's plan layer: the resolved plan of a run, its artifacts and the diagnostics a plan reads (ADR-0044)."
+description = "Rivet's plan layer: the resolved plan of a run, its artifacts and the diagnostics a plan reads. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_plan"
@@ -17,12 +17,12 @@ arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 rand = "0.10"
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0" }
-rivet-load = { path = "../rivet-load", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
-rivet-state = { path = "../rivet-state", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-load = { workspace = true }
+rivet-source = { workspace = true }
+rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
@@ -30,12 +30,12 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 [dev-dependencies]
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 proptest = "1"
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0", features = ["testkit"] }
-rivet-load = { path = "../rivet-load", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-state = { path = "../rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 tempfile = "3"
 

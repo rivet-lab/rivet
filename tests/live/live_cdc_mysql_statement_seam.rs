@@ -42,8 +42,18 @@ fn base_url(folding: bool) -> String {
 
 fn admin(base: &str) -> mysql::Conn {
     mysql::Conn::new(mysql::Opts::from_url(base).unwrap()).unwrap_or_else(|e| {
-        panic!("live test requires the stand at {base} ({e}); a folding one: docker compose --profile mysql-stmt up -d --wait mysql-stmt-84-lctn1")
+        let text = format!("live test requires the stand at {base} ({e}); a folding one: docker compose --profile mysql-stmt up -d --wait mysql-stmt-84-lctn1");
+        panic!("{}", marked(&service_of(base), &text))
     })
+}
+
+/// The stand service `base` is a DSN of, as the down mark names it.
+fn service_of(base: &str) -> String {
+    match std::env::var(STAND_VAR) {
+        Ok(service) => service,
+        Err(_) if base == gate_profile_url("mysql-stmt") => MysqlStmt84Lctn1::SERVICE.to_string(),
+        Err(_) => MysqlCdc::SERVICE.to_string(),
+    }
 }
 
 fn rig_base_url(base: &str) -> String {

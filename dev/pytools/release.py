@@ -1,7 +1,7 @@
 """Tag a Rivet release and (optionally) push the tag — port of `dev/scripts/release.sh`.
 
 Pushing the tag is what triggers `.github/workflows/release.yml`, which builds
-the four target tarballs, publishes the crate, writes `SHA256SUMS.txt`, and
+the four target tarballs, publishes the crates, writes `SHA256SUMS.txt`, and
 regenerates the Homebrew formula. Everything this module does happens BEFORE
 that point, so every check here is a gate on an immutable artifact: once the tag
 is pushed, a bad tag can only be fixed by a new patch release.

@@ -1,11 +1,11 @@
 [package]
-name = "rivet-source"
-version = "0.34.0"
+name = "rivet-cli-source"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's source layer: the Source trait, the shared source code, the engine readers and the connection seam (ADR-0044)."
+description = "Rivet's source layer: the Source trait, the shared source code, the engine readers and the connection seam. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_source"
@@ -25,9 +25,9 @@ mysql = { version = "28.0.4", default-features = false, features = ["minimal", "
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-env = { path = "../rivet-env", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 uuid = "1"
@@ -37,9 +37,9 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 proptest = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 tempfile = "3"
 

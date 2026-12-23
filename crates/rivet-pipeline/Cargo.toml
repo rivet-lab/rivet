@@ -1,11 +1,11 @@
 [package]
-name = "rivet-pipeline"
-version = "0.34.0"
+name = "rivet-cli-pipeline"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's pipeline layer: the runners that drive a resolved plan from source to destination (ADR-0044)."
+description = "Rivet's pipeline layer: the runners that drive a resolved plan from source to destination. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_pipeline"
@@ -27,14 +27,14 @@ md-5 = "0.11"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 rand = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-env = { path = "../rivet-env", version = "=0.34.0" }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0" }
-rivet-load = { path = "../rivet-load", version = "=0.34.0" }
-rivet-plan = { path = "../rivet-plan", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
-rivet-state = { path = "../rivet-state", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-load = { workspace = true }
+rivet-plan = { workspace = true }
+rivet-source = { workspace = true }
+rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
@@ -44,14 +44,14 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 [dev-dependencies]
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 proptest = "1"
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0", features = ["testkit"] }
-rivet-load = { path = "../rivet-load", version = "=0.34.0", features = ["testkit"] }
-rivet-plan = { path = "../rivet-plan", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-state = { path = "../rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-plan = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_yaml_ng = "0.10"
 

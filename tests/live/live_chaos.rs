@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use crate::common::need::{Minio, Postgres, Toxiproxy, needs};
+use crate::common::need::{Alone, Minio, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
 // ─── Toxiproxy scenarios ───────────────────────────────────────────────────
@@ -19,8 +19,7 @@ use crate::common::*;
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn high_latency_does_not_cause_false_positive_transient_classification() {
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
     let _toxic = toxi_add_latency(&front, 200);
 
@@ -60,8 +59,7 @@ fn high_latency_does_not_cause_false_positive_transient_classification() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn chunked_export_recovers_after_mid_stream_connection_reset() {
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_numeric_table(40);
