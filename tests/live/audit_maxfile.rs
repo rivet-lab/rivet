@@ -5,7 +5,7 @@
 //!
 //! ## Finding #6/#29 — parquet `max_file_size` silently inert
 //!
-//! `ExportSink::maybe_split` (src/pipeline/sink/mod.rs) rotates on
+//! `ExportSink::maybe_split` (crates/rivet-pipeline/src/pipeline/sink/mod.rs) rotates on
 //! `writer.bytes_written()`, which for parquet counts only *flushed* bytes.
 //! The default row group is ~1,048,576 rows, so any table that fits inside one
 //! row group never flushes until `finish()`, `bytes_written()` stays ~0, and
@@ -20,7 +20,7 @@
 //!
 //! ## Finding #20 — `validate --prefix <empty>` exits 0
 //!
-//! `verify_at_destination` (src/pipeline/validate_manifest.rs) maps an absent
+//! `verify_at_destination` (crates/rivet-pipeline/src/pipeline/validate_manifest.rs) maps an absent
 //! manifest (`head` → `Ok(None)`) to `ManifestVerification::legacy()` with
 //! `legacy_run: true`, and the exit gate (`verdict_fails_exit`) keeps legacy
 //! runs at exit 0. So `rivet validate --prefix <never-written-dir>` exits 0,

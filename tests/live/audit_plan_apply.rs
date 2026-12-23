@@ -328,7 +328,7 @@ fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
 /// `on_schema_drift: fail` must mean the same thing whether the export is run
 /// directly or applied from a plan artifact.
 ///
-/// The gate lives inside `prepare_chunk_plan` (src/pipeline/chunked/mod.rs:186,
+/// The gate lives inside `prepare_chunk_plan` (crates/rivet-pipeline/src/pipeline/chunked/mod.rs:186,
 /// the sole caller of `check_from_type_mappings`), which only the
 /// `ChunkSource::Detect` arm reaches. `rivet apply plan.json` supplies
 /// `ChunkSource::Precomputed` for any artifact carrying chunk ranges, and all

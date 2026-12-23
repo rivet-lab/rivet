@@ -14,7 +14,7 @@
 //!
 //! We exercise the struct via direct construction (all fields are `pub`)
 //! rather than `RunSummary::new` (which is `pub(super)` for the pipeline
-//! builders).  The real builder is unit-tested in `src/pipeline/mod.rs`.
+//! builders).  The real builder is unit-tested in `crates/rivet-pipeline/src/pipeline/mod.rs`.
 
 use rivet::journal::{PlanSnapshot, RunEvent, RunJournal};
 use rivet::pipeline::RunSummary;

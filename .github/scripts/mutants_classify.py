@@ -463,7 +463,7 @@ def self_test() -> int:
         # inside a function measured at ZERO executions -> report-only
         "src/lib.rs:21:9: replace Gov::never_called -> usize with 0",
         # a file the export never mentions -> graded (the gate does not know)
-        "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())",
+        "crates/rivet-pipeline/src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())",
         # a line no extent covers -> graded, same reason
         "src/lib.rs:999:1: replace parsed_but_uncovered -> usize with 0",
         # an unparseable name -> graded
@@ -473,7 +473,7 @@ def self_test() -> int:
     assert p2 == ["src/lib.rs:21:9: replace Gov::never_called -> usize with 0"], p2
     assert len(p1) == 5, p1
     assert "src/lib.rs:12:9: replace < with <= in Gov::observe" in p1, p1
-    assert "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())" in p1, p1
+    assert "crates/rivet-pipeline/src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())" in p1, p1
 
     # No coverage at all: everything is graded, exactly as before this script.
     p1, p2 = partition(mutants, None)
