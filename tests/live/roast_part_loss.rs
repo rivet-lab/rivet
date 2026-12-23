@@ -1,10 +1,10 @@
 //! ROAST-RED live-part-loss: chunked/keyset runners drop rotated file parts.
 //!
-//! `ExportSink::maybe_split` (src/pipeline/sink/mod.rs) rotates the temp file
+//! `ExportSink::maybe_split` (crates/rivet-pipeline/src/pipeline/sink/mod.rs) rotates the temp file
 //! into `sink.completed_parts` whenever `max_file_size` is reached — but
 //! `completed_parts` is drained only by the single-export path
-//! (src/pipeline/single.rs).  The chunked runners (src/pipeline/chunked/exec.rs)
-//! and the keyset runner (src/pipeline/keyset.rs) upload only `sink.tmp.path()`
+//! (crates/rivet-pipeline/src/pipeline/single.rs).  The chunked runners (crates/rivet-pipeline/src/pipeline/chunked/exec.rs)
+//! and the keyset runner (crates/rivet-pipeline/src/pipeline/keyset.rs) upload only `sink.tmp.path()`
 //! — the LAST partial part — while recording `rows = sink.total_rows` in the
 //! manifest.  Every rotated part is silently deleted when the sink drops,
 //! so the destination loses data while the manifest looks healthy.

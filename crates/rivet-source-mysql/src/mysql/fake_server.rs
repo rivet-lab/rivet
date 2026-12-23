@@ -1,20 +1,22 @@
 //! A scripted in-process MySQL server: wire framing, and the offline stand for a source that answers counts.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
 /// Frame a payload as a MySQL protocol packet: 3-byte LE length + seq id.
-pub(crate) fn write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) {
+fn try_write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) -> io::Result<()> {
     let [b0, b1, b2, _] = u32::try_from(payload.len())
-        .unwrap_or_else(|e| panic!("{e:?}"))
+        .map_err(io::Error::other)?
         .to_le_bytes();
-    let header = [b0, b1, b2, seq];
-    stream
-        .write_all(&header)
-        .unwrap_or_else(|e| panic!("fake MySQL server: write packet header: {e:?}"));
-    stream
-        .write_all(payload)
-        .unwrap_or_else(|e| panic!("fake MySQL server: write packet payload: {e:?}"));
+    stream.write_all(&[b0, b1, b2, seq])?;
+    stream.write_all(payload)
+}
+
+/// [`try_write_packet`] for a test's own server, which fails the test on a socket error.
+#[cfg(test)]
+pub(crate) fn write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) {
+    try_write_packet(stream, seq, payload)
+        .unwrap_or_else(|e| panic!("fake MySQL server: write packet: {e:?}"));
 }
 
 /// The wire byte of a binlog event type, read back from the crate's own byte-to-type table.
@@ -25,25 +27,27 @@ pub(crate) fn event_type_byte(t: mysql_common::binlog::consts::EventType) -> u8 
         .unwrap_or_else(|| panic!("every event type has a wire byte"))
 }
 
-/// Read one client packet (header + payload); contents are ignored.
-pub(crate) fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
+/// Read one client packet (header + payload).
+fn try_read_packet(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut header = [0u8; 4];
-    stream
-        .read_exact(&mut header)
-        .unwrap_or_else(|e| panic!("fake MySQL server: read packet header: {e:?}"));
+    stream.read_exact(&mut header)?;
     let len = usize::try_from(u32::from_le_bytes([header[0], header[1], header[2], 0]))
-        .unwrap_or_else(|e| panic!("{e:?}"));
+        .map_err(io::Error::other)?;
     let mut payload = vec![0u8; len];
-    stream
-        .read_exact(&mut payload)
-        .unwrap_or_else(|e| panic!("fake MySQL server: read packet payload: {e:?}"));
-    payload
+    stream.read_exact(&mut payload)?;
+    Ok(payload)
+}
+
+/// [`try_read_packet`] for a test's own server, which fails the test on a socket error.
+#[cfg(test)]
+pub(crate) fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
+    try_read_packet(stream).unwrap_or_else(|e| panic!("fake MySQL server: read packet: {e:?}"))
 }
 
 /// Length-encoded string (all our strings are < 251 bytes).
 pub(crate) fn lenc_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     debug_assert!(bytes.len() < 251);
-    out.push(u8::try_from(bytes.len()).unwrap_or_else(|e| panic!("{e:?}")));
+    out.push(u8::try_from(bytes.len()).unwrap_or(u8::MAX));
     out.extend_from_slice(bytes);
 }
 
@@ -93,46 +97,48 @@ pub(crate) fn column_definition(
 }
 
 /// Serve one connection: every query holding `COUNT(` answers the one cell `answer`, every other command is OK.
-fn serve_counts(mut s: TcpStream, answer: &str) {
+fn serve_counts(mut s: TcpStream, answer: &str) -> io::Result<()> {
     const OK: [u8; 7] = [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
     const EOF: [u8; 5] = [0xfe, 0x00, 0x00, 0x02, 0x00];
-    write_packet(&mut s, 0, &handshake_greeting());
-    read_packet(&mut s);
-    write_packet(&mut s, 2, &OK);
-    let mut head = [0u8; 4];
-    while s.read_exact(&mut head).is_ok() {
-        let mut command = vec![
-            0u8;
-            usize::try_from(u32::from_le_bytes([head[0], head[1], head[2], 0]))
-                .unwrap_or_else(|e| panic!("{e:?}"))
-        ];
-        if s.read_exact(&mut command).is_err() || command.first() == Some(&0x01) {
+    try_write_packet(&mut s, 0, &handshake_greeting())?;
+    try_read_packet(&mut s)?;
+    try_write_packet(&mut s, 2, &OK)?;
+    while let Ok(command) = try_read_packet(&mut s) {
+        if command.first() == Some(&0x01) {
             break;
         }
         if command.first() == Some(&0x03) && command.windows(6).any(|w| w == b"COUNT(") {
             let mut row = Vec::new();
             lenc_bytes(&mut row, answer.as_bytes());
-            write_packet(&mut s, 1, &[0x01]);
-            write_packet(&mut s, 2, &column_definition("c", 33, 255, 0xfd, 0, 0));
-            write_packet(&mut s, 3, &EOF);
-            write_packet(&mut s, 4, &row);
-            write_packet(&mut s, 5, &EOF);
+            try_write_packet(&mut s, 1, &[0x01])?;
+            try_write_packet(&mut s, 2, &column_definition("c", 33, 255, 0xfd, 0, 0))?;
+            try_write_packet(&mut s, 3, &EOF)?;
+            try_write_packet(&mut s, 4, &row)?;
+            try_write_packet(&mut s, 5, &EOF)?;
         } else {
-            write_packet(&mut s, 1, &OK);
+            try_write_packet(&mut s, 1, &OK)?;
         }
     }
+    Ok(())
 }
 
 /// The URL of a loopback server that answers every count query with `answer`, ended with the calling thread.
 pub fn answering_counts(answer: &'static str) -> String {
     let listener = crate::test_stub::bind();
-    let port = listener
-        .local_addr()
-        .unwrap_or_else(|e| panic!("fake server address: {e:?}"))
-        .port();
+    let port = listener.local_addr().map_or_else(
+        |e| {
+            eprintln!("fake MySQL server: no address: {e:?}");
+            0
+        },
+        |addr| addr.port(),
+    );
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            std::thread::spawn(move || serve_counts(client, answer));
+            std::thread::spawn(move || {
+                if let Err(e) = serve_counts(client, answer) {
+                    eprintln!("fake MySQL server: {e:?}");
+                }
+            });
         }
     });
     format!("mysql://root@127.0.0.1:{port}/db")

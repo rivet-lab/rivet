@@ -24,6 +24,10 @@ impl EngineInterface for PostgresEngine {
         SourceType::Postgres
     }
 
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
+    }
+
     fn connect(
         &self,
         url: &str,

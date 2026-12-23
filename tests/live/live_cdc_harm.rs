@@ -205,7 +205,7 @@ fn pg_table_reads(c: &mut postgres::Client, table: &str) -> i64 {
 #[test]
 #[ignore = "live: requires docker compose mongo-rs + the rivet-duckdb oracle"]
 fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
-    let (_mongo_rs, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let (_mongo_rs, _duckdb) = needs::<(Alone<MongoRs>, DuckDb)>();
     let rs_port = mongo_rs_port();
     let db = unique_name("harm_mongo");
     let m = MongoTest::connect(rs_port, &db);

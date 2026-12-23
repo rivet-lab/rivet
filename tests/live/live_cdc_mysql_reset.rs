@@ -1,6 +1,6 @@
 //! Live MySQL CDC cells that `RESET MASTER` their own server: `docker compose --profile cdc up -d mysql-reset`.
 
-use crate::common::need::{MysqlReset, needs};
+use crate::common::need::{Alone, MysqlReset, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -28,8 +28,7 @@ fn pinned(root: &mut mysql::PooledConn, label: &str) -> (String, Rig) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused() {
-    let _mysql = needs::<MysqlReset>();
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
     let (tbl, rig) = pinned(&mut root, "rivet_cdc_renum");
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
@@ -72,8 +71,7 @@ fn a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_without_a_commit_fingerprint_resumes_with_a_warning() {
-    let _mysql = needs::<MysqlReset>();
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
     let (tbl, rig) = pinned(&mut root, "rivet_cdc_nofp");
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
@@ -102,8 +100,7 @@ fn a_checkpoint_without_a_commit_fingerprint_resumes_with_a_warning() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
-    let _mysql = needs::<MysqlReset>();
-    let _serial = cross_process_serial("mysql_reset");
+    let _mysql = needs::<Alone<MysqlReset>>();
     let mut root = reset_root();
     let (tbl, rig) = pinned(&mut root, "rivet_cdc_bin");
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1)"))

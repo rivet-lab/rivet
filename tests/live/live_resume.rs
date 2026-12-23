@@ -97,7 +97,7 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
-    // Run-uniqueness for the batch incremental path (the src/pipeline/single.rs
+    // Run-uniqueness for the batch incremental path (the crates/rivet-pipeline/src/pipeline/single.rs
     // part-name stamp). Several incremental runs land in the same wall-clock
     // SECOND; each exports a different delta (one new row). If the stamp is
     // second-granularity the later run's file OVERWRITES the earlier's

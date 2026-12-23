@@ -95,9 +95,14 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
                 },
                 Down::Stranger {
                     service: service.clone(),
-                    addr,
+                    addr: addr.clone(),
                     want: entry.identity(),
                     answered: "another server".into(),
+                },
+                Down::Elsewhere {
+                    service: service.clone(),
+                    addr,
+                    why: "no container of this machine publishes it".into(),
                 },
                 Down::Unhealthy {
                     service,

@@ -12,7 +12,7 @@
 //! passing over ZERO delete sites; it survives only because it asserts "parsed
 //! only {} fn bodies from dispatch.rs — this guard is reading it wrong" before
 //! grading anything. `runner_frame_gate` was satisfiable by a doc-COMMENT
-//! mention of the call it demanded. An inline census in `src/pipeline/run.rs`
+//! mention of the call it demanded. An inline census in `crates/rivet-pipeline/src/pipeline/run.rs`
 //! stopped pinning what it claimed to. Five multi-agent bughunts over the
 //! 2026-08 refactors found ZERO defects in the refactored code and SEVEN in the
 //! guards those refactors had to touch — text-matching guards are fragile in

@@ -46,7 +46,7 @@ define_matrix! {
     };
     Chunking => {
         slug: "chunking",
-        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
+        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, crates/rivet-pipeline/src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
     };
     Cdc => {
         slug: "cdc",
@@ -1124,7 +1124,7 @@ define_scenarios! {
         what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "inspect_handlers_reject_an_unknown_export",
         }),
     };
@@ -2117,7 +2117,7 @@ define_scenarios! {
         what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "stale_error_without_force_is_rejected",
         }),
     };
@@ -2127,7 +2127,7 @@ define_scenarios! {
         what: "the condition of row `refusal_plan_artifact_stale`, graded by this body.",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "cursor_drift_detected_no_prior_state",
         }),
     };
@@ -2137,7 +2137,7 @@ define_scenarios! {
         what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop",
         codes: &[codes::PLAN_CHUNK_KEY_NULL],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "null_keyed_rows_in_integer_range_bail_not_silently_dropped",
         }),
     };
@@ -2227,7 +2227,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
         codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code",
         }),
     };
@@ -2237,7 +2237,7 @@ define_scenarios! {
         what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export",
         codes: &[codes::STATE_CHUNK_RUN_UNFINISHED],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check",
         }),
     };
@@ -2297,7 +2297,7 @@ define_scenarios! {
         what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "read_capped_boundary_is_exact",
         }),
     };
@@ -2307,7 +2307,7 @@ define_scenarios! {
         what: "the condition of row `refusal_dest_control_artifact_invalid`, graded by this body.",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code",
         }),
     };
@@ -2527,7 +2527,7 @@ define_scenarios! {
         what: "`--resume` over a complete prefix is refused by code, never re-run silently",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         body: Body::External(External {
-            file: "src/pipeline/finalize.rs",
+            file: "crates/rivet-pipeline/src/pipeline/finalize.rs",
             test: "the_resume_gate_and_needs_run_follow_the_prefix_verdict",
         }),
     };
@@ -2537,7 +2537,7 @@ define_scenarios! {
         what: "a written part short of its counted rows is an integrity stop by code, never a delivered part",
         codes: &[codes::DEST_PART_ROWS_MISMATCH],
         body: Body::External(External {
-            file: "src/pipeline/validate.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate.rs",
             test: "a_part_short_of_its_counted_rows_is_an_integrity_stop_by_code",
         }),
     };
@@ -2567,7 +2567,7 @@ define_scenarios! {
         what: "a row count past what the state store counts stops as an internal run invariant",
         codes: &[codes::INTERNAL_RUN_INVARIANT],
         body: Body::External(External {
-            file: "src/pipeline/unit_driver.rs",
+            file: "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
             test: "a_row_count_past_what_the_state_store_counts_is_refused",
         }),
     };
@@ -2617,7 +2617,7 @@ define_scenarios! {
         what: "a checksum mismatch or a malformed manifest hash stops as an internal value-converter failure",
         codes: &[codes::INTERNAL_VALUE_CONVERTER],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "a_checksum_mismatch_and_a_malformed_manifest_hash_carry_their_codes",
         }),
     };
@@ -2677,7 +2677,7 @@ define_scenarios! {
         what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body.",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/cdc_job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
             test: "a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
         }),
     };
@@ -2687,7 +2687,7 @@ define_scenarios! {
         what: "a planner probe bound that cannot be rendered on a non-empty table is refused by code",
         codes: &[codes::SOURCE_PROBE_UNREADABLE],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "unrenderable_bound_on_a_non_empty_table_is_an_error",
         }),
     };
@@ -2757,7 +2757,7 @@ define_scenarios! {
         what: "a run whose validation fails gives the exit and code `rivet validate` gives",
         codes: &[codes::VALIDATE_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/job.rs",
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
@@ -2882,7 +2882,7 @@ define_scenarios! {
         what: "TWO adjacent units hard-crash (no manifest): reconstruct must rebuild the FULL partition, never truncate. A leading gap must not answer None and re-sample (silent loss); an interior gap must not become an open-ended unit that re-covers a survivor (silent dup).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
         }),
     };
@@ -2892,7 +2892,7 @@ define_scenarios! {
         what: "the condition of row `reconstruct_survives_adjacent_crashes`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
         }),
     };
@@ -2902,7 +2902,7 @@ define_scenarios! {
         what: "A unit whose window was SYNTHESIZED by the adjacent-crash fill must run FRESH, never resume its stale per-unit checkpoint against the changed window (keyset would silently dup or lose; chunked would loudly bail). This includes the OPEN TAIL after a trailing adjacent crash: it widens with no filled hole, and the parallel keyset runner would skip the done hi=None range, so the tail is marked fresh iff its ordinal left no manifest. An exactly recovered single crash still resumes. The interior-fill half is asserted by `reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor`.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
         }),
     };
@@ -2912,7 +2912,7 @@ define_scenarios! {
         what: "the condition of row `fill_synthesized_unit_runs_fresh_not_stale_checkpoint`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
         }),
     };
@@ -2922,7 +2922,7 @@ define_scenarios! {
         what: "rivet validate must presence- and size-check EVERY split unit's parts, not just the canonical (last-writer) manifest, else a missing part of a non-last unit is invisible (silent loss, the trust oracle passes).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
         }),
     };
@@ -2932,7 +2932,7 @@ define_scenarios! {
         what: "The Form-B value-checksum and per-part row-count re-read must cover EVERY split unit, not just the canonical, else a value corruption or row mis-count in a non-last unit silently passes. The fold takes same-family split-window siblings and excludes foreign and plain ones.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_folds_every_same_family_split_sibling",
         }),
     };
@@ -2942,7 +2942,7 @@ define_scenarios! {
         what: "A plain export's older copy of the same family is not a split unit and is not folded into the re-read.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_leaves_a_plain_exports_history_alone",
         }),
     };
@@ -2952,7 +2952,7 @@ define_scenarios! {
         what: "A Failed or Interrupted attempt of a unit whose parts gc collected must not fail `validate --depth full` on a prefix whose successes are whole: the re-read folds only Success units of the export's own family. The live rows above assert the same over a finished split prefix on every engine that splits.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_skips_a_failed_sibling_attempt",
         }),
     };
@@ -2962,7 +2962,7 @@ define_scenarios! {
         what: "The completed-unit tiling of a --pool --split prefix counts only Success units of the export's own family: a foreign export sharing the prefix neither fills a gap (a _SUCCESS over missing rows) nor breaks a whole tiling (a false refusal).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling",
         }),
     };
@@ -2972,7 +2972,7 @@ define_scenarios! {
         what: "the condition of row `a_foreign_family_unit_never_tiles_the_range`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_break_a_whole_tiling",
         }),
     };
@@ -3042,7 +3042,7 @@ define_scenarios! {
         what: "Split declines what it cannot cut correctly (incremental cursor_column, append-only keyset_incremental, CDC, an engine that refuses range_split) on the FRESH path and on resume, where reconstruct must not resurrect a now-unsplittable split.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "incremental_and_cdc_exports_are_not_splittable",
         }),
     };
@@ -3052,7 +3052,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
         }),
     };
@@ -3062,7 +3062,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "the_range_split_is_declined_exactly_where_the_seam_refuses",
         }),
     };
@@ -3200,7 +3200,7 @@ define_scenarios! {
         what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
         }),
     };
@@ -3240,7 +3240,7 @@ define_scenarios! {
         what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_sampler_read_runs_under_the_statement_timeout",
         }),
     };
@@ -3633,7 +3633,7 @@ define_scenarios! {
         what: "Offline, for every engine of `SqlEngine::ALL` and every type: `rivet init` marks a column not usable as a keyset key exactly when the planner refuses it.",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/mod.rs",
+            file: "crates/rivet-source/src/source/init/table.rs",
             test: "init_and_the_planner_refuse_the_same_keyset_keys",
         }),
     };
@@ -3877,7 +3877,7 @@ define_scenarios! {
         what: "Offline: the cursor read-back takes a UInt64 value near u64::MAX from a batch.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/sink/cursor.rs",
+            file: "crates/rivet-pipeline/src/pipeline/sink/cursor.rs",
             test: "cursor_unsigned_integers_field_bug",
         }),
     };
@@ -5341,7 +5341,7 @@ define_scenarios! {
         what: "The gate of `rivet apply` refuses a plan whose source URL or keyword/value string holds a masked password and names the `url_env` remedy, unless the plan holds another way to the credential (url_env, password_env, a secret reference, host with user).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "redacted_url_gate_requires_a_recovery_path",
         }),
     };
@@ -5622,7 +5622,7 @@ define_scenarios! {
         what: "cdc: when every table's snapshot is recorded as done, the snapshot plan is empty and keeps the evidence a resume needs.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cdc_job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
             test: "snapshot_plan_all_done_snapshots_nothing_but_keeps_resume_evidence",
         }),
     };
@@ -6092,7 +6092,7 @@ define_scenarios! {
         what: "`rivet metrics`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "show_metrics_unknown_export_bails_with_known_names",
         }),
     };
@@ -6102,7 +6102,7 @@ define_scenarios! {
         what: "`rivet journal`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "show_journal_unknown_export_bails_with_known_names",
         }),
     };
@@ -6122,7 +6122,7 @@ define_scenarios! {
         what: "The predicate `is_zero_row_request`: only a limit of 0 is a zero-row request.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "is_zero_row_request_only_for_last_zero",
         }),
     };

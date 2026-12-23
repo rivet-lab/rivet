@@ -729,7 +729,7 @@ fn cdc_csv_rendering_matches_batch_csv() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_non_utc_server_timezone_matches_batch_and_utc_instant() {
-    let mysql_cdc = needs::<MysqlCdc>();
+    let mysql_cdc = needs::<Alone<MysqlCdc>>();
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_tz_my");
     let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
@@ -5650,10 +5650,9 @@ fn mysql_cdc_refuses_a_compressed_binlog_instead_of_capturing_nothing() {
     if binlog_compression_needs_the_stand() {
         return;
     }
-    let _mysql = needs::<Mysql>();
-    let _serial = quiet_window_guard();
+    let mysql = needs::<Alone<Mysql>>();
     let root_url = MYSQL_URL.replace("rivet:rivet@", "root:rivet@");
-    let _meta = RowMetadata::set(&root_url, "FULL");
+    let _meta = RowMetadata::set(&mysql, &root_url, "FULL");
     let mut admin = match mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()) {
         Ok(c) => c,
         Err(e) => panic!("cdc-profile MySQL admin connection: {e}"),
@@ -5768,10 +5767,9 @@ fn mysql_cdc_compressed_payload_in_stream_refuses_not_skips() {
     if binlog_compression_needs_the_stand() {
         return;
     }
-    let _mysql = needs::<Mysql>();
-    let _serial = quiet_window_guard();
+    let mysql = needs::<Alone<Mysql>>();
     let root_url = MYSQL_URL.replace("rivet:rivet@", "root:rivet@");
-    let _meta = RowMetadata::set(&root_url, "FULL");
+    let _meta = RowMetadata::set(&mysql, &root_url, "FULL");
     let mut admin = match mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()) {
         Ok(c) => c,
         Err(e) => panic!("cdc-profile MySQL admin connection: {e}"),
@@ -6364,11 +6362,13 @@ fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
 pub(crate) struct RowMetadata(String, String, String);
 
 impl RowMetadata {
-    pub(crate) fn set(root_url: &str, to: &str) -> Self {
-        Self::set_variable(root_url, "binlog_row_metadata", to)
+    /// `binlog_row_metadata` of the batch server the cell holds alone.
+    pub(crate) fn set(alone: &Sole<Mysql>, root_url: &str, to: &str) -> Self {
+        Self::set_variable(alone, root_url, "binlog_row_metadata", to)
     }
 
-    pub(crate) fn set_variable(root_url: &str, name: &str, to: &str) -> Self {
+    /// The global `name` of the batch server the cell holds alone.
+    pub(crate) fn set_variable(_alone: &Sole<Mysql>, root_url: &str, name: &str, to: &str) -> Self {
         let mut c = mysql::Conn::new(mysql::Opts::from_url(root_url).unwrap()).expect("root conn");
         let was: String = c
             .query_first(format!("SELECT @@GLOBAL.{name}"))
@@ -6470,10 +6470,9 @@ fn a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_p
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_refuses_minimal_row_metadata_at_open() {
-    let _mysql = needs::<Mysql>();
-    let _serial = quiet_window_guard();
+    let mysql = needs::<Alone<Mysql>>();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_min");
-    let _meta = RowMetadata::set(&root_url, "MINIMAL");
+    let _meta = RowMetadata::set(&mysql, &root_url, "MINIMAL");
     let d = tempfile::tempdir().unwrap();
     let ckpt = d.path().join("cdc.ckpt");
     let rig = Rig::mysql_cdc(&t.1)
@@ -6539,10 +6538,9 @@ fn mysql_cdc_refuses_minimal_row_metadata_at_open() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_initial_snapshot_is_refused_before_any_write() {
-    let _mysql = needs::<Mysql>();
-    let _serial = quiet_window_guard();
+    let mysql = needs::<Alone<Mysql>>();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_minsnap");
-    let _meta = RowMetadata::set(&root_url, "MINIMAL");
+    let _meta = RowMetadata::set(&mysql, &root_url, "MINIMAL");
     c.query_drop(format!("INSERT INTO {} VALUES (1,'AAA','BBB')", t.1))
         .unwrap();
     let d = tempfile::tempdir().unwrap();
@@ -6879,11 +6877,10 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
 fn mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full() {
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
-    let _serial = quiet_window_guard();
+    let (mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     let (root_url, mut c, t) = row_metadata_fixture("rivet_cdc_wire");
     let table = t.1.clone();
-    let _meta = RowMetadata::set(&root_url, "FULL");
+    let _meta = RowMetadata::set(&mysql, &root_url, "FULL");
     let d = tempfile::tempdir().unwrap();
     let ckpt = d.path().join("cdc.ckpt");
     let rig = Rig::mysql_cdc(&table)
@@ -7933,10 +7930,14 @@ fn a_rolled_back_prepared_transaction_is_never_published_postgres() {
         );
         return;
     }
-    let _postgres_cdc = needs::<PostgresCdc>();
+    let postgres_cdc = needs::<Alone<PostgresCdc>>();
 
-    let _setting =
-        PgSetting::set_with_restart("max_prepared_transactions", "10", "rivet-postgres-cdc-1");
+    let _setting = PgSetting::set_with_restart(
+        &postgres_cdc,
+        "max_prepared_transactions",
+        "10",
+        "rivet-postgres-cdc-1",
+    );
     assert_ne!(
         PgSetting::current("max_prepared_transactions"),
         "0",
