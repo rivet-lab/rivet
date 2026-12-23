@@ -16,8 +16,10 @@
 //! rather than `RunSummary::new` (which is `pub(super)` for the pipeline
 //! builders).  The real builder is unit-tested in `crates/rivet-pipeline/src/pipeline/mod.rs`.
 
-use rivet::journal::{PlanSnapshot, RunEvent, RunJournal};
-use rivet::pipeline::RunSummary;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_config::facade::journal::{PlanSnapshot, RunEvent, RunJournal};
+use rivet_pipeline::facade::pipeline::RunSummary;
 
 /// Create a minimally-populated summary for contract checks.
 ///
