@@ -192,7 +192,7 @@ fn audit_chunked_rerun_does_not_double() {
 ///
 /// `finalize_manifest` maps the run's status with
 /// `match summary.status.as_str() { "success" => Success, "failed" => Failed,
-/// _ => Interrupted }` (src/pipeline/finalize.rs:181-185). But `"skipped"` is a
+/// _ => Interrupted }` (crates/rivet-pipeline/src/pipeline/finalize.rs:181-185). But `"skipped"` is a
 /// real production value: `single.rs:361` sets it for a completely healthy run
 /// that read 0 rows under `skip_empty: true`, and nothing rewrites it before
 /// finalize. So the healthy no-op falls through the `_` arm.

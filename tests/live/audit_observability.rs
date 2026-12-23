@@ -79,7 +79,7 @@ fn audit_journal_shows_file_names() {
     let rig = Rig::pg_batch(table.name()).query(&format!("SELECT id, name FROM {}", table.name()));
 
     // Run a small export. The committed part's file_name is recorded in the
-    // run journal as a `FileWritten` event (src/pipeline/commit.rs record_part)
+    // run journal as a `FileWritten` event (crates/rivet-pipeline/src/pipeline/commit.rs record_part)
     // — the exact same name the manifest stores and `state files` displays.
     let run = rig.run_args(&["--export", table.name()]);
     assert!(

@@ -294,7 +294,7 @@ def self_test() -> int:
         pass
     else:
         raise AssertionError("an export of another tree was read as no coverage")
-    assert "- `src/a.rs:9`" not in text and WRITE_OR_RESUME.search("crates/rivet-state/src/state/x.rs") and WRITE_OR_RESUME.search("src/pipeline/commit.rs") and not WRITE_OR_RESUME.search("src/preflight/mod.rs")
+    assert "- `src/a.rs:9`" not in text and WRITE_OR_RESUME.search("crates/rivet-state/src/state/x.rs") and WRITE_OR_RESUME.search("crates/rivet-pipeline/src/pipeline/commit.rs") and not WRITE_OR_RESUME.search("src/preflight/mod.rs")
     print("error_sites self-test: ok")
     return 0
 

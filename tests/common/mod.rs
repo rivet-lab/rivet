@@ -33,6 +33,7 @@ mod skip;
 mod snowflake;
 mod sql_engine;
 mod stand;
+mod stand_lock;
 mod state;
 mod state_db;
 mod storage;
@@ -40,6 +41,7 @@ mod tls_stub;
 mod toxi;
 pub mod type_legs;
 mod verify;
+pub use verify::Watch;
 mod warehouse;
 
 pub use bigquery::*;

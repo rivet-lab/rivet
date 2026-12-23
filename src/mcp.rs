@@ -586,13 +586,15 @@ fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
 
 fn pgbouncer_query(sql: &str) -> anyhow::Result<String> {
-    let admin_url = std::env::var("PGBOUNCER_ADMIN_URL").map_err(|_| {
-        crate::error::coded(
-            crate::error::codes::CONFIG_SECRET_UNSET,
-            "PGBOUNCER_ADMIN_URL not set. \
+    let admin_url = crate::host_env::EnvVar::PgbouncerAdminUrl
+        .var()
+        .map_err(|_| {
+            crate::error::coded(
+                crate::error::codes::CONFIG_SECRET_UNSET,
+                "PGBOUNCER_ADMIN_URL not set. \
              Example: postgresql://pgbouncer@127.0.0.1:6432/pgbouncer",
-        )
-    })?;
+            )
+        })?;
     let mut client = pg_connect(&admin_url)?;
     let rows = client.query(sql, &[])?;
     Ok(pg_rows_to_table(&rows))

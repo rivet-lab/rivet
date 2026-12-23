@@ -5,8 +5,8 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 
-use super::engine::{CdcBaseline, CdcStream, Unquoted};
-use super::{InitYamlDestination, TableInfo};
+use super::{InitYamlDestination, TableInfo, TableStrategy as _};
+use crate::source::init::{CdcBaseline, CdcStream, Unquoted};
 
 /// Split "schema.table" or just "table" into (schema, table).
 pub(super) fn parse_table(table: &str) -> (String, &str) {
@@ -108,7 +108,7 @@ pub(super) fn for_source(
     source_type: Option<SourceType>,
     in_recovery: impl FnOnce() -> bool,
 ) -> String {
-    if source_type.is_some_and(|st| super::engine::of(st).standby_drains_unbounded)
+    if source_type.is_some_and(|st| crate::engines::of(st).init().standby_drains_unbounded)
         && text.contains(BOUNDED_DRAIN_LINE)
         && in_recovery()
     {
@@ -125,11 +125,12 @@ pub(super) fn scaffold_table(
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<Scaffold> {
-    let qualified_table = if info.schema == "public" || !super::engine::of(st).header_names_schema {
-        info.table.clone()
-    } else {
-        format!("{}.{}", info.schema, info.table)
-    };
+    let qualified_table =
+        if info.schema == "public" || !crate::engines::of(st).init().header_names_schema {
+            info.table.clone()
+        } else {
+            format!("{}.{}", info.schema, info.table)
+        };
     #[expect(clippy::as_conversions)]
     let row_note = if info.row_estimate > 1_000_000 {
         format!("~{:.1}M rows", info.row_estimate as f64 / 1_000_000.0)
@@ -299,7 +300,7 @@ fn skip_ungated_name(
     info: &TableInfo,
     source_type: SourceType,
 ) -> String {
-    if super::engine::of(source_type).table_only {
+    if crate::engines::of(source_type).init().table_only {
         return skip_line(
             d,
             "collection ",
@@ -483,7 +484,7 @@ fn source_url_line(provenance: &super::SourceProvenance) -> String {
 
 /// The per-export path segment: the table name, or `<schema>__<table>` for a non-`public` PostgreSQL table.
 fn export_segment(info: &TableInfo, source_type: SourceType) -> String {
-    if super::engine::of(source_type).path_names_schema && info.schema != "public" {
+    if crate::engines::of(source_type).init().path_names_schema && info.schema != "public" {
         format!("{}__{}", info.schema, info.table)
     } else {
         info.table.clone()
@@ -753,7 +754,7 @@ fn recipe_readable(info: &TableInfo, source_type: SourceType) -> bool {
 
 /// Does a CDC stream over `infos` on `source_type` take its baseline from batch recipes (`backfill: auto`)?
 fn recipe_baseline_engine(infos: &[TableInfo], source_type: SourceType) -> bool {
-    match super::engine::of(source_type).cdc_baseline {
+    match crate::engines::of(source_type).init().cdc_baseline {
         CdcBaseline::Recipes => true,
         CdcBaseline::RecipesInPublic => infos.iter().all(|i| i.schema == "public"),
         CdcBaseline::Snapshot => false,
@@ -946,7 +947,7 @@ fn load_block_lines(
 
 /// The relation name an export of `info` addresses on `source_type`.
 fn qualified_table_of(info: &TableInfo, source_type: SourceType) -> String {
-    if info.schema == "public" || !super::engine::of(source_type).relation_names_schema {
+    if info.schema == "public" || !crate::engines::of(source_type).init().relation_names_schema {
         info.table.clone()
     } else {
         format!("{}.{}", info.schema, info.table)
@@ -962,7 +963,7 @@ pub(crate) fn table_form_ok(info: &TableInfo, source_type: SourceType) -> bool {
 
 /// Whether `name` written UNQUOTED resolves to the catalog name itself on `source_type` (PG folds lower, Oracle upper).
 fn unquoted_addresses_itself(name: &str, source_type: SourceType) -> bool {
-    match super::engine::of(source_type).unquoted {
+    match crate::engines::of(source_type).init().unquoted {
         Unquoted::FoldsLower => is_simple_pg_ident(name),
         Unquoted::FoldsUpper => name == name.to_uppercase(),
         Unquoted::AsWritten => true,
@@ -1037,7 +1038,7 @@ fn export_block_lines(
     let is_keyset = mode == "chunked" && info.single_pk_column().is_some() && table_form_safe;
     let no_chunk_key = mode == "chunked" && chunk_key_missing(info, table_form_safe);
     let mode = if no_chunk_key { "full" } else { mode };
-    let answers = super::engine::of(source_type);
+    let answers = crate::engines::of(source_type).init();
     if answers.table_only && !table_form_safe {
         return vec![skip_ungated_name(d, info, source_type)];
     }
@@ -1275,7 +1276,7 @@ omitting differ per engine — see cdc.md)",
         }
         .to_string(),
     );
-    match super::engine::of(source_type).cdc_stream {
+    match crate::engines::of(source_type).init().cdc_stream {
         CdcStream::ServerId => lines.push(format!(
             "      server_id: {}  # unique replica id{}; source needs binlog_format=ROW + REPLICATION SLAVE and REPLICATION CLIENT grants",
             server_id(dest.cdc_name_stem.as_deref(), ordinal),
@@ -1373,7 +1374,7 @@ fn cdc_multiplex_export_lines(
             .to_string(),
         BOUNDED_DRAIN_LINE.to_string(),
     ];
-    match super::engine::of(source_type).cdc_stream {
+    match crate::engines::of(source_type).init().cdc_stream {
         CdcStream::ServerId => {
             lines.push(format!(
                 "      checkpoint: ./cdc/{}.ckpt  # one resume position for the whole stream",
@@ -1661,7 +1662,7 @@ pub(crate) fn suggest_parallel(
 ) -> ParallelChoice {
     /// At/above this width a row is "wide" for the contention trade-off.
     const WIDE_BYTES: i64 = 1024;
-    if super::engine::of(source_type).wide_rows_one_worker
+    if crate::engines::of(source_type).init().wide_rows_one_worker
         && avg_row_bytes.is_some_and(|b| b >= WIDE_BYTES)
     {
         return ParallelChoice {

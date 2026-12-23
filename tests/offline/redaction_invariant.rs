@@ -118,7 +118,7 @@ fn redactor_passes_through_already_redacted_log_lines() {
 // ── Run-summary error_message wiring ─────────────────────────────────────────
 //
 // The pipeline assigns `summary.error_message = redact_error(&e)` at the
-// failure boundary in `src/pipeline/job.rs`.  These tests freeze that
+// failure boundary in `crates/rivet-pipeline/src/pipeline/job.rs`.  These tests freeze that
 // invariant by checking the resulting summary JSON the run report
 // writer produces (the same bytes that hit `.rivet/runs/<id>/summary.json`).
 
