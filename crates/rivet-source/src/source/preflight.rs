@@ -1,6 +1,10 @@
 //! What a preflight probe asks one engine about an export, and the facts it answers with; the verdict over them is `rivet-plan`'s.
 
-use crate::config::{ExportConfig, ExportMode, IncrementalCursorMode, MongoConfig, TlsConfig};
+use std::path::Path;
+
+use crate::config::{
+    Config, ExportConfig, ExportMode, IncrementalCursorMode, MongoConfig, TlsConfig,
+};
 use crate::error::Result;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
@@ -19,6 +23,80 @@ pub struct ProbedSource<'a> {
 pub trait ExportProbe {
     /// What the engine's catalog and plan answer about `export`, or its refusal of what the export reads.
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts>;
+}
+
+/// One `rivet doctor` probe result.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+impl DoctorCheck {
+    /// A probe result from its four fields.
+    pub fn new(name: String, ok: bool, detail: Option<String>, hint: Option<String>) -> Self {
+        Self {
+            name,
+            ok,
+            detail,
+            hint,
+        }
+    }
+}
+
+/// The hint for a checkpoint the run refuses: restore it, or recover in the order that loses nothing.
+pub fn restore_or_recover() -> String {
+    format!(
+        "restore the file, or: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// `bytes` as MiB with one decimal.
+pub fn mib(bytes: i64) -> String {
+    let high = f64::from(i32::try_from(bytes >> 32).unwrap_or_default());
+    let low = f64::from(u32::try_from(bytes & 0xFFFF_FFFF).unwrap_or_default());
+    format!(
+        "{:.1} MiB",
+        (high * 4_294_967_296.0 + low) / (1024.0 * 1024.0)
+    )
+}
+
+/// An engine's advisory for an account that extracts but may not read its harm metrics.
+#[derive(Clone, Copy)]
+pub struct HarmNote {
+    /// Whether the account at a resolved `url` may read them; `None` when that cannot be asked.
+    pub sample: fn(&str, Option<&TlsConfig>) -> Option<bool>,
+    /// The line `rivet doctor` prints when it may not.
+    pub text: &'static str,
+}
+
+/// What `rivet doctor` asks one engine; the engine assembly hands it out by `SourceType`.
+pub trait EngineDoctor: Sync {
+    /// Prove the account at a resolved `url` can connect and be asked something.
+    fn check_source_auth(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        mongo: Option<&MongoConfig>,
+    ) -> Result<()>;
+
+    /// The harm-metrics advisory of this engine; `None` on an engine that has none.
+    fn harm_permission_note(&self) -> Option<HarmNote>;
+
+    /// Push the checks of `exports`, this engine's change-data-capture exports, onto `checks`; those pushed before an error stay.
+    fn cdc_health_checks(
+        &self,
+        config: &Config,
+        url: &str,
+        exports: &[&ExportConfig],
+        config_dir: &Path,
+        checks: &mut Vec<DoctorCheck>,
+    ) -> Result<()>;
 }
 
 /// How an engine reads an export.
@@ -256,6 +334,14 @@ mod tests {
     }
 
     #[test]
+    fn restore_or_recover_offers_the_restore_before_the_recovery_order() {
+        assert_eq!(
+            restore_or_recover().strip_prefix("restore the file, or: "),
+            Some(crate::source::cdc::checkpoint_identity::RECOVER)
+        );
+    }
+
+    #[test]
     fn only_a_whole_table_read_may_borrow_the_tables_stats() {
         use crate::sql::table_from_simple_query;
         let whole = |q: &str| {
@@ -465,6 +551,24 @@ mod tests {
             "mode: incremental\ncursor_column: updated_at\nincremental_cursor_mode: coalesce\n",
         );
         assert!(incremental_key_expr(&e, SqlEngine::Postgres).is_none());
+    }
+
+    /// `mib` prints the text `bytes as f64 / 2^20` printed, across the whole `i64` range.
+    #[test]
+    fn mib_is_exact_at_and_above_4_gib() {
+        for (bytes, text) in [
+            (0, "0.0 MiB"),
+            (1_048_576, "1.0 MiB"),
+            ((1 << 32) - 1, "4096.0 MiB"),
+            (1 << 32, "4096.0 MiB"),
+            (5 << 30, "5120.0 MiB"),
+            (1 << 40, "1048576.0 MiB"),
+            (i64::MAX, "8796093022208.0 MiB"),
+            (-(5 << 30), "-5120.0 MiB"),
+            (i64::MIN, "-8796093022208.0 MiB"),
+        ] {
+            assert_eq!(mib(bytes), text, "{bytes}");
+        }
     }
 
     #[test]

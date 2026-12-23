@@ -268,7 +268,7 @@ fn retry_drop<E>(
 }
 
 /// The refusal for a missing slot, naming exactly the prior-run evidence the caller checked.
-pub fn pg_slot_missing_refusal(slot: &str, prior: PriorRun) -> String {
+pub(crate) fn pg_slot_missing_refusal(slot: &str, prior: PriorRun) -> String {
     const CKPT: &str = "the checkpoint file holds a position from a prior run";
     const SNAP: &str = "this export's snapshot is on record (the state DB's `cdc_snapshot` row \
                         or the destination's snapshot/_SUCCESS marker)";

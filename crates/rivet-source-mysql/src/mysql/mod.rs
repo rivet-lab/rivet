@@ -3,6 +3,7 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 mod column_grants;
+mod doctor;
 mod init;
 mod interface;
 mod preflight;
