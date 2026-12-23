@@ -2,9 +2,14 @@
 
 use crate::engine::SourceType;
 
+/// Whether rivet refused the config itself, so no connection was tried.
+fn is_config_refusal(err: &anyhow::Error) -> bool {
+    crate::error::error_code(err).is_some_and(|c| c.starts_with("RIVET_CONFIG_"))
+}
+
 /// The category of a failed source connect or probe, read from its code, its unreachable marker and then its words.
 pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
-    if crate::error::error_code(err).is_some_and(|c| c.starts_with("RIVET_CONFIG_")) {
+    if is_config_refusal(err) {
         return "error";
     }
     let msg = format!("{err:#}").to_lowercase();
@@ -56,6 +61,9 @@ pub fn source_error_hint(
     err: &anyhow::Error,
     source_type: &SourceType,
 ) -> Option<&'static str> {
+    if is_config_refusal(err) {
+        return None;
+    }
     let msg = err.to_string().to_lowercase();
 
     if (msg.contains("tls") && !msg.contains("tls required"))
@@ -167,6 +175,14 @@ mod tests {
             "source: Secret Manager refused 'projects/p/secrets/s/versions/latest' (HTTP 403)",
         );
         assert_eq!(categorize_source_error(&err), "error");
+        let ca_file = crate::error::coded(
+            crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
+            "oracle: `tls.ca_file` is not supported yet",
+        );
+        assert_eq!(
+            source_error_hint("error", &ca_file, &SourceType::Oracle),
+            None
+        );
         let uncoded = test_anyhow!("connection refused");
         assert_eq!(categorize_source_error(&uncoded), "connectivity error");
     }
