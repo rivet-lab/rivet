@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Keeps the cron fallback of the nightly workflow from repeating a dispatched run, and names the last real green run.
 
-    nightly_dedupe.py check    write `duplicate=true|false` to $GITHUB_OUTPUT (a schedule event on a sha a recent dispatch covers)
+    nightly_dedupe.py check    write `duplicate=true|false` to $GITHUB_OUTPUT (a schedule event a recent dispatched run of the branch covers, whatever its commit)
     nightly_dedupe.py green    print the head sha of the newest run whose `Nightly verdict` job succeeded, or nothing
     nightly_dedupe.py --self-test
 
-Reads GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_OUTPUT and GH_TOKEN.
+Reads GITHUB_EVENT_NAME, GITHUB_SHA, GITHUB_REF_NAME, GITHUB_REPOSITORY, GITHUB_OUTPUT and GH_TOKEN.
 """
 
 from __future__ import annotations
@@ -26,9 +26,17 @@ GATE_JOBS = {"dedupe", "start"}
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def lost(jobs: list[dict]) -> list[str]:
+    """The jobs that ended without a verdict: cancelled, or stopped with a step cancelled or never finished (a lost runner)."""
+    return [j["name"] for j in jobs
+            if j["conclusion"] not in ("success", "skipped")
+            and (j["conclusion"] != "failure" or any(s["conclusion"] in ("", None, "cancelled") for s in j["steps"]))]
+
+
 def covers(runs: list[dict]) -> bool:
-    """True when any dispatched run succeeded or has not finished."""
-    return any(r["status"] != "completed" or r["conclusion"] == "success" for r in runs)
+    """True when any dispatched run has not finished, succeeded, or is red with a verdict from every job."""
+    return any(r["status"] != "completed" or r["conclusion"] == "success"
+               or (r["conclusion"] == "failure" and bool(r["jobs"]) and not lost(r["jobs"])) for r in runs)
 
 
 def decide(event: str, runs: list[dict]) -> bool:
@@ -49,6 +57,11 @@ def gh(*args: str) -> str:
     return p.stdout
 
 
+def jobs_of(run_id: int) -> list[dict]:
+    """The jobs of a run with their steps."""
+    return json.loads(gh("run", "view", str(run_id), "--json", "jobs"))["jobs"]
+
+
 def check() -> int:
     """Write the duplicate verdict; a failed query fails open so the run proceeds with a warning."""
     event, sha = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_SHA"]
@@ -56,9 +69,13 @@ def check() -> int:
     runs: list[dict] = []
     if event == "schedule":
         try:
-            runs = json.loads(gh("run", "list", "--workflow", WORKFLOW, "--event", "workflow_dispatch", "--commit", sha,
-                                 "--created", f">={since}", "--json", "status,conclusion", "--limit", "50"))
+            runs = json.loads(gh("run", "list", "--workflow", WORKFLOW, "--event", "workflow_dispatch",
+                                 "--branch", os.environ["GITHUB_REF_NAME"],
+                                 "--created", f">={since}", "--json", "databaseId,status,conclusion", "--limit", "50"))
+            for r in runs:
+                r["jobs"] = jobs_of(r["databaseId"]) if r["conclusion"] == "failure" else []
         except RuntimeError as e:
+            runs = []
             print(f"::warning title=Nightly dedupe::query failed, running anyway: {e}")
     dup = decide(event, runs)
     print(f"event={event} sha={sha[:9]} dispatched_runs={len(runs)} duplicate={str(dup).lower()}")
@@ -73,8 +90,7 @@ def green() -> int:
                          "--status", "success", "--limit", "10", "--json", "databaseId,headSha"))
     verdict = {}
     for r in runs:
-        jobs = json.loads(gh("run", "view", str(r["databaseId"]), "--json", "jobs"))["jobs"]
-        verdict[r["databaseId"]] = next((j["conclusion"] for j in jobs if j["name"] == VERDICT_JOB), "")
+        verdict[r["databaseId"]] = next((j["conclusion"] for j in jobs_of(r["databaseId"]) if j["name"] == VERDICT_JOB), "")
     print(first_green(runs, verdict))
     return 0
 
@@ -95,7 +111,16 @@ def self_test() -> int:
     """The decision, the green pick and the workflow wiring each fail on the mutant they exist to catch."""
     done = {"status": "completed", "conclusion": "success"}
     live = {"status": "in_progress", "conclusion": ""}
-    red = {"status": "completed", "conclusion": "failure"}
+    ok = {"name": "ok", "conclusion": "success", "steps": [{"conclusion": "success"}]}
+    failed = {"name": "failed", "conclusion": "failure", "steps": [{"conclusion": "failure"}, {"conclusion": "skipped"}]}
+    gone = {"name": "gone", "conclusion": "failure", "steps": [{"conclusion": "success"}, {"conclusion": ""}]}
+    cut = {"name": "cut", "conclusion": "failure", "steps": [{"conclusion": "cancelled"}, {"conclusion": "success"}]}
+    stopped = {"name": "stopped", "conclusion": "cancelled", "steps": []}
+    assert lost([ok, failed, gone, cut, stopped]) == ["gone", "cut", "stopped"]
+    graded = {"status": "completed", "conclusion": "failure", "jobs": [ok, failed]}
+    assert decide("schedule", [graded]) and not decide("workflow_dispatch", [graded])
+    assert not any(decide("schedule", [{**graded, "jobs": [ok, failed, j]}]) for j in (gone, cut, stopped))
+    red = {"status": "completed", "conclusion": "failure", "jobs": []}
     cancelled = {"status": "completed", "conclusion": "cancelled"}
     assert decide("schedule", [done]) and decide("schedule", [live]) and decide("schedule", [red, live])
     assert not decide("schedule", []) and not decide("schedule", [red, cancelled])
@@ -112,7 +137,7 @@ def self_test() -> int:
     assert unguarded(chain) == ["a", "b", "c"]
     chain["jobs"]["a"]["needs"] = "start"
     assert unguarded(chain) == []
-    print("self-test ok: duplicate only on a schedule event with a covering dispatch; every job waits on start")
+    print("self-test ok: duplicate only on a schedule event with a covering dispatch, a lost job never covers; every job waits on start")
     return 0
 
 

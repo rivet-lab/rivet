@@ -3,6 +3,7 @@
 # (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
 # Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.
+# That an export lands whole in GCS and in S3 is graded per source engine by docs/cross-config-matrix.yaml (dest_gcs, dest_s3).
 
 axis: DestinationType
 engines: [local, s3, gcs, azure, stdout]
@@ -22,16 +23,6 @@ scenarios:
     what: "dogfood A (design, ADR-0001 I7 MFN): `run --validate` populates the report/metrics verdict but is NON-fatal; the HARD gate is the standalone `rivet validate` command (exit 3) and `--reconcile`. Destination-agnostic: the verdict path is the same for every backend, so the body runs once."
     varies: none
     cell: { test: roast_metric_validated_matches_final_summary_verdict }
-
-  - id: full_export_round_trips_and_reads_back_gcs_mysql
-    what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the GCS emulator over mysql, read back via the store's own list/get, an independent oracle."
-    varies: none
-    cell: { test: stand_dest_gcs_mysql }
-
-  - id: full_export_round_trips_and_reads_back_s3_mysql
-    what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the S3 emulator over mysql, read back via the store's own list/get, an independent oracle."
-    varies: none
-    cell: { test: stand_dest_s3_mysql }
 
   - id: full_export_round_trips_and_reads_back_azure_mysql
     what: "an export LANDS at the destination and reads back COMPLETE on the Azure emulator over mysql: the account/key/endpoint config shape, the blob naming, and a read-back that downloads every blob and sums rows (the same reader as live_azure_multipart.rs). Twin on postgres: stand_dest_azure_postgres."

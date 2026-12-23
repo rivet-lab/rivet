@@ -40,7 +40,7 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | CDC — SQL Server (change tables / from-LSN) | ✅ | ✅ | — | `live_cdc_mssql` |
 | CDC — MongoDB (change stream, replica set) | — | ✅ | — | `live_cdc_mongo` (nightly `mongo-versions`) |
 | CDC engine conformance gate (per-engine × case) | ✅ gate | ✅ | — | `cdc_conformance_gate` (offline; fails on missing engine/case) |
-| Cross-DB parity (PG ↔ MySQL same query) | ✅ | ✅ | — | `live_cross_db_parity` |
+| Cross-DB parity (one seed on every SQL engine) | ✅ | ✅ | — | `live_cross_db_parity` |
 
 ---
 
@@ -79,8 +79,8 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | Backend | PR CI | Nightly | Manual | Notes |
 |---|:---:|:---:|:---:|---|
 | Local filesystem | ✅ | ✅ | ✅ | Default for unit + e2e |
-| S3 (MinIO container) | ✅ | ✅ | partial | `live_destination_parity` |
-| GCS (fake-gcs container) | ✅ | ✅ | partial | `live_destination_parity` |
+| S3 (MinIO container) | ✅ | ✅ | partial | `live_destination_parity`, `live_cross_config` |
+| GCS (fake-gcs container) | ✅ | ✅ | partial | `live_destination_parity`, `live_cross_config` |
 | Azure Blob Storage | ✅ | ✅ | ✅ | Added 0.7.1; live-verified against a real Azure account on 2026-05-21.  SAS token auth added 0.7.2. CI runs the `live_azure_multipart` suite against an Azurite emulator (PR CI + nightly); real-account endpoints remain manual smoke. |
 | stdout | ✅ | ✅ | — | Constrained — rejects chunked + max_file_size |
 
