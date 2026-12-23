@@ -200,7 +200,7 @@ fn refused_twice(w: &Warehouse, rig: &Rig, table: &str, lost: &str) {
         assert_refused(&out, GONE);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(
-            said.contains(lost) && said.contains("nothing was written to the target"),
+            said.contains(lost) && said.contains("no row was written to the target"),
             "load {attempt} names the lost part {lost}:\n{said}"
         );
         assert_eq!(
@@ -314,7 +314,7 @@ fn a_chunked_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
     a_lost_part_stops_the_load(kind, state, Pipeline::Chunked);
 }
 
-/// An incremental export, whose lost run would stay selected under its prefix.
+/// An incremental export, which reads only rows past its cursor.
 fn an_incremental_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
     a_lost_part_stops_the_load(kind, state, Pipeline::Incremental);
 }

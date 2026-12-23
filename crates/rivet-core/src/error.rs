@@ -1390,7 +1390,7 @@ pub(crate) mod codes {
         /// The runs to load are not complete under the prefix: no Success manifest, or parts gone.
         pub const LOAD_RUN_NOT_LOADABLE: Code = refusal(
             "RIVET_LOAD_RUN_NOT_LOADABLE",
-            "re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
+            "follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
         );
         /// An object under the staging prefix a rivet export did not write: an unsafe name, an oversized manifest, a broken Parquet file.
         pub const LOAD_STAGING_OBJECT_UNSAFE: Code = refusal(

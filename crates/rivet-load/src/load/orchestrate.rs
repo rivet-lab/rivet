@@ -801,8 +801,13 @@ pub fn prepare_load(
     }
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
     let superseded = superseded_runs(plan, &new)?;
-    let uris =
-        load::reconcile::select_load_uris_except(store, &plan.gcs_prefix, &new, &superseded)?;
+    let uris = load::reconcile::select_load_uris_except(
+        store,
+        &plan.gcs_prefix,
+        &new,
+        plan.mode,
+        &superseded,
+    )?;
     let source_run_ids: Vec<String> = new.iter().map(|(_, m)| m.run_id.clone()).collect();
     if nothing_to_load(holds_whole_table_pass(plan, &new), uris.is_empty()) {
         eprintln!(
@@ -1195,6 +1200,7 @@ pub fn load_one_cdc_base(
                     store,
                     &plan.gcs_prefix,
                     &stream,
+                    plan.mode,
                 ))?
             };
             let stream_uris = buffer_uris(stream_uris);
@@ -1203,6 +1209,7 @@ pub fn load_one_cdc_base(
                     store,
                     &plan.gcs_prefix,
                     &baseline,
+                    plan.mode,
                 ))?;
                 let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
@@ -2002,6 +2009,7 @@ pub fn load_incremental_job(
                     store,
                     &plan.gcs_prefix,
                     &split.deltas,
+                    plan.mode,
                 ))?),
                 false => None,
             };
@@ -2013,6 +2021,7 @@ pub fn load_incremental_job(
                     store,
                     &plan.gcs_prefix,
                     std::slice::from_ref(&first),
+                    plan.mode,
                 ))?;
                 let integrity = load::before_write(load::reconcile::reconcile(
                     std::slice::from_ref(&first.1),
