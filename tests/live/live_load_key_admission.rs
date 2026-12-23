@@ -325,23 +325,26 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
     );
 }
 
-/// An MSSQL primary-key column at or under a microsecond loads as it did before the admission, one view row per source row.
-fn mssql_exact_key_is_admitted(kind: WarehouseKind) {
-    let e = SqlEngine::Mssql;
+/// A primary-key column of type `ty`, at most a microsecond fine, read through `query:` when `via_query`, is admitted by `check` and `load` and keeps both rows that differ by one microsecond.
+fn a_microsecond_key_is_admitted(e: SqlEngine, ty: &str, kind: WarehouseKind, via_query: bool) {
     kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmx") else {
         return;
     };
     let (table, _guard) = e.create(
         "kadmx",
-        "dev INT NOT NULL, ts DATETIME2(6) NOT NULL, seq INT NOT NULL",
+        &format!("dev INT NOT NULL, ts {ty} NOT NULL, seq INT NOT NULL"),
     );
     w.adopt(&table);
     e.exec(&format!(
         "INSERT INTO {table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.123456', 1)"
     ));
-    let rig = incremental(e, &w, &table, "seq", "dev, ts");
+    let mut rig = incremental(e, &w, &table, "seq", "dev, ts");
+    if via_query {
+        rig = rig.query(&format!("SELECT dev, ts, seq FROM {table}"));
+    }
     rig.run_ok();
+    assert!(rig.cli(&["check"]).status.success(), "check admits the key");
     w.load(&rig);
     e.exec(&format!(
         "INSERT INTO {table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.123457', 2)"
@@ -396,8 +399,22 @@ fn an_oracle_text_cursor_is_admitted_into_clickhouse() {
 /// The operator-contract row `load_primary_key_landing_finer_than_microsecond` on the source `kind`.
 fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
-        LiveSource::Sql(SqlEngine::Mysql) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Pg,
+                "TIMESTAMP(6)",
+                WarehouseKind::ClickHouse,
+                false,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Mysql,
+                "DATETIME(6)",
+                WarehouseKind::ClickHouse,
+                false,
+            );
+        }
         LiveSource::Sql(SqlEngine::Mssql) => {
             mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
         }
@@ -409,11 +426,41 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
     }
 }
 
+/// MongoDB has no `query:` export whose key could land: the run refuses the option by code, quoting the query.
+fn mongo_refuses_a_query_export() {
+    let _mongo = needs::<Mongo>();
+    let sql = "SELECT ts FROM kadmq";
+    let rig = Rig::mongo_batch("kadmq")
+        .source_url(&mongo_url(SourceType::Mongo, "rivet"))
+        .query(sql);
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(sql), "the refusal quotes the query:\n{said}");
+}
+
 /// The operator-contract row `load_key_landing_of_a_query_export` on the source `kind`.
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
-        LiveSource::Sql(SqlEngine::Mysql) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Pg,
+                "TIMESTAMP(6)",
+                WarehouseKind::ClickHouse,
+                true,
+            );
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            a_microsecond_key_is_admitted(
+                SqlEngine::Mysql,
+                "DATETIME(6)",
+                WarehouseKind::ClickHouse,
+                true,
+            );
+        }
         LiveSource::Sql(SqlEngine::Mssql) => {
             mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
         }
@@ -421,7 +468,7 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
         LiveSource::Sql(SqlEngine::Oracle) => {
             oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, true);
         }
-        LiveSource::Mongo => no_cell(kind),
+        LiveSource::Mongo => mongo_refuses_a_query_export(),
     }
 }
 
@@ -442,14 +489,14 @@ fn an_mssql_sub_microsecond_query_key_lands_at_its_precision_into_clickhouse() {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse() {
-    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
-    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(MssqlCdc, ClickHouse, FakeGcs)>();
+    let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
 }
 
@@ -457,10 +504,25 @@ fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse
 #[ignore = "live: requires docker compose stand"]
 fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
     let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
-    mssql_exact_key_is_admitted(WarehouseKind::ClickHouse);
+    let (e, kind) = (SqlEngine::Mssql, WarehouseKind::ClickHouse);
+    a_microsecond_key_is_admitted(e, "DATETIME2(6)", kind, false);
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Mysql)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -479,6 +541,20 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mssql)
@@ -490,6 +566,13 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mongo)
 }
 
 // @generated end

@@ -24,6 +24,10 @@ impl EngineInterface for MysqlEngine {
         SourceType::Mysql
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MysqlEngine
+    }
+
     fn init(&self) -> crate::source::init::InitEngine {
         super::init::answers()
     }

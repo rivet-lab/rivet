@@ -4,67 +4,32 @@ use std::fmt::Display;
 use std::path::PathBuf;
 
 use super::spill::{SpillFile, SpooledGroups, SpooledTx};
-use super::{ChangeEvent, Position, SourceType, TxnFramer, max_tx_bytes, max_tx_rows};
+use super::{ChangeEvent, Position, TxnFramer, max_tx_bytes, max_tx_rows};
 use crate::error::Result;
 
-/// How an engine's buffer is named to the operator.
-struct Terms {
+/// How an engine's buffer is named to the operator; each engine states its own.
+#[derive(Debug)]
+pub struct TxTerms {
     /// Log prefix: `{tag} cdc:`.
-    tag: &'static str,
+    pub tag: &'static str,
     /// What one buffer holds, for the refusal.
-    subject: &'static str,
+    pub subject: &'static str,
     /// What one buffer is, for the spill lines.
-    unit: &'static str,
+    pub unit: &'static str,
     /// The spill file's label.
-    label: &'static str,
+    pub label: &'static str,
     /// Why the spill line may repeat.
-    repeats: &'static str,
-}
-
-/// The operator's words for `engine`'s buffer.
-fn terms(engine: SourceType) -> Terms {
-    let (tag, subject, unit, label) = match engine {
-        SourceType::Postgres => ("pg", "a single transaction", "transaction", "pg-tx"),
-        SourceType::Mysql => ("mysql", "a single transaction", "transaction", "mysql-tx"),
-        SourceType::Mssql => (
-            "mssql",
-            "one poll batch (one or more transactions)",
-            "poll batch",
-            "mssql-batch",
-        ),
-        SourceType::Oracle => (
-            "oracle",
-            "one commit SCN (one or more transactions)",
-            "commit SCN",
-            "oracle-scn",
-        ),
-        SourceType::Mongo => ("mongo", "a single transaction", "transaction", "mongo-tx"),
-    };
-    let repeats = match engine {
-        SourceType::Postgres => {
-            " Expect this line once per peek until the sink acks past the commit: a \
-             slot peek does not consume, so an un-acked transaction is re-read (and \
-             re-spilled) on the next pass."
-        }
-        SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => "",
-    };
-    Terms {
-        tag,
-        subject,
-        unit,
-        label,
-        repeats,
-    }
+    pub repeats: &'static str,
 }
 
 /// The buffered-transaction memory backstop at `(row, byte)` caps.
 pub fn check_tx_buffer_caps(
-    engine: SourceType,
+    terms: &TxTerms,
     rows: usize,
     bytes: usize,
     caps: (usize, usize),
 ) -> Result<()> {
-    let Terms { tag, subject, .. } = terms(engine);
+    let TxTerms { tag, subject, .. } = terms;
     let (row_cap, byte_cap) = caps;
     if rows > row_cap {
         crate::rivet_bail!(
@@ -92,7 +57,7 @@ pub fn check_tx_buffer_caps(
 
 /// One engine's in-flight transaction (or SQL Server poll batch).
 pub struct TxBuffer {
-    engine: SourceType,
+    terms: &'static TxTerms,
     spill_dir: Option<PathBuf>,
     caps: (usize, usize),
     head: Vec<ChangeEvent>,
@@ -113,14 +78,18 @@ enum Spooled {
 
 impl TxBuffer {
     /// An empty buffer at the process caps; `spill_dir: None` makes crossing a cap a refusal.
-    pub fn new(engine: SourceType, spill_dir: Option<PathBuf>) -> Self {
-        Self::with_caps(engine, spill_dir, (max_tx_rows(), max_tx_bytes()))
+    pub fn new(terms: &'static TxTerms, spill_dir: Option<PathBuf>) -> Self {
+        Self::with_caps(terms, spill_dir, (max_tx_rows(), max_tx_bytes()))
     }
 
     /// An empty buffer at explicit `(row, byte)` caps.
-    pub fn with_caps(engine: SourceType, spill_dir: Option<PathBuf>, caps: (usize, usize)) -> Self {
+    pub fn with_caps(
+        terms: &'static TxTerms,
+        spill_dir: Option<PathBuf>,
+        caps: (usize, usize),
+    ) -> Self {
         Self {
-            engine,
+            terms,
             spill_dir,
             caps,
             head: Vec::new(),
@@ -142,7 +111,7 @@ impl TxBuffer {
         self.bytes.add(&ev);
         self.head.push(ev);
         let Err(cap) =
-            check_tx_buffer_caps(self.engine, self.head.len(), self.bytes.bytes(), self.caps)
+            check_tx_buffer_caps(self.terms, self.head.len(), self.bytes.bytes(), self.caps)
         else {
             return Ok(());
         };
@@ -151,9 +120,9 @@ impl TxBuffer {
         };
         log::warn!(target: "rivet::source::cdc::tx_buffer",
             "{}",
-            spill_line(self.engine, at, self.head.len(), self.bytes.bytes(), dir)
+            spill_line(self.terms, at, self.head.len(), self.bytes.bytes(), dir)
         );
-        self.spill = Some(SpillFile::create(dir, terms(self.engine).label)?);
+        self.spill = Some(SpillFile::create(dir, self.terms.label)?);
         Ok(())
     }
 
@@ -189,7 +158,7 @@ impl TxBuffer {
         TxnFramer::close_head_of_group(&mut head, commit, sp.len());
         log::warn!(target: "rivet::source::cdc::tx_buffer",
             "{}",
-            split_line(self.engine, at, head.len(), sp.len(), sp.bytes())
+            split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
         );
         let tail = SpooledTx::new(sp.into_reader()?, commit.clone());
         Ok((head, Some(SpooledTail(Spooled::One(tail)))))
@@ -208,7 +177,7 @@ impl TxBuffer {
             Some(sp) => {
                 log::warn!(target: "rivet::source::cdc::tx_buffer",
                     "{}",
-                    split_line(self.engine, at, head.len(), sp.len(), sp.bytes())
+                    split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
                 );
                 Some(SpooledGroups::new(sp.into_reader()?, decode)?)
             }
@@ -226,15 +195,15 @@ impl TxBuffer {
 
 /// The line that says a buffer crossed the cap and where its tail goes.
 fn spill_line(
-    engine: SourceType,
+    terms: &TxTerms,
     at: &dyn Display,
     rows: usize,
     bytes: usize,
     dir: &std::path::Path,
 ) -> String {
-    let Terms {
+    let TxTerms {
         tag, unit, repeats, ..
-    } = terms(engine);
+    } = terms;
     format!(
         "{tag} cdc: {unit} at {at} passed the in-memory cap at {rows} rows / {bytes} \
          bytes — spilling the rest to {} rather than failing the run. Every \
@@ -247,14 +216,8 @@ fn spill_line(
 }
 
 /// The line live tests and the soak parse for the memory/disk split.
-fn split_line(
-    engine: SourceType,
-    at: &dyn Display,
-    head: usize,
-    tail: usize,
-    bytes: u64,
-) -> String {
-    let Terms { tag, unit, .. } = terms(engine);
+fn split_line(terms: &TxTerms, at: &dyn Display, head: usize, tail: usize, bytes: u64) -> String {
+    let TxTerms { tag, unit, .. } = terms;
     format!(
         "{tag} cdc: {unit} at {at} delivered {head} rows from memory and {tail} from disk \
          ({bytes} bytes spilled)"
@@ -326,6 +289,14 @@ mod tests {
     use crate::source::cdc::value::RivetValue;
     use serde_json::json;
 
+    const TERMS: TxTerms = TxTerms {
+        tag: "eng",
+        subject: "one unit of work",
+        unit: "unit",
+        label: "eng-unit",
+        repeats: " Once more.",
+    };
+
     fn row(id: i64, lsn: &str) -> ChangeEvent {
         ChangeEvent {
             op: ChangeOp::Insert,
@@ -382,11 +353,7 @@ mod tests {
     #[test]
     fn a_spilled_transaction_closes_only_on_its_last_row_on_disk() {
         let d = tempfile::tempdir().expect("dir");
-        let mut buf = TxBuffer::with_caps(
-            SourceType::Postgres,
-            Some(d.path().to_path_buf()),
-            (2, usize::MAX),
-        );
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (2, usize::MAX));
         fill(
             &mut buf,
             &[(1, "x"), (2, "x"), (3, "x"), (4, "x"), (5, "x")],
@@ -415,7 +382,7 @@ mod tests {
     /// Under the cap nothing spills: one close, last row committed, no tail.
     #[test]
     fn an_unspilled_transaction_closes_on_its_last_row_with_no_tail() {
-        let mut buf = TxBuffer::with_caps(SourceType::Mysql, None, (5, usize::MAX));
+        let mut buf = TxBuffer::with_caps(&TERMS, None, (5, usize::MAX));
         fill(&mut buf, &[(1, "x"), (2, "x")]);
         let commit = Position::new(json!({ "lsn": "f:9" }));
         let (head, tail) = buf.close_transaction(&commit, &"f:9").expect("close");
@@ -429,25 +396,24 @@ mod tests {
     /// With no spill directory the cap is a refusal that names it, on the row that crosses it.
     #[test]
     fn crossing_a_cap_without_a_spill_dir_refuses_naming_the_cap() {
-        let mut buf = TxBuffer::with_caps(SourceType::Mssql, None, (2, usize::MAX));
+        let mut buf = TxBuffer::with_caps(&TERMS, None, (2, usize::MAX));
         fill(&mut buf, &[(1, "a"), (2, "a")]);
         let err = buf
             .push(row(3, "a"), encode_event, &"a")
             .expect_err("past the cap")
             .to_string();
         assert!(
-            err.contains(
-                "mssql cdc: one poll batch (one or more transactions) has more than 2 rows"
-            ) && err.contains("RIVET_CDC_MAX_TX_ROWS"),
+            err.contains("eng cdc: one unit of work has more than 2 rows")
+                && err.contains("RIVET_CDC_MAX_TX_ROWS"),
             "{err}"
         );
-        let mut buf = TxBuffer::with_caps(SourceType::Postgres, None, (usize::MAX, 1));
+        let mut buf = TxBuffer::with_caps(&TERMS, None, (usize::MAX, 1));
         let err = buf
             .push(row(1, "a"), encode_event, &"a")
             .expect_err("past the byte cap")
             .to_string();
         assert!(
-            err.contains("pg cdc: a single transaction needs more than 1 bytes")
+            err.contains("eng cdc: one unit of work needs more than 1 bytes")
                 && err.contains("RIVET_CDC_MAX_TX_BYTES"),
             "{err}"
         );
@@ -456,51 +422,56 @@ mod tests {
     /// A cap is crossed only strictly past it, on rows and on bytes.
     #[test]
     fn a_buffer_exactly_at_a_cap_still_fits() {
-        assert!(check_tx_buffer_caps(SourceType::Oracle, 2, 10, (2, 10)).is_ok());
-        assert!(check_tx_buffer_caps(SourceType::Oracle, 3, 10, (2, 10)).is_err());
-        let err = check_tx_buffer_caps(SourceType::Oracle, 2, 11, (2, 10)).expect_err("bytes");
+        assert!(check_tx_buffer_caps(&TERMS, 2, 10, (2, 10)).is_ok());
+        assert!(check_tx_buffer_caps(&TERMS, 3, 10, (2, 10)).is_err());
+        let err = check_tx_buffer_caps(&TERMS, 2, 11, (2, 10)).expect_err("bytes");
         assert!(
-            err.to_string().contains(
-                "oracle cdc: one commit SCN (one or more transactions) needs more than 10 bytes"
-            ),
+            err.to_string()
+                .contains("eng cdc: one unit of work needs more than 10 bytes"),
             "{err}"
         );
     }
 
-    /// The two operator lines carry what live tests and the soak parse, in the engine's own words.
+    /// The two operator lines carry what live tests and the soak parse, in the words the engine states.
     #[test]
-    fn the_spill_lines_name_the_engine_the_cap_and_the_split() {
+    fn the_spill_lines_carry_the_engines_words_the_cap_and_the_split() {
         let dir = std::path::Path::new("/spill");
-        let pg = spill_line(SourceType::Postgres, &"0/A", 3, 99, dir);
+        let spill = spill_line(&TERMS, &"0/A", 3, 99, dir);
         assert!(
-            pg.starts_with(
-                "pg cdc: transaction at 0/A passed the in-memory cap at 3 rows / 99 bytes"
-            ) && pg.contains("spilling the rest to /spill")
-                && pg.contains("once per peek"),
-            "{pg}"
-        );
-        let ms = spill_line(SourceType::Mssql, &"0x01", 3, 99, dir);
-        assert!(
-            ms.starts_with("mssql cdc: poll batch at 0x01 passed the in-memory cap")
-                && !ms.contains("once per peek"),
-            "only a non-consuming peek re-spills: {ms}"
+            spill.starts_with("eng cdc: unit at 0/A passed the in-memory cap at 3 rows / 99 bytes")
+                && spill.contains("spilling the rest to /spill")
+                && spill.ends_with("not to the cap. Once more."),
+            "{spill}"
         );
         assert_eq!(
-            split_line(SourceType::Mysql, &"b.000001:4", 3, 2, 70),
-            "mysql cdc: transaction at b.000001:4 delivered 3 rows from memory and 2 from \
+            split_line(&TERMS, &"b.000001:4", 3, 2, 70),
+            "eng cdc: unit at b.000001:4 delivered 3 rows from memory and 2 from \
              disk (70 bytes spilled)"
         );
+    }
+
+    /// The spill file is named by the engine's own label.
+    #[test]
+    fn a_spill_file_carries_the_engines_label() {
+        let d = tempfile::tempdir().expect("dir");
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (0, usize::MAX));
+        fill(&mut buf, &[(1, "x")]);
+        let name = std::fs::read_dir(d.path())
+            .unwrap()
+            .next()
+            .expect("one spill file")
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        assert!(name.starts_with("rivet-spill-eng-unit-"), "{name}");
     }
 
     /// `clear` drops head, byte count and spill, so the next transaction starts under the cap.
     #[test]
     fn a_cleared_buffer_forgets_the_head_the_bytes_and_the_spill() {
         let d = tempfile::tempdir().expect("dir");
-        let mut buf = TxBuffer::with_caps(
-            SourceType::Mysql,
-            Some(d.path().to_path_buf()),
-            (1, 1 << 20),
-        );
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (1, 1 << 20));
         fill(&mut buf, &[(1, "x"), (2, "x"), (3, "x")]);
         assert_eq!(buf.spilled_rows(), Some(1));
         buf.clear();
@@ -517,11 +488,7 @@ mod tests {
     #[test]
     fn a_spilled_batch_closes_each_group_on_its_own_last_row() {
         let d = tempfile::tempdir().expect("dir");
-        let mut buf = TxBuffer::with_caps(
-            SourceType::Mssql,
-            Some(d.path().to_path_buf()),
-            (3, usize::MAX),
-        );
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (3, usize::MAX));
         fill(
             &mut buf,
             &[(1, "a"), (2, "a"), (3, "b"), (4, "c"), (5, "c"), (6, "d")],
@@ -544,7 +511,7 @@ mod tests {
     /// An unspilled batch closes every run in memory.
     #[test]
     fn an_unspilled_batch_closes_every_run_in_memory() {
-        let mut buf = TxBuffer::with_caps(SourceType::Mssql, None, (10, usize::MAX));
+        let mut buf = TxBuffer::with_caps(&TERMS, None, (10, usize::MAX));
         fill(&mut buf, &[(1, "a"), (2, "a"), (3, "b")]);
         let (head, tail) = buf.close_groups(decode_event, &"b").expect("close");
         assert!(tail.is_none());
@@ -604,11 +571,7 @@ mod tests {
     #[test]
     fn replay_drops_the_tail_after_its_last_row_and_not_before() {
         let d = tempfile::tempdir().expect("dir");
-        let mut buf = TxBuffer::with_caps(
-            SourceType::Mysql,
-            Some(d.path().to_path_buf()),
-            (1, usize::MAX),
-        );
+        let mut buf = TxBuffer::with_caps(&TERMS, Some(d.path().to_path_buf()), (1, usize::MAX));
         fill(&mut buf, &[(1, "x"), (2, "x"), (3, "x"), (4, "x")]);
         let (_, mut tail) = buf
             .close_transaction(&Position::new(json!({ "lsn": "c" })), &"c")
@@ -627,15 +590,22 @@ mod tests {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
-    use crate::config::SourceType;
+
+    const TERMS: TxTerms = TxTerms {
+        tag: "eng",
+        subject: "one unit of work",
+        unit: "unit",
+        label: "eng-unit",
+        repeats: "",
+    };
 
     /// Past the row cap or the byte cap: one code, usage, exit 1; under both: fine.
     #[test]
     fn a_transaction_past_the_buffer_caps_is_refused_by_code() {
-        let err = check_tx_buffer_caps(SourceType::Postgres, 11, 0, (10, 1 << 30)).unwrap_err();
+        let err = check_tx_buffer_caps(&TERMS, 11, 0, (10, 1 << 30)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE", 1);
-        let err = check_tx_buffer_caps(SourceType::Mysql, 1, 2048, (10, 1024)).unwrap_err();
+        let err = check_tx_buffer_caps(&TERMS, 1, 2048, (10, 1024)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE", 1);
-        assert!(check_tx_buffer_caps(SourceType::Mysql, 1, 1, (10, 1024)).is_ok());
+        assert!(check_tx_buffer_caps(&TERMS, 1, 1, (10, 1024)).is_ok());
     }
 }

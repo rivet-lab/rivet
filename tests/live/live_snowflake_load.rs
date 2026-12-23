@@ -1,7 +1,6 @@
 //! `rivet load` into Snowflake, graded by the rig's DuckDB reader: the loader talks to the SQL API, the reader is an ADBC driver.
 
 use crate::common::*;
-use rivet::config::SourceType;
 
 /// `rivet load` must succeed.
 fn load_ok(rig: &Rig) {
@@ -51,6 +50,7 @@ fn a_full_load_that_fails_keeps_the_last_table(e: SqlEngine) {
     let Some(sf) = SfLive::from_env("sf_keep") else {
         return;
     };
+    let _driven = Driven::stack(e.source_type());
     e.alive();
     let (table, _guard) = e.create(
         "sf_keep",
@@ -335,20 +335,14 @@ fn snowflake_load_refuses_a_table_it_did_not_load_on_every_attempt_mysql() {
     a_load_refuses_a_table_it_did_not_load_on_every_attempt(SqlEngine::Mysql);
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
-
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn snowflake_full_load_that_fails_keeps_the_last_table_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_full_load_that_fails_keeps_the_last_table(sql(SourceType::Postgres))
+#[ignore = "live: requires docker compose stand"]
+fn snowflake_full_load_that_fails_keeps_the_last_table() {
+    a_full_load_that_fails_keeps_the_last_table(SqlEngine::Pg);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
-fn snowflake_full_load_that_fails_keeps_the_last_table_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_full_load_that_fails_keeps_the_last_table(sql(SourceType::Mysql))
+#[ignore = "live: requires docker compose stand"]
+fn snowflake_full_load_of_a_mysql_table_that_fails_keeps_the_last_table() {
+    a_full_load_that_fails_keeps_the_last_table(SqlEngine::Mysql);
 }
-
-// @generated end

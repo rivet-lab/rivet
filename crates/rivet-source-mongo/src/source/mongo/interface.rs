@@ -24,6 +24,10 @@ impl EngineInterface for MongoEngine {
         SourceType::Mongo
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &MongoEngine
+    }
+
     fn init(&self) -> crate::source::init::InitEngine {
         super::init::answers()
     }

@@ -43,13 +43,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from dev.pytools import contract_cells, generated_regions  # noqa: E402
+from dev.pytools import generated_regions  # noqa: E402
 from dev.pytools.cycle_matrix import TARGET_TABLE, variants  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, source_keys  # noqa: E402
 from dev.pytools.ledger_cells import ledger_axis, row_cells, varies_over_nothing  # noqa: E402
 from dev.pytools.workspace import product_src  # noqa: E402
 
-BEGIN = generated_regions.CONTRACT
+BEGIN = generated_regions.SCENARIO_LIVE
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", ":(glob)crates/*/tests/**", "dev/")
@@ -781,9 +781,9 @@ def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:
         self_test()
         return 0
-    tied = contract_cells.stale(ROOT)
+    tied = generated_regions.foreign(ROOT, {})
     if tied:
-        print(f"a generated region is not its generator's output, so it is not left out of any count: {tied}", file=sys.stderr)
+        print(f"a generated region is no generator's, so it is not left out of any count: {tied}", file=sys.stderr)
         return 1
     numbers, detail = measure()
     if argv == ["--detail"]:

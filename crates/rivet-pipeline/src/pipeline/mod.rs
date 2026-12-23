@@ -119,11 +119,11 @@ fn test_engine(
 ) -> &'static dyn crate::source::engine_interface::EngineInterface {
     use crate::config::SourceType;
     use crate::source::engine_interface::ReadsNothing;
-    static POSTGRES: ReadsNothing = ReadsNothing(SourceType::Postgres);
-    static MYSQL: ReadsNothing = ReadsNothing(SourceType::Mysql);
-    static MSSQL: ReadsNothing = ReadsNothing(SourceType::Mssql);
-    static ORACLE: ReadsNothing = ReadsNothing(SourceType::Oracle);
-    static MONGO: ReadsNothing = ReadsNothing(SourceType::Mongo);
+    static POSTGRES: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
+    static MYSQL: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mysql));
+    static MSSQL: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mssql));
+    static ORACLE: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Oracle));
+    static MONGO: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mongo));
     match source_type {
         SourceType::Postgres => &POSTGRES,
         SourceType::Mysql => &MYSQL,

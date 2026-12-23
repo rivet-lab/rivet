@@ -183,7 +183,7 @@ fn cell_type_name(c: &ColumnData<'_>) -> String {
 use crate::error::Result;
 use crate::types::kind::CommonKind;
 use crate::types::{
-    ColumnOverrides, NanosSource, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
+    ColumnOverrides, RivetType, SourceColumn, TimeUnit as RivetTimeUnit, TypeMapping,
     build_arrow_field, resolve_column, timestamp_nanos_or_refuse,
 };
 
@@ -263,7 +263,7 @@ fn no_mapping(ct: ColumnType) -> RivetType {
 /// Map a SQL Server column type to its `RivetType`.
 pub(super) fn mssql_type_to_rivet(col: &Column, overrides: &ColumnOverrides) -> Result<RivetType> {
     resolve_column(
-        crate::config::SourceType::Mssql,
+        &super::MssqlEngine,
         overrides,
         col.name(),
         &format!("{:?}", col.column_type()).to_lowercase(),
@@ -529,17 +529,31 @@ fn first_timestamp_scale(idx: usize, rows: &[Row]) -> Option<u8> {
     })
 }
 
+/// The engine name a SQL Server nanosecond refusal starts with.
+const NANOS_LABEL: &str = "mssql";
+
+/// The closing clause of a nanosecond refusal: the leg SQL Server admits `text` on.
+const NANOS_TEXT_SCOPE: &str = " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
+     the baseline leg and on a stream-only export alike); a `mode: cdc` export declares \
+     `timestamp` or `timestamp_tz`.";
+
+/// The closing clause over a `datetimeoffset`, which also says what `timestamp_tz` keeps.
+const OFFSET_NANOS_TEXT_SCOPE: &str = " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
+     the baseline leg and on a stream-only export alike). `timestamp_tz` keeps \
+     microseconds and drops a finer part silently; a `mode: cdc` export declares \
+     `timestamp_tz`.";
+
 /// The cell's nanoseconds, or the refusal worded for its type: a `datetimeoffset` loses its offset on a CDC stream, any other date-time does not.
 fn cell_nanos_or_refuse(row: &Row, idx: usize, dt: NaiveDateTime, column: &str) -> Result<i64> {
-    let source = match cell(row, idx) {
+    let text_scope = match cell(row, idx) {
         Some(ColumnData::DateTimeOffset(_)) => seeded!(
             "mssql-offset-nanos-refusal-advises-text",
-            NanosSource::Mssql,
-            NanosSource::MssqlOffset
+            NANOS_TEXT_SCOPE,
+            OFFSET_NANOS_TEXT_SCOPE
         ),
-        _ => NanosSource::Mssql,
+        _ => NANOS_TEXT_SCOPE,
     };
-    timestamp_nanos_or_refuse(dt, source, column)
+    timestamp_nanos_or_refuse(dt, NANOS_LABEL, text_scope, column)
 }
 
 /// The UTC instant of a `datetime2` / `datetimeoffset` cell, or a coded mismatch when the cell is neither.
@@ -2430,22 +2444,30 @@ mod error_code_tests {
             ColumnData::DateTime2(Some(dt2)),
             None,
         );
-        assert!(
-            plain.contains("`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike)"),
-            "{plain}"
-        );
+        let said = |held: &str| {
+            format!(
+                "mssql column 'v': mssql: column `v` holds {held}, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `v: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
+            )
+        };
         let offset = refusal(
             ColumnType::DatetimeOffsetn,
             ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2, 120))),
             Some("UTC"),
         );
-        assert!(
-            offset.ends_with(
-                "`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`."
-            ),
-            "{offset}"
+        assert_eq!(
+            plain,
+            format!(
+                "{} `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`.",
+                said("2300-01-01 00:00:00.000000100")
+            )
         );
-        assert!(!plain.contains("drops a finer part"), "{plain}");
+        assert_eq!(
+            offset,
+            format!(
+                "{} `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`.",
+                said("2300-01-01 00:00:00.000000100")
+            )
+        );
     }
 
     /// A native column (no `columns:` override) whose cell the builder cannot read is an internal stop, never a blame on the operator.

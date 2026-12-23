@@ -72,13 +72,14 @@ pub(crate) fn plan_batch_export(
     .map_err(missing_relation_of(export))?;
     #[expect(clippy::as_conversions)]
     refuse_mssql_datetime_text_in_a_cdc_baseline(
+        engines,
         probe.as_mut().map(|p| &mut **p as &mut dyn Source),
         config,
         export,
         &plan,
         |source| crate::plan::build::connect_source(engines.of, source),
     )?;
-    refuse_text_the_stream_renders_otherwise(config, export, &plan, probe, |source| {
+    refuse_text_the_stream_renders_otherwise(engines, config, export, &plan, probe, |source| {
         crate::plan::build::connect_source(engines.of, source)
     })?;
     let diags = crate::plan::validate_plan(&plan);
@@ -100,6 +101,7 @@ pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
 
 /// Refuses a CDC baseline leg that declares `text` over a SQL Server date-time: the leg delivers the server's own text, the change stream renders the same cell in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
 fn refuse_mssql_datetime_text_in_a_cdc_baseline(
+    engines: crate::source::engine_interface::Engines,
     probe: Option<&mut dyn Source>,
     config: &Config,
     export: &ExportConfig,
@@ -124,7 +126,7 @@ fn refuse_mssql_datetime_text_in_a_cdc_baseline(
     };
     refuse_mssql_datetime_text_declared(
         Some(parent),
-        source_type,
+        (engines.of)(source_type).types(),
         &detected,
         &plan.column_overrides,
     )
@@ -145,15 +147,16 @@ fn mssql_cdc_baseline_parent<'a>(
 /// The coded refusal for a SQL Server CDC baseline leg whose `overrides` declare text over a column of `detected` that is a date-time.
 fn refuse_mssql_datetime_text_declared(
     snapshot_parent: Option<&str>,
-    source_type: crate::config::SourceType,
+    types: &dyn crate::types::EngineTypes,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    let Some(parent) = mssql_cdc_baseline_parent(snapshot_parent, source_type, overrides) else {
+    let Some(parent) = mssql_cdc_baseline_parent(snapshot_parent, types.source_type(), overrides)
+    else {
         return Ok(());
     };
     crate::types::override_table::refuse_cdc_text_declaration(
-        crate::config::SourceType::Mssql,
+        types,
         crate::types::override_table::CdcLeg::Baseline(parent),
         detected,
         overrides,
@@ -162,6 +165,7 @@ fn refuse_mssql_datetime_text_declared(
 
 /// Refuses a CDC baseline leg that declares `text` over a column the server renders as text, which the change stream renders in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
 fn refuse_text_the_stream_renders_otherwise(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     plan: &ResolvedRunPlan,
@@ -186,7 +190,7 @@ fn refuse_text_the_stream_renders_otherwise(
         return Ok(());
     };
     refuse_cdc_text_declaration(
-        crate::config::SourceType::Postgres,
+        (engines.of)(config.source.source_type).types(),
         CdcLeg::Baseline(parent),
         &detected,
         &plan.column_overrides,
@@ -532,6 +536,33 @@ pub mod test_support {
         crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
     }
 
+    /// A nullable microsecond timestamp column `v` of the native type `native`.
+    pub fn dated(native: &str) -> crate::types::TypeMapping {
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        TypeMapping::from_source(
+            &SourceColumn::simple("v", native, true),
+            RivetType::Timestamp {
+                unit: TimeUnit::Microsecond,
+                timezone: None,
+            },
+        )
+    }
+
+    /// The overrides that declare `v` as `ty`.
+    pub fn declare(ty: crate::types::RivetType) -> crate::types::ColumnOverrides {
+        crate::types::ColumnOverrides::from([("v".to_string(), ty)])
+    }
+
+    /// The SQL Server CDC baseline text refusal of planning, for the tests over the real engine types.
+    pub fn mssql_baseline_text_refusal(
+        snapshot_parent: Option<&str>,
+        types: &dyn crate::types::EngineTypes,
+        detected: &[crate::types::TypeMapping],
+        overrides: &crate::types::ColumnOverrides,
+    ) -> Result<()> {
+        super::refuse_mssql_datetime_text_declared(snapshot_parent, types, detected, overrides)
+    }
+
     /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
     pub fn declared_text_leg(parent: &str) -> Result<(Config, ExportConfig)> {
         let mut config = one_export_config("postgres", "")?;
@@ -752,6 +783,7 @@ mod tests {
     fn a_baseline_leg_declaring_text_over_a_postgres_date_is_refused_with_the_remedy() {
         let config = one_export_config("postgres", "").unwrap();
         let err = refuse_text_the_stream_renders_otherwise(
+            crate::pipeline::TEST_ENGINES,
             &config,
             &stream_leg(&config),
             &declared_text_plan("d"),
@@ -780,7 +812,14 @@ mod tests {
         plan: &ResolvedRunPlan,
         connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
     ) -> Result<()> {
-        refuse_text_the_stream_renders_otherwise(config, export, plan, None, connect)
+        refuse_text_the_stream_renders_otherwise(
+            crate::pipeline::TEST_ENGINES,
+            config,
+            export,
+            plan,
+            None,
+            connect,
+        )
     }
 
     /// A source whose catalog describe fails with a connection string in the error.
@@ -846,6 +885,7 @@ mod tests {
             crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Date);
         let mut probe = probing(vec![mapping]);
         let err = refuse_text_the_stream_renders_otherwise(
+            crate::pipeline::TEST_ENGINES,
             &pg,
             &named_leg(&pg, "probe_refuses"),
             &declared_text_plan("d"),
@@ -855,6 +895,7 @@ mod tests {
         .expect_err("a date declared text, read on the held probe");
         assert!(format!("{err:#}").contains("export 'probe_refuses': column 'd'"));
         let admitted = refuse_text_the_stream_renders_otherwise(
+            crate::pipeline::TEST_ENGINES,
             &pg,
             &named_leg(&pg, "probe_warns"),
             &declared_text_plan("d"),
@@ -1018,70 +1059,6 @@ mod tests {
         );
     }
 
-    fn dated(native: &str) -> crate::types::TypeMapping {
-        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
-        TypeMapping::from_source(
-            &SourceColumn::simple("v", native, true),
-            RivetType::Timestamp {
-                unit: TimeUnit::Microsecond,
-                timezone: None,
-            },
-        )
-    }
-
-    fn declare(ty: crate::types::RivetType) -> crate::types::ColumnOverrides {
-        crate::types::ColumnOverrides::from([("v".to_string(), ty)])
-    }
-
-    /// A SQL Server CDC baseline leg that declares text over a date-time is refused by code naming the column and the type, for every date-time spelling the catalog returns.
-    #[test]
-    fn a_cdc_baseline_leg_declaring_text_over_a_sql_server_date_time_is_refused() {
-        use crate::config::SourceType::Mssql;
-        use crate::types::RivetType;
-        for (native, said) in [
-            ("datetime2", "`datetime2`"),
-            ("datetimeoffsetn", "`datetimeoffset`"),
-            ("datetimen", "`datetime or smalldatetime`"),
-            ("datetime", "`datetime`"),
-            ("datetime4", "`smalldatetime`"),
-        ] {
-            for text in [RivetType::Text, RivetType::String] {
-                let err = refuse_mssql_datetime_text_declared(
-                    Some("parent"),
-                    Mssql,
-                    &[dated(native)],
-                    &declare(text),
-                )
-                .unwrap_err();
-                crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-                let said_all = format!("{err:#}");
-                assert!(
-                    said_all.contains(&format!(
-                        "export 'parent': column 'v' is declared text over a {said} column"
-                    )),
-                    "{native}: {said_all}"
-                );
-                let want = match native {
-                    "datetime2" => Some("declare `v: timestamp` instead"),
-                    "datetimeoffsetn" => Some("declare `v: timestamp_tz` instead"),
-                    _ => None,
-                };
-                assert!(
-                    said_all.contains("Remove `v` from `columns:`"),
-                    "{native}: {said_all}"
-                );
-                assert_eq!(
-                    said_all.contains("1677-09-21..2262-04-11"),
-                    want.is_some(),
-                    "{native}: {said_all}"
-                );
-                if let Some(want) = want {
-                    assert!(said_all.contains(want), "{native}: {said_all}");
-                }
-            }
-        }
-    }
-
     /// Every neighbour of that refusal is admitted: a batch export, text over a text column, a nanosecond declaration, no declaration and another source.
     #[test]
     fn a_cdc_baseline_text_refusal_admits_its_neighbours() {
@@ -1094,7 +1071,13 @@ mod tests {
         };
         let dt = || [dated("datetime2")];
         let admit = |parent: Option<&str>, st, detected: &[crate::types::TypeMapping], o| {
-            refuse_mssql_datetime_text_declared(parent, st, detected, &o).is_ok()
+            refuse_mssql_datetime_text_declared(
+                parent,
+                (crate::pipeline::TEST_ENGINES.of)(st).types(),
+                detected,
+                &o,
+            )
+            .is_ok()
         };
         assert!(admit(None, Mssql, &dt(), text()), "batch export");
         assert!(
@@ -1150,6 +1133,7 @@ mod tests {
             let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let mut src = counting(std::sync::Arc::clone(&reads), vec![dated("datetime2")]);
             let out = refuse_mssql_datetime_text_in_a_cdc_baseline(
+                crate::pipeline::TEST_ENGINES,
                 Some(&mut src),
                 config,
                 export,
@@ -1170,8 +1154,15 @@ mod tests {
         let (out, reads) = run(&mssql, &leg, &bare);
         assert!(out.is_ok() && reads == 0, "no override reads nothing");
         assert!(
-            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, unreachable)
-                .is_ok(),
+            refuse_mssql_datetime_text_in_a_cdc_baseline(
+                crate::pipeline::TEST_ENGINES,
+                None,
+                &mssql,
+                &leg,
+                &plan,
+                unreachable
+            )
+            .is_ok(),
             "no catalog admits"
         );
     }
@@ -1186,8 +1177,15 @@ mod tests {
         plan.column_overrides = declare(RivetType::Text);
         let leg = named_leg(&mssql, "mssql_no_probe");
         assert!(
-            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, unreachable)
-                .is_ok()
+            refuse_mssql_datetime_text_in_a_cdc_baseline(
+                crate::pipeline::TEST_ENGINES,
+                None,
+                &mssql,
+                &leg,
+                &plan,
+                unreachable
+            )
+            .is_ok()
         );
         let said = warnings_of("mssql_no_probe");
         assert_eq!(said.len(), 1, "{said:?}");
@@ -1199,6 +1197,7 @@ mod tests {
         let mut held = describe_fails();
         assert!(
             refuse_mssql_datetime_text_in_a_cdc_baseline(
+                crate::pipeline::TEST_ENGINES,
                 Some(&mut held),
                 &mssql,
                 &leg,
@@ -1229,14 +1228,20 @@ mod tests {
         });
         let leg = named_leg(&mssql, "mssql_nanos_only");
         assert!(
-            refuse_mssql_datetime_text_in_a_cdc_baseline(None, &mssql, &leg, &plan, |_| panic!(
-                "no text declaration opens no connection"
-            ))
+            refuse_mssql_datetime_text_in_a_cdc_baseline(
+                crate::pipeline::TEST_ENGINES,
+                None,
+                &mssql,
+                &leg,
+                &plan,
+                |_| panic!("no text declaration opens no connection")
+            )
             .is_ok()
         );
         assert!(warnings_of("mssql_nanos_only").is_empty());
         plan.column_overrides = declare(RivetType::Text);
         let err = refuse_mssql_datetime_text_in_a_cdc_baseline(
+            crate::pipeline::TEST_ENGINES,
             None,
             &mssql,
             &named_leg(&mssql, "mssql_reconnects"),

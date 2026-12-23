@@ -107,11 +107,11 @@ exclude_re = [
     # containers read the directory they bind-mount (from a worktree the mysql and
     # mssql legs abort on that guard, so a proof run there covers postgres only —
     # which is what the first pass at this entry wrongly generalised from):
-    #   * parallel  — `parallel_chunked_crash_after_chunk_complete_resume_
-    #     finishes_with_no_duplicates` × {postgres, mysql, mssql}: 3 passed ->
+    #   * parallel  — `parallel_range_crash_resume_checkpoint_<engine>`
+    #     (then one hand test per engine) × {postgres, mysql, mssql}: 3 passed ->
     #     3 FAILED with the body stubbed to `Ok(())`;
-    #   * sequential — `chunked_crash_after_first_chunk_complete_resume_finishes_
-    #     export` × the same three: 3 passed -> 3 FAILED, and 3 passed again on
+    #   * sequential — `range_crash_after_commit_resume_checkpoint_<engine>`
+    #     (the same) × the same three: 3 passed -> 3 FAILED, and 3 passed again on
     #     revert (a clean tree confirmed, so the red is the stub and not drift).
     # The oracle is the destination re-read through DuckDB, not rivet's own exit
     # status or summary — so "success with nothing exported" cannot pass as an
@@ -604,9 +604,6 @@ exclude_re = [
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with true in MssqlSource::described_nullable$",
     # 2026-12-12: the `seeded!(.., true, false)` match guard is `false` in the shipped build, so the stub to false is the code as shipped; dev/seeded/recall.py grades the switch; closes never.
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with false in MssqlSource::described_nullable$",
-    # 2026-12-12: Source::source_type of the Oracle and SQL Server sources, run by hand with the stub None, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (`the engine it reads`); closes never.
-    "^crates/rivet-source-oracle/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::source_type -> .* with None$",
-    "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::source_type -> .* with None$",
     # 2026-12-12: the Oracle and SQL Server sources' own reads of the live server, run by hand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (introspect_for_chunking, export, query_scalar) and the same cell, which also runs the bounded scalar read (query_scalar_within, all four); closes never.
     "^crates/rivet-source-oracle/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",

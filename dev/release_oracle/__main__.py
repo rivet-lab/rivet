@@ -35,7 +35,7 @@ PHASE ORDER IS LOAD-BEARING, not cosmetic:
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import argparse
 import os
@@ -75,6 +75,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    prebuilt,
     properties,
     property_no_secret_in_output,
     readiness,
@@ -85,9 +86,11 @@ from . import (
     skip_census,
     stand_health,
     stand_images,
+    stand_needs,
     state_parity,
     tls_downgrade,
     upgrade,
+    upgrade_matrix,
     warehouse_layout,
 )
 
@@ -203,18 +206,27 @@ def verify_seeded_recall(led: Ledger, enabled: bool, half: str = "") -> None:
         return
     from dev.seeded import recall as seeded
 
-    rows = seeded.parse_manifest(read_yaml(seeded.MANIFEST))
-    if not half:
-        seeded.recall(led, rows)
-        return
-    names = sorted({r.seed for r in rows})
-    mine = half_seeds(half)
-    if half == HOSTED or not mine:
+    rows, complete = gate_seed_rows(half)
+    if not rows:
         led.skipped("-", "harness", "seeded_recall", "-",
                     f"seeded-defect recall: the {half} half runs none of its seeds here; the hosted ones run in the Nightly Recall workflow (one verdict per sha)",
                     cause=SkipCause.DESIGN)
         return
-    seeded.recall(led, seeded.select(rows, ",".join(mine), ""), complete=mine == names)
+    seeded.recall(led, rows, complete=complete)
+
+
+def gate_seed_rows(half: str) -> tuple[list, bool]:
+    """(rows, whether they are every seed) the gate's recall grades under `half`; no rows where that half runs none."""
+    from dev.seeded import recall as seeded
+
+    rows = seeded.parse_manifest(read_yaml(seeded.MANIFEST))
+    if not half:
+        return rows, True
+    names = sorted({r.seed for r in rows})
+    mine = half_seeds(half)
+    if half == HOSTED or not mine:
+        return [], False
+    return seeded.select(rows, ",".join(mine), ""), mine == names
 
 
 def verify_seeded_platform_rows(led: Ledger) -> None:
@@ -223,6 +235,24 @@ def verify_seeded_platform_rows(led: Ledger) -> None:
 
     rows = seeded.platform_rows(seeded.parse_manifest(read_yaml(seeded.MANIFEST)))
     seeded.recall(led, rows, complete=False, owed_fails=True)
+
+
+def ask_stand(ns: argparse.Namespace) -> stand_needs.Answer:
+    """The servers this run's stages, cells, seeded rows and URL variables need, asked before the first cell."""
+    from dev.seeded import recall as seeded
+
+    if ns.island:
+        rows = seeded.platform_rows(seeded.parse_manifest(read_yaml(seeded.MANIFEST))) if island_runs(ns, SEEDED_SHARE) else []
+    else:
+        rows = gate_seed_rows(ns.half)[0] if ns.with_seeded_recall else []
+    state_url = ns.state_url or os.environ.get("RIVET_GATE_STATE_URL", "")
+    env, again = live_modules.live_modules_env(ns.state_url or os.environ.get("RIVET_CDC_STATE_URL") or state_url)
+    picked, opened = stand_needs.needs_of(
+        selected_stages(ns, gate_stages(ns)), build=build_stages(ns, {}),
+        live_parts={LIVE_DEVBOX_STAGE: (DEVBOX, None), LIVE_HOSTED_STAGE: (HOSTED, live_shard(ns))},
+        engines=live_modules.engines_arg(ns.engines), seed_cells=seeded.live_cells(rows), state_url=state_url,
+        replicas=not ns.without_replica_topologies)
+    return stand_needs.ask(stand_needs.gate_nextest, env, picked, opened, again=again[1] if again else None)
 
 
 def gate_config(ns: argparse.Namespace) -> dict:
@@ -241,6 +271,7 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
     from .core import FULL_GATE, HOSTED_SHARD_GATE, REDUCED_GATE, half_gate
     reduced = (ns.engines or ns.versions or ns.no_cloud or ns.latest_only or ns.no_clean or ns.fast_clean
                or ns.without_prev_release_comparison or ns.without_replica_topologies
+               or (ns.prebuilt and live_shard(ns) is None)
                or (config or gate_config(ns)) != CANONICAL_CONFIG)
     if reduced:
         return REDUCED_GATE
@@ -299,25 +330,33 @@ def make_gate_argv(target: str) -> list[str] | None:
     return call.group(1).split() if call else None
 
 
-def _nightly_gate_stages_self_test() -> None:
-    """No part of the Nightly Gate that runs the per-run gate selects a stage the table places in the devbox half."""
-    import yaml
-
+def devbox_stages_of_parts(parts: Sequence[Mapping[str, object]]) -> dict[str, list[str]]:
+    """The devbox-half stages each part that runs the per-run gate selects, by part name; an island part is not read."""
     from .halves import STAGE_HALF
 
-    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
-    ran = 0
-    for part in wf["jobs"]["part"]["strategy"]["matrix"]["part"]:
-        argv = make_gate_argv(part["target"])
+    found: dict[str, list[str]] = {}
+    for part in parts:
+        argv = make_gate_argv(str(part["target"]))
         if argv is None or "--island" in argv:
             continue
-        ran += 1
         names = stage_names(argv)
         assert names, f"Nightly Gate part {part['name']} (make {part['target']}) selects no stage"
-        devbox = [n for n in names if STAGE_HALF[n] == DEVBOX]
-        assert not devbox, f"Nightly Gate part {part['name']} (make {part['target']}) runs devbox-half stages on a hosted runner: {devbox}"
-    assert ran, "no part of the Nightly Gate runs the per-run gate"
-    print(f"self-test ok: {ran} Nightly Gate part(s) run the per-run gate and select no devbox-half stage")
+        found[str(part["name"])] = [n for n in names if STAGE_HALF[n] == DEVBOX]
+    return found
+
+
+def _nightly_gate_stages_self_test() -> None:
+    """No part of the Nightly Gate selects a stage the table places in the devbox half; a planted part that runs the whole gate is caught."""
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
+    parts = wf["jobs"]["part"]["strategy"]["matrix"]["part"]
+    assert parts, "the Nightly Gate has no part"
+    planted = devbox_stages_of_parts([*parts, {"name": "planted", "target": "release-oracle-full"}])
+    assert planted.pop("planted"), "a planted part that runs the whole gate selects no devbox-half stage"
+    bad = {name: stages for name, stages in planted.items() if stages}
+    assert not bad, f"Nightly Gate parts run devbox-half stages on a hosted runner: {bad}"
+    print(f"self-test ok: {len(parts)} Nightly Gate part(s) select no devbox-half stage; a planted whole-gate part is caught")
 
 
 def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str]) -> list[str]:
@@ -421,7 +460,11 @@ def _gate_kind_self_test() -> None:
             assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/3"])) == HOSTED_SHARD_GATE, f"slice {i}/3 does not write the slice record kind"
         assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
         workflow = (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text()
-        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES"' in workflow, "the hosted workflow does not run the graded target"
+        taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64]
+        assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256"' in workflow, "the hosted workflow does not run the graded target"
+        assert gate_kind(parse_args([*hosted, "--live-shard", "1/3", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
+        for argv in (full, argv_of("release-oracle-island"), hosted):
+            assert gate_kind(parse_args([*argv, "--hosted", *taken])) == REDUCED_GATE, f"a binary built elsewhere still makes a tag record: {argv}"
         _switch_is_recorded_knob_check(GRADING_KNOBS)
         _narrowed_run_has_no_tag_self_test(argv_of("release-oracle-full"))
         assert "--island" not in argv_of("release-oracle-full") and "--island" in argv_of("release-oracle-island")
@@ -862,7 +905,6 @@ def _lanes_self_test() -> None:
                    ("oracle", "scn", "batch", Status.INFRA, "scn cell raised RuntimeError: cell blew up")], got
 
     # The gate's own URLs (Makefile GATE_ENV): nine servers; Oracle's batch, resume-load and CDC cells share one.
-    from . import upgrade_matrix
     urls = {"RIVET_ORACLE_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
             "RIVET_ORACLE_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
             "RIVET_ORACLE_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
@@ -1104,6 +1146,7 @@ def _stages_self_test() -> None:
     _halves_self_test()
     _nightly_gate_stages_self_test()
     _nightly_island_parts_self_test()
+    prebuilt.self_test()
     release_path.hygiene_self_test()
     property_no_silent_null.self_test()
     property_no_silent_null_grants.self_test()
@@ -1206,7 +1249,7 @@ def _stand_down_self_test() -> None:
         since = book.mark()
         led = led_of()
         with contextlib.redirect_stdout(io.StringIO()):
-            scenarios._module_red(led, "s", "leg", "t_dead", "live test requires Postgres reachable on 127.0.0.1:5433.", Path("x.log"), since)
+            scenarios._module_red(led, "s", "leg", "t_dead", "RIVET-STAND-DOWN postgres-state: live test requires Postgres reachable on 127.0.0.1:5433.", Path("x.log"), since)
             scenarios._module_red(led, "s", "leg", "t_panic", "assertion failed: rows == 3", Path("x.log"), since)
             scenarios._module_red(led, "s", "leg", "t_oracle", "oracle error: dev/release_oracle/rig_oracle.py grade exited exit status: 1", Path("x.log"), since)
         assert [c.status for c in led.cells] == [Status.INFRA, Status.FAIL, Status.INFRA], \
@@ -1387,6 +1430,7 @@ def _self_test() -> int:
     failure.self_test()
     stand_disk.self_test()
     stand_health.self_test()
+    stand_needs.self_test()
     stand_images.self_test()
     stand_memory.self_test()
     stand_stacks.self_test()
@@ -1397,8 +1441,9 @@ def _self_test() -> int:
         "only slice 0 of the hosted half may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    assert "readiness.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
-        "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
+    steps = [inspect.getsource(main).find(step) for step in ("readiness.preflight(halves=run_halves(ns))", "stand = ask_stand(ns)", "led = Ledger()")]
+    assert -1 < steps[0] < steps[1] < steps[2], \
+        "the gate must bring up the profiles of the run's halves, then ask the servers the run needs, before any cell"
     started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
@@ -1415,7 +1460,8 @@ def _self_test() -> int:
     assert rc == 1 and sunk.verdict() == "STAND-INVALID" and "STAND-INVALID" in said.getvalue() \
         and "NOT RELEASABLE" not in said.getvalue(), "a run whose disk filled reports the stand, not product reds"
     import inspect
-    assert "readiness.watchdog(state_url)" in inspect.getsource(main), "the gate runs the stand watchdog with the run's state URL"
+    assert "readiness.watchdog(state_url, needed=stand.containers)" in inspect.getsource(main), \
+        "the gate runs the stand watchdog with the run's state URL and needed containers"
     for answer, expect in (("57P03 recovery", "STAND-INVALID"), ("", "NOT RELEASABLE")):
         led = Ledger(colour=False)
         led._buf = []
@@ -1517,13 +1563,6 @@ def _self_test() -> int:
     why = nextest_grading_error()
     assert why is None, why
     print("self-test ok: a FAIL + LEAK line is a failure, a LEAK line a pass, SLOW is not final")
-    # A Rig cell whose local service is down is a SKIP naming it, and needs no cloud.
-    from .shared_state import run_rig_tests
-    probe = Ledger(colour=False)
-    run_rig_tests(probe, "probe", ("t",), cell=str, msg=str, cloud=False, services=(("nothing", 1),))
-    skipped = [c for c in probe.cells if c.status == Status.SKIP]
-    assert len(probe.cells) == 1 and skipped and "nothing (:1)" in skipped[0].detail, probe.cells
-    print("self-test ok: a Rig cell with a service down SKIPs naming it, without cloud prerequisites")
     from .core import nextest_filter, test_passed
     assert test_passed("t", {"m::t"}) and not test_passed("t", {"m::at", "m::t_x"}), "suffix match"
     assert nextest_filter(["t"]) == "test(/(^|::)t$/)"
@@ -2042,8 +2081,6 @@ def _self_test() -> int:
 
     state_parity_duckdb._self_test()
     print("self-test ok: state parity excludes surrogate keys by rule and compares a reference by content")
-    from . import upgrade_matrix
-
     upgrade_matrix._self_test()
     upgrade._self_test()
     skip_census._self_test()
@@ -2170,6 +2207,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "dependency recompile. NOT a cache: no external keying heuristic can "
                          "return a stale artifact. The tag verdict should still use the full "
                          "clean (default); this is for fast pre-tag hunt passes.")
+    ap.add_argument("--prebuilt", default="", metavar="FILE",
+                    help="grade the binary another job of this workflow built from this commit with `prebuilt build` instead of building it "
+                         "(hosted runs only; alone it is no record a tag reads, except in a slice of the hosted half)")
+    ap.add_argument("--prebuilt-sha256", default="", metavar="HEX", help="the SHA-256 that job reported for --prebuilt; another file is refused")
     ap.add_argument("--state-url", default="",
                     help="state backend for EVERY cell (default: SQLite beside each config). "
                          "A gate pass grades ONE backend; run it twice to grade both.")
@@ -2189,12 +2230,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             ap.error(str(e))
         if ns.half != HOSTED:
             ap.error("--live-shard slices the hosted half: it needs --half hosted")
+    if (ns.prebuilt or ns.prebuilt_sha256) and not (ns.prebuilt and ns.prebuilt_sha256 and ns.hosted):
+        ap.error("--prebuilt FILE, --prebuilt-sha256 HEX and --hosted go together")
+    if ns.prebuilt and (ns.no_clean or ns.fast_clean):
+        ap.error("--prebuilt builds nothing: --no-clean and --fast-clean do not apply")
     if ns.bless_local:
         ns.no_cloud = True
     return ns
 
 
-def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
+def clean_tree_and_build(led: Ledger, *, fast: bool = False, handed: tuple[str, str] | None = None) -> bool:
     """Step ZERO: gate a binary built from nothing.
 
     A release must be graded on a tree with no history in it. `cargo package`
@@ -2219,6 +2264,9 @@ def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
     can hand back a stale object — it is cargo's normal, sound incremental build
     with the one known liar deleted. The full clean stays the default for the tag
     verdict; `fast` is for the fast pre-tag hunt passes.
+
+    `handed=(FILE, SHA256)` takes the binary another job built with this same function
+    from the same commit (`prebuilt.build`), by its hash and its commit stamp.
     """
     led.phase("Clean tree — the gate builds the binary it grades")
     for stale in ("/tmp/rivet_conc", "/tmp/rivet_iso", "/tmp/rivet_sweep", "/tmp/rivet_cdc_sweep"):
@@ -2230,6 +2278,13 @@ def clean_tree_and_build(led: Ledger, *, fast: bool = False) -> bool:
     # coverage profiles keep their caches (cargo's fingerprints grade them honestly,
     # and wiping them cost every later cargo stage a cold build).
     shutil.rmtree(target_dir() / "package", ignore_errors=True)
+    if handed:
+        if why := prebuilt.adopt(Path(handed[0]), handed[1]):
+            led.failed("-", "-", "clean_tree", "-", f"clean tree: the prebuilt binary is refused: {why}")
+            return False
+        led.passed("-", "-", "clean_tree", "-",
+                   f"clean tree: release profile + target/package removed and the binary the build job built from nothing at this commit taken by its SHA-256 {handed[1]} ({rivet_bin()})")
+        return True
     if not fast and not run(["cargo", "clean", "--release"], cwd=ROOT, timeout=600).ok:
         led.failed("-", "-", "clean_tree", "-",
                    "clean tree: `cargo clean --release` failed — the gate cannot vouch for "
@@ -2272,6 +2327,8 @@ class Stage:
     needs: frozenset[str]
     uses: frozenset[str] = frozenset()
     keys: str = ""
+    #: The stand services the stage's own Python opens; what its cells open they declare themselves.
+    servers: tuple[str, ...] = ()
 
     def conflicts(self, other: "Stage") -> bool:
         """Whether the two may not overlap: one measures, or one holds what the other holds or uses."""
@@ -2375,9 +2432,10 @@ def island_functions(table: Sequence[Stage]) -> frozenset[str]:
 
 def build_stages(ns: argparse.Namespace, built: dict) -> list[Stage]:
     """The clean build and what only waits beside it."""
-    build = [Stage("clean tree", lambda led: built.update(ok=clean_tree_and_build(led, fast=ns.fast_clean)),
+    build = [Stage("clean tree", lambda led: built.update(ok=clean_tree_and_build(
+        led, fast=ns.fast_clean, handed=(ns.prebuilt, ns.prebuilt_sha256) if ns.prebuilt else None)),
                    frozenset({CARGO}))] if not ns.no_clean else []
-    return [*build, Stage("object stores", start_stores, frozenset({"the object-store fakes"}))]
+    return [*build, Stage("object stores", start_stores, frozenset({"the object-store fakes"}), servers=("minio", "fake-gcs", "azurite"))]
 
 
 def gate_stages(ns: argparse.Namespace) -> list[Stage]:
@@ -2389,25 +2447,30 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         src_url=os.environ.get("RIVET_CONC_SRC_URL", "postgresql://rivet:rivet@localhost:5432/rivet"),
     )
 
-    def serial(name: str, run: Callable[[Ledger], None]) -> Stage:
-        return Stage(name, run, SERIAL)
+    def serial(name: str, run: Callable[[Ledger], None], *servers: str) -> Stage:
+        return Stage(name, run, SERIAL, servers=servers)
 
-    def measured(name: str, run: Callable[[Ledger], None], keys: str) -> Stage:
-        return Stage(name, run, frozenset({ALONE}), keys=keys)
+    def measured(name: str, run: Callable[[Ledger], None], keys: str, *servers: str) -> Stage:
+        return Stage(name, run, frozenset({ALONE}), keys=keys, servers=servers)
 
     def warehouse(name: str, run: Callable[[Ledger], None]) -> Stage:
         # Four nextest runs side by side since 2026-09: each waits on its own BigQuery dataset.
         return Stage(name, run, frozenset({f"the BigQuery dataset of {name}"}), SERIAL)
 
+    at = stand_needs.entries_at
+    nsn = at(*property_no_silent_null.STAND.values(), *property_no_silent_null.SPATIAL_STANDS)
+    state_and_source = ("postgres", "postgres-state")
+
     table = [
         # FIRST: it reads the committed lock, which any later cargo command reconciles.
         Stage("release build path", lambda led: release_path.verify_release_build_path(led), frozenset({CARGO})),
         Stage("release hygiene", lambda led: release_path.verify_release_hygiene(led), frozenset({CARGO})),
-        serial("state migrations", lambda led: scenarios.verify_state_migrations(led)),
+        serial("state migrations", lambda led: scenarios.verify_state_migrations(led), "postgres"),
         serial("network faults", lambda led: scenarios.verify_network_faults(led)),
         serial("tls required", lambda led: scenarios.verify_tls_required(led)),
-        serial("tls downgrade", lambda led: tls_downgrade.verify_tls_downgrade_refused(led)),
-        serial("no_secret_in_output", lambda led: property_no_secret_in_output.verify_credential_never_reaches_a_sink(led)),
+        serial("tls downgrade", lambda led: tls_downgrade.verify_tls_downgrade_refused(led), *sorted({case[1] for case in tls_downgrade.CASES})),
+        serial("no_secret_in_output", lambda led: property_no_secret_in_output.verify_credential_never_reaches_a_sink(led),
+               *property_no_secret_in_output.SCHEME, "fake-gcs"),
         serial("auth", lambda led: scenarios.verify_auth(led)),
         serial("cdc standby", lambda led: scenarios.verify_cdc_standby(led)),
         serial("coverage matrices", lambda led: scenarios.verify_coverage_matrices(led)),
@@ -2418,48 +2481,54 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial(REPLICA_STAGE, lambda led: scenarios.verify_replica_read(led)),
         serial("pool e2e", lambda led: scenarios.verify_pool_e2e(led)),
         serial("pool split", lambda led: scenarios.verify_pool_split(led)),
-        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led)),
-        serial("transient retry", lambda led: failure.verify_transient_retry_exact(led)),
+        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led), "postgres", "mongo"),
+        serial("transient retry", lambda led: failure.verify_transient_retry_exact(led), "postgres", "toxiproxy"),
         serial("batch resume", lambda led: scenarios.verify_batch_resume(led)),
         serial("partition footer", lambda led: scenarios.verify_partition_footer(led)),
         serial("audit suspects", lambda led: scenarios.verify_audit_suspects(led)),
         serial("cdc harm", lambda led: scenarios.verify_cdc_harm(led)),
         serial("session state", lambda led: scenarios.verify_session_state(led)),
-        serial("no silent null", lambda led: property_no_silent_null.verify_no_silent_null(led)),
-        serial("no silent null grants", lambda led: property_no_silent_null_grants.verify_no_silent_null_grants(led)),
-        serial("no silent null cdc", lambda led: property_no_silent_null_cdc.verify_no_silent_null_cdc(led)),
-        serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led)),
+        serial("no silent null", lambda led: property_no_silent_null.verify_no_silent_null(led), *nsn),
+        serial("no silent null grants", lambda led: property_no_silent_null_grants.verify_no_silent_null_grants(led),
+               *at(property_no_silent_null_grants.CDC_URL)),
+        serial("no silent null cdc", lambda led: property_no_silent_null_cdc.verify_no_silent_null_cdc(led),
+               *at(*property_no_silent_null_cdc.CDC_STAND.values())),
+        serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led),
+               *nsn, *at(property_no_silent_null_load.CH_URL, property_no_silent_null_load.GCS)),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
-        serial("cdc differential", lambda led: cdc.verify_cdc_differential(led)),
+        serial("cdc differential", lambda led: cdc.verify_cdc_differential(led),
+               *at(*(property_no_silent_null_cdc.CDC_STAND[e] for e in cdc.DIFFERENTIAL_ENGINES))),
         measured("release regression", regression.verify_release_regression, r"^release regression"),
         # The offline battery under llvm-cov compiles and reads no server; the upgrade cells wait on servers and BigQuery.
         Stage("live-only coverage", lambda led: scenarios.verify_live_only_coverage(led), frozenset({CARGO})),
-        Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND})),
-        Stage("upgrade from a field state", lambda led: field_state.verify_upgrade_from_field_state(led), frozenset({STAND})),
-        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)"),
+        Stage("upgrade continuity", lambda led: upgrade.verify_upgrade_continuity(led), frozenset({STAND}), servers=at(upgrade_matrix.CH_URL)),
+        Stage("upgrade from a field state", lambda led: field_state.verify_upgrade_from_field_state(led), frozenset({STAND}),
+              servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
         measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
-        measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay"),
+        measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         measured("flat rss", guarantees.verify_flat_rss, r"^flat-rss\["),
-        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: "),
+        measured("no silent null full", property_no_silent_null.verify_no_silent_null_full, r"\] full: ", *nsn),
         measured("memory within budget", memory_within_budget.verify_memory_within_budget, memory_within_budget.KEYS),
         serial("byte-identical parts", lambda led: guarantees.verify_byte_identical_parts(led)),
-        serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state)),
+        serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
         warehouse("warehouse layout", lambda led: warehouse_layout.verify_warehouse_layout(led)),
         warehouse("init delta", lambda led: init_delta.verify_init_delta(led)),
         warehouse("partner shape", lambda led: partner_shape.verify_partner_shape(led)),
         # Alone on the stand: its CDC cells would queue on the engine locks init delta holds.
-        serial("clickhouse load", lambda led: clickhouse_load.verify_clickhouse_load(led)),
+        serial("clickhouse load", lambda led: clickhouse_load.verify_clickhouse_load(led), "clickhouse", "minio"),
         serial("cdc schema drift", lambda led: cdc_schema_drift.verify_cdc_schema_drift(led)),
         serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
-            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", ""))),
+            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
         # Its own containers and ports; its CDC cells read the stand's CDC servers (blessed_flow).
         Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL),
     ]
-    table.append(warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led)))
-    table.append(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)))
+    cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
+    table.append(replace(cloud, servers=("postgres",)))
+    table.append(replace(warehouse("no silent null load cloud", lambda led: property_no_silent_null_load.verify_no_silent_null_load_cloud(led)), servers=nsn))
     if not ns.no_cloud:
         # Its own `bq`-tagged containers; handed this module's bring_up/seed_engine so readiness has one definition.
         table.append(Stage("bigquery golden", lambda led: bigquery.run_bigquery_golden(
@@ -2921,9 +2990,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import stand_sweep
     for line in stand_sweep.sweep():
         print(f"  {line}")
-    replica = not ns.without_replica_topologies and any(
-        st.name == REPLICA_STAGE for st in selected_stages(ns, gate_stages(ns)))
-    refused = readiness.preflight(replica=replica, halves=run_halves(ns))
+    refused = readiness.preflight(halves=run_halves(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
@@ -2950,6 +3017,12 @@ def main(argv: list[str] | None = None) -> int:
 
     for line in _warehouse_lines(ns):
         print(f"  {line}")
+
+    stand = ask_stand(ns)
+    if stand.refusal:
+        print(stand.refusal, file=sys.stderr)
+        return 3
+    print(f"  {stand.line}")
 
     record_stage_runs(_gate_modules())
     from .core import tree_identity
@@ -3030,7 +3103,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in banner:
             print(line)
 
-        dog = readiness.watchdog(state_url).start()
+        dog = readiness.watchdog(state_url, needed=stand.containers).start()
         built: dict = {}
         run_stages(led, build_stages(ns, built))
         if not ns.no_clean and not built.get("ok"):

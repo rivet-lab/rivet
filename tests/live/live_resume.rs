@@ -96,73 +96,6 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
-    // Run-uniqueness for the batch incremental path (the crates/rivet-pipeline/src/pipeline/single.rs
-    // part-name stamp). Several incremental runs land in the same wall-clock
-    // SECOND; each exports a different delta (one new row). If the stamp is
-    // second-granularity the later run's file OVERWRITES the earlier's
-    // (LocalDestination idempotent_overwrite) and the earlier delta's rows are
-    // silently LOST — the CDC/keyset/mongo_parallel paths already use a
-    // millisecond stamp to prevent exactly this. N rapid runs cannot each occupy
-    // a distinct second, so a second-granularity stamp is guaranteed to lose at
-    // least one delta. Assert the union of every run's rows survives.
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
-    const N: i64 = 6;
-    let table_name = unique_name("clobber_inc");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE TABLE {table_name} (id BIGINT PRIMARY KEY, updated_at TIMESTAMPTZ NOT NULL)"
-    ))
-    .unwrap();
-    let _guard = PgTable::adopt(table_name.clone());
-
-    let export_name = unique_name("clobber_inc_exp");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&export_name)
-        .query(&format!(r#"SELECT id, updated_at FROM {table_name}"#))
-        .mode("incremental")
-        .export_line("cursor_column: updated_at")
-        .dest_path(out.path().to_path_buf());
-    let (_cfgdir, cfg) = cfg_dir_with(&rig);
-
-    // Each run inserts one new row (strictly increasing cursor) then exports just
-    // that delta — back to back, no sleep, so multiple runs share a second.
-    for k in 0..N {
-        c.execute(
-            &format!(
-                "INSERT INTO {table_name} (id, updated_at) \
-                 VALUES ({k}, now() + interval '{k} seconds')"
-            ),
-            &[],
-        )
-        .unwrap();
-        let r = run_rivet_export(&cfg, &export_name);
-        assert!(
-            r.status.success(),
-            "incremental run {k} failed:\n{}",
-            String::from_utf8_lossy(&r.stderr)
-        );
-    }
-
-    // The union of all deltas must be every id — no run's part was clobbered.
-    assert_eq!(
-        duckdb_dir_parquet_id_set(out.path()),
-        (0..N).collect::<std::collections::BTreeSet<i64>>(),
-        "every incremental delta must survive; a clobbered part is silent data loss"
-    );
-    // Data survival above is a proxy: a manifest clobber leaves the parquet but
-    // loses the sidecar a warehouse autoloader reads. Sum the dest manifest
-    // copies — N rapid runs, 1 row each → N. Pre-fix the shared prefix held one
-    // clobbered manifest → RED.
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        N,
-        "run-unique manifest copies must sum every rapid run's row; a clobbered manifest is silent to the parquet re-read"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // the session-state process rule: the PG timestamptz incremental cursor boundary
     // is re-injected as an OFFSET-LESS naive-UTC literal into `WHERE col > '<lit>'`
@@ -753,6 +686,46 @@ fn incremental_third_run_delivers_only_the_new_rows(kind: SourceType) {
     );
 }
 
+/// Six incremental runs back to back into one prefix, one new row before each: every run's part and manifest copy survives.
+fn rapid_incremental_runs_keep_every_part(kind: SourceType) {
+    const RUNS: i64 = 6;
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let (table, _guard) = e.table("clobber_inc");
+    let export = unique_name("clobber_inc_exp");
+    let out = tempfile::tempdir().unwrap();
+    let rig = e
+        .staged(
+            e.rig(&table),
+            "incremental",
+            &["cursor_column: server_time"],
+        )
+        .export_named(&export)
+        .dest_path(out.path().to_path_buf());
+    let (_cfgdir, cfg) = cfg_dir_with(&rig);
+    for k in 1..=RUNS {
+        e.insert(&table, k..=k, RUNS - k, None);
+        let run = run_rivet_export(&cfg, &export);
+        assert!(
+            run.status.success(),
+            "incremental run {k} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let mut ids = duckdb_dir_parquet_ids(out.path());
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        (1..=RUNS).collect::<Vec<i64>>(),
+        "every incremental delta must survive; a clobbered part is silent data loss"
+    );
+    assert_eq!(
+        dir_manifest_copy_total_rows(out.path()),
+        RUNS,
+        "the run-unique manifest copies must sum every run's row"
+    );
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -818,6 +791,35 @@ fn incremental_cursor_mssql() {
 fn incremental_cursor_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_third_run_delivers_only_the_new_rows(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rapid_incremental_runs_keep_every_part_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    rapid_incremental_runs_keep_every_part(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rapid_incremental_runs_keep_every_part_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    rapid_incremental_runs_keep_every_part(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rapid_incremental_runs_keep_every_part_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    rapid_incremental_runs_keep_every_part(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rapid_incremental_runs_keep_every_part_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    rapid_incremental_runs_keep_every_part(SourceType::Oracle)
 }
 
 // @generated end

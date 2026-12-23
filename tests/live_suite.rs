@@ -69,6 +69,8 @@ mod gremlin;
 mod gremlin_cdc;
 #[path = "live/journal_manifest_gap.rs"]
 mod journal_manifest_gap;
+#[path = "live/journeys.rs"]
+mod journeys;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]
@@ -158,6 +160,8 @@ mod live_crash_recovery;
 
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
+#[path = "live/live_cross_config.rs"]
+mod live_cross_config;
 #[path = "live/live_cross_db_parity.rs"]
 mod live_cross_db_parity;
 #[path = "live/live_cursor_admission.rs"]

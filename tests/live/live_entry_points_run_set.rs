@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common::need::*;
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// Rows in the partition fixture.
 const ROWS: i64 = 60;
@@ -137,12 +138,43 @@ fn assert_run_partitions(rig_of: &dyn Fn() -> Rig, col: &str) {
     );
 }
 
-/// Every whole-config entry point of one engine against the `rivet run` control.
-fn assert_every_apply_form_partitions(rig_of: &dyn Fn() -> Rig, col: &str) {
-    assert_run_partitions(rig_of, col);
-    assert_apply_partitions(rig_of, col, &[]);
-    assert_apply_partitions(rig_of, col, &["--pool", "2"]);
-    assert_apply_partitions(rig_of, col, &["--parallel-export-processes"]);
+/// The partition fixture of the source `kind`: a maker of rigs over it, which holds the table, and its partition column.
+fn partition_fixture(kind: SourceType) -> (Box<dyn Fn() -> Rig>, &'static str) {
+    match sql(kind) {
+        SqlEngine::Pg => {
+            let table = pg_partition_fixture();
+            (Box::new(move || Rig::pg_batch(table.name())), "created_at")
+        }
+        SqlEngine::Mysql => {
+            let table = mysql_partition_fixture();
+            (
+                Box::new(move || Rig::mysql_batch(table.name())),
+                "created_at",
+            )
+        }
+        SqlEngine::Mssql => {
+            let table = mssql_partition_fixture();
+            (
+                Box::new(move || Rig::mssql_batch(table.name())),
+                "created_at",
+            )
+        }
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => {
+            let table = oracle_partition_fixture();
+            (Box::new(move || Rig::oracle_batch(table.name())), "D")
+        }
+    }
+}
+
+/// Every whole-config entry point delivers the partition tree of the `rivet run` control.
+fn every_apply_form_partitions_like_run(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (rig_of, col) = partition_fixture(kind);
+    assert_run_partitions(&*rig_of, col);
+    assert_apply_partitions(&*rig_of, col, &[]);
+    assert_apply_partitions(&*rig_of, col, &["--pool", "2"]);
+    assert_apply_partitions(&*rig_of, col, &["--parallel-export-processes"]);
 }
 
 /// The PostgreSQL partition fixture.
@@ -156,46 +188,6 @@ fn pg_partition_fixture() -> PgTable {
         ))
         .expect("seed the partition fixture");
     PgTable::adopt(table)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn run_partitions_the_fixture_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = pg_partition_fixture();
-    assert_run_partitions(&|| Rig::pg_batch(table.name()), "created_at");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_config_partitions_like_run_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = pg_partition_fixture();
-    assert_apply_partitions(&|| Rig::pg_batch(table.name()), "created_at", &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_pool_partitions_like_run_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = pg_partition_fixture();
-    assert_apply_partitions(
-        &|| Rig::pg_batch(table.name()),
-        "created_at",
-        &["--pool", "2"],
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_child_processes_partitions_like_run_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = pg_partition_fixture();
-    assert_apply_partitions(
-        &|| Rig::pg_batch(table.name()),
-        "created_at",
-        &["--parallel-export-processes"],
-    );
 }
 
 /// Unchanged from before the shared run set: `rivet run --parallel-export-processes` over a
@@ -265,45 +257,13 @@ fn oracle_partition_fixture() -> OracleTable {
     table
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_forms_partition_like_run_mysql() {
-    let _mysql = needs::<Mysql>();
-    let table = mysql_partition_fixture();
-    assert_every_apply_form_partitions(&|| Rig::mysql_batch(table.name()), "created_at");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_forms_partition_like_run_mssql() {
-    let _mssql = needs::<Mssql>();
-    let table = mssql_partition_fixture();
-    assert_every_apply_form_partitions(&|| Rig::mssql_batch(table.name()), "created_at");
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn apply_forms_partition_like_run_oracle() {
-    let _oracle = needs::<Oracle>();
-    let table = oracle_partition_fixture();
-    assert_every_apply_form_partitions(&|| Rig::oracle_batch(table.name()), "D");
-}
-
 /// `plan --output` of a `partition_by` export is refused and writes no artifact; the preview `plan` prints is refused by `apply`, and the remedy delivers the partition tree.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres() {
-    let pg = needs::<Postgres>();
-    let pg_url = pg.url();
-    let table = pg_partition_fixture();
+fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works(kind: SourceType) {
+    needs_source::<()>(kind);
+    let (rig_of, col) = partition_fixture(kind);
     let root = tempfile::tempdir().unwrap();
-    let rig = partitioned(
-        Rig::pg_batch(table.name()).source_url_env("DATABASE_URL"),
-        "created_at",
-        root.path(),
-    );
-    let env = [("DATABASE_URL", pg_url.as_str())];
+    let rig = partitioned(rig_of().source_url_env("DATABASE_URL"), col, root.path());
+    let env = [("DATABASE_URL", sql(kind).url())];
     let sealed = root.path().join("plan.json");
 
     let seal = rig.plan_json_env(&sealed, &[], &env);
@@ -366,7 +326,7 @@ fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgre
         "the remedy must run from the refused state:\n{}",
         text_of(&remedy)
     );
-    assert_eq!(delivered_tree(root.path()), fixture_tree("created_at"));
+    assert_eq!(delivered_tree(root.path()), fixture_tree(col));
 }
 
 /// The standalone MongoDB of the test stack.
@@ -449,107 +409,39 @@ fn stdout_rig(rig: Rig, a: &str, b: &str, cols: &str, format: &'static str) -> R
         .dest_stdout()
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn stdout_survives_child_processes_postgres() {
-    let _pg = needs::<Postgres>();
-    let (a, b) = (
-        seed_pg_numeric_table(STDOUT_ROWS[0]),
-        seed_pg_numeric_table(STDOUT_ROWS[1]),
-    );
-    let rig_of = |format| {
-        stdout_rig(
-            Rig::pg_batch(a.name()),
-            a.name(),
-            b.name(),
-            "id, name",
-            format,
-        )
-    };
-    assert_stdout_survives_child_processes(&rig_of, 0);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn stdout_survives_child_processes_mysql() {
-    let _mysql = needs::<Mysql>();
-    let (a, b) = (
-        seed_mysql_numeric_table(STDOUT_ROWS[0]),
-        seed_mysql_numeric_table(STDOUT_ROWS[1]),
-    );
-    let rig_of = |format| {
-        stdout_rig(
-            Rig::mysql_batch(a.name()),
-            a.name(),
-            b.name(),
-            "id, name",
-            format,
-        )
-    };
-    assert_stdout_survives_child_processes(&rig_of, 0);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn stdout_survives_child_processes_mssql() {
-    let _mssql = needs::<Mssql>();
-    let (a, b) = (
-        seed_mssql_numeric_table(STDOUT_ROWS[0]),
-        seed_mssql_numeric_table(STDOUT_ROWS[1]),
-    );
-    let rig_of = |format| {
-        stdout_rig(
-            Rig::mssql_batch(a.name()),
-            a.name(),
-            b.name(),
-            "id, name",
-            format,
-        )
-    };
-    assert_stdout_survives_child_processes(&rig_of, 0);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn stdout_survives_child_processes_oracle() {
-    let _oracle = needs::<Oracle>();
-    let (a, b) = (
-        seed_oracle_numeric_table(STDOUT_ROWS[0]),
-        seed_oracle_numeric_table(STDOUT_ROWS[1]),
-    );
-    let rig_of = |format| {
-        stdout_rig(
-            Rig::oracle_batch(a.name()),
-            a.name(),
-            b.name(),
-            "ID, NAME",
-            format,
-        )
-    };
-    assert_stdout_survives_child_processes(&rig_of, 1);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn stdout_survives_child_processes_mongo() {
-    let _mongo = needs::<Mongo>();
-    let db = unique_name("run_set_stdout");
-    let _guard = MongoDbGuard {
-        port: MONGO_PORT,
-        db: db.clone(),
-    };
-    let mongo = MongoTest::connect(MONGO_PORT, &db);
-    mongo.seed_int_id("a", STDOUT_ROWS[0]);
-    mongo.seed_int_id("b", STDOUT_ROWS[1]);
-    let rig_of = |format| {
-        Rig::mongo_batch("a")
-            .source_url(&MongoTest::url(MONGO_PORT, &db))
-            .also_batch_export("b", "b", "full")
-            .with_format(format)
-            .dest_stdout()
-    };
-    assert_stdout_survives_child_processes(&rig_of, 1);
+/// A `destination: stdout` export of the source `kind` beside a local one, run serially and with child processes.
+fn stdout_survives_child_processes(kind: SourceType) {
+    needs_source::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            let columns = format!("id {} PRIMARY KEY, name VARCHAR(20) NOT NULL", e.int64());
+            let [(a, _a), (b, _b)] = STDOUT_ROWS.map(|rows| {
+                let (table, guard) = e.create("run_set_stdout", &columns);
+                e.insert_rows(&table, "id, name", 1..=rows, |i| format!("({i}, 'n{i}')"));
+                (table, guard)
+            });
+            let rig_of = |format| stdout_rig(e.rig(&a), &a, &b, "id, name", format);
+            assert_stdout_survives_child_processes(&rig_of, 1);
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("run_set_stdout");
+            let _guard = MongoDbGuard {
+                port: MONGO_PORT,
+                db: db.clone(),
+            };
+            let mongo = MongoTest::connect(MONGO_PORT, &db);
+            mongo.seed_int_id("a", STDOUT_ROWS[0]);
+            mongo.seed_int_id("b", STDOUT_ROWS[1]);
+            let rig_of = |format| {
+                Rig::mongo_batch("a")
+                    .source_url(&MongoTest::url(MONGO_PORT, &db))
+                    .also_batch_export("b", "b", "full")
+                    .with_format(format)
+                    .dest_stdout()
+            };
+            assert_stdout_survives_child_processes(&rig_of, 1);
+        }
+    }
 }
 
 /// `rivet validate` of a delivered `partition_by` tree: the control exits 0, a deleted partition does not.
@@ -843,7 +735,7 @@ fn check_and_doctor_describe_the_declared_exports_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("ck_decl", "id INT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
@@ -882,3 +774,101 @@ fn check_target_note_counts_a_refused_column_once_per_loaded_table_postgres() {
         "the recipe's report must not count the same column a second time:\n{said}"
     );
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn apply_forms_partition_like_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    every_apply_form_partitions_like_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn apply_forms_partition_like_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    every_apply_form_partitions_like_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn apply_forms_partition_like_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    every_apply_form_partitions_like_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn apply_forms_partition_like_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    every_apply_form_partitions_like_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stdout_survives_child_processes_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    stdout_survives_child_processes(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stdout_survives_child_processes_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    stdout_survives_child_processes(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stdout_survives_child_processes_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    stdout_survives_child_processes(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stdout_survives_child_processes_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    stdout_survives_child_processes(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stdout_survives_child_processes_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    stdout_survives_child_processes(SourceType::Mongo)
+}
+
+// @generated end

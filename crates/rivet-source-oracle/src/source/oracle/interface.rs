@@ -24,6 +24,10 @@ impl EngineInterface for OracleEngine {
         SourceType::Oracle
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &OracleEngine
+    }
+
     fn init(&self) -> crate::source::init::InitEngine {
         super::init::answers()
     }

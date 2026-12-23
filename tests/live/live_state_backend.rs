@@ -4,7 +4,7 @@
 //!
 //! Oracles: DuckDB over the parts the manifests declare, the source's own count.
 
-use crate::common::need::{DuckDb, Postgres, PostgresState, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Postgres, PostgresState, Toxiproxy, needs};
 use crate::common::*;
 
 const ROWS: i64 = 20_000;
@@ -37,8 +37,7 @@ fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_once() {
-    let _lock = toxiproxy_guard();
-    let (state, toxi, _source) = needs::<(PostgresState, Toxiproxy, (Postgres, DuckDb))>();
+    let (state, toxi, _source) = needs::<(PostgresState, Alone<Toxiproxy>, (Postgres, DuckDb))>();
     let front = ensure_toxi_front(&toxi, &state);
     let pg = SqlEngine::Pg;
     let (t, _guard) = pg.create("state_cut", "id BIGINT PRIMARY KEY, v TEXT");

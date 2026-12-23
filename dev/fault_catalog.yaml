@@ -80,7 +80,7 @@
   new: |2-
         let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
   detectors:
-    - test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts
+    - test: rapid_incremental_runs_keep_every_part_postgres
       suite: live_suite
       needs: postgres
 
