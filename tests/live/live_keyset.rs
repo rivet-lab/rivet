@@ -14,7 +14,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql && cargo test --test live_suite -- --ignored`.
 
-use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs};
+use crate::common::need::{DuckDb, Mssql, Mysql, Postgres, needs, needs_source};
 use crate::common::*;
 
 use std::collections::BTreeSet;
@@ -2273,74 +2273,102 @@ fn mssql_composite_int_pk_is_not_auto_resolved_as_chunk_column() {
     );
 }
 
-/// Three `keyset_incremental` runs over a text key and over an integer key: 1000 rows, nothing new, then only the 500 added keys, each key once.
+/// Three runs of an export that keeps its position in a key: 1000 rows, nothing new, then only the 500 added keys, each key once.
 fn keyset_resume_reads_only_new_keys(kind: SourceType) {
-    let e = sql(kind);
-    let _duckdb = e.alive_with::<DuckDb>();
-    for (column, text) in [("VARCHAR(40)", true), (e.range_int(), false)] {
-        let key = |n: i64| {
-            if text {
-                format!("id-{n:06}")
-            } else {
-                n.to_string()
-            }
-        };
-        let columns = format!("id {column} NOT NULL PRIMARY KEY, payload INT NOT NULL");
-        let (table, _guard) = e.create("keyset_ckpt", &columns);
-        let seed = |ids| {
-            e.insert_rows(&table, "id, payload", ids, |n| {
-                let literal = if text {
-                    format!("'{}'", key(n))
-                } else {
-                    key(n)
-                };
-                format!("({literal}, {n})")
-            })
-        };
-        seed(1..=1000);
-        let lines = [
-            "chunk_by_key: id",
-            "chunk_checkpoint: true",
-            "keyset_incremental: true",
-            "chunk_size: 300",
-        ];
-        let rig = e.staged(e.rig(&table), "chunked", &lines);
-        let out = rig.out_dir();
-        let run = |what: &str, rows: i64| {
-            rig.run_ok();
-            let physical = i64::try_from(duckdb_total_parquet_rows(&out)).unwrap();
-            let distinct = duckdb_dir_scalar(&out, "count(DISTINCT id)", None);
-            assert_eq!((physical, distinct), (rows, rows), "{column} key, {what}");
-        };
-        run("run 1 exports every seeded row", 1000);
-        run(
-            "run 2 adds nothing: a re-read would double the unchanged source",
-            1000,
-        );
-        seed(1001..=1500);
-        run(
-            "run 3 adds only the 500 new keys: 2500 rows would be a full re-read",
-            1500,
-        );
-        assert_eq!(
-            duckdb_dir_parquet_distinct_strings(&out, "id"),
-            (1..=1500).map(key).collect::<BTreeSet<String>>(),
-            "the union of all runs must equal the full source key set"
-        );
-        assert_eq!(
-            dir_manifest_copy_total_rows(&out),
-            1500,
-            "run-unique manifest copies must sum run 1 (1000) + run 3 (500); a clobbered manifest is silent to the parquet re-read"
-        );
-        assert_eq!(
-            (
-                duckdb_declared_dir_scalar(&out, "count(*)"),
-                duckdb_declared_dir_scalar(&out, "count(DISTINCT id)")
-            ),
-            (1500, 1500),
-            "every key exactly once over the manifest-declared parts"
-        );
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => mongo_resume_reads_only_new_ids(kind),
+        LiveSource::Sql(e) => {
+            sql_keyset_incremental_reads_only_new_keys(e, "VARCHAR(40)", |n| format!("id-{n:06}"));
+            sql_keyset_incremental_reads_only_new_keys(e, e.range_int(), |n| n.to_string());
+        }
     }
+}
+
+/// `keyset_incremental` with a checkpoint over a key of type `column` whose `n`th value is `key(n)`.
+fn sql_keyset_incremental_reads_only_new_keys(
+    e: SqlEngine,
+    column: &str,
+    key: impl Fn(i64) -> String,
+) {
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {column} NOT NULL PRIMARY KEY, payload INT NOT NULL");
+    let (table, _guard) = e.create("keyset_ckpt", &columns);
+    let seed = |ids| {
+        e.insert_rows(&table, "id, payload", ids, |n| {
+            format!("('{}', {n})", key(n))
+        })
+    };
+    seed(1..=1000);
+    let lines = [
+        "chunk_by_key: id",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+        "chunk_size: 300",
+    ];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    three_runs_read_each_key_once(&rig, "id", column, &key, || seed(1001..=1500));
+}
+
+/// `resume: true` over an integer `_id`, `page_size` 300.
+fn mongo_resume_reads_only_new_ids(kind: SourceType) {
+    let _duckdb = needs_source::<DuckDb>(kind);
+    let db = unique_name("mresume");
+    let url = mongo_url(kind, &db);
+    let m = MongoTest::connect_url(&url, &db);
+    m.seed_int_id("t", 1000);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 300, resume: true");
+    three_runs_read_each_key_once(&rig, "_id", "integer", &|n| n.to_string(), || {
+        m.append_int_id("t", 1001, 500)
+    });
+    m.drop_database();
+}
+
+/// Run `rig` over keys 1..=1000, again over the same, and after `add` brought 1001..=1500: each run delivers only the new keys, the manifests declare them all.
+fn three_runs_read_each_key_once(
+    rig: &Rig,
+    id: &str,
+    column: &str,
+    key: &impl Fn(i64) -> String,
+    add: impl Fn(),
+) {
+    let out = rig.out_dir();
+    let distinct = format!("count(DISTINCT {id})");
+    let run = |what: &str, rows: i64| {
+        rig.run_ok();
+        let physical = i64::try_from(duckdb_total_parquet_rows(&out)).unwrap();
+        let ids = duckdb_dir_scalar(&out, &distinct, None);
+        assert_eq!((physical, ids), (rows, rows), "{column} key, {what}");
+    };
+    run("run 1 exports every seeded row", 1000);
+    run(
+        "run 2 adds nothing: a re-read would double the unchanged source",
+        1000,
+    );
+    add();
+    run(
+        "run 3 adds only the 500 new keys: 2500 rows would be a full re-read",
+        1500,
+    );
+    assert_eq!(
+        duckdb_dir_parquet_distinct_strings(&out, id),
+        (1..=1500).map(key).collect::<BTreeSet<String>>(),
+        "the union of all runs must equal the full source key set"
+    );
+    assert_eq!(
+        dir_manifest_copy_total_rows(&out),
+        1500,
+        "run-unique manifest copies must sum run 1 (1000) + run 3 (500); a clobbered manifest is silent to the parquet re-read"
+    );
+    assert_eq!(
+        (
+            duckdb_declared_dir_scalar(&out, "count(*)"),
+            duckdb_declared_dir_scalar(&out, &distinct)
+        ),
+        (1500, 1500),
+        "every key exactly once over the manifest-declared parts"
+    );
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -2372,6 +2400,13 @@ fn keyset_resume_two_run_mssql() {
 fn keyset_resume_two_run_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     keyset_resume_reads_only_new_keys(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_resume_two_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    keyset_resume_reads_only_new_keys(SourceType::Mongo)
 }
 
 // @generated end
