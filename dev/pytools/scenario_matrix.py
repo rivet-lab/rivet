@@ -16,7 +16,6 @@ from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 BEGIN = generated_regions.SCENARIO
 CELLS = generated_regions.SCENARIO_FILE
 LIVE = generated_regions.SCENARIO_LIVE
-STATE_PARAM = "&StateCell"
 CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
 MAX_WIDTH = 100
 SUITE = "tests/offline_suite.rs"
@@ -171,41 +170,20 @@ def live_rows(registry: dict) -> dict[str, list[dict]]:
     return out
 
 
-def live_cell(known: tuple, rel: str, text: str, c: dict) -> contract_cells.Cell:
-    """The generated test of one engine over a live body: `fn <body>(engine)`, or `fn <body>(engine, &StateCell)` as one test per state backend."""
-    features, urls, seconds, variants = known
-    body, variant, key = c["live"]["body"], c["live"]["variant"], c["column"]
-    where = f"{rel}: the cell `{c['test']}`"
-    if not contract_cells.fn_head(body).search(text):
-        raise AxisError(f"{where} calls `fn {body}(`, which the file does not define")
-    types = contract_cells.param_types(text, body)
-    binders, words = contract_cells.binders_for(ROOT, text), contract_cells.engine_words(ROOT, text)
-    engine = contract_cells.engine_expr(where, body, 0, types[0], binders, words, variant) if types else None
-    if engine is None or types[1:] not in ([], [STATE_PARAM]):
-        raise AxisError(f"{where}: `{body}` takes the engine, then at most `{STATE_PARAM}`, not {types}")
-    escapes = contract_cells.recorder_escapes(urls, text, body)
-    if escapes:
-        raise AxisError(f"{where}: `{body}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const")
-    second = contract_cells.second_service(seconds, variants, text, body, variant)
-    reason = c.get("stand") or contract_cells.reason({}, {"id": c["test"], key: {}}, key, {}, second)
-    return contract_cells.Cell(c["test"], body, (engine,), reason, key if key in features else None, variant, len(types) == 2)
-
-
 def live_files(root: Path, registry: dict) -> dict[str, str]:
     """Each live body file with its one region rewritten: the generated cells, or no region where no row generates into it."""
     rows = live_rows(registry)
     holding = {p.relative_to(root).as_posix() for p in generated_regions.rust_files(root) if LIVE in p.read_text()}
     if not rows and not holding:
         return {}
-    urls = contract_cells.tree(ROOT).urls
-    known = (contract_cells.features(ROOT), urls, contract_cells.second_databases(ROOT), contract_cells.engine_variants(ROOT))
+    known = contract_cells.known(ROOT)
     out = {}
     for rel in sorted(rows.keys() | holding):
         if not (root / rel).is_file():
             raise AxisError(f"{rel}: a row names a live body file that does not exist")
         text = (root / rel).read_text()
         try:
-            region = "\n".join(live_cell(known, rel, text, c).render() for c in rows.get(rel, [])) or None
+            region = "\n".join(contract_cells.live_cell(ROOT, known, rel, text, c).render() for c in rows.get(rel, [])) or None
             out[rel] = generated_regions.with_regions(text, LIVE, region)
         except ValueError as e:
             raise AxisError(str(e)) from e

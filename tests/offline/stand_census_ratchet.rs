@@ -66,7 +66,8 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 // 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
 // 1766 -> 1763 (2026-12-23): the stale-estimate cells carry the generated reason (-4); the MongoDB log-gone cell of the CDC row has its own (+1).
 // 1763 -> 1541 (2026-12-23): the generated mode-transition cells carry the generated reason, the stand, not the service.
-const IGNORE_REASON_PIN: usize = 1541; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 1541 -> 992 (2026-12-23): the generated sabotage cells carry the generated reason, the stand, not the service.
+const IGNORE_REASON_PIN: usize = 992; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.
