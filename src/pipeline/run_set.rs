@@ -165,7 +165,12 @@ mod tests {
         let cfg = config();
         let set = RunSet::select(&cfg, Some("orders_base")).unwrap();
         let exports = set
-            .in_process(crate::engines::ENGINES, &cfg.source, Path::new("."), None)
+            .in_process(
+                crate::pipeline::TEST_ENGINES,
+                &cfg.source,
+                Path::new("."),
+                None,
+            )
             .unwrap();
         assert_eq!(names(&exports), ["orders_base"]);
     }
@@ -176,8 +181,13 @@ mod tests {
         let cfg = config();
         let set = RunSet::select(&cfg, Some("events")).unwrap();
         assert!(
-            set.in_process(crate::engines::ENGINES, &cfg.source, Path::new("."), None)
-                .is_err()
+            set.in_process(
+                crate::pipeline::TEST_ENGINES,
+                &cfg.source,
+                Path::new("."),
+                None
+            )
+            .is_err()
         );
     }
 

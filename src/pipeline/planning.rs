@@ -292,13 +292,13 @@ pub(crate) fn select_exports(
 }
 
 /// The engine assembly and the shared source connection (or why it failed) one export is planned and admitted against.
-struct Probe<'a> {
-    engines: crate::source::engine_interface::Engines,
-    src: &'a mut std::result::Result<Box<dyn Source>, String>,
+pub(crate) struct Probe<'a> {
+    pub(crate) engines: crate::source::engine_interface::Engines,
+    pub(crate) src: &'a mut std::result::Result<Box<dyn Source>, String>,
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
-fn plan_and_admit(
+pub(crate) fn plan_and_admit(
     Probe { engines, src }: Probe<'_>,
     state: Option<&StateStore>,
     config: &Config,
@@ -496,30 +496,56 @@ pub(crate) fn missing_relation_of(
 }
 
 #[cfg(test)]
-mod tests {
-    /// The coder every `build_plan` caller maps through names a relation the server says is missing, and passes any other error as it is.
-    #[test]
-    fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
-        let missing = || {
-            let (url, _queries) = answering_server(Answer::Error("42P01"));
-            let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-            anyhow::Error::new(client.query("SELECT 1", &[]).unwrap_err())
-        };
-        let export = crate::config::sample_export("orders");
-        let coded = missing_relation_of(&export)(missing());
-        assert_eq!(
-            crate::error::code_of(&coded).map(|c| c.id),
-            Some("RIVET_SOURCE_TABLE_NOT_FOUND")
-        );
-        let other = missing_relation_of(&export)(test_anyhow!("connection reset by peer"));
-        assert_eq!(crate::error::code_of(&other), None);
+/// Fixtures the planning tests share with the tests that grade planning over the real engines.
+pub(crate) mod test_support {
+    use crate::config::{Config, ExportConfig};
+
+    pub(crate) fn one_export_config(source_type: &str, extra: &str) -> Config {
+        Config::from_yaml(&format!(
+            "source: {{ type: {source_type}, url: \"{source_type}://u:p@127.0.0.1:1/db\"{extra} }}\n\
+             exports:\n\
+             \x20 - name: e\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: {{ type: local, path: ./out }}\n"
+        ))
+        .expect("the fixture config loads")
     }
+
+    pub(crate) fn stream_leg(config: &Config) -> ExportConfig {
+        let mut export = config.exports[0].clone();
+        export.snapshot_parent = Some("parent".into());
+        export
+    }
+
+    /// A stream leg of `config` that names `parent` as its snapshot parent.
+    pub(crate) fn named_leg(config: &Config, parent: &str) -> ExportConfig {
+        let mut export = stream_leg(config);
+        export.snapshot_parent = Some(parent.into());
+        export
+    }
+
+    /// The captured WARN lines that mention the export `parent`.
+    pub(crate) fn warnings_of(parent: &str) -> Vec<String> {
+        crate::test_stub::warn_log::install_warn_capture();
+        crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
+    }
+
+    /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
+    pub(crate) fn declared_text_leg(parent: &str) -> (Config, ExportConfig) {
+        let mut config = one_export_config("postgres", "");
+        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
+        let leg = named_leg(&config, parent);
+        (config, leg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]
     fn plan_flags_of_a_run_carry_each_switch() {
-        let base = crate::pipeline::RunOptions::apply(crate::engines::ENGINES, true, false);
+        let base = crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, true, false);
         let flags = |opts: &crate::pipeline::RunOptions<'_>| {
             let f = PlanFlags::of_run(opts);
             (f.validate, f.reconcile, f.resume, f.strict)
@@ -555,16 +581,6 @@ mod tests {
         ScriptedSource::over(ScriptedCatalog::default().mapping(mappings)).exports_nothing()
     }
 
-    fn one_export_config(source_type: &str, extra: &str) -> Config {
-        Config::from_yaml(&format!(
-            "source: {{ type: {source_type}, url: \"{source_type}://u:p@127.0.0.1:1/db\"{extra} }}\n\
-             exports:\n\
-             \x20 - name: e\n    table: t\n    mode: full\n    format: parquet\n\
-             \x20   destination: {{ type: local, path: ./out }}\n"
-        ))
-        .expect("the fixture config loads")
-    }
-
     /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
     #[test]
     fn planning_meets_the_recorded_unit_guard_through_the_state() {
@@ -588,7 +604,7 @@ mod tests {
             };
             let export = &config.exports[0];
             let err = plan_batch_export(
-                crate::engines::ENGINES,
+                crate::pipeline::TEST_ENGINES,
                 None,
                 &config,
                 export,
@@ -686,58 +702,6 @@ mod tests {
         }
     }
 
-    /// A source that cannot connect stops a `columns_from: grants` plan, refuses an export whose `columns:` it could not admit, and lets an export with no override go on.
-    #[test]
-    fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
-        let dir = Path::new(".");
-        let grants = one_export_config("mysql", ", columns_from: grants");
-        let err = plan_run(
-            crate::engines::ENGINES,
-            &grants,
-            dir,
-            None,
-            None,
-            PlanFlags::default(),
-            false,
-        )
-        .err()
-        .expect("a grants plan needs its catalog");
-        assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
-        let plain = one_export_config("mysql", "");
-        let planned = plan_run(
-            crate::engines::ENGINES,
-            &plain,
-            dir,
-            None,
-            None,
-            PlanFlags::default(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(planned.len(), 1);
-        assert_eq!(planned[0].0, "e");
-        assert!(planned[0].1.is_ok());
-        let mut over = plain.clone();
-        over.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
-        let mut planned = plan_run(
-            crate::engines::ENGINES,
-            &over,
-            dir,
-            None,
-            None,
-            PlanFlags::default(),
-            false,
-        )
-        .unwrap();
-        let err = planned
-            .remove(0)
-            .1
-            .err()
-            .expect("an override is not a pass");
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
-        assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
-    }
-
     /// Sealing refuses a destination holding `{partition}` by code and passes an expanded one.
     #[test]
     fn refuse_to_seal_refuses_the_partition_token_and_passes_an_expanded_plan() {
@@ -770,12 +734,6 @@ mod tests {
             let mapping = crate::types::TypeMapping::from_source(&column, rivet_type);
             Ok(Box::new(probing(vec![mapping])))
         }
-    }
-
-    fn stream_leg(config: &Config) -> ExportConfig {
-        let mut export = config.exports[0].clone();
-        export.snapshot_parent = Some("parent".into());
-        export
     }
 
     /// A CDC baseline leg declaring text over a PostgreSQL date is refused by code with the column, the native type and the remedy.
@@ -825,19 +783,6 @@ mod tests {
 
     /// A one-shot source connector the test hands the guard in place of the real connect.
     type ConnectFn = Box<dyn FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>>;
-
-    /// A stream leg of `config` that names `parent` as its snapshot parent.
-    fn named_leg(config: &Config, parent: &str) -> ExportConfig {
-        let mut export = stream_leg(config);
-        export.snapshot_parent = Some(parent.into());
-        export
-    }
-
-    /// The captured WARN lines that mention the export `parent`.
-    fn warnings_of(parent: &str) -> Vec<String> {
-        crate::test_stub::warn_log::install_warn_capture();
-        crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
-    }
 
     /// A connector that always fails with a password-bearing URL in its message.
     fn unreachable(_: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
@@ -920,20 +865,12 @@ mod tests {
         )])
     }
 
-    /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
-    fn declared_text_leg(parent: &str) -> (Config, ExportConfig) {
-        let mut config = one_export_config("postgres", "");
-        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
-        let leg = named_leg(&config, parent);
-        (config, leg)
-    }
-
     /// The caller's probe reaches the text guard through the batch plan: a date declared text is refused on it, with no second connection to fall back on.
     #[test]
     fn the_batch_plan_hands_its_probe_to_the_text_guard() {
         let (config, leg) = declared_text_leg("planned_probe");
         let err = plan_batch_export(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             Some(&mut date_probe()),
             &config,
             &leg,
@@ -948,70 +885,6 @@ mod tests {
             format!("{err:#}").contains("export 'planned_probe': column 'd'"),
             "{err:#}"
         );
-    }
-
-    /// The library seam `plan_and_admit` (not the `check`, `doctor` or `run` commands) raises the connect refusal for an unreachable baseline leg with an override, and the guard's warning beside it does not call the leg admitted.
-    #[test]
-    fn an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect()
-    {
-        crate::test_stub::warn_log::install_warn_capture();
-        let (config, leg) = declared_text_leg("agree_unreachable");
-        let mut src = crate::engines::ENGINES
-            .create_source(&config.source)
-            .map_err(|e| format!("{e:#}"));
-        assert!(src.is_err(), "the fixture source must be unreachable");
-        let err = plan_and_admit(
-            Probe {
-                engines: crate::engines::ENGINES,
-                src: &mut src,
-            },
-            None,
-            &config,
-            &leg,
-            Path::new("."),
-            PlanFlags::default(),
-            None,
-        )
-        .err()
-        .expect("an override on an unreachable source is not a pass");
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
-        assert!(format!("{err:#}").contains("was not admitted"), "{err:#}");
-        let said = warnings_of("agree_unreachable");
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("the connect failed"), "{said:?}");
-        assert!(said[0].contains("did not run"), "{said:?}");
-        assert!(!said[0].contains("admitted"), "{said:?}");
-    }
-
-    /// An unreachable PostgreSQL baseline leg declaring only a non-text override is still refused as not admitted, and draws no text-check warning.
-    #[test]
-    fn an_unreachable_postgres_baseline_leg_with_an_int_override_is_refused_without_a_warning() {
-        crate::test_stub::warn_log::install_warn_capture();
-        let mut config = one_export_config("postgres", "");
-        config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
-        let leg = named_leg(&config, "agree_int_only");
-        let mut src = crate::engines::ENGINES
-            .create_source(&config.source)
-            .map_err(|e| format!("{e:#}"));
-        assert!(src.is_err(), "the fixture source must be unreachable");
-        let err = plan_and_admit(
-            Probe {
-                engines: crate::engines::ENGINES,
-                src: &mut src,
-            },
-            None,
-            &config,
-            &leg,
-            Path::new("."),
-            PlanFlags::default(),
-            None,
-        )
-        .err()
-        .expect("an override on an unreachable source is not a pass");
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CONNECT_FAILED", 2);
-        assert!(format!("{err:#}").contains("was not admitted"), "{err:#}");
-        let said = warnings_of("agree_int_only");
-        assert!(said.is_empty(), "{said:?}");
     }
 
     /// Where the check has nothing to read or no text to check, or reads and finds nothing, an unreachable source and a clean read stay silent.
@@ -1239,61 +1112,6 @@ mod tests {
         assert!(!admit(Some("p"), Mssql, &dt(), text()), "the refused pair");
     }
 
-    /// The stream verdict reaches every CDC export whatever baseline legs it has pending, a table of a multi-table export with its baseline done included, and no batch export.
-    #[test]
-    fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        let config = Config::from_yaml(&format!(
-            "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
-             exports:\n\
-             \x20 - name: multi\n    tables: [a, b]\n    mode: cdc\n    format: parquet\n\
-             \x20   cdc: {{ initial: snapshot, checkpoint: ./c.ckpt }}\n\
-             \x20   columns: {{ v: text }}\n\
-             \x20   destination: {{ type: local, path: {out:?} }}\n\
-             \x20 - name: single\n    table: t\n    mode: cdc\n    format: parquet\n\
-             \x20   cdc: {{ slot: s, checkpoint: ./d.ckpt }}\n\
-             \x20   destination: {{ type: local, path: {out:?} }}\n\
-             \x20 - name: batch\n    table: t\n    mode: full\n    format: parquet\n\
-             \x20   destination: {{ type: local, path: {out:?} }}\n"
-        ))
-        .unwrap();
-        let marker = out.join("a/snapshot/_SUCCESS");
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(&marker, b"").unwrap();
-        let pending: Vec<String> = super::super::cdc_job::pending_snapshot_legs(
-            crate::engines::ENGINES,
-            &config,
-            &config.exports[0],
-        )
-        .unwrap()
-        .into_iter()
-        .map(|l| l.snapshot_label.unwrap())
-        .collect();
-        assert_eq!(pending, ["b"], "a's baseline is done, b's is pending");
-        let seen = std::cell::RefCell::new(Vec::new());
-        let verdicts = stream_verdicts(&config, |export, overrides| {
-            seen.borrow_mut()
-                .push((export.name.clone(), overrides.len()));
-            match export.name.as_str() {
-                "multi" => Err(crate::error::coded(
-                    crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-                    "a.v is refused".to_string(),
-                )),
-                _ => Ok(()),
-            }
-        });
-        assert_eq!(
-            *seen.borrow(),
-            [("multi".to_string(), 1), ("single".to_string(), 0)]
-        );
-        let names: Vec<_> = verdicts
-            .iter()
-            .map(|(n, v)| (n.as_str(), v.is_ok()))
-            .collect();
-        assert_eq!(names, [("multi", false), ("single", true)]);
-    }
-
     /// A source that counts the catalog reads it answers.
     fn counting(
         reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -1418,57 +1236,6 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
     }
 
-    /// `check` and `doctor` ask a stream-only CDC export the prerequisites `run` asks; a source that asks none adds no verdict.
-    #[test]
-    fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
-        let cdc_config = |source_type: &str| {
-            let url = if source_type == "mongo" {
-                "mongodb://u:p@127.0.0.1:1/db?serverSelectionTimeoutMS=100".to_string()
-            } else {
-                format!("{source_type}://u:p@127.0.0.1:1/db")
-            };
-            Config::from_yaml(&format!(
-                "source: {{ type: {source_type}, url: \"{url}\" }}\n\
-                 exports:\n  - name: e\n    table: t\n    mode: cdc\n    format: parquet\n\
-                 \x20   cdc: {{ checkpoint: ./t.ckpt, capture_instance: dbo_t }}\n\
-                 \x20   destination: {{ type: local, path: ./out }}\n"
-            ))
-            .expect("the fixture config loads")
-        };
-        let plan = |config: &Config, baseline: bool| {
-            plan_run(
-                crate::engines::ENGINES,
-                config,
-                Path::new("."),
-                None,
-                None,
-                PlanFlags::default(),
-                baseline,
-            )
-            .expect("the selection resolves")
-        };
-        for source_type in ["postgres", "mysql", "mssql"] {
-            let config = cdc_config(source_type);
-            let asked = plan(&config, true);
-            assert_eq!(asked.len(), 1, "{source_type}: {}", asked.len());
-            assert_eq!(asked[0].0, "e");
-            let said = format!(
-                "{:#}",
-                asked[0]
-                    .1
-                    .as_ref()
-                    .err()
-                    .expect("the source is unreachable")
-            );
-            assert!(said.contains("127.0.0.1"), "{source_type}: {said}");
-            assert!(
-                plan(&config, false).is_empty(),
-                "{source_type}: plan reads no CDC export"
-            );
-        }
-        assert!(plan(&cdc_config("mongo"), true).is_empty());
-    }
-
     /// A config of one incremental export `orders` progressing on `cursor` and delivering to `out`, written beside its state.
     fn incremental_config(dir: &Path, cursor: &str, out: &str) -> Config {
         let path = dir.join("rivet.yaml");
@@ -1488,7 +1255,7 @@ mod tests {
 
     /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
     fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
-        let engines = crate::engines::ENGINES;
+        let engines = crate::pipeline::TEST_ENGINES;
         let mut planned = plan_run(
             engines,
             config,
@@ -1535,9 +1302,15 @@ mod tests {
         );
 
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
-        let key = crate::plan::build_plan(crate::engines::of, &wrote, &wrote.exports[0], dir, None)
-            .unwrap()
-            .progress_key();
+        let key = crate::plan::build_plan(
+            crate::pipeline::TEST_ENGINES.of,
+            &wrote,
+            &wrote.exports[0],
+            dir,
+            None,
+        )
+        .unwrap()
+        .progress_key();
         state.update_with_column(&key, "10").unwrap();
         let before = stored_rows(dir);
         assert_eq!(before.len(), 1, "{before:?}");
@@ -1577,10 +1350,15 @@ mod tests {
             before,
             "planning completed the legacy row"
         );
-        let key =
-            crate::plan::build_plan(crate::engines::of, &config, &config.exports[0], dir, None)
-                .unwrap()
-                .progress_key();
+        let key = crate::plan::build_plan(
+            crate::pipeline::TEST_ENGINES.of,
+            &config,
+            &config.exports[0],
+            dir,
+            None,
+        )
+        .unwrap()
+        .progress_key();
         state.claim(key).unwrap();
         assert_ne!(stored_rows(dir), before, "run's claim does complete it");
 

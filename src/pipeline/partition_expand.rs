@@ -202,7 +202,7 @@ mod tests {
         let source = crate::plan::test_support::test_plan().source;
         let dir = tempfile::tempdir().unwrap();
         let r = expand_partitioned_exports(
-            crate::engines::ENGINES,
+            crate::pipeline::TEST_ENGINES,
             &[&parent],
             &source,
             dir.path(),
@@ -263,8 +263,14 @@ exports:
             true,
         );
         let plan = |c: &ExportConfig| {
-            crate::plan::build_plan(crate::engines::of, &cfg, c, Path::new("."), None)
-                .expect("plan")
+            crate::plan::build_plan(
+                crate::pipeline::TEST_ENGINES.of,
+                &cfg,
+                c,
+                Path::new("."),
+                None,
+            )
+            .expect("plan")
         };
         let day_plan = plan(&children[0]);
         assert_eq!(

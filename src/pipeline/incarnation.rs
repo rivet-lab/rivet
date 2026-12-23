@@ -45,7 +45,7 @@ pub(crate) fn bound_to_collection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::ENGINES;
+    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, KeysetPlan};
 
