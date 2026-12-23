@@ -1471,7 +1471,8 @@ def self_test() -> int:
         done = Cargo(Path("/t"), base, None, ("seeded",), packed).build([], Path(td) / "unpack.log")
         assert done.returncode == 0 and (base / "target" / "nextest" / "binaries-metadata.json").is_file(), done.stdout
         assert (base / "target" / "tmp").is_dir(), "an unpacked build has no CARGO_TARGET_TMPDIR, which a test baked it in writes to"
-    from dev.seeded import shards, verdict
+    from dev.seeded import recall_seconds, shards, verdict
+    recall_seconds.self_test()
     shards.self_test()
     verdict.self_test()
     pool_self_test()

@@ -150,7 +150,7 @@ x-stand:
       destination: azure
       dsn: "http://{addr}"
       gate: azurite
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, mongo]
       live: {Azurite: 10000}
     pgbouncer:
       role: pooler
@@ -279,7 +279,7 @@ x-stand:
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
       port_env: RIVET_POSTGRES_STATE_PORT
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, mongo]
     mysql-57:
       role: batch
       seed: {files: [seeds/mysql.sql], read_back: rows}
