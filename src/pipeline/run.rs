@@ -1583,6 +1583,20 @@ fn per_unit_skip_applies(split: bool, resume: bool) -> bool {
 }
 
 #[cfg(test)]
+mod concurrent_siblings_tests {
+    /// A run is concurrent with siblings exactly while `RIVET_CONCURRENT_SIBLINGS` holds a value.
+    #[test]
+    fn the_sibling_marker_makes_a_run_concurrent() {
+        let name = crate::host_env::EnvVar::ConcurrentSiblings.name();
+        crate::host_env::remove(name);
+        assert!(!super::multi_export_concurrent());
+        crate::host_env::set(name, "1");
+        assert!(super::multi_export_concurrent());
+        crate::host_env::remove(name);
+    }
+}
+
+#[cfg(test)]
 mod force_without_resume_tests {
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 

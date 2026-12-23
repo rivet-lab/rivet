@@ -135,7 +135,7 @@ pub(super) fn run_exports_as_child_processes(
             .stderr(Stdio::piped())
             .env(EnvVar::IpcEvents.name(), "1")
             .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
-        if exports.len() > 1 {
+        if has_siblings(exports.len()) {
             cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
         }
         log::debug!("spawning child for export '{}': {:?}", export.name, cmd);
@@ -828,9 +828,23 @@ fn render_child_stderr(
     out
 }
 
+/// Whether a child of a run of `exports` exports shares the server counters with sibling processes.
+fn has_siblings(exports: usize) -> bool {
+    exports > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One export runs alone; two or more run as siblings.
+    #[test]
+    fn a_child_has_siblings_only_beside_another_export() {
+        assert!(!has_siblings(0));
+        assert!(!has_siblings(1));
+        assert!(has_siblings(2));
+        assert!(has_siblings(3));
+    }
 
     fn make_export(name: &str) -> crate::config::ExportConfig {
         let yaml = format!(

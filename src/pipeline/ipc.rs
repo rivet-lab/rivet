@@ -145,6 +145,16 @@ pub(crate) fn emit_event(event: &ChildEvent) {
 mod tests {
     use super::*;
 
+    /// A child sees events enabled exactly while `RIVET_IPC_EVENTS` holds a value.
+    #[test]
+    fn ipc_events_follow_the_environment() {
+        let name = crate::host_env::EnvVar::IpcEvents.name();
+        crate::host_env::set(name, "1");
+        assert!(ipc_events_enabled());
+        crate::host_env::remove(name);
+        assert!(!ipc_events_enabled());
+    }
+
     #[test]
     fn round_trip_started() {
         let ev = ChildEvent::Started {

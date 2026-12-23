@@ -153,3 +153,21 @@ impl BatchSink for PipelinedSink {
         self.send(SinkMsg::Batch(batch.clone()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PipelinedSink;
+
+    /// `RIVET_PIPELINE_WRITES` unset gives the default depth, `0` turns the worker off, a count sets it.
+    #[test]
+    fn the_depth_follows_rivet_pipeline_writes() {
+        let name = crate::host_env::EnvVar::PipelineWrites.name();
+        crate::host_env::remove(name);
+        assert_eq!(PipelinedSink::configured_depth(), Some(3));
+        crate::host_env::set(name, "0");
+        assert_eq!(PipelinedSink::configured_depth(), None);
+        crate::host_env::set(name, "5");
+        assert_eq!(PipelinedSink::configured_depth(), Some(5));
+        crate::host_env::remove(name);
+    }
+}

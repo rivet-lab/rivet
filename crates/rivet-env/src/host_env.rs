@@ -190,3 +190,17 @@ pub fn remove(name: impl AsRef<str>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(name.as_ref().to_string(), None);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `var_os` returns the overlay's value for a variable and nothing once it is removed.
+    #[test]
+    fn var_os_reads_the_overlay_and_its_removal() {
+        set(EnvVar::TestSlotWalBar.name(), "7");
+        assert_eq!(EnvVar::TestSlotWalBar.var_os(), Some(OsString::from("7")));
+        remove(EnvVar::TestSlotWalBar.name());
+        assert_eq!(EnvVar::TestSlotWalBar.var_os(), None);
+    }
+}
