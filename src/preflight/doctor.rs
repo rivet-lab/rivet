@@ -1,5 +1,5 @@
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::{Config, DestinationType, SourceType};
+use crate::config::{Config, DestinationType};
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
 use crate::source::preflight::{DoctorCheck, HarmNote};
