@@ -1533,12 +1533,14 @@ mod audit_csv_compression {
         );
     }
 
-    /// An Oracle `mode: cdc` export loads into ClickHouse and is refused under any other `load:` when the config is read.
+    /// An Oracle `mode: cdc` export loads into ClickHouse and BigQuery and is refused under a Snowflake `load:` when the config is read.
     #[test]
-    fn an_oracle_cdc_export_loads_into_clickhouse_only() {
+    fn an_oracle_cdc_export_is_refused_only_into_snowflake() {
         const CLICKHOUSE: &str =
             "clickhouse, url: \"http://localhost:8123\", database: d, user: u, password_env: P";
         const BIGQUERY: &str = "bigquery, project: p, dataset: d";
+        const SNOWFLAKE: &str = "snowflake, account: a, user: u, private_key_path: ./k.p8, \
+             warehouse: w, database: d, schema: s, storage_integration: i";
         let cfg = |target: &str, mode: &str, extra: &str| {
             format!(
                 "source:\n  type: oracle\n  url: \"oracle://u:p@localhost:1521/FREEPDB1\"\n\
@@ -1547,21 +1549,35 @@ mod audit_csv_compression {
                  \x20   format: parquet\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
             )
         };
-        let err = Config::from_yaml(&cfg(BIGQUERY, "cdc", "    cdc: { checkpoint: ./c.ckpt }\n"))
-            .unwrap_err();
+        let err = Config::from_yaml(&cfg(
+            SNOWFLAKE,
+            "cdc",
+            "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+        ))
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains(
                 &SourceType::Oracle
-                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Bigquery))
-                    .expect("Oracle refuses a CDC load into BigQuery")
+                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Snowflake))
+                    .expect("Oracle refuses a CDC load into Snowflake")
                     .why
             ),
             "{err:#}"
         );
         for (target, mode, extra) in [
-            (CLICKHOUSE, "cdc", "    cdc: { checkpoint: ./c.ckpt }\n"),
+            (
+                CLICKHOUSE,
+                "cdc",
+                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+            ),
+            (
+                BIGQUERY,
+                "cdc",
+                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+            ),
             (CLICKHOUSE, "full", ""),
             (BIGQUERY, "full", ""),
+            (SNOWFLAKE, "full", ""),
         ] {
             assert!(
                 Config::from_yaml(&cfg(target, mode, extra)).is_ok(),

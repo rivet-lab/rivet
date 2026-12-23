@@ -41,7 +41,7 @@ time_window modes). See [mongodb.md](mongodb.md).
 | MongoDB    |      6.0 | Nightly (CI matrix) |
 | MongoDB    |      7.0 | Release gate (primary target); nightly (CI matrix) |
 | MongoDB    |      8.0 | Nightly (CI matrix) |
-| Oracle     | 26ai Free (23.26) | **Preview** — batch, plus bounded CDC to files and into ClickHouse (no continuous CDC; a CDC export under a BigQuery or Snowflake `load:` is refused); see [oracle.md](oracle.md) |
+| Oracle     | 26ai Free (23.26) | **Preview** — batch, plus bounded CDC to files and into ClickHouse and BigQuery (no continuous CDC; a CDC export under a Snowflake `load:` is refused); see [oracle.md](oracle.md) |
 
 "Primary target" means the version that runs the e2e suite by default in the
 local `docker-compose.yaml` top-level `postgres` / `mysql` / `mssql` / `mongo` services.

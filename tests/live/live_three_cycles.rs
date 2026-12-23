@@ -1129,7 +1129,7 @@ fn cdc_into_bigquery_three_cycles_mssql() {
 #[test]
 #[ignore = "live: needs Oracle + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_oracle() {
-    cdc_load_refused(ExportTarget::BigQuery, SourceType::Oracle)
+    cdc_cycles(ExportTarget::BigQuery, SourceType::Oracle)
 }
 
 #[test]

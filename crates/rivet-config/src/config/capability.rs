@@ -386,18 +386,16 @@ impl EngineCapabilities for SourceType {
                 Answer::Supported
             }
             SourceType::Oracle => match target {
-                LoadTargetKind::Clickhouse => Answer::Supported,
-                LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => {
-                    Answer::Refused(Refusal::new(
-                        codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                        format!(
-                            "loading an Oracle CDC stream into {} is not supported yet: the \
-                             Oracle CDC preview loads into ClickHouse only (ADR-0037); load its \
-                             parts with your own tooling",
-                            target.label()
-                        ),
-                    ))
-                }
+                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => Answer::Supported,
+                LoadTargetKind::Snowflake => Answer::Refused(Refusal::new(
+                    codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+                    format!(
+                        "loading an Oracle CDC stream into {} is not supported yet: the \
+                             Oracle CDC preview loads into ClickHouse and BigQuery only \
+                             (ADR-0037); load its parts with your own tooling",
+                        target.label()
+                    ),
+                )),
             },
         }
     }
@@ -758,7 +756,7 @@ mod tests {
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
         assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
         for (target, engines) in [
-            (LoadTargetKind::Bigquery, vec![Oracle]),
+            (LoadTargetKind::Bigquery, vec![]),
             (LoadTargetKind::Snowflake, vec![Oracle]),
             (LoadTargetKind::Clickhouse, vec![]),
         ] {

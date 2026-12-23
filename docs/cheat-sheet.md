@@ -364,7 +364,7 @@ Recovery:
 
 Put a top-level `load:` block in the **same** config. The load reads column types
 from the state DB and never connects to the source. An Oracle `mode: cdc` export
-loads into ClickHouse only; under a BigQuery or Snowflake `load:` it is refused at config
+loads into ClickHouse and BigQuery; under a Snowflake `load:` it is refused at config
 load. An Oracle table lands as `<SCHEMA>_<TABLE>` when `table:` names the schema, its columns
 in upper case, so an explicit `pk:` is spelled `[ID]`.
 

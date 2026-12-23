@@ -714,8 +714,8 @@ Notes:
 - **Retention is the DBA's**, as with the binlog: nothing pins archived logs for
   rivet. If the checkpoint needs a log that was deleted, the run fails with a
   data-loss error (see *Failure modes*).
-- **Loading** an Oracle stream with `rivet load` works into ClickHouse only: a
-  `mode: cdc` Oracle export under a BigQuery or Snowflake `load:` block is refused when the
+- **Loading** an Oracle stream with `rivet load` works into ClickHouse and BigQuery: a
+  `mode: cdc` Oracle export under a Snowflake `load:` block is refused when the
   config is read. The table lands as `<SCHEMA>_<TABLE>` with upper-case columns, so an
   explicit `pk:` is spelled as Oracle stores it (`pk: [ID]`).
 

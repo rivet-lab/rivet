@@ -79,9 +79,9 @@ fn shaped(rig: Rig, table: &str, pk: &str, bq: &BqLive) -> Rig {
         .top_line(&bq.load_line(&format!(", pk: [{pk}]")))
 }
 
-/// The scenario itself — one body, four engines.
+/// The scenario itself — one body, every engine.
 fn full_cycle(mut scn: CdcScenario, bq: BqLive) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let changes = format!("{table}__changes");
     let _cleanup = bq.cleanup(&[&table, &changes]);
 
@@ -247,6 +247,131 @@ fn full_cdc_cycle_mongo() {
     let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("cycle_mg", |r, t| shaped(r, t, "_id", &bq));
     full_cycle(scn, bq);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+fn full_cdc_cycle_oracle() {
+    let Some(bq) = BqLive::from_env("cycle_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let scn = CdcScenario::oracle_with("cycle_ora", |r, t| {
+        shaped(r, &format!("RIVET.{t}"), "ID", &bq)
+    });
+    full_cycle(scn, bq);
+}
+
+/// The live rows of `table` in BigQuery without the key, one JSON text each, ordered by the key.
+#[cfg(feature = "oracle")]
+fn live_rows(bq: &BqLive, table: &str) -> Vec<String> {
+    bq.read_bq_rows(&format!(
+        "SELECT TO_JSON_STRING((SELECT AS STRUCT t.* EXCEPT (ID, __is_deleted))) AS r \
+         FROM `{}.{}.{table}` AS t WHERE NOT IFNULL(__is_deleted, FALSE) ORDER BY ID",
+        bq.project, bq.dataset
+    ))
+    .iter()
+    .map(|r| r["r"].as_str().expect("a row").to_string())
+    .collect()
+}
+
+/// `(id, v)` of the live rows of `table` in BigQuery and of the Oracle table `t`, one JSON text per row in key order.
+#[cfg(feature = "oracle")]
+fn pairs_in_bigquery_and_oracle(bq: &BqLive, table: &str, t: &str) -> (Vec<String>, Vec<String>) {
+    let landed = bq
+        .read_bq_rows(&format!(
+            "SELECT FORMAT('%d=%d', CAST(ID AS INT64), CAST(V AS INT64)) AS r \
+             FROM `{}.{}.{table}` WHERE NOT IFNULL(__is_deleted, FALSE) ORDER BY ID",
+            bq.project, bq.dataset
+        ))
+        .iter()
+        .map(|r| r["r"].as_str().expect("a row").to_string())
+        .collect();
+    let source = ora_text_rows(&format!(
+        "SELECT TO_CHAR(id) || '=' || TO_CHAR(v) FROM {t} ORDER BY id"
+    ))
+    .iter()
+    .map(|r| r[0].clone().expect("a row"))
+    .collect();
+    (landed, source)
+}
+
+/// A key updated twice in one transaction and across two, a key moved, a key deleted and inserted again: BigQuery holds Oracle's rows after each cycle, in both layouts.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+fn the_order_of_oracle_changes_decides_the_live_row_in_bigquery() {
+    let Some(bq) = BqLive::from_env("order_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    for layout in ["log_view", "base_buffer"] {
+        let mut s = CdcScenario::oracle_with("order_ora", |rig, _| {
+            rig.cdc("initial: snapshot")
+                .dest_gcs_live(&bq.bucket, &format!("{}/{layout}", bq.prefix))
+                .top_line(&bq.load_line(&format!(", pk: [ID], layout: {layout}")))
+        });
+        let (t, table) = (s.table.clone(), s.landed());
+        let _cleanup = bq.cleanup(&[&table, &format!("{table}__changes")]);
+        (1..=5).for_each(|id| s.insert(id));
+        let cycle = |s: &CdcScenario, step: &str| {
+            s.rig.run_ok();
+            load_ok(&s.rig);
+            if layout == "base_buffer" {
+                compact_ok(&s.rig);
+            }
+            let (landed, source) = pairs_in_bigquery_and_oracle(&bq, &table, &t);
+            assert_eq!(landed, source, "{layout}, {step}");
+        };
+        cycle(&s, "snapshot");
+        s.insert(6);
+        ora_exec(&format!(
+            "BEGIN UPDATE {t} SET v = 30 WHERE id = 3; UPDATE {t} SET v = 31 WHERE id = 3; END;"
+        ));
+        s.sql(&format!("UPDATE {t} SET v = 98 WHERE id = 1"));
+        s.sql(&format!("UPDATE {t} SET v = 97 WHERE id = 1"));
+        ora_exec(&format!(
+            "BEGIN UPDATE {t} SET id = 9 WHERE id = 4; DELETE FROM {t} WHERE id = 2; END;"
+        ));
+        cycle(&s, "changes");
+        s.insert(2);
+        s.delete(9);
+        cycle(&s, "a key inserted again");
+    }
+}
+
+/// Every type the Oracle stream captures: a row the snapshot loads and the same row the stream loads under a moved key read back equal in BigQuery.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+fn an_oracle_stream_row_reaches_bigquery_as_the_snapshot_row_does() {
+    let Some(bq) = BqLive::from_env("types_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    let source = crate::live_cdc_oracledb::type_table();
+    let t = source.name();
+    crate::live_cdc_oracledb::seed_types(t);
+    let rig = Rig::oracle_cdc(t)
+        .cdc("initial: snapshot")
+        .dest_gcs_live(&bq.bucket, &bq.prefix)
+        .top_line(&bq.load_line(", pk: [ID], layout: log_view"));
+    let table = format!("RIVET_{t}");
+    let _cleanup = bq.cleanup(&[&table, &format!("{table}__changes")]);
+    rig.run_ok();
+    load_ok(&rig);
+    let snapshot = live_rows(&bq, &table);
+    assert_eq!(snapshot.len(), 4, "{snapshot:?}");
+    ora_exec(&format!("UPDATE {t} SET id = id + 100"));
+    rig.run_ok();
+    load_ok(&rig);
+    assert_eq!(
+        bq.read_bq_count_where(&table, "__is_deleted AND ID < 100"),
+        "4",
+        "every key moved, so every live row came from the stream"
+    );
+    assert_eq!(live_rows(&bq, &table), snapshot);
 }
 
 /// A truncate whose pre-truncate part was flushed but never loaded: the remedy, followed as printed with a BigQuery load, leaves only the source's rows live.

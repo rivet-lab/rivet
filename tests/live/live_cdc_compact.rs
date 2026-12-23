@@ -265,7 +265,7 @@ fn tombstone_shape(rig: Rig, table: &str, pk: &str, bq: &BqLive) -> Rig {
 /// then compact flags the delete, refreshes the update and drops the buffer.
 /// `key` and `value` are the oracle's SQL for the key column and the `v` value.
 fn tombstone_cycle(mut scn: CdcScenario, key: &str, value: &str, bq: &BqLive) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let changes = format!("{table}__changes");
     let _cleanup = bq.cleanup(&[&table, &changes]);
     for id in 1..=5 {
@@ -371,6 +371,20 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mssql() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("compact_ms", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         tombstone_shape(r, t, "id", &bq)
+    });
+    tombstone_cycle(scn, "id", "v", &bq);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+fn base_and_buffer_cycle_keeps_deletes_as_flags_oracle() {
+    let Some(bq) = BqLive::from_env("compact_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let scn = CdcScenario::oracle_with("compact_ora", |r, t| {
+        tombstone_shape(r, &format!("RIVET.{t}"), "ID", &bq)
     });
     tombstone_cycle(scn, "id", "v", &bq);
 }

@@ -1218,8 +1218,41 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC loads into ClickHouse only (ADR-0037): init writes no `load:` block with
-/// BigQuery named, says why, and the config it writes passes `check` and captures the
+#[test]
+#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+fn a_generated_cdc_config_drives_run_load_compact_oracle() {
+    let Some(bq) = BqLive::from_env("init_cdc_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let t = crate::live_cdc_oracledb::cdc_table(
+        "init_cdc_ora",
+        "id NUMBER(18) PRIMARY KEY, name VARCHAR2(64) NOT NULL",
+    );
+    let name = t.name().to_string();
+    let landed = format!("RIVET_{name}");
+    cdc_warehouse_chain(
+        CdcSource {
+            url: oracle_cdc_url().into(),
+            init_args: ["--schema", "RIVET", "--table", &name]
+                .map(String::from)
+                .to_vec(),
+            apply: Box::new(move |ops| {
+                for op in ops {
+                    ora_exec(&op_sql(&name, *op));
+                }
+            }),
+            bq_id: "id",
+            bq_name: "name",
+            bq_table: Some(landed),
+        },
+        &bq,
+    );
+}
+
+#[cfg(feature = "oracle")]
+/// Oracle CDC does not load into Snowflake (ADR-0037): init writes no `load:` block with
+/// Snowflake named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
 pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let t = crate::live_cdc_oracledb::cdc_table(
@@ -1253,17 +1286,27 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
         (said, generated)
     };
 
-    // BigQuery named: no `load:` block, the reason in the file, no load promised.
+    // Snowflake named: no `load:` block, the reason in the file, no load promised.
     let wh = tempfile::tempdir().expect("config dir");
     let (said, generated) = init(
         wh.path(),
         &[
             "--gcs-bucket",
             "b",
-            "--bigquery-project",
-            "p",
-            "--bigquery-dataset",
+            "--snowflake-account",
+            "a",
+            "--snowflake-user",
+            "u",
+            "--snowflake-private-key-path",
+            "k.p8",
+            "--snowflake-warehouse",
+            "w",
+            "--snowflake-database",
             "d",
+            "--snowflake-schema",
+            "s",
+            "--snowflake-storage-integration",
+            "i",
         ],
     );
     assert!(

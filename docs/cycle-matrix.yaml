@@ -144,7 +144,7 @@ scenarios:
     postgres: { test: cdc_into_bigquery_three_cycles_postgres }
     mysql:    { test: cdc_into_bigquery_three_cycles_mysql }
     mssql:    { test: cdc_into_bigquery_three_cycles_mssql }
-    oracle:   { test: cdc_into_bigquery_three_cycles_oracle, oracle: fail_loud }
+    oracle:   { test: cdc_into_bigquery_three_cycles_oracle }
     mongo:    { test: cdc_into_bigquery_three_cycles_mongo }
 
   - id: cycle_cdc_snowflake
