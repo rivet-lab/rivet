@@ -1314,6 +1314,26 @@ fn init_oracle_schema_wide_discovers_seeded_table() {
     assert!(yaml.contains(&format!("- name: {}", t.name())), "{yaml}");
 }
 
+/// With no primary key `rivet init` pages by the single-column UNIQUE key, never by a column of a composite one.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_pages_an_oracle_table_by_its_single_column_unique_key() {
+    let oracle = needs::<Oracle>();
+    let t = OracleTable::create(
+        "ora_ukey",
+        "a NUMBER(10) NOT NULL, code NUMBER(10) NOT NULL, v NUMBER(10), UNIQUE (a, v), UNIQUE (code)",
+    );
+    let url = oracle.url();
+    let args = ["init", "--source", &url, "--table", t.name()];
+    let out = run_rivet(&[&args[..], &["--mode", "chunked"]].concat());
+    let yaml = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && yaml.contains("chunk_by_key: CODE "),
+        "{yaml}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `rivet init --discover --table` names the Oracle table by its catalog owner and name.
 #[test]
 #[ignore = "live: requires docker compose stand"]
