@@ -1,14 +1,16 @@
 //! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
 
 use super::need::{
-    Asked, DOWN_MARK, ENTRIES, LIST_MARK, LIST_VAR, Mysql, MysqlCdc, NEXTEST_VAR, Needs, Postgres,
-    UP_MARK, answer_line, asked, down_text, list_line, list_refusal, needs, source_entry,
-    stream_entry, under_nextest,
+    Alone, Asked, DOWN_MARK, ENTRIES, InTurn, LIST_MARK, LIST_VAR, Mysql, MysqlCdc, NEXTEST_VAR,
+    Needs, Postgres, QUEUE_MARK, Toxiproxy, UP_MARK, answer_line, asked, down_text, list_line,
+    list_refusal, needs, queue_line, source_entry, stream_entry, stream_scope, under_nextest,
 };
 use super::nonvacuity::require_enumerated;
 use super::stand::readiness::Down;
 use super::stand::{Role, Subject, stand};
+use super::stand_lock::Scope;
 use super::stand_readiness_guard::{closed_port, fake_server, mysql_greeting};
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -150,6 +152,31 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
 fn a_declaration_lists_its_cell_and_services() {
     let line = list_line("module::cell", &<(Mysql, MysqlCdc)>::entries());
     assert_eq!(line, format!("{LIST_MARK} module::cell mysql,mysql-cdc"));
+}
+
+/// A second line names each server the cell holds alone or in turn, and there is none when it queues for nothing.
+#[test]
+fn a_declaration_lists_the_servers_its_cell_queues_for() {
+    let queued = <(Mysql, (InTurn<MysqlCdc>, Alone<Toxiproxy>))>::scopes();
+    assert_eq!(
+        queue_line("module::cell", &queued),
+        Some(format!("{QUEUE_MARK} module::cell mysql-cdc,toxiproxy"))
+    );
+    assert_eq!(
+        queue_line("module::cell", &<(Mysql, MysqlCdc)>::scopes()),
+        None
+    );
+}
+
+/// SQL Server and Oracle streams are taken in turn, the others beside each other.
+#[test]
+fn a_stream_is_taken_in_the_scope_its_engine_needs() {
+    let in_turn: Vec<SourceType> = SourceType::ALL
+        .iter()
+        .copied()
+        .filter(|e| stream_scope(*e) == Scope::InTurn)
+        .collect();
+    assert_eq!(in_turn, [SourceType::Mssql, SourceType::Oracle]);
 }
 
 /// List mode is honoured only where nextest runs one test per process; libtest gets a refusal that fails the cell.

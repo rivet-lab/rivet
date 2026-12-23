@@ -1,11 +1,11 @@
 [package]
-name = "rivet-env"
-version = "0.34.0"
+name = "rivet-cli-env"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's bottom layer: EnvVar, every environment variable the product reads, and the one crate that reads the process environment (ADR-0044)."
+description = "Rivet's bottom layer: EnvVar, every environment variable the product reads, and the one crate that reads the process environment. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_env"

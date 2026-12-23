@@ -843,7 +843,7 @@ fn check_and_doctor_describe_the_declared_exports_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_and_doctor_describe_the_declared_exports_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("ck_decl", "id INT PRIMARY KEY, v INT", backfilled);
     assert_check_and_doctor_describe_the_declared_exports(&scn);
 }
