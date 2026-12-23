@@ -627,12 +627,20 @@ fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost(
     let t = cdc_table("ora_clw0", "id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-    v["low_water"] = "0".into();
-    std::fs::write(&ckpt, v.to_string()).unwrap();
+    rewrite_checkpoint(&ckpt, |v| v["low_water"] = "0".into());
     ora_exec(&format!("INSERT INTO {} VALUES (1)", t.name()));
-    let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
+    let rig = rig(&t, &ckpt, &d.path().join("out"));
+    let doctor = rig.cli(&["doctor"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(
+        !doctor.status.success() && said.contains("records a low-water SCN of 0"),
+        "doctor names the unusable checkpoint before a run does: {said}"
+    );
+    let err = rig.run_expect_fail();
     assert!(err.contains("records a low-water SCN of 0"), "{err}");
     assert!(err.contains(REBASELINE_REMEDY), "{err}");
     assert!(!err.contains("LOST"), "{err}");
@@ -984,7 +992,7 @@ fn committed_row(table: &str, id: &str, commit: &str) -> String {
     format!("BEGIN INSERT INTO {table} VALUES ({id}, {id}); {commit}; END;")
 }
 
-/// Commits whose redo is still in the server's memory at a run's bound are delivered, not skipped.
+/// Commits whose redo is still in the server's memory at a run's bound are delivered, not skipped; the trickle keeps the server from flushing it on its own.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
@@ -994,28 +1002,21 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     let out = d.path().join("out");
     let rig = rig(&t, &d.path().join("cdc.ckpt"), &out);
     rig.run_ok();
-    let mut writers: Vec<_> = (0..4)
-        .map(|w| {
-            let row = committed_row(t.name(), "k", "COMMIT WRITE BATCH NOWAIT");
-            BgWriter::spawn(move |stop| {
-                let conn = ora_conn();
-                let mut from = w;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let burst = format!(
-                        "DECLARE k NUMBER := {from}; BEGIN FOR j IN 1..20 LOOP {row} k := k + 4; \
-                         END LOOP; END;"
-                    );
-                    conn.execute(&burst, &[]).unwrap();
-                    from += 80;
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            })
-        })
-        .collect();
+    let table = t.name().to_string();
+    let mut writer = BgWriter::spawn(move |stop| {
+        let conn = ora_conn();
+        let mut id = 0;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            id += 1;
+            let row = committed_row(&table, &id.to_string(), "COMMIT WRITE BATCH NOWAIT");
+            conn.execute(&row, &[]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
     for _ in 0..8 {
         rig.run_ok();
     }
-    writers.iter_mut().for_each(BgWriter::stop);
+    writer.stop();
     rig.run_ok();
     let mut got: Vec<i64> = cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
     got.sort_unstable();
