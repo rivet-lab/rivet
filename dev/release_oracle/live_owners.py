@@ -105,13 +105,13 @@ def self_test() -> None:
     foreign = re.compile(foreign_names({"mysql"}))
     own = re.compile(own_names({"mysql"}))
     keep = lambda n: not foreign.search(n) or bool(own.search(n))
-    assert keep("live_cdc::x_mysql") and keep("live_cdc::engine_agnostic") and keep("live_x::y_gcs")
-    assert not keep("live_cdc::x_mssql") and not keep("live_cdc::pg_cdc_x") and not keep("live_x::y_mongo")
+    assert keep("live_x::x_mysql") and keep("live_x::engine_agnostic") and keep("live_x::y_gcs")
+    assert not keep("live_x::x_mssql") and not keep("live_cdc::pg_cdc_x") and not keep("live_x::y_mongo")
     assert keep("live_x::upgrade_continues"), "a word inside another word is not a token"
     assert keep("live_x::from_pg_to_mysql"), "a test naming the changed owner stays"
     assert keep("live_x::y_mysql::postgres") and not keep("live_x::y_mssql::sqlite"), "the engine before a cell label is a token"
-    names = ["live_cdc::x_mysql", "live_cdc::x_mssql", "live_cdc::engine_agnostic"]
-    assert kept(names, [], {"mysql"}) == ["live_cdc::x_mysql", "live_cdc::engine_agnostic"] and kept(names, [], set()) == names
+    names = ["live_x::x_mysql", "live_x::x_mssql", "live_x::engine_agnostic"]
+    assert kept(names, [], {"mysql"}) == ["live_x::x_mysql", "live_x::engine_agnostic"] and kept(names, [], set()) == names
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "tests" / "live").mkdir(parents=True)
         (Path(d) / "tests" / "live" / "m.rs").write_text(

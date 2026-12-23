@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..pytools import registry
-from . import fix_cells, live_modules, live_owners, readiness, regression, stand_health
+from . import fix_cells, live_modules, live_owners, readiness, regression, scenarios, stand_health
 from .core import ROOT, is_harness_env, nextest_outcomes, nextest_panics, release_bin_env, run
 
 __all__ = ["Answer", "ask", "entries_at", "gate_nextest", "needs_of"]
@@ -43,6 +43,9 @@ REPLICA_FUNCTIONS = frozenset({"verify_replica_read", "verify_cdc_standby"})
 
 #: The arguments after the binary selection and the extra env of one `cargo nextest run`, answered with (exit code, output).
 Nextest = Callable[[Sequence[str], dict[str, str]], tuple[int, str]]
+#: The entries that are object stores -> the name `scenarios.store_up` asks each by: an open port does not say a store answers.
+STORES = {"minio": "s3", "fake-gcs": "gcs", "azurite": "azure"}
+STORE_MUTE = "its port accepts but its health probe does not answer; start: docker compose up -d --force-recreate {}"
 #: A live cell selector: (module, the test's name); "" is a seed or fix cell, which may be an offline test.
 Pick = tuple[str, str]
 
@@ -156,7 +159,8 @@ class Answer:
 
 def ask(nextest: Nextest, env: dict[str, str], picked: Collection[Pick], opened: Mapping[str, Sequence[str]], *,
         again: dict[str, str] | None = None, only: str = "", is_down: Callable[[str], str] = unreachable,
-        roles: Callable[[], dict[str, str]] = readiness.ag_roles, sleep: Callable[[float], None] = time.sleep) -> Answer:
+        roles: Callable[[], dict[str, str]] = readiness.ag_roles, store: Callable[[str], bool] = scenarios.store_up,
+        sleep: Callable[[float], None] = time.sleep) -> Answer:
     """List the `picked` cells, ask every server they and `opened` need, and give a down one a few more tries."""
     listing = list_cells(nextest, env, again, only) if picked else Listing()
     problems = list(listing.problems)
@@ -191,6 +195,9 @@ def ask(nextest: Nextest, env: dict[str, str], picked: Collection[Pick], opened:
     group = [s for s in services if s in readiness.AG_ROLES and s not in down]
     if group and (why := readiness.settled(lambda: readiness.ag_problem(roles), sleep)):
         down.update(dict.fromkeys(group, why))
+    for service in (s for s in services if s in STORES and s not in down):
+        if why := readiness.settled(lambda s=service: "" if store(STORES[s]) else STORE_MUTE.format(s), sleep):
+            down[service] = why
     return Answer(refusal(down, needs, opened, problems), tuple(services), len(cells), len(silent))
 
 
@@ -244,8 +251,8 @@ def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str,
              environ: Mapping[str, str] | None = None) -> tuple[set[Pick], dict[str, list[str]]]:
     """(cells, service -> who opens it) of a run of `stages` after `build`: `live_parts` names the live-modules stages with their part and slice."""
     environ = os.environ if environ is None else environ
-    live = {name for _, name, _ in live_modules.live_test_table()}
-    picked: set[Pick] = {("", cell) for cell in seed_cells if cell in live}
+    known = {spelled for module, name, _ in live_modules.live_test_table() for spelled in (name, f"{module}::{name}")}
+    picked: set[Pick] = {("", cell) for cell in seed_cells if cell in known}
     opened: dict[str, list[str]] = {}
 
     def opens(service: str, who: str) -> None:
@@ -322,7 +329,7 @@ def _ask_self_test() -> None:
     """Every needed server is answered for; a missing answer refuses; a down one is asked again; the refusal names who needs it."""
     cells = {"live_a::t": "postgres,mysql", "live_b::u": "toxiproxy"}
     naps: list[float] = []
-    quiet = dict(sleep=naps.append, roles=lambda: {})
+    quiet = dict(sleep=naps.append, roles=lambda: {}, store=lambda name: True)
     calls: list = []
     ok = ask(_fake(cells, calls=calls), {}, [("", "t")], {"minio": ["object stores"]}, **quiet)
     assert ok.refusal == "" and ok.services == ("minio", "mysql", "postgres") and ok.cells == 1 and not naps, ok
@@ -334,6 +341,9 @@ def _ask_self_test() -> None:
     assert ask(_fake(cells), {}, [("", "t"), ("", "an_offline_seed_cell")], {}, **quiet).refusal == "", "a seed's offline cell needs no server"
     lost = ask(_fake(cells), {}, [("", "t"), ("live_c", "gone")], {}, **quiet)
     assert "no live cell is named `live_c::gone`" in lost.refusal, f"a selected cell the listing lacks is read as needing nothing: {lost}"
+    hung = ask(_fake(cells), {}, [("", "t")], {"minio": ["object stores"]}, **{**quiet, "store": lambda name: name != "s3"})
+    assert "\n  minio: its port accepts but" in hung.refusal and len(naps) == readiness.RETRIES - 1, f"a store that accepts and does not answer reads as up: {hung}"
+    naps.clear()
     calls.clear()
     bad = ask(_fake(cells, down={"mysql", "minio"}, calls=calls), {}, [("", "t")], {"minio": ["object stores"]}, **quiet)
     assert bad.refusal.startswith("STAND-DOWN: no cell ran.\n"), bad.refusal
@@ -397,11 +407,11 @@ def _needs_self_test() -> None:
     assert len(replica) == len(REPLICA_FUNCTIONS), replica
     seeded = "rivet_binary_reachable_via_env_constant"
     some = [st for st in stages if st.name in (*replica, "network faults")]
-    kw = dict(live_parts={}, engines=[], seed_cells=[seeded, "an_offline_seed_cell"], state_url="", environ={})
+    kw = dict(live_parts={}, engines=[], seed_cells=[seeded, f"live_harness_canary::{seeded}", "an_offline_seed_cell"], state_url="", environ={})
     with_replicas = needs_of(some, replicas=True, **kw)[0]
     without = needs_of(some, replicas=False, **kw)[0]
     assert ("", "an_offline_seed_cell") not in without, "a seed's offline cell makes the whole suite be listed"
-    assert ("", seeded) in without and without < with_replicas, "the replica stages' cells are asked for under the escape"
+    assert {("", seeded), ("", f"live_harness_canary::{seeded}")} <= without and without < with_replicas, "the replica stages' cells are asked for under the escape"
     assert any(m == "live_cdc_replica" for m, _ in with_replicas - without), with_replicas - without
     source, stream, state = (registry.url_of(entries[s]) for s in ("postgres", "mysql-cdc", "postgres-state"))
     env = {"RIVET_CONC_SRC_URL": source, "RIVET_REGRESSION_SOURCE_URL": source, "RIVET_CDC_MYSQL_URL": stream.replace("127.0.0.1", "localhost")}
