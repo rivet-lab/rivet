@@ -1022,8 +1022,8 @@ seeds:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
         cells:
-          - "snowflake_full_load_that_fails_keeps_the_last_table_postgres"
-          - "snowflake_full_load_that_fails_keeps_the_last_table_mysql"
+          - "snowflake_full_load_that_fails_keeps_the_last_table"
+          - "snowflake_full_load_of_a_mysql_table_that_fails_keeps_the_last_table"
           - "lib:a_full_load_swaps_in_only_a_counted_copy_and_drops_its_staging_table"
       clickhouse:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
@@ -1416,8 +1416,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - apply_config_partitions_like_run_postgres
-          - apply_pool_partitions_like_run_postgres
+          - apply_forms_partition_like_run_postgres
           - a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres
       mysql:
         cells: [apply_forms_partition_like_run_mysql]
@@ -2483,7 +2482,7 @@ seeds:
       mssql:
         cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mssql, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mssql]
       mongo:
-        cells: [a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, a_resume_export_whose_format_is_edited_is_refused_and_walked_out_mongo, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo]
+        cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mongo, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo]
       oracle:
         cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_oracle, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_oracle]
       lib:
@@ -2794,15 +2793,15 @@ seeds:
     switch: query-prefix-cut-mid-character
     engines:
       postgres:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_postgres]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_postgres]
       mysql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mysql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mysql]
       mssql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mssql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mssql]
       oracle:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_oracle]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_oracle]
       mongo:
-        cells: [a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mongo]
       lib:
         cells:
           - "lib:a_keyword_prefix_is_stripped_only_from_text_that_starts_with_it"
@@ -3753,19 +3752,19 @@ seeds:
       postgres:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_postgres
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres
       mysql:
         na: 'MySQL coerces the text cursor to 0 and delivers the table again, so no conversion error reaches the refusal'
       mssql:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql
       mongo:
         na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle
   - name: first-cursor-value-is-a-constant
     class: the run's observed cursor floor is a constant instead of the first non-null cursor value, so the recorded cursor_min of a keyset run is wrong
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -3878,7 +3877,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql
@@ -3898,7 +3897,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql
@@ -4891,7 +4890,7 @@ seeds:
       mssql:
         cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       mongo:
-        cells: [a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
+        cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       oracle:
         cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       lib:
@@ -6648,13 +6647,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
