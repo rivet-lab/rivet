@@ -251,8 +251,8 @@ fn full_cdc_cycle_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
-fn full_cdc_cycle_oracle() {
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_stream_passes_the_full_cdc_cycle() {
     let Some(bq) = BqLive::from_env("cycle_ora") else {
         return;
     };
@@ -278,7 +278,7 @@ fn live_rows(bq: &BqLive, table: &str) -> Vec<String> {
 
 /// `(id, v)` of the live rows of `table` in BigQuery and of the Oracle table `t`, one JSON text per row in key order.
 #[cfg(feature = "oracle")]
-fn pairs_in_bigquery_and_oracle(bq: &BqLive, table: &str, t: &str) -> (Vec<String>, Vec<String>) {
+fn live_pairs_and_source_pairs(bq: &BqLive, table: &str, t: &str) -> (Vec<String>, Vec<String>) {
     let landed = bq
         .read_bq_rows(&format!(
             "SELECT FORMAT('%d=%d', CAST(ID AS INT64), CAST(V AS INT64)) AS r \
@@ -300,8 +300,8 @@ fn pairs_in_bigquery_and_oracle(bq: &BqLive, table: &str, t: &str) -> (Vec<Strin
 /// A key updated twice in one transaction and across two, a key moved, a key deleted and inserted again: BigQuery holds Oracle's rows after each cycle, in both layouts.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
-fn the_order_of_oracle_changes_decides_the_live_row_in_bigquery() {
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn the_order_of_oracle_changes_decides_the_live_row_after_a_load() {
     let Some(bq) = BqLive::from_env("order_ora") else {
         return;
     };
@@ -321,7 +321,7 @@ fn the_order_of_oracle_changes_decides_the_live_row_in_bigquery() {
             if layout == "base_buffer" {
                 compact_ok(&s.rig);
             }
-            let (landed, source) = pairs_in_bigquery_and_oracle(&bq, &table, &t);
+            let (landed, source) = live_pairs_and_source_pairs(&bq, &table, &t);
             assert_eq!(landed, source, "{layout}, {step}");
         };
         cycle(&s, "snapshot");
@@ -344,7 +344,7 @@ fn the_order_of_oracle_changes_decides_the_live_row_in_bigquery() {
 /// Every type the Oracle stream captures: a row the snapshot loads and the same row the stream loads under a moved key read back equal in BigQuery.
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn an_oracle_stream_row_reaches_bigquery_as_the_snapshot_row_does() {
     let Some(bq) = BqLive::from_env("types_ora") else {
         return;

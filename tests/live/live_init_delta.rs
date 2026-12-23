@@ -1219,8 +1219,8 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
-fn a_generated_cdc_config_drives_run_load_compact_oracle() {
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_config_init_writes_drives_run_load_compact() {
     let Some(bq) = BqLive::from_env("init_cdc_ora") else {
         return;
     };

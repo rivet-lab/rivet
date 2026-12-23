@@ -377,8 +377,8 @@ fn base_and_buffer_cycle_keeps_deletes_as_flags_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires oracle (LogMiner) + BigQuery creds"]
-fn base_and_buffer_cycle_keeps_deletes_as_flags_oracle() {
+#[ignore = "live: needs Oracle + BigQuery creds"]
+fn an_oracle_base_and_buffer_cycle_keeps_deletes_as_flags() {
     let Some(bq) = BqLive::from_env("compact_ora") else {
         return;
     };

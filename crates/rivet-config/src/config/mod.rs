@@ -1535,7 +1535,7 @@ mod audit_csv_compression {
 
     /// An Oracle `mode: cdc` export loads into ClickHouse and BigQuery and is refused under a Snowflake `load:` when the config is read.
     #[test]
-    fn an_oracle_cdc_export_is_refused_only_into_snowflake() {
+    fn an_oracle_cdc_export_loads_everywhere_but_snowflake_which_refuses_it() {
         const CLICKHOUSE: &str =
             "clickhouse, url: \"http://localhost:8123\", database: d, user: u, password_env: P";
         const BIGQUERY: &str = "bigquery, project: p, dataset: d";
