@@ -743,7 +743,6 @@ pub mod test_support {
 
     pub fn dest_cfg(exp: &std::path::Path) -> crate::config::DestinationConfig {
         crate::config::DestinationConfig {
-            destination_type: crate::config::DestinationType::Local,
             path: Some(exp.to_string_lossy().into_owned()),
             ..Default::default()
         }
