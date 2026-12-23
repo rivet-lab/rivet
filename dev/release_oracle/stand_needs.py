@@ -32,8 +32,12 @@ LIST_MARK, UP_MARK = "RIVET-STAND-NEEDS", "RIVET-STAND-UP"
 NEEDS_LINE = re.compile(rf"^\s*{LIST_MARK} (\S+) (\S+)\s*$", re.M)
 UP_LINE = re.compile(rf"^\s*{UP_MARK} ([\w.-]+)\s*$", re.M)
 DOWN_ANSWER = re.compile(rf"^\s*{stand_health.DOWN_MARK} ([\w.-]+): (.*)$", re.M)
+#: Every local host:port of a URL, a multi-host Mongo one included.
+LOCAL_PORT = re.compile(r"(?<=[/@,])(?:127\.0\.0\.1|localhost):(\d+)")
 #: Every live cell is `#[ignore]`d, so the unit tests beside them never run here; each answer is printed by a passing test.
 CELLS_ARGS = ("--run-ignored", "ignored-only", "--no-fail-fast", "--success-output", "immediate", "--failure-output", "immediate")
+#: What `cargo nextest run` exits with when its filter matches no test: cells that are no live cell need no server.
+NO_TESTS_RUN = 4
 #: The stages that read a replica topology, left out under `--without-replica-topologies` (they record their own SKIP).
 REPLICA_FUNCTIONS = frozenset({"verify_replica_read", "verify_cdc_standby"})
 
@@ -69,6 +73,8 @@ def list_cells(nextest: Nextest, env: dict[str, str], again: dict[str, str] | No
         asked = {**base, **live_modules.EXCLUSIVE_ENV}
         code, text = nextest([*CELLS_ARGS, *(["-E", expr] if expr else [])], {**asked, LIST_VAR: LIST_VALUE})
         outcomes = nextest_outcomes(text)
+        if expr and not outcomes and code == NO_TESTS_RUN:
+            return
         if not outcomes:
             out.problems.append(f"the listing ran no test (nextest exit {code}): {text.strip()[-600:]}")
             return
@@ -119,7 +125,7 @@ def refusal(down: Mapping[str, str], needs: Mapping[str, Sequence[str]], opened:
     """The text the gate refuses with ("" = start): one line per down service with who needs it, then what could not be asked."""
     if not down and not problems:
         return ""
-    lines = ["STAND-DOWN: no cell ran."]
+    lines = ["STAND-DOWN: no cell ran." if down else "STAND-NOT-ASKED: no cell ran."]
     for service in sorted(down):
         cells = needs.get(service, ())
         who = [f"{len(cells)} cell(s) ({', '.join(cells[:3])}{', ...' if len(cells) > 3 else ''})"] if cells else []
@@ -200,9 +206,9 @@ def url_servers(environ: Mapping[str, str]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for name in sorted(environ):
         if name.startswith("RIVET_") and name.endswith("_URL") and is_harness_env(name):
-            url = urlsplit(environ[name])
-            if url.hostname in ("127.0.0.1", "localhost") and (service := ports.get(url.port)):
-                out.setdefault(service, []).append(name)
+            for port in LOCAL_PORT.findall(environ[name]):
+                if service := ports.get(int(port)):
+                    out.setdefault(service, []).append(name)
     return out
 
 
@@ -238,7 +244,8 @@ def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str,
              environ: Mapping[str, str] | None = None) -> tuple[set[Pick], dict[str, list[str]]]:
     """(cells, service -> who opens it) of a run of `stages` after `build`: `live_parts` names the live-modules stages with their part and slice."""
     environ = os.environ if environ is None else environ
-    picked: set[Pick] = {("", cell) for cell in seed_cells}
+    live = {name for _, name, _ in live_modules.live_test_table()}
+    picked: set[Pick] = {("", cell) for cell in seed_cells if cell in live}
     opened: dict[str, list[str]] = {}
 
     def opens(service: str, who: str) -> None:
@@ -304,6 +311,9 @@ def _listing_self_test() -> None:
     assert len(red.problems) == 1 and red.problems[0].startswith("`live_a::t` FAILED in list mode: "), red.problems
     none = list_cells(lambda args, env: (101, "error: could not compile `rivet-cli`"), {})
     assert not none.needs and "ran no test" in none.problems[0] and "could not compile" in none.problems[0], "a build that fails reads as no needs"
+    empty: Nextest = lambda args, env: (NO_TESTS_RUN, "error: no tests to run")
+    assert list_cells(empty, {}, only="test(=gone)").problems == [], "cells that match no live test refuse a recall their `lib:` cells can grade"
+    assert "ran no test" in list_cells(empty, {}).problems[0], "a whole suite that lists nothing reads as no needs"
     assert picks("live_b::m::t", "live_b", "t") and picks("live_b::m::t", "", "m::t") and not picks("live_b::m::t", "live_a", "t")
     assert not picks("live_b::at", "", "t"), "a test is named by its whole last segment"
 
@@ -385,16 +395,20 @@ def _needs_self_test() -> None:
     by_name = {st.name: stage_functions(st.run) for st in stages}
     replica = [n for n, fns in by_name.items() if REPLICA_FUNCTIONS & {f for _, f in fns}]
     assert len(replica) == len(REPLICA_FUNCTIONS), replica
+    seeded = "rivet_binary_reachable_via_env_constant"
     some = [st for st in stages if st.name in (*replica, "network faults")]
-    kw = dict(live_parts={}, engines=[], seed_cells=["a_seeded_cell"], state_url="", environ={})
+    kw = dict(live_parts={}, engines=[], seed_cells=[seeded, "an_offline_seed_cell"], state_url="", environ={})
     with_replicas = needs_of(some, replicas=True, **kw)[0]
     without = needs_of(some, replicas=False, **kw)[0]
-    assert ("", "a_seeded_cell") in without and without < with_replicas, "the replica stages' cells are asked for under the escape"
+    assert ("", "an_offline_seed_cell") not in without, "a seed's offline cell makes the whole suite be listed"
+    assert ("", seeded) in without and without < with_replicas, "the replica stages' cells are asked for under the escape"
     assert any(m == "live_cdc_replica" for m, _ in with_replicas - without), with_replicas - without
     source, stream, state = (registry.url_of(entries[s]) for s in ("postgres", "mysql-cdc", "postgres-state"))
     env = {"RIVET_CONC_SRC_URL": source, "RIVET_REGRESSION_SOURCE_URL": source, "RIVET_CDC_MYSQL_URL": stream.replace("127.0.0.1", "localhost")}
     env |= {"RIVET_NOT_HARNESS_URL": stream, "DATABASE_URL": stream, "RIVET_TEST_STATE_URL": source.replace("127.0.0.1", "db.example")}
     assert url_servers(env) == {"mysql-cdc": ["RIVET_CDC_MYSQL_URL"], "postgres": ["RIVET_CONC_SRC_URL", "RIVET_REGRESSION_SOURCE_URL"]}, url_servers(env)
+    two = f"{source.rsplit('/', 1)[0]},localhost:{urlsplit(stream).port}/?replicaSet=rs0"
+    assert sorted(url_servers({"RIVET_CDC_MONGO_URL": two})) == ["mysql-cdc", "postgres"], "every host of a URL names its entry"
     assert entries_at(source, stream, source) == ("postgres", "mysql-cdc"), "a stage's URLs name each entry once"
     live = next(st for st in stages if st.name == driver.LIVE_HOSTED_STAGE)
     sliced = dict(live_parts={live.name: (driver.HOSTED, (1, 4))}, engines=[], seed_cells=[], replicas=True, environ=env)

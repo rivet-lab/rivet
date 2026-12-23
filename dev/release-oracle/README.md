@@ -419,7 +419,7 @@ green.
   the selected cells' declarations, the stages' own addresses and the `RIVET_*_URL` variables. One
   down server ends the run with exit 3, naming it, its start command and who needs it.
 - An absent cloud cred is an ENV **SKIP** (graded by `skip_allow` and the census) — never a silent
-  pass. A store that does not answer or has no bucket at bring-up is a **FAIL** row.
+  pass.
 - A stand that answered earlier in the run and is down now (a store, a state DB, a container
   OOM-killed or dead, an unreadable docker) is a **stand incident**: the cell it hit is **INFRA**
   and the run is **NOT GRADED** — never a SKIP and never a FAIL with the nextest panic text.

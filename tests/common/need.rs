@@ -312,6 +312,11 @@ pub fn needs<N: Needs>() -> N::Held {
     N::hold()
 }
 
+/// Whether [`LIST_VAR`] asks for an answer: the cell ends at its declaration, so what it opens before that must change nothing outside.
+pub fn answering() -> bool {
+    asked(std::env::var(LIST_VAR).ok().as_deref()) != Asked::Run
+}
+
 /// Answer and end the cell when [`LIST_VAR`] asks for it, else do nothing.
 fn list_and_end(entries: &[(&str, &str)]) {
     let value = std::env::var(LIST_VAR).ok();
