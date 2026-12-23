@@ -135,7 +135,7 @@ const NO_BUFFER: &str = "no_buffer";
 /// What decides the WINNER in this table's compaction.
 pub fn compact_order_of(
     plan: &load::plan::LoadPlan,
-    engine: Option<load::cdc::SourceEngine>,
+    engine: Option<crate::config::SourceType>,
 ) -> Result<load::cdc::CompactOrder> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match plan.mode {

@@ -3,7 +3,7 @@
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
-use crate::source::cdc::order::{self, Key};
+use rivet_core::facade::change_order::{Key, key};
 
 /// Outcome of a `__pos` continuity check over one CDC run's output.
 #[derive(Default)]
@@ -22,9 +22,9 @@ impl PositionCheck {
     }
 }
 
-/// Parse one `__pos` JSON string into its comparable key; the order itself is owned by [`order`].
+/// Parse one `__pos` JSON string into its comparable key; the order itself is owned by `rivet_core::facade::change_order`.
 fn parse_pos(s: &str) -> Option<Key> {
-    order::key(&serde_json::from_str(s).ok()?)
+    key(&serde_json::from_str(s).ok()?)
 }
 
 /// Read the `__pos` column (Utf8) out of a Parquet part body.
@@ -176,7 +176,7 @@ mod v016_checkpoint_compat {
 
     use super::parse_pos;
     use crate::source::cdc::Position;
-    use crate::source::cdc::order::{Key, Val};
+    use rivet_core::facade::change_order::{Key, Val};
 
     const DIR: &str = "../../tests/fixtures/compat/v0.16";
 

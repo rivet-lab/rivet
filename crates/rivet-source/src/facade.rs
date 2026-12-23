@@ -56,12 +56,6 @@ pub mod source {
                 table_matches,
             };
         }
-        pub mod order {
-            pub use crate::source::cdc::order::{
-                Dialect, Key, MONGO, MYSQL, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
-                clickhouse_legacy_refusal, clickhouse_version_expr, key,
-            };
-        }
         pub mod partition_guard {
             pub use crate::source::cdc::partition_guard::{
                 GuardUnit, MovedIn, PartitionGuard, split_move,
@@ -151,9 +145,10 @@ pub mod source {
     }
     pub mod preflight {
         pub use crate::source::preflight::{
-            ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading,
-            auto_pk_probe_target, auto_resolved_chunk_pk, incremental_key_expr, index_probe_target,
-            preflight_base_table, preflight_range_col_resolved, resolve_preflight_base_query,
+            DoctorCheck, EngineDoctor, ExportProbe, HarmNote, PreflightSchemaError, ProbeFacts,
+            ProbedSource, Reading, auto_pk_probe_target, auto_resolved_chunk_pk,
+            incremental_key_expr, index_probe_target, mib, preflight_base_table,
+            preflight_range_col_resolved, resolve_preflight_base_query, restore_or_recover,
             whole_table_relation,
         };
     }

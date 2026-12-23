@@ -1,17 +1,8 @@
-use crate::config::{Config, DestinationType, SourceType};
+use crate::config::capability::EngineCapabilities as _;
+use crate::config::{Config, DestinationType};
 use crate::error::{Result, categorize_source_error, source_error_hint};
 use crate::plan::cursor_admission::admit_exports;
-
-/// One `rivet doctor` probe result.
-#[derive(Debug, Clone, serde::Serialize)]
-pub(super) struct DoctorCheck {
-    pub(super) name: String,
-    pub(super) ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) hint: Option<String>,
-}
+use crate::source::preflight::{DoctorCheck, HarmNote};
 
 #[derive(Debug, serde::Serialize)]
 struct DoctorReport {
@@ -215,7 +206,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     }
 
     match check_source_auth(&config) {
-        Ok(()) => {
+        Ok(harm) => {
             source_ok = true;
             emit_check(
                 &mut checks,
@@ -227,17 +218,14 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
                     hint: None,
                 },
             );
-            if !json {
-                note_mssql_harm_permission(&config);
-                note_oracle_harm_permission(&config);
-            }
+            note_harm_permission(&config, harm, json, |text| println!("{text}"));
         }
         Err(e) => {
             all_ok = false;
             keep_first_transient(&mut transient, &e);
             let category = categorize_source_error(&e);
-            let hint =
-                source_error_hint(category, &e, &config.source.source_type).map(|h| h.to_string());
+            let hints = config.source.source_type.connect_hints();
+            let hint = source_error_hint(category, &e, hints).map(|h| h.to_string());
             emit_check(
                 &mut checks,
                 json,
@@ -419,81 +407,34 @@ fn doctor_failure_error(transient: Option<Transient>) -> anyhow::Error {
     }
 }
 
-fn check_source_auth(config: &Config) -> Result<()> {
+/// The source auth probe; on success, the engine's harm-metrics advisory.
+fn check_source_auth(config: &Config) -> Result<Option<HarmNote>> {
     let url = config.source.resolve_url()?;
-    let url = url.expose();
-    let tls = config.source.tls.as_ref();
     crate::source::warn_if_tls_disabled(&config.source);
-    match config.source.source_type {
-        SourceType::Postgres => {
-            let mut client = crate::source::postgres::connect_client(url, tls)?;
-            client.simple_query("SELECT 1")?;
-            Ok(())
-        }
-        SourceType::Mysql => {
-            let pool = crate::source::mysql::connect_pool(url, tls)?;
-            let mut conn = pool.get_conn()?;
-            use mysql::prelude::Queryable;
-            conn.query_drop("SELECT 1")?;
-            Ok(())
-        }
-        SourceType::Mssql => {
-            crate::source::mssql::MssqlSource::connect_with_tls(url, tls)?;
-            Ok(())
-        }
-        SourceType::Oracle => {
-            crate::engines::create_source(&config.source)?;
-            Ok(())
-        }
-        SourceType::Mongo => {
-            crate::source::mongo::MongoSource::connect(url, tls, config.source.mongo.as_ref())?;
-            Ok(())
-        }
-    }
-}
-
-/// Advisory (never a `[FAIL]`): a SQL Server login that can extract data fine but lacks `VIEW SERVER STATE` will have its source-harm metrics (lock waits, via `sys.dm_os_wait_stats`) silently skipped.
-fn note_mssql_harm_permission(config: &Config) {
-    if config.source.source_type != SourceType::Mssql {
-        return;
-    }
-    let Ok(url) = config.source.resolve_url() else {
-        return;
-    };
-    if let Some(false) =
-        crate::source::mssql::sample_view_server_state(url.expose(), config.source.tls.as_ref())
-    {
-        println!(
-            "[note] Source-harm metrics need VIEW SERVER STATE — this SQL Server login lacks it, \
-             so lock-wait metrics will be skipped. Data extraction is unaffected. \
-             Grant with: GRANT VIEW SERVER STATE TO [your_login];"
-        );
-    }
-}
-
-/// Advisory (never a `[FAIL]`): an Oracle user that cannot read V$SYSSTAT / V$SYSTEM_EVENT gets no harm metrics and no governor pressure, silently.
-#[cfg(not(feature = "oracle"))]
-fn note_oracle_harm_permission(_config: &Config) {}
-
-/// Advisory (never a `[FAIL]`): an Oracle user that cannot read V$SYSSTAT / V$SYSTEM_EVENT gets no harm metrics and no governor pressure, silently.
-#[cfg(feature = "oracle")]
-fn note_oracle_harm_permission(config: &Config) {
-    if config.source.source_type != SourceType::Oracle {
-        return;
-    }
-    let Ok(url) = config.source.resolve_url() else {
-        return;
-    };
-    if let Some(false) = crate::source::oracle::OracleSource::sample_harm_views(
+    let engine = crate::engines::doctor_of(config.source.source_type);
+    engine.check_source_auth(
         url.expose(),
         config.source.tls.as_ref(),
-    ) {
-        println!(
-            "[note] This Oracle user cannot read V$SYSSTAT / V$SYSTEM_EVENT, so source-harm \
-             metrics and governor pressure will be absent. Data extraction is unaffected. \
-             Grant with: GRANT SELECT_CATALOG_ROLE TO your_user; (or SELECT on V_$SYSSTAT and \
-             V_$SYSTEM_EVENT)"
-        );
+        config.source.mongo.as_ref(),
+    )?;
+    Ok(engine.harm_permission_note())
+}
+
+/// Advisory (never a `[FAIL]`, text mode only): say what an account that may not read its engine's harm metrics loses.
+fn note_harm_permission(
+    config: &Config,
+    note: Option<HarmNote>,
+    json: bool,
+    say: impl FnOnce(&str),
+) {
+    let Some(note) = note.filter(|_| !json) else {
+        return;
+    };
+    let Ok(url) = config.source.resolve_url() else {
+        return;
+    };
+    if let Some(false) = (note.sample)(url.expose(), config.source.tls.as_ref()) {
+        say(note.text);
     }
 }
 
@@ -694,6 +635,7 @@ pub(super) fn destination_error_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SourceType;
 
     /// A check's detail is redacted where it is recorded, so the text line and the JSON report carry the same masked string.
     #[test]
@@ -790,7 +732,8 @@ mod tests {
             SourceType::Oracle,
             SourceType::Mongo,
         ] {
-            let hint = source_error_hint("error", &err, &engine).expect("a TLS hint");
+            let hint =
+                source_error_hint("error", &err, engine.connect_hints()).expect("a TLS hint");
             for named in hint.split("`tls.mode: ").skip(1) {
                 let mode = named.split('`').next().unwrap();
                 serde_yaml_ng::from_str::<crate::config::TlsMode>(mode).unwrap_or_else(|e| {
@@ -801,11 +744,60 @@ mod tests {
             }
         }
         assert_eq!(
-            source_error_hint("error", &err, &SourceType::Postgres),
+            source_error_hint("error", &err, SourceType::Postgres.connect_hints()),
             Some(
                 "TLS handshake failed. Set `tls.ca_file: /path/to/ca-bundle.pem` if your DB uses a private CA, or `tls.mode: require` to encrypt without verifying the certificate; if the server has no TLS at all, `tls.mode: disable` (trusted networks only)."
             )
         );
+    }
+
+    /// The advisory is said in text mode, and only when the account was asked and may not read the metrics.
+    #[test]
+    fn the_harm_advisory_is_said_only_on_a_definite_no() {
+        let config = |url: &str| {
+            Config::from_yaml(&format!(
+                "source: {{ type: postgres, {url} }}\nexports:\n  - name: a\n    table: t\n    \
+                 format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+            ))
+            .expect("the fixture config loads")
+        };
+        let reachable = config("url: \"postgresql://u:p@127.0.0.1:1/db\"");
+        let unset = config("url_env: RIVET_DOCTOR_HARM_NOTE_UNSET_URL");
+        let note = |sample| HarmNote {
+            sample,
+            text: "advice",
+        };
+        let said =
+            |config: &Config,
+             sample: fn(&str, Option<&crate::config::TlsConfig>) -> Option<bool>| {
+                let mut out = Vec::new();
+                note_harm_permission(config, Some(note(sample)), false, |t| {
+                    out.push(t.to_string())
+                });
+                out
+            };
+        assert_eq!(said(&reachable, |_, _| Some(false)), ["advice"]);
+        assert!(said(&reachable, |_, _| Some(true)).is_empty());
+        assert!(said(&reachable, |_, _| None).is_empty());
+        assert!(said(&unset, |_, _| Some(false)).is_empty());
+        note_harm_permission(&reachable, None, false, |t| {
+            panic!("no engine note, yet said {t}")
+        });
+        let denied = note(|_, _| Some(false));
+        note_harm_permission(&reachable, Some(denied), true, |t| {
+            panic!("--json, yet said {t}")
+        });
+    }
+
+    /// An unreachable server fails the source auth probe; each engine's own refusal is tested in `src/engines.rs`.
+    #[test]
+    fn source_auth_of_an_unreachable_server_fails() {
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  - name: a\n    table: t\n    \
+             format: parquet\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("the fixture config loads");
+        assert!(check_source_auth(&config).is_err());
     }
 
     fn transient_probe(detail: &str) -> Transient {
