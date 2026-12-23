@@ -94,7 +94,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
     ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
-    ("src/pipeline/job.rs::run_export_job_inner#1", 200),
+    ("src/pipeline/job.rs::run_export_job_inner#1", 199),
     ("src/pipeline/keyset.rs::run_keyset#1", 165),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 306),
     (
@@ -115,7 +115,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
     ("src/preflight/doctor.rs::doctor#1", 238),
-    ("src/preflight/mod.rs::check#1", 203),
+    ("src/preflight/mod.rs::check#1", 186),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
         220,

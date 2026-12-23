@@ -4,6 +4,9 @@ name: Mutants
 # `Mutants (changed lines)` is a required check of `main`; docs/reference/testing.md describes the `ready` flow.
 
 on:
+  # Only `mutants-deps` runs here: a PR restores the caches of its own runs and of its base branch, nothing else.
+  push:
+    branches: [master, main]
   pull_request:
     branches: [master, main, pre-0.34.0]
     types: [opened, synchronize, reopened, labeled]
@@ -52,9 +55,9 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       scope: ${{ steps.scope.outcome }}
-      state: ${{ steps.plan.outputs.state }}
-      result: ${{ steps.plan.outputs.result }}
-      count: ${{ steps.plan.outputs.count }}
+      state: ${{ steps.plan.outputs.state || steps.list.outputs.state }}
+      result: ${{ steps.plan.outputs.result || steps.list.outputs.result }}
+      count: ${{ steps.list.outputs.count }}
       reach: ${{ steps.plan.outputs.reach }}
       p1: ${{ steps.plan.outputs.p1 }}
       p2: ${{ steps.plan.outputs.p2 }}
@@ -64,9 +67,12 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       shard_n: ${{ steps.plan.outputs.shard_n }}
       held: ${{ steps.plan.outputs.held }}
+      over: ${{ steps.list.outputs.over }}
       outcome: ${{ steps.plan.outcome }}
       mutants_scope: ${{ steps.affected.outputs.mutants }}
       hash_globs: ${{ steps.hashed.outputs.globs }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,10 +110,6 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         with:
           toolchain: "1.94"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.scope.outputs.code == 'true'
-        with:
-          key: mutants-reach
       # Outcomes already measured for THIS EXACT code. The key is the whole
       # world the answer depends on — a mutant is killed by the SUITE, not by
       # its own file, so there is no honest per-file key (see the script's
@@ -132,7 +134,7 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.code == 'true'
         with:
-          tool: cargo-mutants,cargo-llvm-cov,uv
+          tool: cargo-mutants,uv
       - name: The workspace packages this diff affects (ADR-0044 step 8)
         id: affected
         if: steps.scope.outputs.code == 'true'
@@ -143,149 +145,75 @@ jobs:
           mutants=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format mutants)
           echo "mutants=$mutants" >> "$GITHUB_OUTPUT"
           echo "::notice::mutants scope: $mutants"
-      # WHAT CAN THE OFFLINE SUITE EVEN REACH? Measured once, so the run below
-      # can spend its budget on mutants it is able to kill.
-      #
-      # The gate used to grade one undifferentiated pile and went quiet exactly
-      # where the risk is highest: past the budget it graded NOTHING, and inside
-      # it every MISSED mutant read alike. Measured on the 2026-08-21 refactor
-      # branch: 42 mutants, 30 minutes, 16 missed — of which ONE was a real gap
-      # (a pure function whose whole-body stub would have let a FAILED run exit
-      # 0) and 15 were live-only bodies `cargo mutants -- --lib --bins` cannot
-      # kill at all. Fifteen unkillable misses is how the one real finding gets
-      # ignored, and it is the same "--lib on a live-only path" scope-honesty
-      # reading CLAUDE.md already insists on: read a survivor as "no UNIT test
-      # executes this", not as N gaps.
-      #
-      # `--lib --bins` here is not a detail: it must be the SAME test scope the
-      # mutation run uses (`cargo mutants … -- --lib --bins`), or the coverage
-      # would describe a different suite from the one doing the killing.
-      #
-      # continue-on-error + a step timeout, deliberately: this measurement is a
-      # REFINEMENT, never a precondition. If cargo-llvm-cov fails to install,
-      # the build breaks, or the run outlasts its 25 minutes, `fn-extents.tsv`
-      # is absent, the classifier is told nothing, and every in-diff mutant is
-      # graded strictly — this gate's behaviour before prioritisation existed.
-      # The one thing that must never happen is an unreadable report arriving as
-      # "no function is covered", which would move a whole diff into the
-      # report-only class; `mutants_classify.py reach` fails loudly on any shape
-      # it does not recognise rather than emit an empty answer.
-      - name: Measure what the offline suite reaches
-        id: reach
-        if: steps.scope.outputs.code == 'true'
-        continue-on-error: true
-        timeout-minutes: 25
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-        run: |
-          set -euo pipefail
-          rustup component add llvm-tools-preview
-          cargo llvm-cov --workspace --lib --bins --json --output-path cov.json
-          python3 .github/scripts/mutants_classify.py reach cov.json fn-extents.tsv
-      - name: Plan the graded set
-        id: plan
+      - name: List the mutants of this diff
+        id: list
         if: steps.scope.outputs.code == 'true'
         env:
           BASE_SHA: ${{ steps.scope.outputs.base }}
-          READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
           MUTANTS_SCOPE: ${{ steps.affected.outputs.mutants }}
         run: |
           set -euo pipefail
           read -ra SCOPE <<< "$MUTANTS_SCOPE"
           [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
-          # Everything this step decides is PUBLISHED, because the job's
-          # `continue-on-error: true` means no other job can observe its exit
-          # code. `state` is which branch of the budget guard was taken;
-          # `result` is what the mutation run itself concluded. The blocking
-          # `Mutants (coverage verdict)` job asserts both against its own
-          # independent measurement.
           say() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
-          # `cargo mutants --list | grep -c .` reads a TOOL FAILURE as the
-          # safest-looking number there is: `grep -c .` on empty stdin prints 0
-          # and exits 1, and the `|| true` that hid grep's status hid
-          # cargo-mutants' status with it. Measured: `cargo mutants --in-diff
-          # /nonexistent --list --colors=never` exits 6 with empty stdout, so
-          # every guard downstream saw "0 mutants" and reported ok having graded
-          # nothing — with cargo-mutants installed unpinned, one `--in-diff`
-          # rename is enough to trigger it. The exit status is therefore captured
-          # BEFORE anything counts lines, and a failure ends the step.
-          list_into() {  # list_into <outfile> <extra cargo-mutants args...>
-            local out="$1"; shift
-            local rc=0
-            cargo mutants "${SCOPE[@]}" --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
-            if [ "$rc" -ne 0 ]; then
-              say state tool-error
-              say result tool-error
-              echo "::error::cargo mutants --list failed (exit $rc) while counting this diff ($*). This gate cannot tell 'no mutants' from 'the tool broke', and the broken answer looks like a clean pass — refusing to report one."
-              sed -n '1,20p' "$out" >&2 || true
-              exit 1
-            fi
-          }
           git diff "$BASE_SHA"...HEAD > pr.diff
-          list_into diff-list.txt
+          # The status is read BEFORE anything counts lines: a broken tool prints an empty list, which would read as "0 mutants".
+          rc=0
+          cargo mutants "${SCOPE[@]}" --in-diff pr.diff --list --colors=never > diff-list.txt || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            say state tool-error
+            say result tool-error
+            echo "::error::cargo mutants --list failed (exit $rc) while counting this diff. This gate cannot tell 'no mutants' from 'the tool broke', and the broken answer looks like a clean pass — refusing to report one."
+            sed -n '1,20p' diff-list.txt >&2 || true
+            exit 1
+          fi
           COUNT=$(grep -c . diff-list.txt || true)
           say count "$COUNT"
-          # PRIORITISE, then budget — they are not the same decision, and doing
-          # only the second is what made this gate useless on the diffs that
-          # need it most. Every in-diff mutant is put in one of two classes on
-          # MEASURED evidence (see the reach step above):
-          #
-          #   P1  its line is inside a function llvm-cov saw EXECUTE under
-          #       `--lib --bins`. A test ran this code and did not notice the
-          #       mutation: an assertion gap in this diff. Graded first, and its
-          #       verdict is what this job reports.
-          #   P2  its line is inside a function measured at ZERO executions. No
-          #       offline assertion can kill it, so failing on it teaches people
-          #       to pad diffs or stop touching live-only files. Reported, in
-          #       the vocabulary .cargo/mutants.toml already triages in.
-          #
-          # Everything the classifier does not KNOW — no measurement, a file the
-          # report never mentions, a line no extent covers, an unparseable name
-          # — is P1. The split may only ever excuse a function OBSERVED at zero,
-          # and the granularity is the FUNCTION: a never-taken branch inside an
-          # executed function stays P1, because a test can reach it and "you
-          # added a path and tested none of it" is this gate's core finding.
+          if [ "$COUNT" -gt "$MUTANTS_DIFF_BUDGET" ]; then say over true; else say over false; fi
+      # Only an over-budget diff needs the partition to choose what runs; within the budget every mutant
+      # runs, and `mutants-reach` measures the same partition beside the shards, for the grade.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.list.outputs.over == 'true'
+        with:
+          shared-key: mutants-reach
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: steps.list.outputs.over == 'true'
+        with:
+          tool: cargo-llvm-cov
+      - name: Partition an over-budget diff
+        id: partition
+        if: steps.list.outputs.over == 'true'
+        env:
+          MUTANTS_SCOPE: ${{ steps.affected.outputs.mutants }}
+        run: python3 .github/scripts/mutants_reach.py
+      - name: Plan the graded set
+        id: plan
+        if: steps.scope.outputs.code == 'true'
+        env:
+          READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
+          COUNT: ${{ steps.list.outputs.count }}
+          OVER: ${{ steps.list.outputs.over }}
+          REACH: ${{ steps.partition.outputs.reach }}
+          P1: ${{ steps.partition.outputs.p1 }}
+          P2: ${{ steps.partition.outputs.p2 }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           CLASSIFY=.github/scripts/mutants_classify.py
-          if [ -s fn-extents.tsv ]; then
-            REACH=measured
-            python3 "$CLASSIFY" partition diff-list.txt --extents fn-extents.tsv \
-              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src,crates
-          else
-            REACH=unmeasured
-            python3 "$CLASSIFY" partition diff-list.txt \
-              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt
-            echo "::warning::the offline-reach measurement produced nothing (see the step above), so no mutant was deprioritised: the whole diff is graded and any miss is red — this gate's behaviour before prioritisation. Fail-closed, but the budget is being spent on mutants that may be unkillable offline."
-          fi
-          P2=$(grep -c . p2.txt || true)
-          DROP_P2=()
-          if [ "$REACH" = "measured" ] && [ "$P2" -gt 0 ]; then
-            while IFS= read -r pat; do DROP_P2+=(--exclude-re "$pat"); done < drop-p2.txt
-            # The restriction is VERIFIED, not claimed. These regexes are
-            # GENERATED, and an over-broad exclusion silently un-grading P1
-            # mutants is precisely the defect `mutants_exclusions.py` polices in
-            # the hand-written list (`in check` also ate `check_null_ratios` &
-            # co). So the corpus is re-listed with them applied and the
-            # remainder must be EXACTLY P1 — if it is not, they are discarded
-            # and the whole diff is graded. A wrong restriction must not be the
-            # thing that decides what gets graded.
-            list_into p1-check.txt "${DROP_P2[@]}"
-            if ! python3 "$CLASSIFY" verify p1.txt p1-check.txt; then
-              REACH=unverified
-              DROP_P2=()
-              P2=0
-              echo "::warning::the generated P2 exclusions did not remove exactly the report-only class (errors above), so they are DISCARDED and every in-diff mutant is graded."
-            fi
-          fi
-          if [ "$REACH" != "measured" ]; then
-            # Nothing is deprioritised: the graded class is the whole diff.
-            P2=0
+          if [ "$OVER" != "true" ]; then
+            # Nothing is deprioritised here; without a usable `mutants-reach` answer the grade keeps this strict partition.
             cp diff-list.txt p1.txt
             : > p2.txt
+            : > drop-p2.txt
+            P1=$COUNT
+            if [ "$COUNT" -gt 0 ]; then say reach unmeasured; fi
+            say p1 "$COUNT"
+            say p2 0
+          else
+            say reach "$REACH"
+            say p1 "$P1"
+            say p2 "$P2"
           fi
-          P1=$((COUNT - P2))
-          say reach "$REACH"
-          say p1 "$P1"
-          say p2 "$P2"
           if [ "$P1" -gt "$MUTANTS_DIFF_BUDGET" ]; then
             # ONE over-budget state now, where there used to be five.
             #
@@ -354,6 +282,78 @@ jobs:
             .mutants-cache/
           retention-days: 3
 
+  # The partition of a within-budget diff, measured beside the shards: only the grade reads it.
+  mutants-reach:
+    name: Mutants (reach)
+    runs-on: ubuntu-latest
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.state == 'in-budget' && needs.mutants-plan.outputs.over == 'false' && needs.mutants-plan.outputs.count != '0' && needs.mutants-plan.outputs.held != 'true'
+    timeout-minutes: 45
+    continue-on-error: true
+    outputs:
+      reach: ${{ steps.partition.outputs.reach }}
+      p1: ${{ steps.partition.outputs.p1 }}
+      p2: ${{ steps.partition.outputs.p2 }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutants-plan
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mutants-reach
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants,cargo-llvm-cov
+      - name: Partition the diff by what the offline suite reaches
+        id: partition
+        env:
+          MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
+        run: python3 .github/scripts/mutants_reach.py
+      - name: Hand the partition to the grade
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-reach
+          path: |
+            p1.txt
+            p2.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  # Builds the dependencies of the shards on main: cargo-mutants never writes to ./target, so a shard has nothing to save.
+  mutants-deps:
+    name: Mutants (dependency cache)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: deps
+        with:
+          shared-key: mutants-deps
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-nextest@0.9.138
+      - name: Build what a shard builds
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: cargo nextest run --no-run --workspace --lib --bins
+
   # The graded set, cut in `shard_n` slices by cargo-mutants' own `--shard`.
   mutants-shard:
     name: Mutants (shard ${{ matrix.shard }})
@@ -377,18 +377,20 @@ jobs:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: mutants
+          shared-key: mutants-deps
+          save-if: false
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-mutants,cargo-nextest@0.9.138
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mutants-plan
-      # cargo-mutants builds in a COPY of the tree; `--copy-target` hands that
-      # copy these cached dependencies, so the baseline compiles only rivet
-      # (the cold 294s baseline build on PR #314 was mostly dependencies).
+      # IN PLACE, one mutant at a time: a copy of the tree gets new mtimes in copy order, so cargo compiled every
+      # dependency again, once per `-j` worker (464 crates, 526s on run 51113561128). In place the cached dependencies
+      # stay fresh, and `CARGO_INCREMENTAL` re-compiles only what a mutant changed.
       - name: Mutate shard ${{ matrix.shard }}
         env:
+          CARGO_INCREMENTAL: "1"
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
           MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
@@ -403,9 +405,12 @@ jobs:
           # target (PR #154 scored 35/47 MISSED on a lib-only run). Since the
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
+          # The tests of the changed modules start first, so a caught mutant stops early. Order only: every test still runs.
+          python3 .github/scripts/mutants_classify.py first pr.diff > "$RUNNER_TEMP/first.toml"
+          SUITE+=(--tool-config-file "mutants:$RUNNER_TEMP/first.toml")
           rc=0
           cargo mutants "${SCOPE[@]}" --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout-multiplier 5 --minimum-test-timeout 300 -- "${SUITE[@]}" || rc=$?
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --in-place --test-tool nextest --timeout-multiplier 5 --minimum-test-timeout 300 -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
@@ -424,7 +429,7 @@ jobs:
   mutants-in-diff:
     name: Mutants (grade)
     runs-on: ubuntu-latest
-    needs: [mutants-plan, mutants-shard]
+    needs: [mutants-plan, mutants-reach, mutants-shard]
     if: always() && github.event_name == 'pull_request' && needs.mutants-plan.outputs.held != 'true'
     timeout-minutes: 15
     continue-on-error: true
@@ -445,9 +450,9 @@ jobs:
       # itself graded — `oracle-lied` means the offline suite CAUGHT one of
       # them, i.e. the classification was wrong and the report-only class is
       # not safe.
-      reach: ${{ needs.mutants-plan.outputs.reach }}
-      p1: ${{ needs.mutants-plan.outputs.p1 }}
-      p2: ${{ needs.mutants-plan.outputs.p2 }}
+      reach: ${{ needs.mutants-reach.outputs.reach || needs.mutants-plan.outputs.reach }}
+      p1: ${{ needs.mutants-reach.outputs.p1 || needs.mutants-plan.outputs.p1 }}
+      p2: ${{ needs.mutants-reach.outputs.p2 || needs.mutants-plan.outputs.p2 }}
       p2_audit: ${{ steps.grade.outputs.p2_audit }}
       # The run's tally over the graded class, for the non-blocking
       # `harness-metrics` job only: a thermometer, nothing asserts on it.
@@ -463,6 +468,11 @@ jobs:
         if: needs.mutants-plan.outputs.state == 'in-budget'
         with:
           name: mutants-plan
+      # Overwrites the strict p1.txt and p2.txt of the plan; a partition whose files are gone fails the grade.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.mutants-reach.outputs.reach != ''
+        with:
+          name: mutants-reach
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.mutants-plan.outputs.state == 'in-budget' && needs.mutants-plan.outputs.cache == 'miss'
         with:
@@ -475,7 +485,7 @@ jobs:
           CACHE: ${{ needs.mutants-plan.outputs.cache }}
           GRADED: ${{ needs.mutants-plan.outputs.graded }}
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
-          P2: ${{ needs.mutants-plan.outputs.p2 }}
+          P2: ${{ needs.mutants-reach.outputs.p2 || needs.mutants-plan.outputs.p2 }}
         run: |
           set -euo pipefail
           say() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
@@ -988,7 +998,7 @@ jobs:
     # `always()`: the interesting runs are exactly the ones where a job above
     # ended badly, and a thermometer that only reports on healthy runs draws a
     # flat line through every incident.
-    if: always()
+    if: always() && github.event_name != 'push'
     continue-on-error: true
     timeout-minutes: 10
     steps:
