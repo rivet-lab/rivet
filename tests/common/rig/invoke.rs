@@ -578,6 +578,11 @@ impl Rig {
         &self.source_url
     }
 
+    /// The table a `rivet cdc` of this rig names, as its capture user must spell it.
+    pub fn cdc_table(&self) -> &str {
+        &self.tables[0]
+    }
+
     /// One bounded `rivet cdc` to stdout over this rig's stream: the NDJSON change lines it printed.
     pub fn cli_cdc_ndjson(&self, checkpointed: bool) -> Vec<String> {
         self.cli_cdc(checkpointed, None, &[], &[])

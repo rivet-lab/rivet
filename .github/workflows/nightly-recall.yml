@@ -30,6 +30,9 @@ jobs:
     name: Resolve the commit and deal the seeds
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       shards: ${{ steps.deal.outputs.shards }}
@@ -62,13 +65,22 @@ jobs:
         with:
           tool: uv
 
+      - name: Read the seconds of the last green recalls (without them the deal is by cell counts)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv sync --frozen
+          uv run python -m dev.seeded.recall_seconds fetch recall-seconds.json
+
       - id: deal
         env:
           SEEDS: ${{ inputs.seeds }}
         run: |
           set -eu
           uv sync --frozen
-          uv run python -m dev.seeded.shards --seeds "$SEEDS" | tee plan.txt
+          uv run python -m dev.seeded.shards --seeds "$SEEDS" --seconds recall-seconds.json | tee plan.txt
           grep -E '^(shards|expected)=' plan.txt >> "$GITHUB_OUTPUT"
           echo "count=$(sed -n 's/^shards=//p' plan.txt | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" >> "$GITHUB_OUTPUT"
 

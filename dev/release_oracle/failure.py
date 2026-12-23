@@ -31,7 +31,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import readiness
 from .core import Ledger, SkipCause, have, rivet, rivet_bin, run
 from .scenarios import _manifest_declared_parts, work_dir
 
@@ -367,35 +366,31 @@ def _mongo_case(led: Ledger, tok: str) -> None:
 
 
 def _pg_unavailable(led: Ledger, scenario: str) -> bool:
-    """True once recorded: no psql is a FAIL (the cell cannot run), a stand PostgreSQL that is down a SKIP."""
+    """True once recorded: no psql is a FAIL (the cell cannot run)."""
     if not have("psql"):
         led.failed("postgres", VER, scenario, "-", f"{scenario}: psql is not on PATH; the cell that shells to it did not run", "no psql")
-        return True
-    if not readiness.reach_tcp("127.0.0.1", 5432):
-        led.skipped("postgres", VER, scenario, "-", f"{scenario}: the stand PostgreSQL (:5432) is unavailable", "no pg", cause=SkipCause.ENV,
-                    target=readiness.tcp_target("127.0.0.1", 5432))
         return True
     return False
 
 
 def self_test() -> None:
-    """A missing psql records FAIL and a down stand SKIP; no gate cell turns a missing keg tool into a skip."""
+    """A missing psql records FAIL; no gate cell turns a missing keg tool into a skip."""
     import re
 
     from ..pytools.shell import KEG_TOOL_DIRS
 
     global have
-    real = have, readiness.reach_tcp
+    real = have
     try:
-        for psql, up, want in ((False, True, "FAIL"), (True, False, "SKIP"), (True, True, None)):
-            have, readiness.reach_tcp = (lambda tool, psql=psql: psql), (lambda host, port, up=up: up)
+        for psql, want in ((False, ["FAIL"]), (True, [])):
+            have = lambda tool, psql=psql: psql  # noqa: E731
             led = Ledger(colour=False)
             led._buf = []
-            assert _pg_unavailable(led, "x") is (want is not None), (psql, up)
-            rows = [c for c in led.cells if c.scenario == "x"]
-            assert [c.status.name for c in rows] == ([want] if want else []), (psql, up, rows)
+            assert _pg_unavailable(led, "x") is bool(want), psql
+            rows = [c.status.name for c in led.cells if c.scenario == "x"]
+            assert rows == want, (psql, rows)
     finally:
-        have, readiness.reach_tcp = real
+        have = real
     for path in sorted(Path(__file__).parent.glob("*.py")):
         lines = path.read_text().splitlines()
         for n, line in enumerate(lines):
@@ -413,12 +408,7 @@ def verify_failed_run_tail(led: Ledger) -> None:
         for case in PG_CASES:
             _pg_case(led, case, tok)
         _pg_drift_case(led, tok)
-    if not readiness.reach_tcp("127.0.0.1", 27017):
-        led.skipped("mongo", VER, "failed_run_tail", "f_mongo_par",
-                    "failed_run_tail[f_mongo_par]: the stand MongoDB (:27017) is down", "no mongo", cause=SkipCause.ENV,
-                    target=readiness.tcp_target("127.0.0.1", 27017))
-    else:
-        _mongo_case(led, _token())
+    _mongo_case(led, _token())
 
 
 # ── C7: transient retries ─────────────────────────────────────────────────────
@@ -581,11 +571,5 @@ def verify_transient_retry_exact(led: Ledger) -> None:
     tok = _token()
     for point in ("chunk_write", "after_resume_adopt"):
         _transient_hook_case(led, point, tok)
-    if not (readiness.reach_tcp("127.0.0.1", 8474) and readiness.reach_tcp("127.0.0.1", 15432)):
-        for key in ("b_reset_before", "b_reset_after"):
-            led.skipped("postgres", VER, "transient_retry_exact", key,
-                        f"transient_retry_exact[{key}]: toxiproxy (:8474/:15432) is down", "no toxiproxy", cause=SkipCause.ENV,
-                        target=readiness.tcp_target("127.0.0.1", 8474))
-        return
     _reset_peer_case(led, False, tok)
     _reset_peer_case(led, True, tok)

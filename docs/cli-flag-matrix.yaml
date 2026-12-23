@@ -94,7 +94,7 @@ scenarios:
 
   - id: init_mode_forced_cdc
     kind: behaviour
-    what: "The config `rivet init --mode cdc` writes runs as written."
+    what: "The config `rivet init --mode cdc` writes runs as written, on SQL Server with the capture instance the catalog holds."
     needs: [mode_cdc]
     postgres: { test: the_config_init_writes_runs_cdc_postgres }
     mysql: { test: the_config_init_writes_runs_cdc_mysql }
