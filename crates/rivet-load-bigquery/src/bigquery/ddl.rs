@@ -182,6 +182,11 @@ pub(super) fn table_shape_clauses(
     s
 }
 
+/// Drop the staged copy `staging`, when there is one.
+pub(super) fn build_drop_sql(staging: &str) -> String {
+    format!("DROP TABLE IF EXISTS `{staging}`;")
+}
+
 /// Replace `target` with a zero-copy clone of `staging` that expires at `expiration_ms`, the expiry of the table it replaces.
 pub(super) fn build_clone_sql(target: &str, staging: &str, expiration_ms: Option<i64>) -> String {
     let expiry = expiration_ms

@@ -12,11 +12,13 @@ use std::sync::{Arc, OnceLock};
 mod cdc_tests;
 pub(crate) mod compaction;
 mod ddl;
+mod row_policies;
 mod shape;
 #[cfg(test)]
 mod tests;
 
 use ddl::*;
+use row_policies::*;
 use shape::*;
 
 /// Maximum clustering columns BigQuery allows.
@@ -323,6 +325,7 @@ impl TargetLoader for BigQueryLoader {
             self.run_sql(&sql, "load", table)?;
             return self.count_rows(table);
         }
+        let held = any_policy(&self.row_policies(table, existing.as_ref())?);
         let batches = self.batches(uris, self.partition.as_ref())?;
         let staging = format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING);
         let staging_fqtn = self.fqtn(&staging);
@@ -332,42 +335,49 @@ impl TargetLoader for BigQueryLoader {
             batches.len(),
             crate::load::partition_budget::MAX_PARTITIONS_PER_JOB
         );
-        self.run_sql(
-            &format!("DROP TABLE IF EXISTS `{staging_fqtn}`;"),
-            "load",
-            table,
-        )?;
+        let drop_staging = build_drop_sql(&staging_fqtn);
+        self.run_sql(&drop_staging, "load", table)?;
         let fresh = staging_options(self.partition.as_ref(), &kept);
-        if let Some((first, rest)) = batches.split_first() {
-            let sql = build_load_data_sql(
+        if held {
+            let created = build_empty_table_sql(
                 &staging_fqtn,
-                true,
+                false,
                 &schema,
                 self.partition_expr(),
                 cluster,
                 fresh.as_deref(),
-                first,
             );
+            self.run_sql(&created, "load", table)?;
+            self.run_sql(&build_hold_sql(&staging_fqtn), "load", table)?;
+        }
+        for (i, batch) in batches.iter().enumerate() {
+            let sql = match (held, i) {
+                (false, 0) => build_load_data_sql(
+                    &staging_fqtn,
+                    true,
+                    &schema,
+                    self.partition_expr(),
+                    cluster,
+                    fresh.as_deref(),
+                    batch,
+                ),
+                (true, _) | (false, _) => {
+                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch)
+                }
+            };
             self.run_sql(&sql, "load", table)?;
-            for batch in rest {
-                let sql =
-                    build_load_data_sql(&staging_fqtn, false, &schema, None, &[], None, batch);
-                self.run_sql(&sql, "load", table)?;
-            }
         }
         if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
             self.run_sql(&rename, "load", table)?;
         }
-        let drop_staging = format!("DROP TABLE IF EXISTS `{staging_fqtn}`;");
         let staged = self.count_rows(&staging)?;
         crate::load::check_staged_rows(&target, staged, expected_rows, || {
             if let Err(e) = self.run_sql(&drop_staging, "load", table) {
                 log::warn!(target: "rivet::load::bigquery", "could not drop the staging table `{staging_fqtn}`: {e:#}; the next load of the table replaces it");
             }
         })?;
-        let clone = build_clone_sql(&target, &staging_fqtn, kept.expiration_ms);
-        self.run_sql(&clone, "load", table)?;
-        self.run_sql(&drop_staging, "load", table)?;
+        let policies = self.row_policies(table, existing.as_ref())?;
+        self.replace_by_clone(table, &staging_fqtn, (&policies, held), kept.expiration_ms)?;
         let rows = self.count_rows(table)?;
         let meta = self.api()?.table_metadata(&self.dataset, table)?;
         let cloned = meta.as_ref().map(parse_table_shape);
