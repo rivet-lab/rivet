@@ -81,8 +81,8 @@ scenarios:
   - id: parallel_n
     what: "parallel: N — concurrent workers, no loss or dup"
     postgres: { test: task_9_2_chunked_parallelism_exports_all_rows_without_duplicates }
-    mysql:    { test: mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mssql:    { test: mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
+    mysql:    { test: parallel_range_crash_resume_checkpoint_mysql }
+    mssql:    { test: parallel_range_crash_resume_checkpoint_mssql }
     mongo:    { test: mongo_batch_parallel_integer_id_no_loss_or_dup }
     oracle:   { test: keyset_parallel_fanout_oracle }
 

@@ -80,6 +80,10 @@ define_matrix! {
         slug: "mode-transition",
         header: "# Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes\n# source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.\n# Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.\n# A row that runs once names one test on one engine, and says why the others have no cell.\n# The rows are scenarios. Every ordered pair of `ModeClass::ALL` and every `VerdictKind::ALL` as rows is ADR-0042's target and still owed.\n\n"
     };
+    Resilience => {
+        slug: "resilience",
+        header: "# Resilience matrix: what a crash, an outage or a repeated run may leave and lose, over the batch exports and the faults every export shares, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `UnitPhase::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `batch_crash_*` row is a phase of `UnitPhase::ALL` (tests/scenarios/src/crash.rs): `holds:` lists the guarantees its body declares and each cell cites the one\n# the phase stands for. An engine column is that engine's default runner, `runners:` holds the others with crash cells, named `<engine>_<runner>`; a runner the capability seam refuses\n# on its engine, or whose run never reaches the phase, has no cell. The live cells are tests/live/resilience_batch_crash.rs.\n# Every other row is a scenario. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`; a `gap:` cell names a test that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# The CDC side is docs/cdc-matrix.yaml. The faults are injected by crates/rivet-core/src/test_hook.rs.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -179,7 +183,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::CliFlag
         | Matrix::UrlSafety
         | Matrix::OperatorContract
-        | Matrix::ModeTransition => ("SourceType", Axis::Source.columns()),
+        | Matrix::ModeTransition
+        | Matrix::Resilience => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -3197,24 +3202,14 @@ define_scenarios! {
     };
     ChunkingKeysetResumeTwoRun => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "keyset_resume_two_run",
-        what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source.",
+        what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source. On MongoDB the same for `page_size` with `resume: true` over an integer `_id`.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset.rs",
             body: "keyset_resume_reads_only_new_keys",
             stem: "keyset_resume_two_run",
-        }),
-    };
-    ChunkingKeysetResumeTwoRunMongo => {
-        matrix: Chunking,
-        id: "keyset_resume_two_run__mongo",
-        what: "MongoDB: `page_size` with `resume: true`: the run after an insert adds only the new `_id`s; the manifest copies sum to the collection.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/live_mongo.rs",
-            test: "mongo_batch_resume_reads_only_new_since_last_run",
         }),
     };
     ChunkingKeysetCompositePrimaryKey => {
@@ -3784,6 +3779,7 @@ define_scenarios! {
     };
     ChunkingRangeCrashResumeCheckpoint => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "range_crash_resume_checkpoint",
         what: "`chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume`: the chunk runs again (at-least-once), the manifest declares the surplus and every id survives, on both state backends.",
         codes: &[],
@@ -3796,6 +3792,7 @@ define_scenarios! {
     };
     ChunkingRangeCrashResumeCheckpointOracleEveryHook => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "range_crash_resume_checkpoint__oracle_every_hook",
         what: "Oracle: every range-chunked runner (plain and checkpointed, sequential and parallel) faulted at its hooks and recovered loses no row, and a transient chunk write is retried.",
         codes: &[],
@@ -3851,6 +3848,7 @@ define_scenarios! {
     };
     ChunkingSnapshotFull => {
         matrix: Chunking,
+        also: &[Matrix::Resilience],
         id: "snapshot_full",
         what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs.",
         codes: &[],
@@ -7936,6 +7934,131 @@ define_scenarios! {
             file: "tests/live/live_state_reset_partition.rs",
             body: "partition_reset_chunked",
             stem: "partition_reset_chunked",
+        }),
+    };
+    ResilienceChunkedCrashAfterChunkComplete => {
+        matrix: Resilience,
+        id: "chunked_crash_after_chunk_complete",
+        what: "`chunk_checkpoint`, a crash after a chunk's task commits, then `--resume`: the finished chunk does not run again and every row is delivered once, on both state backends.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "range_checkpoint_resume_after_a_crash_after_commit",
+            stem: "range_crash_after_commit_resume_checkpoint",
+        }),
+    };
+    ResilienceParallelChunkedCrashRecovery => {
+        matrix: Resilience,
+        id: "parallel_chunked_crash_recovery",
+        what: "`chunk_checkpoint` with `parallel: 4`, a worker panic after a chunk's task commits, then `--resume`: the run is finished, no chunk is recorded twice and every row is delivered once, on both state backends.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "parallel_checkpoint_resume_after_a_crash_after_commit",
+            stem: "parallel_range_crash_resume_checkpoint",
+        }),
+    };
+    ResilienceParallelKeysetCrashRecovery => {
+        matrix: Resilience,
+        id: "parallel_keyset_crash_recovery",
+        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "parallel_keyset_rerun_after_a_range_committed",
+            stem: "parallel_keyset_crash_recovery",
+        }),
+    };
+    ResilienceParallelKeysetOracleEveryHook => {
+        matrix: Resilience,
+        id: "parallel_keyset_crash_recovery__oracle_every_hook",
+        what: "Oracle: the parallel keyset runner faulted at a range's start, mid-range and after a range commits, then recovered, loses no row.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "every_parallel_keyset_runner_hook_loses_nothing_on_oracle",
+        }),
+    };
+    ResilienceMongoCrashAfterAPageCommits => {
+        matrix: Resilience,
+        id: "mongo_resume_crash_after_a_page_commits",
+        what: "MongoDB: `page_size` with `resume: true`, a crash after the first page's position commits, then a re-run: the manifests declare every document once, that page included.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_crash_recovery.rs",
+            test: "mongo_resume_crash_after_keyset_page_recovers_manifest_driven",
+        }),
+    };
+    ResiliencePartNameNoClobberBatch => {
+        matrix: Resilience,
+        id: "part_name_no_clobber_batch",
+        what: "six incremental runs back to back into one prefix, one new row each: no run overwrites another's part or manifest copy.",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_resume.rs",
+            body: "rapid_incremental_runs_keep_every_part",
+            stem: "rapid_incremental_runs_keep_every_part",
+        }),
+    };
+    ResilienceSigkillCommitWindow => {
+        matrix: Resilience,
+        id: "sigkill_commit_window",
+        what: "a real SIGKILL between the staged write and the rename leaves no half-committed file. One cell on PostgreSQL: the commit seam (crates/rivet-delivery/src/destination/local.rs, src/pipeline/commit.rs) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cli_flags.rs",
+            test: "sigkill_in_commit_window_leaves_no_committed_file",
+        }),
+    };
+    ResilienceDestinationOutageLoud => {
+        matrix: Resilience,
+        id: "destination_outage_loud",
+        what: "an S3 endpoint that cannot be reached fails the run, and an export of the same table to one that can be reached succeeds; the test itself reads only the two exit codes. One cell on PostgreSQL: the destination write seam (destination::create_destination, commit::write_part_file) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_chaos.rs",
+            test: "s3_export_recovers_when_destination_comes_back_after_transient_outage",
+        }),
+    };
+    ResilienceSourceConnectionCutMidRowRetried => {
+        matrix: Resilience,
+        id: "source_connection_cut_mid_row_retried",
+        what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once",
+        codes: &[],
+        gaps: &[
+            (
+                SourceType::Mssql,
+                "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06",
+            ),
+            (
+                SourceType::Mongo,
+                "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06",
+            ),
+            (
+                SourceType::Oracle,
+                "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06",
+            ),
+        ],
+        body: Body::ExternalSourceFirst(ExternalPerSource {
+            files: &[
+                "tests/live/live_retry_and_faults.rs",
+                "tests/live/live_mysql_retry_and_faults.rs",
+            ],
+            stem: "export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
+        }),
+    };
+    ResilienceStateStoreWriteFailLoud => {
+        matrix: Resilience,
+        id: "state_store_write_fail_loud",
+        what: "a state store that cannot be written (SQLite rivet_state.db) fails the run loudly, never a success that skips the cursor. One cell on PostgreSQL: the state store (crates/rivet-state/src/state) reads no engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_resume.rs",
+            test: "incremental_export_with_unwritable_state_db_fails_loud_not_silent",
         }),
     };
 }
