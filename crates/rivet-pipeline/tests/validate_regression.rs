@@ -1,14 +1,16 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::Write;
 use std::sync::Arc;
 
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use rivet::config::{CompressionType, FormatType};
-use rivet::format::Format;
-use rivet::format::csv::CsvFormat;
-use rivet::format::parquet::ParquetFormat;
-use rivet::pipeline::for_tests::validate_output;
+use rivet_config::facade::config::{CompressionType, FormatType};
+use rivet_delivery::facade::format::Format;
+use rivet_delivery::facade::format::csv::CsvFormat;
+use rivet_delivery::facade::format::parquet::ParquetFormat;
+use rivet_pipeline::facade::pipeline::for_tests::validate_output;
 
 fn write_parquet(batches: &[RecordBatch]) -> tempfile::NamedTempFile {
     let schema = batches[0].schema();
@@ -171,6 +173,8 @@ fn validate_parquet_three_rows_matches_expected() {
     writer.finish().unwrap();
 
     validate_output(tmp.path(), FormatType::Parquet, 3).unwrap();
+    let short = validate_output(tmp.path(), FormatType::Parquet, 4).unwrap_err();
+    assert!(short.to_string().contains("got 3 "), "{short}");
 }
 
 #[test]
@@ -192,6 +196,8 @@ fn validate_csv_two_rows_matches_expected() {
     writer.finish().unwrap();
 
     validate_output(tmp.path(), FormatType::Csv, 2).unwrap();
+    let short = validate_output(tmp.path(), FormatType::Csv, 3).unwrap_err();
+    assert!(short.to_string().contains("got 2 "), "{short}");
 }
 
 #[test]

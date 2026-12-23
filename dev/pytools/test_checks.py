@@ -111,7 +111,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
-    "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
+    "crates/rivet-config/tests/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_all_null_column_without_panic": "totality",
@@ -121,7 +121,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_very_wide_schema_without_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_handles_numeric_extremes_without_panic": "totality",
-    "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
+    "crates/rivet-pipeline/tests/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
