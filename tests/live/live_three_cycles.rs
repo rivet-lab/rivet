@@ -235,45 +235,6 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
     );
 }
 
-/// `cols` of every SQL CDC scenario's table.
-const CDC_COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
-
-/// `scn` with ids `1..=FIRST` inserted before its first run anchors (the engines whose anchor is the first run's).
-fn seeded(mut scn: CdcScenario) -> CdcScenario {
-    for id in 1..=FIRST {
-        scn.insert(id);
-    }
-    scn
-}
-
-/// `kind`'s CDC scenario shaped by `shape`, with `1..=FIRST` at the source before anything is anchored.
-fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenario {
-    match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => {
-            CdcScenario::pg_seeded_with("cyc_cdc", CDC_COLS, 1..=FIRST, |r, _| shape(r, "id"))
-        }
-        LiveSource::Sql(SqlEngine::Mysql) => {
-            seeded(CdcScenario::mysql_with("cyc_cdc", CDC_COLS, |r, _| {
-                shape(r, "id")
-            }))
-        }
-        LiveSource::Sql(SqlEngine::Mssql) => {
-            seeded(CdcScenario::mssql_with("cyc_cdc", CDC_COLS, |r, _| {
-                shape(r, "id")
-            }))
-        }
-        #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => {
-            seeded(CdcScenario::oracle_with("cyc_cdc", |r, _| shape(r, "id")))
-        }
-        LiveSource::Mongo => seeded(CdcScenario::mongo_collection_with(
-            "cyc_cdc",
-            &unique_name("cyc_cdc"),
-            |r, _| shape(r, "_id"),
-        )),
-    }
-}
-
 /// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles.
 fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
@@ -287,7 +248,7 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         return;
     };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
-    let mut scn = cdc_scenario(kind, &shape);
+    let mut scn = CdcScenario::seeded(kind, "cyc_cdc", FIRST, &shape);
     let table = scn.table.clone();
     w.adopt(&table);
     let key = scn.pk();
@@ -433,7 +394,7 @@ fn cdc_load_refused(target: ExportTarget, kind: SourceType) {
         return;
     };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
-    let scn = cdc_scenario(kind, &shape);
+    let scn = CdcScenario::seeded(kind, "cyc_cdc", FIRST, &shape);
     let table = &scn.table;
     w.adopt(table);
     let cfg = scn.rig.config_path();

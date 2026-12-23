@@ -345,9 +345,9 @@ pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
     needs_streams::<N>(&[engine])
 }
 
-/// [`needs`] of a body over the streams of several engines: the stream source of each of `engines`, then `N`, in one declaration.
-pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
-    let sources: Vec<_> = engines
+/// [`needs`] of a body over the streams of several engines: the stream source of each of `kinds`, then `N`, in one declaration.
+pub fn needs_streams<N: Needs>(kinds: &[SourceType]) -> N::Held {
+    let sources: Vec<_> = kinds
         .iter()
         .map(|e| (stream_entry(*e), stream_scope(*e)))
         .collect();
