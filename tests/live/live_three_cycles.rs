@@ -274,24 +274,11 @@ fn cdc_scenario(kind: SourceType, shape: &dyn Fn(Rig, &str) -> Rig) -> CdcScenar
     }
 }
 
-/// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles, under the cross-process lock the engine's CDC stand needs.
+/// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles.
 fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
     warehouse.needs_stream::<()>(kind);
-    match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => three_cdc_cycles(kind, warehouse),
-        LiveSource::Sql(SqlEngine::Mysql) => three_cdc_cycles(kind, warehouse),
-        LiveSource::Sql(SqlEngine::Mssql) => {
-            let _serial = cross_process_serial("mssql_cdc");
-            three_cdc_cycles(kind, warehouse);
-        }
-        #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => {
-            let _serial = cross_process_serial("oracle_cdc");
-            three_cdc_cycles(kind, warehouse);
-        }
-        LiveSource::Mongo => three_cdc_cycles(kind, warehouse),
-    }
+    three_cdc_cycles(kind, warehouse);
 }
 
 /// A CDC stream of `kind`, three cycles into `warehouse`.

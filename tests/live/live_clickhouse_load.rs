@@ -318,9 +318,8 @@ fn a_postgres_cdc_delete_of_a_row_with_an_array_column_still_loads_and_a_null_ar
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source() {
-    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
     ensure_gcs_bucket(BUCKET);
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -371,9 +370,8 @@ fn a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse() {
-    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
     ensure_gcs_bucket(BUCKET);
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_mspk");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -636,6 +634,53 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
         loaded(),
         pg_rows(&mut c, &tbl),
         "the table matches the source's empty snapshot"
+    );
+}
+
+/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and after a run's prefix was deleted before its load.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
+    let (clickhouse, gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_nostage", 5);
+    let db = Db::new("rivet_chtest");
+    let prefix = unique_name("chnostage");
+    let rig = Rig::pg_batch(&tbl)
+        .mode("full")
+        .dest_gcs(BUCKET, &prefix, &gcs.url())
+        .top_line(&load_line(&clickhouse.url(), &db, ", cleanup_source: true"));
+    let source = pg_rows(&mut c, &tbl);
+    let held = || {
+        clickhouse_rows(&format!(
+            "SELECT id, v FROM {}.{tbl} ORDER BY id FORMAT TSV",
+            db.0
+        ))
+    };
+    let parts = || {
+        rig.fake_gcs_destination_names()
+            .into_iter()
+            .filter(|n| n.ends_with(".parquet"))
+            .count()
+    };
+
+    rig.run_ok();
+    assert_eq!(parts(), 1, "the run stages one part");
+    load(&rig);
+    assert_eq!(held(), source);
+    assert_eq!(parts(), 0, "cleanup_source removed the loaded part");
+    load(&rig);
+    assert_eq!(held(), source, "a load after the cleanup writes nothing");
+
+    rig.run_ok();
+    assert_eq!(parts(), 1, "the next run stages one part");
+    rig.empty_fake_gcs_destination();
+    assert_eq!(rig.fake_gcs_destination_names(), Vec::<String>::new());
+    load(&rig);
+    assert_eq!(
+        held(),
+        source,
+        "a load of a run whose staged files are gone writes nothing"
     );
 }
 
@@ -1441,9 +1486,8 @@ fn a_sql_server_uniqueidentifier_loads_into_clickhouse_as_native_uuid() {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_cdc_uniqueidentifier_column_loads_into_clickhouse_as_native_uuid() {
-    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
     ensure_gcs_bucket(BUCKET);
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_msuid");
     let ci = format!("dbo_{table}");
     let [a, b, zero, full, _] = UUID_EDGES;
@@ -3389,7 +3433,7 @@ fn mssql_nested_table(prefix: &str) -> (String, String, MssqlCdcTable) {
 }
 
 fn mssql_nested_cell(shape: impl Fn(Rig) -> Rig) {
-    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
     ensure_gcs_bucket(BUCKET);
     let (table, ci, _guard) = mssql_nested_table("rivet_ch_nest");
     let source = || {
@@ -3418,14 +3462,12 @@ fn mssql_nested_cell(shape: impl Fn(Rig) -> Rig) {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_full_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     mssql_nested_cell(|r| r.mode("full"));
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
     mssql_nested_cell(|r| r.mode("incremental").export_line("cursor_column: id"));
 }
 
@@ -4839,9 +4881,8 @@ fn a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate()
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate() {
-    let (_clickhouse, gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, MssqlCdc)>();
+    let (_clickhouse, gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
     ensure_gcs_bucket(BUCKET);
-    let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("rivet_ch_msrebase");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));

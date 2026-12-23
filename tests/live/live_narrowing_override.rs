@@ -257,8 +257,7 @@ fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let cases: &[(&str, &str, Verdict, &str, &str)] = &[
         (
             "nso_cdc_ms7",

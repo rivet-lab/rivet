@@ -578,8 +578,7 @@ fn mysql_float_differences() -> Vec<String> {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_batch_and_cdc_deliver_float_extremes_alike_and_the_engine_stores_no_infinity() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     assert_alike("mssql floats", mssql_float_differences());
 }
 
@@ -700,8 +699,7 @@ fn oracle_outcomes(ddl: &str, literal: &str) -> (String, String, String) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_batch_and_cdc_deliver_number_and_float_specials_alike() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     let cases: [(&str, &str); 11] = [
         ("NUMBER", "-1E125"),
         ("FLOAT(10)", "9.9999999999999999999999999999999999999E125"),

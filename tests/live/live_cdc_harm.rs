@@ -123,8 +123,7 @@ fn a_pg_cdc_drain_reads_the_wal_not_the_table_and_records_what_it_decoded() {
 #[test]
 #[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent + the rivet-duckdb oracle"]
 fn a_mssql_cdc_drain_reads_the_change_table_not_the_source_table() {
-    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("harm_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));
@@ -205,7 +204,7 @@ fn pg_table_reads(c: &mut postgres::Client, table: &str) -> i64 {
 #[test]
 #[ignore = "live: requires docker compose mongo-rs + the rivet-duckdb oracle"]
 fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
-    let (_mongo_rs, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let (_mongo_rs, _duckdb) = needs::<(Alone<MongoRs>, DuckDb)>();
     let rs_port = mongo_rs_port();
     let db = unique_name("harm_mongo");
     let m = MongoTest::connect(rs_port, &db);

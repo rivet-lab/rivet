@@ -74,6 +74,6 @@ fn source_parity_batch_matches_source_independently() {
 #[test]
 #[ignore = "live: cdc docker profile + uv"]
 fn source_parity_cdc_matches_source_independently() {
-    needs::<(PostgresCdc, MysqlCdc, MssqlCdc)>();
+    needs::<(PostgresCdc, MysqlCdc, InTurn<MssqlCdc>)>();
     run_sweep("dev.pytools.cdc_soak");
 }

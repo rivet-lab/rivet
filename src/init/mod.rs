@@ -3,14 +3,6 @@ mod candidates;
 /// Offline strategy-decision replay harness — test-only (no runtime caller).
 #[cfg(test)]
 mod catalog_replay;
-mod density;
-mod engine;
-mod mongo;
-mod mssql;
-mod mysql;
-#[cfg(feature = "oracle")]
-mod oracle;
-mod postgres;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
@@ -19,56 +11,62 @@ pub(crate) use artifact::{
 };
 
 use crate::error::Result;
+pub use crate::source::init::TableFilter;
+pub(crate) use crate::source::init::is_coarse_stamp_type;
+pub(crate) use crate::source::init::{ColumnInfo, TableInfo};
+use crate::source::init::{is_integer_type, is_timestamp_type};
 use crate::types::ident::{is_creation_stamp, stamp_key};
 
-/// Column metadata fetched from information_schema.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ColumnInfo {
-    pub name: String,
-    pub data_type: String,
-    pub is_primary_key: bool,
-    /// `true` when the column can be NULL.
-    pub is_nullable: bool,
-    /// Filled for NUMERIC / DECIMAL columns from `information_schema.columns`.
-    pub numeric_precision: Option<u32>,
-    pub numeric_scale: Option<u32>,
-    /// `true` when the column is backed by an index (PK, unique, or secondary).
-    #[serde(default)]
-    pub is_indexed: bool,
-    /// Set when the keyset seam refuses the type the engine delivers this column as.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub not_keyset: bool,
-    /// Set by an engine whose run refuses this column as an incremental cursor although its type name reads as one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub not_cursor: bool,
-    /// 1-based place in the source primary key, read from the source the way `rivet run` records it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_position: Option<u32>,
-}
-
-/// Table metadata used to generate the config scaffold and discovery artifact.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct TableInfo {
-    pub schema: String,
-    pub table: String,
-    pub row_estimate: i64,
-    /// Approximate physical size in bytes (heap + indexes), if available.
-    pub total_bytes: Option<i64>,
-    pub columns: Vec<ColumnInfo>,
-    /// First-run density probe (#148): when present, `row_estimate` above HAS BEEN REPLACED by the sampled figure (the catalog's original lives in `probe.catalog_rows`), so every downstream decision stands on the measured number automatically.
-    #[serde(skip, default)]
-    pub density: Option<crate::init::density::DensityProbe>,
-    /// The SQL Server CDC capture instance `cdc.change_tables` holds for this table (the newest when two), read at init time.
-    #[serde(skip, default)]
-    pub cdc_capture_instance: Option<String>,
-    /// Why Oracle LogMiner cannot capture this table, read at init time; a CDC scaffold leaves it out.
-    #[serde(skip, default)]
-    pub cdc_unmineable: Option<String>,
-}
-
-impl TableInfo {
+/// The keys, mode and sizes `rivet init` chooses from what a table's catalog says.
+pub(crate) trait TableStrategy {
     /// The primary key columns in key order; empty when the source key was not read.
-    pub(crate) fn source_key(&self) -> Vec<&str> {
+    fn source_key(&self) -> Vec<&str>;
+
+    /// The single-column primary key, if the table has exactly one PK column.
+    fn single_pk_column(&self) -> Option<&str>;
+
+    /// Best candidate for `cursor_column`: prefer updated_at, then created_at, then any timestamp.
+    fn chosen_cursor_column(&self) -> Option<String>;
+
+    /// [`chosen_cursor_column`] RESTRICTED to a timestamp column.
+    fn chosen_time_column(&self) -> Option<String>;
+
+    /// Best candidate for the warehouse PARTITION column.
+    fn best_partition_column(&self) -> Option<&str>;
+
+    /// The cursor column named by the first rule that finds one: updated_at, created_at, any timestamp.
+    fn best_cursor_column(&self) -> Option<&str>;
+
+    /// The single-column PK when the keyset seam admits its delivered type.
+    fn keysettable_pk_column(&self) -> Option<&str>;
+
+    /// Whether the table has any key `chunked` can page by: an integer column or a keysettable PK.
+    fn has_chunk_key(&self) -> bool;
+
+    /// Suggest extraction mode based on row count and available columns.
+    fn suggest_mode(&self) -> &'static str;
+
+    /// One-line rationale for [`suggest_mode`]'s choice.
+    fn mode_rationale(&self, mode: &str) -> String;
+
+    /// `suggest_mode`'s pick when `mode` differs from it (a `--mode` override or a recipe), else `None`.
+    fn overridden_from(&self, mode: &str) -> Option<&'static str>;
+
+    /// Default chunk_size scaled by the row estimate.
+    fn suggest_chunk_size(&self) -> u64;
+
+    /// Average bytes per row, when the catalog gave us `total_bytes`.
+    fn avg_row_bytes(&self) -> Option<i64>;
+
+    /// Enumerate ranked cursor candidates with structured reasons.
+    fn cursor_candidates(&self) -> Vec<CursorCandidate>;
+
+    /// Enumerate chunk candidates (integer-typed columns, PK preferred).
+    fn chunk_candidates(&self) -> Vec<ChunkCandidate>;
+}
+
+impl TableStrategy for TableInfo {
+    fn source_key(&self) -> Vec<&str> {
         let mut key: Vec<(u32, &str)> = self
             .columns
             .iter()
@@ -78,21 +76,7 @@ impl TableInfo {
         key.into_iter().map(|(_, n)| n).collect()
     }
 
-    /// The range-chunk key: the integer PK, else the first INDEXED integer column (an unindexed one makes every window a full scan).
-    pub(crate) fn best_chunk_column(&self) -> Option<&str> {
-        self.columns
-            .iter()
-            .find(|c| c.is_primary_key && is_integer_type(&c.data_type))
-            .or_else(|| {
-                self.columns
-                    .iter()
-                    .find(|c| c.is_indexed && is_integer_type(&c.data_type))
-            })
-            .map(|c| c.name.as_str())
-    }
-
-    /// The single-column primary key, if the table has exactly one PK column.
-    pub(crate) fn single_pk_column(&self) -> Option<&str> {
+    fn single_pk_column(&self) -> Option<&str> {
         let mut pks = self.columns.iter().filter(|c| c.is_primary_key);
         let first = pks.next()?;
         if pks.next().is_some() {
@@ -101,24 +85,21 @@ impl TableInfo {
         Some(first.name.as_str())
     }
 
-    /// Best candidate for `cursor_column`: prefer updated_at, then created_at, then any timestamp.
-    pub(crate) fn chosen_cursor_column(&self) -> Option<String> {
+    fn chosen_cursor_column(&self) -> Option<String> {
         crate::init::candidates::cursor_candidates(self)
             .into_iter()
             .find(|c| !is_coarse_stamp_type(&c.data_type))
             .map(|c| c.column)
     }
 
-    /// [`chosen_cursor_column`] RESTRICTED to a timestamp column.
-    pub(crate) fn chosen_time_column(&self) -> Option<String> {
+    fn chosen_time_column(&self) -> Option<String> {
         crate::init::candidates::cursor_candidates(self)
             .into_iter()
             .find(|c| is_timestamp_type(&c.data_type))
             .map(|c| c.column)
     }
 
-    /// Best candidate for the warehouse PARTITION column.
-    pub(crate) fn best_partition_column(&self) -> Option<&str> {
+    fn best_partition_column(&self) -> Option<&str> {
         let ts: Vec<&ColumnInfo> = self
             .columns
             .iter()
@@ -131,7 +112,7 @@ impl TableInfo {
             .map(|c| c.name.as_str())
     }
 
-    pub(crate) fn best_cursor_column(&self) -> Option<&str> {
+    fn best_cursor_column(&self) -> Option<&str> {
         let ts_cols: Vec<&ColumnInfo> = self
             .columns
             .iter()
@@ -150,20 +131,17 @@ impl TableInfo {
             .map(|c| c.name.as_str())
     }
 
-    /// The single-column PK when the keyset seam admits its delivered type.
-    pub(crate) fn keysettable_pk_column(&self) -> Option<&str> {
+    fn keysettable_pk_column(&self) -> Option<&str> {
         let pk = self.single_pk_column()?;
         let col = self.columns.iter().find(|c| c.name == pk)?;
         (!col.not_keyset).then_some(pk)
     }
 
-    /// Whether the table has any key `chunked` can page by: an integer column or a keysettable PK.
-    pub(crate) fn has_chunk_key(&self) -> bool {
+    fn has_chunk_key(&self) -> bool {
         self.best_chunk_column().is_some() || self.keysettable_pk_column().is_some()
     }
 
-    /// Suggest extraction mode based on row count and available columns.
-    pub(crate) fn suggest_mode(&self) -> &'static str {
+    fn suggest_mode(&self) -> &'static str {
         if self.row_estimate > 100_000 {
             if self.has_chunk_key() {
                 return "chunked";
@@ -175,8 +153,7 @@ impl TableInfo {
         "full"
     }
 
-    /// One-line rationale for [`suggest_mode`]'s choice.
-    pub(crate) fn mode_rationale(&self, mode: &str) -> String {
+    fn mode_rationale(&self, mode: &str) -> String {
         match mode {
             "chunked" => {
                 let why = if self.row_estimate > 100_000 {
@@ -241,14 +218,12 @@ impl TableInfo {
         }
     }
 
-    /// `suggest_mode`'s pick when `mode` differs from it (a `--mode` override or a recipe), else `None`.
-    pub(crate) fn overridden_from(&self, mode: &str) -> Option<&'static str> {
+    fn overridden_from(&self, mode: &str) -> Option<&'static str> {
         let auto = self.suggest_mode();
         (auto != mode).then_some(auto)
     }
 
-    /// Default chunk_size scaled by the row estimate.
-    pub(crate) fn suggest_chunk_size(&self) -> u64 {
+    fn suggest_chunk_size(&self) -> u64 {
         match self.row_estimate {
             r if r < 1_000_000 => 100_000,
             r if r < 10_000_000 => 250_000,
@@ -257,14 +232,13 @@ impl TableInfo {
         }
     }
 
-    /// Average bytes per row, when the catalog gave us `total_bytes`.
-    pub(crate) fn avg_row_bytes(&self) -> Option<i64> {
+    fn avg_row_bytes(&self) -> Option<i64> {
         let probe_corrected = matches!(
             &self.density,
             Some(p) if matches!(
                 p.method,
-                crate::init::density::EstimateMethod::Probed
-                    | crate::init::density::EstimateMethod::Counted
+                crate::source::init::density::EstimateMethod::Probed
+                    | crate::source::init::density::EstimateMethod::Counted
             )
         );
         match self.total_bytes {
@@ -273,13 +247,11 @@ impl TableInfo {
         }
     }
 
-    /// Enumerate ranked cursor candidates with structured reasons.
-    pub(crate) fn cursor_candidates(&self) -> Vec<CursorCandidate> {
+    fn cursor_candidates(&self) -> Vec<CursorCandidate> {
         candidates::cursor_candidates(self)
     }
 
-    /// Enumerate chunk candidates (integer-typed columns, PK preferred).
-    pub(crate) fn chunk_candidates(&self) -> Vec<ChunkCandidate> {
+    fn chunk_candidates(&self) -> Vec<ChunkCandidate> {
         candidates::chunk_candidates(self)
     }
 }
@@ -303,36 +275,6 @@ fn fmt_row_estimate(rows: i64) -> String {
     } else {
         rows.to_string()
     }
-}
-
-fn is_integer_type(t: &str) -> bool {
-    let t = t.to_lowercase();
-    matches!(
-        t.as_str(),
-        "int"
-            | "integer"
-            | "bigint"
-            | "int4"
-            | "int8"
-            | "int2"
-            | "smallint"
-            | "serial"
-            | "bigserial"
-            | "smallserial"
-            | "tinyint"
-            | "mediumint"
-    )
-}
-
-/// Whether the type holds only a day or a minute.
-pub(crate) fn is_coarse_stamp_type(t: &str) -> bool {
-    let t = t.to_lowercase();
-    t == "date" || t.contains("smalldatetime")
-}
-
-fn is_timestamp_type(t: &str) -> bool {
-    let t = t.to_lowercase();
-    t.contains("timestamp") || t.contains("datetime") || t == "date"
 }
 
 /// Whether the column name means "this stamp moves when the row CHANGES".
@@ -366,53 +308,6 @@ pub(crate) fn is_tombstone_stamp(name: &str) -> bool {
     )
 }
 
-/// `SELECT *` over the identifiers `parts` (schema, table), quoted for `source`.
-pub(super) fn select_all(source: crate::sql::dialect::SqlEngine, parts: &[&str]) -> String {
-    let quoted: Vec<String> = parts
-        .iter()
-        .map(|p| crate::sql::quote_ident(source, p))
-        .collect();
-    format!("SELECT * FROM {}", quoted.join("."))
-}
-
-/// A table read from the catalog, with the cause its type probe failed when the user cannot SELECT it.
-pub(super) type Introspected = (TableInfo, Option<String>);
-
-/// `schema.table` of `info`, or the bare table when it has no schema.
-fn table_label(info: &TableInfo) -> String {
-    if info.schema.is_empty() {
-        info.table.clone()
-    } else {
-        format!("{}.{}", info.schema, info.table)
-    }
-}
-
-/// The stop for a table whose column types could not be read: coded, with the cause and the remedy.
-fn keyset_probe_context(cause: &str, table: &str) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::INIT_TABLE_UNREADABLE,
-        format!(
-            "init: reading the column types of {table} to choose its keyset key failed: {cause}; grant SELECT on {table} or leave it out of init"
-        ),
-    )
-}
-
-/// The table of a single-table init, or the coded stop when its column types could not be read.
-fn require_readable((info, unreadable): Introspected) -> Result<TableInfo> {
-    match unreadable {
-        Some(cause) => Err(keyset_probe_context(&cause, &table_label(&info))),
-        None => Ok(info),
-    }
-}
-
-/// The warning for a table a schema scan keeps without a keyset key because its column types could not be read.
-fn unreadable_table_warning(table: &str, cause: &str) -> String {
-    format!(
-        "rivet: WARN [{}] init: reading the column types of {table} failed: {cause}; {table} is scaffolded without a keyset key; grant SELECT on {table} or leave it out of init\n",
-        crate::error::codes::INIT_TABLE_UNREADABLE.id
-    )
-}
-
 /// The stop for a schema scan in which no table could be read.
 fn nothing_readable(tables: &[String]) -> anyhow::Error {
     crate::error::coded(
@@ -423,52 +318,6 @@ fn nothing_readable(tables: &[String]) -> anyhow::Error {
             tables.join(", ")
         ),
     )
-}
-
-/// Mark the keyset refusals from the probe's types; when the probe failed mark every column and return the cause.
-pub(super) fn probe_keyset_refusals(
-    source: crate::config::SourceType,
-    columns: &mut [ColumnInfo],
-    probe: Result<Vec<crate::types::TypeMapping>>,
-    declared_wider: impl FnOnce() -> Result<Vec<(String, crate::source::keyset_key::Wider)>>,
-) -> Result<Option<String>> {
-    match probe {
-        Ok(mappings) => {
-            let wider = declared_wider()?;
-            mark_keyset_refusals(source, columns, &mappings, &wider);
-            Ok(None)
-        }
-        Err(e) => {
-            columns.iter_mut().for_each(|c| c.not_keyset = true);
-            Ok(Some(format!("{e:#}")))
-        }
-    }
-}
-
-/// Set `not_keyset` on every column the keyset seam refuses, from the types the engine delivers for the table.
-pub(super) fn mark_keyset_refusals(
-    source: crate::config::SourceType,
-    columns: &mut [ColumnInfo],
-    mappings: &[crate::types::TypeMapping],
-    declared_wider: &[(String, crate::source::keyset_key::Wider)],
-) {
-    for c in columns {
-        c.not_keyset = seeded!(
-            "keyset-key-init-mirror",
-            mappings.iter().any(|m| {
-                m.column_name == c.name
-                    && matches!(m.rivet_type, crate::types::RivetType::Decimal { .. })
-            }),
-            crate::source::keyset_key::column_refusal(
-                source,
-                mappings,
-                declared_wider,
-                crate::source::keyset_key::KeyShape::Single,
-                &c.name,
-            )
-            .is_some()
-        );
-    }
 }
 
 /// Refuse a forced `--mode` the source cannot run, in the config loader's own words.
@@ -511,76 +360,6 @@ pub(super) fn source_type_of(source_url: &str) -> Result<crate::config::SourceTy
         crate::config::SourceType::from_url_scheme(source_url),
         source_url,
     )
-}
-
-/// The `--schema` the operator named, trimmed; `None` when it is absent or blank.
-fn named_schema(schema: Option<&str>) -> Option<&str> {
-    schema.map(str::trim).filter(|s| !s.is_empty())
-}
-
-/// Default SQL Server schema when the user passes a bare table name.
-fn mssql_table_schema(parsed_schema: &str) -> String {
-    if parsed_schema == "public" {
-        "dbo".to_string()
-    } else {
-        parsed_schema.to_string()
-    }
-}
-
-/// Whole-schema include/exclude filtering for `rivet init` (L1).
-#[derive(Debug, Clone, Default)]
-pub struct TableFilter {
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
-}
-
-impl TableFilter {
-    /// `true` when `name` survives the filter (kept in the scaffold).
-    pub(super) fn matches(&self, name: &str) -> bool {
-        if self.exclude.iter().any(|g| glob_match(g, name)) {
-            return false;
-        }
-        self.include.is_empty() || self.include.iter().any(|g| glob_match(g, name))
-    }
-
-    /// [`matches`](Self::matches) ignoring case, for Oracle, where an unquoted name folds upper-case.
-    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
-    pub(super) fn matches_folded(&self, name: &str) -> bool {
-        let up = |v: &[String]| v.iter().map(|g| g.to_uppercase()).collect();
-        TableFilter {
-            include: up(&self.include),
-            exclude: up(&self.exclude),
-        }
-        .matches(&name.to_uppercase())
-    }
-}
-
-/// Minimal shell-style glob over the whole `name` (anchored at both ends).
-fn glob_match(pattern: &str, name: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = name.chars().collect();
-    let (mut p, mut t) = (0usize, 0usize);
-    let (mut star, mut star_t) = (None, 0usize);
-    while t < txt.len() {
-        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pat.len() && pat[p] == '*' {
-            star = Some(p);
-            star_t = t;
-            p += 1;
-        } else if let Some(sp) = star {
-            p = sp + 1;
-            star_t += 1;
-            t = star_t;
-        } else {
-            return false;
-        }
-    }
-    while p < pat.len() && pat[p] == '*' {
-        p += 1;
-    }
-    p == pat.len()
 }
 
 /// Output format for `rivet init` (Epic B).
@@ -894,17 +673,6 @@ fn next_steps_block(
     s
 }
 
-/// The `--table` introspection found no columns for `qualified`: not there, or not readable.
-pub(super) fn table_not_found(qualified: &str) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::INIT_TABLE_NOT_FOUND,
-        format!(
-            "Table '{qualified}' not found or has no columns. \
-             Check the table name and that the user has SELECT privilege."
-        ),
-    )
-}
-
 /// The "nothing to scaffold" error, filter-aware.
 fn no_tables_error(filter: &TableFilter) -> anyhow::Error {
     if !filter.include.is_empty() || !filter.exclude.is_empty() {
@@ -1070,28 +838,17 @@ fn introspect_single_table(
 ) -> Result<(crate::config::SourceType, TableInfo)> {
     let (eff_schema, table_name) = resolve_single_table_schema(table, schema_flag)?;
     let st = known(engine, source_url)?;
-    let info = (engine::of(st).introspect_table)(&engine::TableRequest {
-        tls,
-        url: source_url,
-        table,
-        schema_flag,
-        schema: eff_schema.as_deref(),
-        name: table_name,
-        cdc,
-    })?;
+    let info =
+        (crate::engines::of(st).init().introspect_table)(&crate::source::init::TableRequest {
+            tls,
+            url: source_url,
+            table,
+            schema_flag,
+            schema: eff_schema.as_deref(),
+            name: table_name,
+            cdc,
+        })?;
     Ok((st, info))
-}
-
-/// MongoDB has no schema namespace (collections live directly in a database), so an explicit `--schema` cannot be honoured.
-fn reject_mongo_schema(schema_flag: Option<&str>) -> Result<()> {
-    if schema_flag.map(str::trim).is_some_and(|s| !s.is_empty()) {
-        crate::rivet_bail!(
-            crate::error::codes::CLI_OPTION_UNSUPPORTED,
-            "init: --schema is not supported for MongoDB — a collection has no schema \
-             namespace. Put the database in the connection URL instead (mongodb://…/<db>)."
-        );
-    }
-    Ok(())
 }
 
 /// Whether the PostgreSQL server at `source_url` answers that it is in recovery (a standby).
@@ -1161,23 +918,6 @@ fn init_yaml(
         .map(|i| snapshot_of(i, mode_override, st))
         .collect();
     Ok((scaffold, snaps))
-}
-
-/// The decision plus the EVIDENCE it was made from, for the state store.
-fn mark_mssql_catalog_exact(info: &mut TableInfo) {
-    let method = if info.row_estimate > 0 {
-        crate::init::density::EstimateMethod::CatalogExact
-    } else {
-        crate::init::density::EstimateMethod::Unverified
-    };
-    info.density = Some(crate::init::density::DensityProbe {
-        rows: info.row_estimate,
-        density: 0.0,
-        method,
-        catalog_rows: info.row_estimate,
-        k: 0,
-        w: 0,
-    });
 }
 
 /// The stderr line naming every export init could not give a cursor, when there is one.
@@ -1309,7 +1049,7 @@ fn init_discovery_json(
 ) -> Result<String> {
     let (st, infos, scope) = if let Some(t) = table {
         let (st, info) = introspect_single_table(engine, tls, source_url, t, schema, false)?;
-        let scope = (engine::of(st).table_scope)(&info);
+        let scope = (crate::engines::of(st).init().table_scope)(&info);
         (st, vec![info], scope)
     } else {
         let st = known(engine, source_url)?;
@@ -1363,21 +1103,6 @@ fn table_discovery(info: &TableInfo) -> TableDiscovery {
     }
 }
 
-/// Classify one table of a schema scan: keep it (warning when its types were unreadable), skip a vanished one, abort on any other error.
-fn scan_step(res: Result<Introspected>, unreadable: &mut Vec<String>) -> Result<Option<TableInfo>> {
-    match res {
-        Ok((info, None)) => Ok(Some(info)),
-        Ok((info, Some(cause))) => {
-            let label = table_label(&info);
-            eprint!("{}", unreadable_table_warning(&label, &cause));
-            unreadable.push(label);
-            Ok(Some(info))
-        }
-        Err(e) if e.to_string().contains("not found or has no columns") => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Every table of the scan; stops (`RIVET_INIT_TABLE_UNREADABLE`) only when none of them could be read.
 fn introspect_all(
     engine: crate::config::SourceType,
@@ -1388,14 +1113,14 @@ fn introspect_all(
     cdc: bool,
 ) -> Result<Vec<TableInfo>> {
     let mut unreadable = Vec::new();
-    let request = engine::ScanRequest {
+    let request = crate::source::init::ScanRequest {
         tls,
         url: source_url,
         schema,
         filter,
         cdc,
     };
-    let out = (engine::of(engine).scan)(&request, &mut unreadable)?;
+    let out = (crate::engines::of(engine).init().scan)(&request, &mut unreadable)?;
     refuse_unreadable_scan(out.len(), &unreadable)?;
     Ok(out)
 }
@@ -1408,18 +1133,6 @@ fn refuse_unreadable_scan(scanned: usize, unreadable: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The tables a catalog listed, in rivet's own order (byte order of the name).
-fn catalog_order(mut names: Vec<String>) -> Vec<String> {
-    names.sort_unstable();
-    names
-}
-
-/// Keep only the discovered table names the `--include` / `--exclude` globs admit (L1).
-fn retain_filtered(mut names: Vec<String>, filter: &TableFilter) -> Vec<String> {
-    names.retain(|n| filter.matches(n));
-    names
-}
-
 /// The scope a schema scan reports: the engine's namespace and the number of objects found in it.
 fn schema_scope_label(
     engine: crate::config::SourceType,
@@ -1428,7 +1141,7 @@ fn schema_scope_label(
     n: usize,
 ) -> Result<String> {
     let obj = if n == 1 { "object" } else { "objects" };
-    let scope = (engine::of(engine).schema_scope)(source_url, schema)?;
+    let scope = (crate::engines::of(engine).init().schema_scope)(source_url, schema)?;
     Ok(format!("{scope} ({n} {obj})"))
 }
 
@@ -2186,43 +1899,6 @@ mod tests {
         );
     }
 
-    /// A vanished table is skipped, any other error aborts the scan, a table passes through.
-    #[test]
-    fn scan_step_skips_only_the_vanished_table_shape() {
-        let vanished = Err(test_anyhow!(
-            "Table 'qa_broken_v' not found or has no columns. Check the table name \
-             and that the user has SELECT privilege."
-        ));
-        assert!(
-            matches!(scan_step(vanished, &mut Vec::new()), Ok(None)),
-            "a listed-but-vanished table (dropped mid-scan, or a broken view) must be \
-             SKIPPED — aborting on it is how one stale view failed every schema-wide init"
-        );
-
-        let real = Err(test_anyhow!("connection refused (os error 61)"));
-        assert!(
-            scan_step(real, &mut Vec::new()).is_err(),
-            "any other error must ABORT the scan — swallowing a connection drop emits a \
-             silently truncated scaffold that reads as a small schema"
-        );
-
-        let info = TableInfo {
-            cdc_capture_instance: None,
-            cdc_unmineable: None,
-            schema: "s".into(),
-            table: "t".into(),
-            row_estimate: 1,
-            total_bytes: None,
-            columns: Vec::new(),
-            density: None,
-        };
-        let mut unreadable = Vec::new();
-        assert!(
-            matches!(scan_step(Ok((info, None)), &mut unreadable), Ok(Some(i)) if i.table == "t")
-        );
-        assert!(unreadable.is_empty());
-    }
-
     use super::*;
 
     fn col(name: &str, ty: &str, pk: bool) -> ColumnInfo {
@@ -2351,7 +2027,7 @@ mod tests {
     /// #148 (roast 2026-08-09): avg_row_bytes must return None once the density probe CORRECTED row_estimate.
     #[test]
     fn avg_row_bytes_none_when_a_probe_corrected_the_rows() {
-        use crate::init::density::{DensityProbe, EstimateMethod};
+        use crate::source::init::density::{DensityProbe, EstimateMethod};
         let mut t = make_table(148_000, vec![]);
         t.total_bytes = Some(4_000_000);
         t.density = Some(DensityProbe {
@@ -2374,26 +2050,6 @@ mod tests {
         let mut t3 = make_table(0, vec![]);
         t3.total_bytes = Some(4_000_000);
         assert_eq!(t3.avg_row_bytes(), None);
-    }
-
-    /// #148 (roast 2026-08-09): mark_mssql_catalog_exact must NOT stamp catalog-exact on a 0 (a VIEW or stats-unavailable table yields 0.
-    #[test]
-    fn mssql_catalog_exact_only_for_a_positive_count() {
-        use crate::init::density::EstimateMethod;
-        let mut base = make_table(500_000, vec![]);
-        mark_mssql_catalog_exact(&mut base);
-        assert_eq!(
-            base.density.as_ref().unwrap().method,
-            EstimateMethod::CatalogExact,
-            "a positive sys.partitions count IS catalog-exact"
-        );
-        let mut view = make_table(0, vec![]);
-        mark_mssql_catalog_exact(&mut view);
-        assert_eq!(
-            view.density.as_ref().unwrap().method,
-            EstimateMethod::Unverified,
-            "0 from a view / no-stats is UNKNOWN, not an audited exact 0"
-        );
     }
 
     /// A3/A2 (roast 2026-08-09): where best_cursor_column (name-preference) and chosen_cursor_column (scored) DIVERGE, every user-facing surface that names the cursor must name the CHOSEN one.
@@ -2628,76 +2284,12 @@ mod tests {
         assert_eq!(t, "orders");
     }
 
-    /// `SELECT *` quotes every part of the name the way its engine quotes identifiers.
-    #[test]
-    fn select_all_quotes_each_part_for_its_engine() {
-        use crate::sql::dialect::SqlEngine;
-        for (source, expected) in [
-            (SqlEngine::Postgres, "SELECT * FROM \"s\".\"t\""),
-            (SqlEngine::Mysql, "SELECT * FROM `s`.`t`"),
-            (SqlEngine::Mssql, "SELECT * FROM [s].[t]"),
-            (SqlEngine::Oracle, "SELECT * FROM \"s\".\"t\""),
-        ] {
-            assert_eq!(select_all(source, &["s", "t"]), expected, "{source:?}");
-        }
-        assert_eq!(select_all(SqlEngine::Mysql, &["t"]), "SELECT * FROM `t`");
-    }
-
     /// A table of exactly 100000 rows is not large; one more is.
     #[test]
     fn a_table_is_large_for_chunking_one_row_past_100000() {
         let columns = || vec![col("id", "bigint", true)];
         assert_eq!(make_table(100_000, columns()).suggest_mode(), "full");
         assert_eq!(make_table(100_001, columns()).suggest_mode(), "chunked");
-    }
-
-    /// A single-table init stops on a table whose types could not be read, coded, naming the table, the cause and the remedy.
-    #[test]
-    fn a_named_table_whose_types_cannot_be_read_stops_init_with_the_cause_and_the_remedy() {
-        let table = || scan_table("t", 10, vec![col("id", "bigint", true)]);
-        let e = require_readable((
-            TableInfo {
-                schema: "s".into(),
-                ..table()
-            },
-            Some("permission denied for table t".into()),
-        ))
-        .unwrap_err();
-        crate::error::assert_coded(&e, "RIVET_INIT_TABLE_UNREADABLE", 1);
-        assert_eq!(
-            format!("{e:#}"),
-            "init: reading the column types of s.t to choose its keyset key failed: permission denied for table t; grant SELECT on s.t or leave it out of init"
-        );
-        let bare = require_readable((
-            TableInfo {
-                schema: String::new(),
-                ..table()
-            },
-            Some("denied".into()),
-        ))
-        .unwrap_err();
-        assert!(
-            format!("{bare:#}").contains("column types of t to choose"),
-            "{bare:#}"
-        );
-        assert_eq!(require_readable((table(), None)).unwrap().table, "t");
-    }
-
-    /// A schema scan keeps an unreadable table, records it, and warns in coded words with the table, the cause and the remedy.
-    #[test]
-    fn a_scan_keeps_an_unreadable_table_and_names_it_in_a_coded_warning() {
-        let mut unreadable = Vec::new();
-        let kept = scan_step(
-            Ok((locked_small_table(), Some("permission denied".into()))),
-            &mut unreadable,
-        )
-        .unwrap();
-        assert_eq!(kept.unwrap().table, "y_locked_small");
-        assert_eq!(unreadable, vec!["public.y_locked_small".to_string()]);
-        assert_eq!(
-            unreadable_table_warning("public.y_locked_small", "permission denied"),
-            "rivet: WARN [RIVET_INIT_TABLE_UNREADABLE] init: reading the column types of public.y_locked_small failed: permission denied; public.y_locked_small is scaffolded without a keyset key; grant SELECT on public.y_locked_small or leave it out of init\n"
-        );
     }
 
     /// A scan stops only when it found tables and could read none of them.
@@ -2715,34 +2307,6 @@ mod tests {
         assert!(refuse_unreadable_scan(0, &[]).is_ok());
     }
 
-    /// A failed probe marks every column `not_keyset` and returns the cause; a good probe returns none.
-    #[test]
-    fn a_failed_probe_marks_every_column_not_keyset_and_returns_the_cause() {
-        let mut columns = vec![col("id", "bigint", true), col("n", "text", false)];
-        let cause = probe_keyset_refusals(
-            crate::config::SourceType::Postgres,
-            &mut columns,
-            Err(test_anyhow!("permission denied")),
-            || unreachable!("the catalog is not asked when the probe failed"),
-        )
-        .unwrap();
-        assert_eq!(cause.as_deref(), Some("permission denied"));
-        assert!(columns.iter().all(|c| c.not_keyset));
-        let asked = std::cell::Cell::new(false);
-        let mut readable = vec![col("id", "bigint", true)];
-        let cause = probe_keyset_refusals(
-            crate::config::SourceType::Postgres,
-            &mut readable,
-            Ok(Vec::new()),
-            || {
-                asked.set(true);
-                Ok(Vec::new())
-            },
-        )
-        .unwrap();
-        assert!(cause.is_none() && asked.get());
-    }
-
     /// Readable tables of a scan that also holds unreadable ones scaffold byte for byte as main scaffolded them.
     #[test]
     fn readable_tables_scaffold_as_main_did_beside_unreadable_ones() {
@@ -2753,7 +2317,7 @@ mod tests {
 
         let mut scan = readable_scan_tables();
         for mut t in [locked_small_table(), locked_big_table()] {
-            let cause = probe_keyset_refusals(
+            let cause = crate::source::init::probe_keyset_refusals(
                 crate::config::SourceType::Postgres,
                 &mut t.columns,
                 Err(test_anyhow!("permission denied")),
@@ -2790,67 +2354,6 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from(dialects)
         );
-    }
-
-    /// Init marks a column `not_keyset` exactly when the planner's `admit_keyset_keys` refuses it, for every type on every engine.
-    #[test]
-    fn init_and_the_planner_refuse_the_same_keyset_keys() {
-        use crate::config::SourceType;
-        use crate::source::TableIntrospection;
-        use crate::source::keyset_key::Wider;
-        use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
-        for source in crate::sql::dialect::SqlEngine::ALL.map(|e| e.source_type()) {
-            for fact in [
-                None,
-                Some(Wider::FinerTimestamp),
-                Some(Wider::InexactNumber),
-            ] {
-                let mappings: Vec<_> = rivet_type_samples()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, t)| {
-                        let mut m = mapping_of(t);
-                        m.column_name = format!("c{i}");
-                        m
-                    })
-                    .collect();
-                let names: Vec<String> = mappings.iter().map(|m| m.column_name.clone()).collect();
-                let finer_list: Vec<(String, Wider)> = fact
-                    .map(|w| names.iter().map(|n| (n.clone(), w)).collect())
-                    .unwrap_or_default();
-                let mut columns: Vec<ColumnInfo> = names
-                    .iter()
-                    .map(|n| ColumnInfo {
-                        name: n.clone(),
-                        ..Default::default()
-                    })
-                    .collect();
-                mark_keyset_refusals(source, &mut columns, &mappings, &finer_list);
-                let mut planner = TableIntrospection {
-                    keyset_keys: names.clone(),
-                    declared_wider: finer_list.clone(),
-                    ..Default::default()
-                };
-                planner.admit_keyset_keys(source, &mappings);
-                for (c, m) in columns.iter().zip(&mappings) {
-                    assert_eq!(
-                        !c.not_keyset,
-                        planner.is_usable_keyset_key(&c.name),
-                        "{source:?} fact={fact:?}: init and the planner disagree on {:?}",
-                        m.rivet_type
-                    );
-                }
-                assert!(
-                    columns.iter().any(|c| c.not_keyset),
-                    "{source:?} fact={fact:?}: the sweep must hold refused types"
-                );
-                assert!(
-                    source == SourceType::Oracle && fact.is_some()
-                        || columns.iter().any(|c| !c.not_keyset),
-                    "{source:?} fact={fact:?}: the sweep must hold admitted types"
-                );
-            }
-        }
     }
 
     #[test]
@@ -3549,20 +3052,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Two listings of one catalog in different orders scaffold one order.
-    #[test]
-    fn a_catalog_listing_is_ordered_by_rivet_whatever_order_it_came_in() {
-        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let want = names(&["Orders", "audit", "orders", "users"]);
-        for listed in [
-            names(&["users", "orders", "audit", "Orders"]),
-            names(&["audit", "Orders", "users", "orders"]),
-            names(&["orders", "users", "Orders", "audit"]),
-        ] {
-            assert_eq!(catalog_order(listed), want);
-        }
-    }
-
     #[test]
     fn validate_accepts_neither_or_one_bucket() {
         InitYamlDestination::default().validate().unwrap();
@@ -3750,12 +3239,6 @@ mod tests {
     }
 
     #[test]
-    fn mssql_table_schema_defaults_public_placeholder_to_dbo() {
-        assert_eq!(mssql_table_schema("public"), "dbo");
-        assert_eq!(mssql_table_schema("sales"), "sales");
-    }
-
-    #[test]
     fn init_accepts_oracle_cdc_and_still_refuses_what_the_loader_refuses() {
         let ora = "oracle://rivet:rivet@h:1521/FREEPDB1";
         assert!(
@@ -3779,19 +3262,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn an_oracle_include_glob_matches_whatever_case_it_is_typed_in() {
-        let f = TableFilter {
-            include: vec!["bh2_sk_i*".into()],
-            exclude: vec!["*_tmp".into()],
-        };
-        assert!(f.matches_folded("BH2_SK_IOT"));
-        assert!(f.matches_folded("bh2_sk_Iot"));
-        assert!(!f.matches_folded("BH2_SK_IOT_TMP"));
-        assert!(!f.matches_folded("BH2_SK_NUM"));
-        assert!(!f.matches("BH2_SK_IOT"), "the plain matcher stays exact");
     }
 
     #[test]
@@ -3829,17 +3299,6 @@ mod tests {
             )
             .is_ok()
         );
-    }
-
-    #[test]
-    fn reject_mongo_schema_refuses_explicit_schema_but_allows_absent() {
-        assert!(super::reject_mongo_schema(Some("mydb")).is_err());
-        assert!(super::reject_mongo_schema(Some("  ")).is_ok());
-        assert!(super::reject_mongo_schema(None).is_ok());
-        let err = super::reject_mongo_schema(Some("mydb"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("not supported for MongoDB"), "got: {err}");
     }
 
     #[test]
@@ -3902,7 +3361,7 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_INIT_CONFIG_EXISTS", 5);
         let err = no_tables_error(&TableFilter::default());
         crate::error::assert_coded(&err, "RIVET_INIT_NO_TABLES", 1);
-        let err = table_not_found("public.orders");
+        let err = crate::source::init::table_not_found("public.orders");
         crate::error::assert_coded(&err, "RIVET_INIT_TABLE_NOT_FOUND", 1);
         assert!(
             err.to_string()
@@ -3923,25 +3382,6 @@ mod tests {
             msg.contains("could not write config"),
             "must name the operation: {msg}"
         );
-    }
-
-    #[test]
-    fn glob_match_literal_star_and_question() {
-        assert!(glob_match("orders", "orders"));
-        assert!(!glob_match("orders", "orders2"));
-        assert!(glob_match("bench_*", "bench_users"));
-        assert!(glob_match("bench_*", "bench_"));
-        assert!(!glob_match("bench_*", "orders"));
-        assert!(glob_match("*_tmp", "orders_tmp"));
-        assert!(glob_match("a*c", "abc"));
-        assert!(glob_match("a*c", "ac"));
-        assert!(!glob_match("a*c", "ab"));
-        assert!(glob_match("order?", "orders"));
-        assert!(!glob_match("order?", "order"));
-        assert!(glob_match("*", "anything"));
-        assert!(glob_match("*", ""));
-        assert!(glob_match("*bench*", "x_bench_y"));
-        assert!(!glob_match("*bench*", "orders"));
     }
 
     #[test]

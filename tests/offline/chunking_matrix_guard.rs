@@ -1391,7 +1391,7 @@ const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
 const CDC_DRAIN: &str = "].record_part(";
-const CDC_ROOT: &str = "src/pipeline/cdc";
+const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
 const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
@@ -1409,7 +1409,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
      and finalize_manifest",
 )];
 
-/// Every top-level fn under `src/pipeline` whose body calls `needle`, mapped to
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` whose body calls `needle`, mapped to
 /// the first call site (`rel:line`) so a failure can name its witness.
 ///
 /// Three things this deliberately does NOT count, each of them a way a text
@@ -1431,7 +1431,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
 ///   twice, and counting them would make the seam look re-applied.
 /// * the DECLARATION line: `fn finalize_export(` is not a call to itself.
 fn top_level_callers_of(needle: &str) -> BTreeMap<String, String> {
-    top_level_callers_in("src/pipeline", needle)
+    top_level_callers_in("crates/rivet-pipeline/src/pipeline", needle)
 }
 
 /// [`top_level_callers_of`] over any source directory.
@@ -1440,7 +1440,7 @@ fn top_level_callers_in(dir: &str, needle: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src/pipeline") {
+        for entry in std::fs::read_dir(&dir).expect("read crates/rivet-pipeline/src/pipeline") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
@@ -1546,7 +1546,7 @@ fn runner_columns() -> Vec<String> {
         .collect()
 }
 
-/// Every top-level fn under `src/pipeline` that commits units: the loops a tail-seam caller could be.
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` that commits units: the loops a tail-seam caller could be.
 fn commit_loops() -> BTreeMap<String, String> {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
@@ -1561,8 +1561,8 @@ fn commit_loops() -> BTreeMap<String, String> {
 #[test]
 fn runner_matrix_columns_are_derived_from_the_batch_runners() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
-        "src/pipeline/cdc/sink.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/cdc/sink.rs"),
+        "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
         "If the CDC sink's commit call moved, re-point CDC_DRAIN: the cdc column is witnessed by it.",
@@ -1620,8 +1620,8 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 #[test]
 fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/finalize.rs"),
-        "src/pipeline/finalize.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/finalize.rs"),
+        "crates/rivet-pipeline/src/pipeline/finalize.rs",
         &format!("fn {TAIL_SEAM}"),
         1,
         "The ADR-0028 tail seam was renamed or moved — re-point TAIL_SEAM at it. Grading a \
@@ -1667,7 +1667,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_enumerated(
         loops.len(),
         6,
-        "commit loops (top-level fns that drain units) found under src/pipeline",
+        "commit loops (top-level fns that drain units) found under crates/rivet-pipeline/src/pipeline",
         "The runners moved, or the scan lost its subject.",
     );
     for (caller, site) in &callers {

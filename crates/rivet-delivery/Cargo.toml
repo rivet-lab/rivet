@@ -1,11 +1,11 @@
 [package]
-name = "rivet-delivery"
-version = "0.34.0"
+name = "rivet-cli-delivery"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's delivery layer: the Parquet and CSV writers, the local, S3, GCS, Azure and stdout destinations and the run manifest (ADR-0044)."
+description = "Rivet's delivery layer: the Parquet and CSV writers, the local, S3, GCS, Azure and stdout destinations and the run manifest. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_delivery"
@@ -24,9 +24,10 @@ opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 reqsign = "0.16"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-state = { path = "../rivet-state", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-env = { workspace = true }
+rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
@@ -35,15 +36,16 @@ uuid = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-state = { path = "../rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time", "test-util"] }
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-state/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-state/testkit"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-state/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

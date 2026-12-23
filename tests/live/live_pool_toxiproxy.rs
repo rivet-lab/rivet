@@ -16,7 +16,7 @@
 //!    heavy primary + safe secondaries mix; the pick rule itself is RED-proven
 //!    at the unit level (`pool_next_eligible_serializes_heavies_and_backfills_safe`).
 
-use crate::common::need::{DuckDb, Postgres, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
 /// ~50 MB of decoded rows for the heavy export, ~1-2 MB per small one, through
@@ -29,8 +29,7 @@ const SMALL_ROWS: i64 = 15_000;
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
-    let _lock = toxiproxy_guard();
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
     let _bw = toxi_add_bandwidth(&front, 4_000, "downstream");
 
@@ -108,8 +107,7 @@ fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_apply_resume_skips_complete_exports_and_loses_nothing() {
-    let _lock = toxiproxy_guard();
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let rig = Rig::pg_batch("pool_r_heavy")
@@ -151,8 +149,7 @@ fn pool_apply_resume_skips_complete_exports_and_loses_nothing() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_apply_two_heavy_exports_both_complete() {
-    let _lock = toxiproxy_guard();
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     // Two heavy exports (parallel_safe ABSENT → heavy): they must serialize with
