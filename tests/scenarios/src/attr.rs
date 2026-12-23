@@ -6587,7 +6587,7 @@ define_scenarios! {
         what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
-        body: Body::OpenSource("no cell changes the login yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
+        body: Body::OpenSource("no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,

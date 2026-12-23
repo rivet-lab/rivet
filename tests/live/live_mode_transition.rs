@@ -730,8 +730,8 @@ fn delivers_only(e: SqlEngine, rig: &Rig, dest: &Stages, ids: [i64; 3], after: &
     );
 }
 
-/// An incremental export of a fresh table of ten rows that ran once: the engine's table, its guard, the destination and the rig.
-fn ran_once(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
+/// An incremental export of a fresh table of ten rows, not run yet: the table, its guard, the destination and the rig.
+fn ready_to_run(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
     e.alive();
     let (table, guard) = e.table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
@@ -742,7 +742,7 @@ fn ran_once(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
 
 /// The password of the source login rotated, then another login that reads the same table: the cursor is kept under both, and the old password is refused by the server.
 fn incremental_source_credentials_changed(e: SqlEngine) {
-    let (table, _guard, dest, rig) = ran_once(e);
+    let (table, _guard, dest, rig) = ready_to_run(e);
     let mut login = e.second_login(&table);
     let rig = rig.source_url(login.url());
     rig.run_ok();
@@ -771,7 +771,7 @@ fn incremental_source_credentials_changed(e: SqlEngine) {
 
 /// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
 fn incremental_source_url_moved_between_slots(e: SqlEngine) {
-    let (table, _guard, dest, rig) = ran_once(e);
+    let (table, _guard, dest, rig) = ready_to_run(e);
     rig.run_ok();
     assert_eq!(
         delivered_ids(e, dest.added().path()),
