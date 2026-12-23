@@ -36,21 +36,15 @@ pub(super) fn oracle_type_to_rivet(
     native: &str,
     overrides: &ColumnOverrides,
 ) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(
-        crate::config::SourceType::Oracle,
-        overrides,
-        meta.name(),
-        native,
-        || {
-            autodetect(
-                OraKind::of(meta),
-                native,
-                meta.precision(),
-                meta.scale(),
-                &native_label(meta),
-            )
-        },
-    )
+    crate::types::resolve_column(&super::OracleEngine, overrides, meta.name(), native, || {
+        autodetect(
+            OraKind::of(meta),
+            native,
+            meta.precision(),
+            meta.scale(),
+            &native_label(meta),
+        )
+    })
 }
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.

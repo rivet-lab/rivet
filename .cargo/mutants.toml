@@ -604,9 +604,6 @@ exclude_re = [
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with true in MssqlSource::described_nullable$",
     # 2026-12-12: the `seeded!(.., true, false)` match guard is `false` in the shipped build, so the stub to false is the code as shipped; dev/seeded/recall.py grades the switch; closes never.
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with false in MssqlSource::described_nullable$",
-    # 2026-12-12: Source::source_type of the Oracle and SQL Server sources, run by hand with the stub None, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (`the engine it reads`); closes never.
-    "^crates/rivet-source-oracle/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::source_type -> .* with None$",
-    "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::source_type -> .* with None$",
     # 2026-12-12: the Oracle and SQL Server sources' own reads of the live server, run by hand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (introspect_for_chunking, export, query_scalar) and the same cell, which also runs the bounded scalar read (query_scalar_within, all four); closes never.
     "^crates/rivet-source-oracle/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
     "^crates/rivet-source-mssql/src/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",

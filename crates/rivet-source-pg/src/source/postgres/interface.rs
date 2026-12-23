@@ -24,6 +24,10 @@ impl EngineInterface for PostgresEngine {
         SourceType::Postgres
     }
 
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &PostgresEngine
+    }
+
     fn init(&self) -> crate::source::init::InitEngine {
         super::init::answers()
     }

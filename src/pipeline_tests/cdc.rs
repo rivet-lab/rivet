@@ -58,7 +58,7 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
                 ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
                     Err(once.take().unwrap_or_else(|| test_anyhow!("asked twice")))
                 }))
-                .engine(t);
+                .typed(crate::engines::of(t).types());
             let readable = ReadableColumns {
                 columns: vec!["id".to_string()],
                 select: "SELECT id FROM d.t".to_string(),
