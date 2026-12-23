@@ -113,7 +113,6 @@ def owned(root: Path) -> dict[str, set[Path]]:
         BEGIN: {root / s.cells for s in MATRICES.values()},
         generated_regions.CYCLE: {root / generated_regions.CYCLE_FILE},
         generated_regions.SCENARIO: {root / generated_regions.SCENARIO_FILE},
-        generated_regions.CONTRACT: set(generated_regions.rust_files(root)),
     }
 
 

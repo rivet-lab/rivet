@@ -459,6 +459,8 @@ class _Engine:
 
 
 # Insertion order IS the gate's engine order (the bash `for eng in …` loop).
+#: The engines the differential compares with Debezium.
+DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo")
 _ENGINES: dict[str, _Engine] = {
     "postgres": _Engine(
         "postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup
@@ -1388,7 +1390,7 @@ def verify_cdc_differential(led: "Ledger") -> None:
         return
 
     led.phase("CDC differential [rivet vs Debezium] (same window, compared in DuckDB)")
-    engines = ("postgres", "mysql", "mssql", "mongo")
+    engines = DIFFERENTIAL_ENGINES
     # Engines in parallel, scenarios in order within one: each engine has its own
     # source server and its own table name, so the reference containers never collide.
     children = {eng: led.buffered_child() for eng in engines}

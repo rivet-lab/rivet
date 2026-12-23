@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use crate::common::need::{DuckDb, Postgres, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Postgres, Toxiproxy, needs};
 use crate::common::*;
 
 #[test]
@@ -19,8 +19,7 @@ fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
     // Negative control: without any toxic, routing through Toxiproxy must
     // behave identically to the direct postgres URL.  If this fails, the
     // subsequent fault-injection tests cannot be trusted.
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     // Seed on primary, export through toxi URL.
@@ -46,8 +45,7 @@ fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn export_survives_transient_latency_added_via_toxiproxy() {
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let toxic = toxi_add_latency(&front, 50);
@@ -88,8 +86,7 @@ fn export_survives_transient_latency_added_via_toxiproxy() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
-    let _g = toxiproxy_guard();
-    let (pg, toxi) = needs::<(Postgres, Toxiproxy)>();
+    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     toxi_disable(&front);
@@ -127,8 +124,7 @@ fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn export_recovers_after_mid_stream_connection_reset_with_retries() {
-    let _g = toxiproxy_guard();
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_numeric_table(50);
@@ -256,8 +252,7 @@ fn seed_pg_padded_table(rows: i64, pad_bytes: usize) -> PgTable {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
-    let _g = toxiproxy_guard();
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Toxiproxy)>();
+    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &pg);
 
     let table = seed_pg_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());

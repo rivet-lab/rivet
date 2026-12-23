@@ -153,8 +153,7 @@ fn said_by(out: &std::process::Output) -> String {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_cdc");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -289,8 +288,7 @@ fn a_partial_instance_under_grants_is_refused_before_the_baseline() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_wide");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, None);
@@ -351,8 +349,7 @@ fn a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missi
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_batch");
     let ci = format!("dbo_{table}");
     let _table = MssqlCdcTable {
@@ -396,8 +393,7 @@ fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_whole");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, None);
@@ -431,8 +427,7 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_revoked_between_runs_is_refused_by_the_next_run_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_rev");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -472,8 +467,7 @@ fn a_column_revoked_between_runs_is_refused_by_the_next_run_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_column_grant_login_without_the_policy_is_refused_by_the_server_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_nopol");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, None);
@@ -497,8 +491,7 @@ fn a_column_grant_login_without_the_policy_is_refused_by_the_server_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_partial_capture_without_the_policy_is_refused_as_before_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_part");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -519,8 +512,7 @@ fn a_partial_capture_without_the_policy_is_refused_as_before_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_say");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -557,8 +549,7 @@ fn the_policy_says_what_it_does_not_guarantee_at_check_and_at_the_start_of_a_run
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_cur");
     let ci = format!("dbo_{table}");
     let _table = MssqlCdcTable {
@@ -593,8 +584,7 @@ fn a_hidden_cursor_or_chunk_column_is_refused_by_code_before_the_read_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_denied_connect_under_the_policy_carries_the_connect_hint_in_every_batch_mode_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_auth");
     let ci = format!("dbo_{table}");
     let _table = MssqlCdcTable {
@@ -644,8 +634,7 @@ fn wait_for_inserts_captured(ci: &str, inserts: i64) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_mid");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -692,8 +681,7 @@ fn a_revoke_during_a_run_is_refused_by_code_and_delivers_nothing_of_the_column_m
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_update_of_hidden_columns_only_delivers_no_row_and_the_next_change_is_delivered_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_hid");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));
@@ -731,8 +719,7 @@ fn an_update_of_hidden_columns_only_delivers_no_row_and_the_next_change_is_deliv
 #[ignore = "live: requires docker compose stand"]
 fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch_stays_unread_mssql()
  {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_two");
     let ci = format!("dbo_{table}");
     capture(&table, &ci, Some("id, name"));

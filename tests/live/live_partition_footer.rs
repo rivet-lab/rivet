@@ -209,8 +209,7 @@ fn pg_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partit
 #[test]
 #[ignore = "live: requires docker compose mssql-cdc with SQL Server Agent + the rivet-duckdb oracle"]
 fn mssql_cdc_flush_past_the_partition_budget_is_cut_and_every_part_notes_its_partitions() {
-    let (_mssql_cdc, _duckdb) = needs::<(MssqlCdc, DuckDb)>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let table = unique_name("pfooter_ms");
     let ci = format!("dbo_{table}");
     mssql_cdc_drop_table(&format!("dbo.{table}"));

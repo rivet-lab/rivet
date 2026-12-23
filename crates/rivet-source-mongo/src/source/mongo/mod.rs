@@ -21,6 +21,7 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod engine_types;
 mod init;
 mod interface;
 mod preflight;
@@ -435,7 +436,7 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
     .into_iter()
     .map(|(name, native, nullable, detected)| {
         let t = crate::types::override_table::resolve_column(
-            crate::config::SourceType::Mongo,
+            &MongoEngine,
             overrides,
             name,
             native,
@@ -699,8 +700,8 @@ impl Source for MongoSource {
         None
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Mongo)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &MongoEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

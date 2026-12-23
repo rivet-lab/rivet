@@ -237,7 +237,7 @@ scenarios:
 
   - id: run_unique_part_naming
     what: "two runs into ONE destination prefix must not clobber — part filenames carry a run-unique token (the run id's millisecond stamp and process id, a random nonce, or both), never a wall-clock stamp two runs can share."
-    single:         { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
+    single:         { test: rapid_incremental_runs_keep_every_part_postgres }
     chunked_sequential: { test: chunk_part_filename_is_collision_proof_for_same_chunk }
     chunked_parallel: { test: chunk_part_filename_is_collision_proof_for_same_chunk }
     chunked_sequential_checkpoint: { na: "shared naming seam — every chunked variant derives its part base from the same `chunk_part_filename` (called once each by run_chunked_sequential and run_chunked_parallel in exec.rs, and by both checkpoint twins in sequential_checkpoint.rs / parallel_checkpoint.rs); there is no per-runner stamp to forget, so the pure-fn proof in the cell to the left covers this column too" }
@@ -324,8 +324,8 @@ scenarios:
     single:         { na: "no checkpoint — `--resume` is rejected for full mode (full_mode_resume_flag_is_rejected); incremental continues via the persisted cursor, not a chunk/page checkpoint" }
     chunked_sequential: { na: "there is nothing to resume: `chunk_checkpoint: false` means ExtractionStrategy::is_resumable() is false (plan/contract.rs:227), the runner writes no chunk_run/chunk_task rows, and job.rs:1068 / single.rs:229 route the resumable case to the checkpoint runners instead. A `--resume` of a plain chunked export re-runs the whole thing by design" }
     chunked_parallel: { na: "there is nothing to resume: `chunk_checkpoint: false` means ExtractionStrategy::is_resumable() is false (plan/contract.rs:227), the runner writes no chunk_run/chunk_task rows, and job.rs:1068 / single.rs:229 route the resumable case to the checkpoint runners instead. A `--resume` of a plain chunked export re-runs the whole thing by design" }
-    chunked_sequential_checkpoint: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    chunked_parallel_checkpoint: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
+    chunked_sequential_checkpoint: { test: range_crash_after_commit_resume_checkpoint_postgres }
+    chunked_parallel_checkpoint: { test: parallel_range_crash_resume_checkpoint_postgres }
     keyset_sequential: { test: keyset_resume_two_run_mysql }
     keyset_parallel: { test: keyset_resume_two_run_mysql }
     mongo_parallel: { na: "no checkpoint/resume — run_mongo_parallel reads no checkpoint state; a crash re-runs the full quiescent scan" }

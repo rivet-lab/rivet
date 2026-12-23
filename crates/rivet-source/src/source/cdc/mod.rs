@@ -1036,7 +1036,7 @@ impl<'s> CdcSchemaResolver<'s> {
             }
         }
         refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine.source_type(), &mappings, overrides)?;
+        refuse_stream_text_declaration(self.engine.types(), &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1087,7 +1087,6 @@ pub fn retype_for_stream(
 
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
 pub fn stream_override_refusal(
-    engine: SourceType,
     src: &mut dyn crate::source::Source,
     query: &str,
     overrides: &crate::types::ColumnOverrides,
@@ -1099,7 +1098,7 @@ pub fn stream_override_refusal(
         return Ok(());
     };
     refuse_by_override_table(src, query, &mappings, overrides)?;
-    refuse_stream_text_declaration(engine, &mappings, overrides)?;
+    refuse_stream_text_declaration(src.types(), &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
@@ -1107,7 +1106,7 @@ pub fn stream_override_refusal(
 
 /// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
 pub(crate) fn refuse_stream_text_declaration(
-    engine: SourceType,
+    types: &dyn crate::types::EngineTypes,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -1115,11 +1114,11 @@ pub(crate) fn refuse_stream_text_declaration(
     if seeded!("cdc-stream-text-declaration-admitted", true, false) {
         return Ok(());
     }
-    match engine {
+    match types.source_type() {
         SourceType::Postgres | SourceType::Mssql => {}
         SourceType::Mysql | SourceType::Mongo | SourceType::Oracle => return Ok(()),
     }
-    table::refuse_cdc_text_declaration(engine, table::CdcLeg::Stream, detected, overrides)
+    table::refuse_cdc_text_declaration(types, table::CdcLeg::Stream, detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -1130,7 +1129,7 @@ pub fn refuse_by_override_table(
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     use crate::types::RivetType as T;
-    let engine = src.source_type();
+    let types = src.types();
     let routed: crate::types::ColumnOverrides = detected
         .iter()
         .filter_map(|m| {
@@ -1142,7 +1141,7 @@ pub fn refuse_by_override_table(
                     T::Int16 | T::Int32 | T::Int64 | T::UInt64
                 )
             ) || matches!(target, T::Json)
-                && (crate::types::override_table::is_never_json_mapping(engine, m)
+                && (crate::types::override_table::is_never_json_mapping(types, m)
                     && seeded!("json-override-skips-cdc-routing", false, true)
                     || seeded!("json-override-routes-json-text-columns", true, false))
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
@@ -1472,14 +1471,6 @@ mod mod_decisions {
         let declared = |t: RivetType| [("t".to_string(), t)].into_iter().collect();
         let kept = retype_for_stream(time(), &declared(RivetType::String)).unwrap();
         assert_eq!(kept.arrow_type, Some(arrow::datatypes::DataType::Utf8));
-        assert!(!crate::types::override_table::override_is_read(
-            crate::config::SourceType::Mysql,
-            "time",
-            &RivetType::Time {
-                unit: TimeUnit::Microsecond
-            },
-            &RivetType::String,
-        ));
         let ns = RivetType::Time {
             unit: TimeUnit::Millisecond,
         };
@@ -1551,7 +1542,9 @@ mod mod_decisions {
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
             let mut src = fine(source, finer);
             CdcSchemaResolver::lent(
-                &crate::source::engine_interface::ReadsNothing(SourceType::Mssql),
+                &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+                    SourceType::Mssql,
+                )),
                 &[],
                 &mut src,
             )
@@ -3190,7 +3183,7 @@ mod refused_port_assertion_tests {
 mod override_table_tests {
     use crate::config::SourceType;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
+    use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping, UnreadTypes};
 
     fn table_source(mappings: Vec<TypeMapping>) -> ScriptedSource {
         ScriptedSource::over(
@@ -3230,13 +3223,8 @@ mod override_table_tests {
             super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
                 .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        let err = super::stream_override_refusal(
-            SourceType::Mysql,
-            &mut src,
-            "q",
-            &declared(RivetType::Int64),
-        )
-        .unwrap_err();
+        let err =
+            super::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         super::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
             .expect("a string override is not the table's pair");
@@ -3254,7 +3242,8 @@ mod override_table_tests {
     }
 
     fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {
-        let err = super::refuse_stream_text_declaration(engine, &[m], &declared(RivetType::Text))
+        let types = UnreadTypes(engine);
+        let err = super::refuse_stream_text_declaration(&types, &[m], &declared(RivetType::Text))
             .err()?;
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
         Some(format!("{err:#}"))
@@ -3343,12 +3332,25 @@ mod override_table_tests {
         }
         assert!(
             super::refuse_stream_text_declaration(
-                SourceType::Postgres,
+                &UnreadTypes(SourceType::Postgres),
                 &[column("date", T::Date)],
                 &declared(T::Date)
             )
             .is_ok()
         );
+    }
+
+    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
+    #[test]
+    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
+        use crate::types::{TextForm, TimeUnit};
+        let us = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
+        assert!(routed(beyond_day(), us.clone()));
+        assert!(!routed(beyond_day(), RivetType::Text));
+        assert!(!routed(column("time", us.clone()), us));
     }
 
     /// A json override goes to the batch table over a type whose text is never JSON, bytes and a MySQL TIME, and over nothing else.
@@ -3385,50 +3387,6 @@ mod override_table_tests {
                 "{native}"
             );
         }
-    }
-
-    /// A json override over raw bytes goes to the batch table on every source, and over a bit on a MySQL source only.
-    #[test]
-    fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_only() {
-        use crate::config::SourceType as S;
-        let routed_on = |engine: Option<S>, m: TypeMapping| {
-            let mut src = table_source(vec![m.clone()]);
-            if let Some(engine) = engine {
-                src = src.engine(engine);
-            }
-            super::refuse_by_override_table(&mut src, "q", &[m], &declared(RivetType::Json))
-                .is_err()
-        };
-        for (engine, native, t, want) in [
-            (Some(S::Mysql), "varbinary", RivetType::Binary, true),
-            (Some(S::Mysql), "bit", RivetType::Bool, true),
-            (Some(S::Oracle), "RAW", RivetType::Binary, true),
-            (Some(S::Mssql), "varbinary", RivetType::Binary, true),
-            (Some(S::Postgres), "bytea", RivetType::Binary, true),
-            (None, "varbinary", RivetType::Binary, true),
-            (Some(S::Mssql), "bit", RivetType::Bool, false),
-            (Some(S::Postgres), "bit", RivetType::Bool, false),
-            (None, "bit", RivetType::Bool, false),
-        ] {
-            assert_eq!(
-                routed_on(engine, column(native, t)),
-                want,
-                "{engine:?} {native}"
-            );
-        }
-    }
-
-    /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.
-    #[test]
-    fn a_time_override_over_a_time_delivered_as_text_is_the_batch_tables_pair() {
-        use crate::types::{TextForm, TimeUnit};
-        let us = RivetType::Time {
-            unit: TimeUnit::Microsecond,
-        };
-        let beyond_day = || column("time", RivetType::String).with_text(TextForm::TimeBeyondDay);
-        assert!(routed(beyond_day(), us.clone()));
-        assert!(!routed(beyond_day(), RivetType::Text));
-        assert!(!routed(column("time", us.clone()), us));
     }
 }
 

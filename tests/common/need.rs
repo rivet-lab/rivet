@@ -7,17 +7,48 @@ use rivet::config::SourceType;
 use std::io::Write;
 use std::marker::PhantomData;
 
-/// The variable that turns a declaration into a listing: the cell prints its needs and ends before it touches the stand.
+/// The variable that turns a declaration into an answer: the cell prints its needs or the named services' state and ends before it connects as a cell.
 pub const LIST_VAR: &str = "RIVET_STAND_NEEDS";
 
 /// The value of [`LIST_VAR`] that lists.
 pub const LIST_VALUE: &str = "list";
+
+/// The prefix of the [`LIST_VAR`] value that checks the services it names: `check:<service>[,<service>...]`.
+pub const CHECK_PREFIX: &str = "check:";
 
 /// Set to `1` by nextest in every test process: the one runner where ending the process after a listing cannot end other tests.
 pub const NEXTEST_VAR: &str = "NEXTEST";
 
 /// The first word of a listed line: `RIVET-STAND-NEEDS <cell> <service>[,<service>...]`.
 pub const LIST_MARK: &str = "RIVET-STAND-NEEDS";
+
+/// The first word of a checked service that is ready: `RIVET-STAND-UP <service>`.
+pub const UP_MARK: &str = "RIVET-STAND-UP";
+
+/// The typed mark every down text starts with, `RIVET-STAND-DOWN <service>: ...`: what the gate reads.
+pub const DOWN_MARK: &str = "RIVET-STAND-DOWN";
+
+/// What the value of [`LIST_VAR`] asks of a declaration.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked<'a> {
+    Run,
+    List,
+    Check(Vec<&'a str>),
+}
+
+/// The [`Asked`] of the variable's value; any other value runs the cell.
+pub fn asked(value: Option<&str>) -> Asked<'_> {
+    match value {
+        Some(LIST_VALUE) => Asked::List,
+        Some(v) => v.strip_prefix(CHECK_PREFIX).map_or(Asked::Run, |named| {
+            Asked::Check(named.split(',').filter(|s| !s.is_empty()).collect())
+        }),
+        None => Asked::Run,
+    }
+}
+
+/// The first word of the second listed line of a cell that queues: `RIVET-STAND-QUEUES <cell> <service>[,<service>...]`, what dev/pytools/nextest_groups.py reads.
+pub const QUEUE_MARK: &str = "RIVET-STAND-QUEUES";
 
 /// A stand entry a cell can need: one marker type per compose service, so a handle reaches only the entries its cell declared.
 pub trait StandEntry {
@@ -226,6 +257,26 @@ impl<E: StandEntry> Needs for Alone<E> {
     }
 }
 
+/// The declaration of a cell that takes the entry `E` in turn: one such cell at a time, beside the cells that declare plain `E`.
+#[derive(Debug)]
+pub struct InTurn<E: StandEntry>(PhantomData<E>);
+
+impl<E: StandEntry> Needs for InTurn<E> {
+    type Held = Held<E>;
+
+    fn entries() -> Vec<(&'static str, &'static str)> {
+        vec![(E::NAME, E::SERVICE)]
+    }
+
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        vec![(E::SERVICE, Scope::InTurn)]
+    }
+
+    fn hold() -> Held<E> {
+        Held::probe()
+    }
+}
+
 impl<A: Needs, B: Needs> Needs for (A, B) {
     type Held = (A::Held, B::Held);
 
@@ -309,26 +360,44 @@ pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
     needs_beside::<N>(&[source_entry(engine)])
 }
 
-/// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
-pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
-    needs_beside::<N>(&[stream_entry(engine)])
+/// The scope a stream cell of `engine` takes its stream source in: SQL Server and Oracle run one capture at a time (ADR-0043 H5).
+pub fn stream_scope(engine: SourceType) -> Scope {
+    match engine {
+        SourceType::Mssql | SourceType::Oracle => Scope::InTurn,
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => Scope::ObjectsOnly,
+    }
 }
 
-/// [`needs`] of a body over the streams of several engines: the stream source of each of `engines`, then `N`, in one declaration.
-pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
-    let sources: Vec<_> = engines.iter().map(|e| stream_entry(*e)).collect();
-    needs_beside::<N>(&sources)
+/// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
+pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
+    needs_streams::<N>(&[engine])
+}
+
+/// [`needs`] of a body over the streams of several engines: the stream source of each of `kinds`, then `N`, in one declaration.
+pub fn needs_streams<N: Needs>(kinds: &[SourceType]) -> N::Held {
+    let sources: Vec<_> = kinds
+        .iter()
+        .map(|e| (stream_entry(*e), stream_scope(*e)))
+        .collect();
+    needs_scoped::<N>(&sources)
 }
 
 /// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
 pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
-    list_and_end(&[sources.to_vec(), N::entries()].concat());
-    let shared: Vec<_> = sources
+    let shared: Vec<_> = sources.iter().map(|s| (*s, Scope::ObjectsOnly)).collect();
+    needs_scoped::<N>(&shared)
+}
+
+/// Declare `sources`, each an entry and the scope its lock is taken in, and `N` as one declaration.
+fn needs_scoped<N: Needs>(sources: &[((&'static str, &'static str), Scope)]) -> N::Held {
+    let (named, scoped): (Vec<_>, Vec<_>) = sources
         .iter()
-        .map(|(_, service)| (*service, Scope::ObjectsOnly))
-        .collect();
-    lock(&[shared, N::scopes()].concat());
-    for (name, service) in sources {
+        .map(|(entry, scope)| (*entry, (entry.1, *scope)))
+        .unzip();
+    let scopes = [scoped, N::scopes()].concat();
+    list_and_end(&[named.clone(), N::entries()].concat(), &scopes);
+    lock(&scopes);
+    for (name, service) in named {
         probe_entry(name, service);
     }
     N::hold()
@@ -336,9 +405,14 @@ pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::He
 
 /// Declare the stand entries a cell needs: in list mode print them and end the cell, else stop with the down text of the first one not there and return the handles.
 pub fn needs<N: Needs>() -> N::Held {
-    list_and_end(&N::entries());
+    list_and_end(&N::entries(), &N::scopes());
     lock(&N::scopes());
     N::hold()
+}
+
+/// Whether [`LIST_VAR`] asks for an answer: the cell ends at its declaration, so what it opens before that must change nothing outside.
+pub fn answering() -> bool {
+    asked(std::env::var(LIST_VAR).ok().as_deref()) != Asked::Run
 }
 
 /// Between two steps of a cell that runs for minutes: let the cells that wait for its servers go first. No step may rely on a server the step before it saw.
@@ -381,21 +455,63 @@ fn container_of(service: &str) -> String {
     })
 }
 
-/// In list mode print `entries` as the needs of the running cell and end it; else do nothing.
-fn list_and_end(entries: &[(&str, &str)]) {
-    if std::env::var(LIST_VAR).is_ok_and(|v| v == LIST_VALUE) {
-        if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
-            panic!("{}", list_refusal());
-        }
-        let cell = std::thread::current()
-            .name()
-            .unwrap_or("<unnamed test>")
-            .to_string();
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{}", list_line(&cell, entries));
-        let _ = out.flush();
-        std::process::exit(0);
+/// Answer and end the cell when [`LIST_VAR`] asks for it, else do nothing.
+fn list_and_end(entries: &[(&str, &str)], scopes: &[(&str, Scope)]) {
+    let value = std::env::var(LIST_VAR).ok();
+    let asked = asked(value.as_deref());
+    if asked != Asked::Run {
+        answer_and_end(&asked, entries, scopes);
     }
+}
+
+/// Print `entries` as the needs of the running cell and those of `scopes` it queues for, or the state of each service a check names, and end the process.
+fn answer_and_end(asked: &Asked<'_>, entries: &[(&str, &str)], scopes: &[(&str, Scope)]) -> ! {
+    if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
+        panic!("{}", list_refusal());
+    }
+    let lines: Vec<String> = match asked {
+        Asked::Check(services) => services.iter().map(|s| check_line(stand(), s)).collect(),
+        Asked::Run | Asked::List => {
+            let thread = std::thread::current();
+            let cell = thread.name().unwrap_or("<unnamed test>");
+            std::iter::once(list_line(cell, entries))
+                .chain(queue_line(cell, scopes))
+                .collect()
+        }
+    };
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = out.flush();
+    std::process::exit(0);
+}
+
+/// The answer line of one checked service of `stand`: UP, or its down text on one line; a name the stand does not hold is DOWN with the registry's refusal.
+pub fn check_line(stand: &Stand, service: &str) -> String {
+    let down = match stand.entry(service) {
+        Ok(entry) => {
+            let name = ENTRIES
+                .iter()
+                .find(|(_, s)| *s == service)
+                .map_or(service, |(name, _)| name);
+            let at = entry.published_at();
+            entry_down(name, entry, at.as_ref().map(|(h, p)| (h.as_str(), *p))).or_else(|| {
+                let elsewhere = entry.publisher().err()?;
+                Some(down_text(name, &elsewhere, &entry.start_hint()))
+            })
+        }
+        Err(e) => Some(marked(service, &e.to_string())),
+    };
+    answer_line(service, down.as_deref())
+}
+
+/// `RIVET-STAND-UP <service>`, or the down text on one line.
+pub fn answer_line(service: &str, down: Option<&str>) -> String {
+    down.map_or_else(
+        || format!("{UP_MARK} {service}"),
+        |text| text.replace('\n', " "),
+    )
 }
 
 /// Whether the `NEXTEST` value says one test per process.
@@ -406,7 +522,7 @@ pub fn under_nextest(value: Option<&str>) -> bool {
 /// The refusal of list mode outside nextest: a libtest binary shares one process, so a listing must fail the cell, never end the run.
 pub fn list_refusal() -> String {
     format!(
-        "{LIST_VAR}={LIST_VALUE} needs `cargo nextest run` (one test per process); this run is not under nextest"
+        "{LIST_VAR}={LIST_VALUE} and {LIST_VAR}={CHECK_PREFIX}... need `cargo nextest run` (one test per process); this run is not under nextest"
     )
 }
 
@@ -416,40 +532,78 @@ pub fn list_line(cell: &str, entries: &[(&str, &str)]) -> String {
     format!("{LIST_MARK} {cell} {}", services.join(","))
 }
 
-/// Stop with the down text of `name` unless `entry` is ready at `at`, or by container health when `at` is `None`: the one refusal every live path goes through.
-pub fn require_entry(name: &str, entry: &Entry, at: Option<(&str, u16)>) {
+/// The listed line of the services one cell holds alone or in turn, or `None` when it queues for none.
+pub fn queue_line(cell: &str, scopes: &[(&str, Scope)]) -> Option<String> {
+    let queued: std::collections::BTreeSet<&str> = scopes
+        .iter()
+        .filter(|(_, scope)| *scope != Scope::ObjectsOnly)
+        .map(|(service, _)| *service)
+        .collect();
+    let services = Vec::from_iter(queued).join(",");
+    (!services.is_empty()).then(|| format!("{QUEUE_MARK} {cell} {services}"))
+}
+
+/// The down text of `name` unless `entry` is ready at `at`, or by container health when `at` is `None`: the one readiness answer of a declaration.
+pub fn entry_down(name: &str, entry: &Entry, at: Option<(&str, u16)>) -> Option<String> {
     let readiness = match at {
         Some((host, port)) => entry.readiness_at(host, port),
         None => entry.health(),
     };
-    if let Readiness::Down(down) = readiness {
-        panic!("{}", down_text(name, &down, &entry.start_hint()));
+    match readiness {
+        Readiness::Up => None,
+        Readiness::Down(down) => Some(down_text(name, &down, &entry.start_hint())),
+    }
+}
+
+/// Stop with [`entry_down`]'s text: the one refusal every live path goes through.
+pub fn require_entry(name: &str, entry: &Entry, at: Option<(&str, u16)>) {
+    if let Some(text) = entry_down(name, entry, at) {
+        panic!("{text}");
     }
 }
 
 /// Whether the opt-in entry `service` of `stand` is up: a closed port is false, any other DOWN or an unknown entry panics naming it.
 pub fn opt_in_alive(stand: &Stand, service: &str) -> bool {
     match stand.entry(service) {
-        Ok(entry) => entry.readiness().of_opt_in(),
+        Ok(entry) => match entry.readiness() {
+            Readiness::Down(
+                down @ (Down::Unanswered { .. }
+                | Down::Stranger { .. }
+                | Down::Unhealthy { .. }
+                | Down::Elsewhere { .. }),
+            ) => panic!("{}", marked(service, &down.to_string())),
+            readiness @ (Readiness::Up | Readiness::Down(Down::Closed { .. })) => {
+                readiness.of_opt_in()
+            }
+        },
         Err(e) => panic!("{service}: {e}"),
     }
 }
 
-/// The down text of `name` for each cause; the gate's `PANIC` regex grades every one STAND-DOWN.
+/// The down text of `name` for each cause, behind the mark the gate grades STAND-DOWN.
 pub fn down_text(name: &str, down: &Down, hint: &str) -> String {
     match down {
-        Down::Closed { addr, .. }
-        | Down::Unanswered { addr, .. }
-        | Down::Stranger { addr, .. }
-        | Down::Elsewhere { addr, .. } => unreachable_text(name, addr, down, hint),
+        Down::Closed { service, addr }
+        | Down::Unanswered { service, addr, .. }
+        | Down::Stranger { service, addr, .. }
+        | Down::Elsewhere { service, addr, .. } => {
+            marked(service, &unreachable_text(name, addr, down, hint))
+        }
         Down::Unhealthy {
-            container, status, ..
-        } => unhealthy_text(container, status, hint),
+            service,
+            container,
+            status,
+        } => marked(service, &unhealthy_text(container, status, hint)),
     }
 }
 
-/// The down text of an entry that does not answer as itself on `addr`; the gate's `PANIC` regex grades it STAND-DOWN.
-pub fn unreachable_text(name: &str, addr: &str, down: &Down, hint: &str) -> String {
+/// `text` behind the down mark of `service`: the one spelling of a down line.
+pub fn marked(service: &str, text: &str) -> String {
+    format!("{DOWN_MARK} {service}: {text}")
+}
+
+/// The words of an entry that does not answer as itself on `addr`.
+fn unreachable_text(name: &str, addr: &str, down: &Down, hint: &str) -> String {
     format!(
         "live test requires {name} reachable on {addr}: {down}.\n\
          hint: {hint}\n\
@@ -457,8 +611,8 @@ pub fn unreachable_text(name: &str, addr: &str, down: &Down, hint: &str) -> Stri
     )
 }
 
-/// The down text of an entry whose container is not healthy; the gate's `PANIC` regex grades it STAND-DOWN.
-pub fn unhealthy_text(container: &str, status: &str, hint: &str) -> String {
+/// The words of an entry whose container is not healthy.
+fn unhealthy_text(container: &str, status: &str, hint: &str) -> String {
     format!(
         "live test requires `{container}` healthy (got {status:?}).\n\
          hint: {hint}; wait for the healthcheck."

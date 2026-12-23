@@ -1,11 +1,11 @@
 [package]
-name = "rivet-source-mongo"
-version = "0.34.0"
+name = "rivet-cli-source-mongo"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's MongoDB source engine: its driver session, document reader, catalog and change-stream reader (ADR-0044)."
+description = "Rivet's MongoDB source engine: its driver session, document reader, catalog and change-stream reader. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_source_mongo"
@@ -17,16 +17,16 @@ arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-
 futures-util = "0.3"
 log = "0.4"
 mongodb = "3.9.1"
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-source = { workspace = true }
 serde_json = "1"
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 
 [dev-dependencies]
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
 tempfile = "3"
 
 [features]

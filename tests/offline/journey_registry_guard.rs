@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use rivet::capability_for_tests::{CapabilityCell, capability_cells};
 use rivet::cli_for_tests::Leaf;
+use rivet::config::SourceType;
 
 use super::doc_commands_guard::{parsed_commands_of, user_pages};
-use super::journey_registry::{Exit, Journey, Parsed, REGISTRY, Step, Unhappy, read};
+use super::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
 
 /// The text of the committed registry.
 fn committed_text() -> String {
@@ -54,6 +55,66 @@ fn engines(cells: &[CapabilityCell], journey: &Journey) -> BTreeSet<&'static str
             })
         })
         .collect()
+}
+
+/// The live file the generated cells of the walked journeys are in.
+const CELLS: &str = "tests/live/journeys.rs";
+/// The line that opens the generated region, as `dev/pytools/generated_regions.py` lists it.
+const BEGIN: &str = "// @generated begin: RIVET_JOURNEY_CELLS_WRITE=1 cargo test --test offline_suite journey_registry";
+/// The line that closes it.
+const END: &str = "// @generated end";
+
+/// The cells of every journey: one `#[test]` per engine the seam gives it, one alone for a journey that reads no source.
+fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
+    let manifest = include_str!("../../Cargo.toml");
+    let mut out = String::new();
+    for journey in journeys {
+        let start = journey.start();
+        let start = start.unwrap_or_else(|| panic!("{}: no walk; name its `Start`", journey.id));
+        if start == Start::Nothing {
+            let id = &journey.id;
+            out.push_str(&format!(
+                "#[test]\n#[ignore = \"live: the built binary alone\"]\nfn {id}() {{\n    walk_the_binary(\"{id}\")\n}}\n\n"
+            ));
+            continue;
+        }
+        let given = engines(cells, journey);
+        for kind in SourceType::ALL {
+            let (id, key) = (&journey.id, kind.key_name());
+            if !given.contains(key) {
+                continue;
+            }
+            if manifest.contains(&format!("\n{key} = [")) {
+                out.push_str(&format!("#[cfg(feature = \"{key}\")]\n"));
+            }
+            out.push_str(&format!(
+                "#[test]\n#[ignore = \"live: requires docker compose stand\"]\nfn {id}_{key}() {{\n    walk(\"{id}\", SourceType::{kind:?})\n}}\n\n"
+            ));
+        }
+    }
+    out
+}
+
+/// `text` with everything after the region's begin line replaced by `cells` and the end line.
+fn with_cells(text: &str, cells: &str) -> String {
+    let hand = text.split(BEGIN).next().unwrap_or(text).trim_end();
+    format!("{hand}\n\n{BEGIN}\n\n{cells}{END}\n")
+}
+
+#[test]
+fn every_journey_has_its_generated_cells() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CELLS);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {CELLS}: {e}"));
+    let want = with_cells(&text, &cells_text(&committed(), &capability_cells()));
+    if std::env::var("RIVET_JOURNEY_CELLS_WRITE").as_deref() == Ok("1") {
+        std::fs::write(&path, &want).unwrap_or_else(|e| panic!("write {CELLS}: {e}"));
+        return;
+    }
+    assert!(
+        text == want,
+        "the cells of {CELLS} are not what {REGISTRY} and the capability seam make: \
+         RIVET_JOURNEY_CELLS_WRITE=1 cargo test --test offline_suite journey_registry"
+    );
 }
 
 /// What is wrong with a journey's `needs:` and `owed:` against the capability seam.

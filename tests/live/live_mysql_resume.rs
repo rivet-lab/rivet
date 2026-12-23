@@ -16,7 +16,7 @@
 //! | `chunked_resume_with_completed_run_gives_actionable_message`         | `mysql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `full_mode_resume_flag_is_rejected`                                  | `mysql_full_mode_resume_flag_is_rejected`                                  |
 
-use crate::common::need::{DuckDb, Mysql, needs};
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -66,61 +66,6 @@ fn seed_cursor_table(rows: i64) -> (String, MysqlCleanup) {
         c.query_drop(sql).expect("seed mysql cursor rows");
     }
     (name.clone(), MysqlCleanup(name))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
-    // MySQL twin of the pg roast_rapid test: run-uniqueness for the batch
-    // incremental path under SUB-SECOND back-to-back runs. The resilience
-    // matrix cell previously stood on the two-full-runs test, which never
-    // exercises rapid incremental deltas — the exact regime where a
-    // second-granularity part stamp silently loses a delta.
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
-    const N: i64 = 6;
-    let name = unique_name("my_clobber_inc");
-    let mut c = mysql_connect();
-    c.query_drop(format!(
-        "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at DATETIME(6) NOT NULL) ENGINE=InnoDB"
-    ))
-    .unwrap();
-    let _guard = MysqlCleanup(name.clone());
-
-    let export_name = unique_name("my_clobber_exp");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mysql_batch(&export_name)
-        .query(&format!("SELECT id, updated_at FROM {name}"))
-        .mode("incremental")
-        .export_line("cursor_column: updated_at")
-        .dest_path(out.path().to_path_buf());
-    let (_cfgdir, cfg) = cfg_dir_with(&rig);
-
-    // Each run inserts one new row (strictly increasing cursor) then exports
-    // just that delta — back to back, no sleep, so several runs share a second.
-    for k in 0..N {
-        c.query_drop(format!(
-            "INSERT INTO {name} (id, updated_at) \
-             VALUES ({k}, DATE_ADD(NOW(6), INTERVAL {k} SECOND))"
-        ))
-        .unwrap();
-        let r = run_rivet_export(&cfg, &export_name);
-        assert!(
-            r.status.success(),
-            "incremental run {k} failed:\n{}",
-            String::from_utf8_lossy(&r.stderr)
-        );
-    }
-
-    assert_eq!(
-        duckdb_dir_parquet_id_set(out.path()),
-        (0..N).collect::<std::collections::BTreeSet<i64>>(),
-        "every incremental delta must survive; a clobbered part is silent data loss"
-    );
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        N,
-        "run-unique manifest copies must sum every rapid run's row"
-    );
 }
 
 #[test]

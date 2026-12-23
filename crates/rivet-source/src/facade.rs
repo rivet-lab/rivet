@@ -66,7 +66,7 @@ pub mod source {
         }
         pub mod tx_buffer {
             pub use crate::source::cdc::tx_buffer::{
-                SpooledTail, TxBuffer, check_tx_buffer_caps, replay,
+                SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, replay,
             };
         }
         pub mod value {

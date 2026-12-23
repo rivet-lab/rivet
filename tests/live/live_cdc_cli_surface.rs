@@ -111,8 +111,7 @@ fn pg_cdc_cli_resolves_the_source_from_env_and_file_alike() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     source_env_and_file_resolve_the_stream(mssql("cli_src"));
 }
 
@@ -141,8 +140,7 @@ fn pg_cdc_cli_rollover_1_delivers_the_pending_changes() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     capped_csv_drain_defers_the_rest(mssql("cli_csv"), Some("1"));
 }
 

@@ -163,8 +163,7 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::mssql_with(
         "guar_ack",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -186,8 +185,7 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::oracle_with(
         "guar_ack",
         |r, _| r,
@@ -215,8 +213,7 @@ fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_my
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::mssql_with("guar_fail", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}"))
@@ -237,8 +234,7 @@ fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mo
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::oracle_with("guar_fail", |r, _| r),
     );
