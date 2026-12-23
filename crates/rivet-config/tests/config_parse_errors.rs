@@ -13,7 +13,9 @@
 //! Both apply at every level the operator can mistype: top-level,
 //! `source:`, `exports[]`, `destination:`, `tuning:`.
 
-use rivet::config::Config;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_config::facade::config::Config;
 
 fn parse_err(yaml: &str) -> String {
     let err = Config::from_yaml(yaml).expect_err("config must fail to parse");
@@ -377,7 +379,7 @@ exports:
     destination: { type: local, path: "/tmp/x" }
 "#;
     assert!(
-        rivet::config::Config::from_yaml(yaml).is_ok(),
+        Config::from_yaml(yaml).is_ok(),
         "SQL Server over-reads without a checkpoint; it must not inherit the rule"
     );
 }
@@ -415,7 +417,7 @@ exports:
     destination: { type: local, path: "/tmp/x" }
 "#;
     assert!(
-        rivet::config::Config::from_yaml(yaml).is_ok(),
+        Config::from_yaml(yaml).is_ok(),
         "a dotted collection name is an ordinary MongoDB collection and the \
          change-stream router addresses it by full name — refusing it wedges a \
          capture that works"
@@ -461,11 +463,11 @@ exports:
     // Two genuinely different relations must still load: a guard that refused this
     // would break every multi-schema capture, which is the whole point of `tables:`.
     assert!(
-        rivet::config::Config::from_yaml(&cfg(r#"["sales.orders", "audit.orders"]"#)).is_ok(),
+        Config::from_yaml(&cfg(r#"["sales.orders", "audit.orders"]"#)).is_ok(),
         "two qualified names in DIFFERENT schemas are two relations, not a collision"
     );
     assert!(
-        rivet::config::Config::from_yaml(&cfg(r#"["orders", "customers"]"#)).is_ok(),
+        Config::from_yaml(&cfg(r#"["orders", "customers"]"#)).is_ok(),
         "two bare names of different tables are not a collision either"
     );
 }
