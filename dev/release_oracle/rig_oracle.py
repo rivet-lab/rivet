@@ -342,7 +342,7 @@ def declared_parts(root: str, manifests: list[str]) -> list[str]:
 
 
 def pairs(spec: dict) -> dict:
-    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`)."""
+    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`); a value `column.field` is a field of a JSON column."""
     import duckdb
     import glob
 
@@ -355,8 +355,10 @@ def pairs(spec: dict) -> dict:
     files = declared_parts(root, names)
     if not files:
         return {"pairs": []}
+    column, _, field = spec["value"].partition(".")
+    value = f"json_extract_string({_qi(column)}, '$.{field}')" if field else _qi(column)
     sql = (
-        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({_qi(spec['value'])} AS BIGINT) "
+        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({value} AS BIGINT) "
         f"FROM read_parquet({_plist(files)}) ORDER BY 1, 2"
     )
     with duckdb.connect() as con:
