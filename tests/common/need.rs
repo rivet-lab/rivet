@@ -19,6 +19,9 @@ pub const NEXTEST_VAR: &str = "NEXTEST";
 /// The first word of a listed line: `RIVET-STAND-NEEDS <cell> <service>[,<service>...]`.
 pub const LIST_MARK: &str = "RIVET-STAND-NEEDS";
 
+/// The first word of the second listed line of a cell that queues: `RIVET-STAND-QUEUES <cell> <service>[,<service>...]`, what dev/pytools/nextest_groups.py reads.
+pub const QUEUE_MARK: &str = "RIVET-STAND-QUEUES";
+
 /// A stand entry a cell can need: one marker type per compose service, so a handle reaches only the entries its cell declared.
 pub trait StandEntry {
     /// The compose service the entry is.
@@ -226,6 +229,26 @@ impl<E: StandEntry> Needs for Alone<E> {
     }
 }
 
+/// The declaration of a cell that takes the entry `E` in turn: one such cell at a time, beside the cells that declare plain `E`.
+#[derive(Debug)]
+pub struct InTurn<E: StandEntry>(PhantomData<E>);
+
+impl<E: StandEntry> Needs for InTurn<E> {
+    type Held = Held<E>;
+
+    fn entries() -> Vec<(&'static str, &'static str)> {
+        vec![(E::NAME, E::SERVICE)]
+    }
+
+    fn scopes() -> Vec<(&'static str, Scope)> {
+        vec![(E::SERVICE, Scope::InTurn)]
+    }
+
+    fn hold() -> Held<E> {
+        Held::probe()
+    }
+}
+
 impl<A: Needs, B: Needs> Needs for (A, B) {
     type Held = (A::Held, B::Held);
 
@@ -309,26 +332,44 @@ pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
     needs_beside::<N>(&[source_entry(engine)])
 }
 
+/// The scope a stream cell of `engine` takes its stream source in: SQL Server and Oracle run one capture at a time (ADR-0043 H5).
+pub fn stream_scope(engine: SourceType) -> Scope {
+    match engine {
+        SourceType::Mssql | SourceType::Oracle => Scope::InTurn,
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => Scope::ObjectsOnly,
+    }
+}
+
 /// [`needs`] of a stream body that takes its engine as a value: the engine's stream source, then `N`, in one declaration.
 pub fn needs_stream<N: Needs>(engine: SourceType) -> N::Held {
-    needs_beside::<N>(&[stream_entry(engine)])
+    needs_streams::<N>(&[engine])
 }
 
 /// [`needs`] of a body over the streams of several engines: the stream source of each of `engines`, then `N`, in one declaration.
 pub fn needs_streams<N: Needs>(engines: &[SourceType]) -> N::Held {
-    let sources: Vec<_> = engines.iter().map(|e| stream_entry(*e)).collect();
-    needs_beside::<N>(&sources)
+    let sources: Vec<_> = engines
+        .iter()
+        .map(|e| (stream_entry(*e), stream_scope(*e)))
+        .collect();
+    needs_scoped::<N>(&sources)
 }
 
 /// Declare the entries `sources`, each `(name, service)`, and `N` as one declaration.
 pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::Held {
-    list_and_end(&[sources.to_vec(), N::entries()].concat());
-    let shared: Vec<_> = sources
+    let shared: Vec<_> = sources.iter().map(|s| (*s, Scope::ObjectsOnly)).collect();
+    needs_scoped::<N>(&shared)
+}
+
+/// Declare `sources`, each an entry and the scope its lock is taken in, and `N` as one declaration.
+fn needs_scoped<N: Needs>(sources: &[((&'static str, &'static str), Scope)]) -> N::Held {
+    let (named, scoped): (Vec<_>, Vec<_>) = sources
         .iter()
-        .map(|(_, service)| (*service, Scope::ObjectsOnly))
-        .collect();
-    lock(&[shared, N::scopes()].concat());
-    for (name, service) in sources {
+        .map(|(entry, scope)| (*entry, (entry.1, *scope)))
+        .unzip();
+    let scopes = [scoped, N::scopes()].concat();
+    list_and_end(&[named.clone(), N::entries()].concat(), &scopes);
+    lock(&scopes);
+    for (name, service) in named {
         probe_entry(name, service);
     }
     N::hold()
@@ -336,7 +377,7 @@ pub fn needs_beside<N: Needs>(sources: &[(&'static str, &'static str)]) -> N::He
 
 /// Declare the stand entries a cell needs: in list mode print them and end the cell, else stop with the down text of the first one not there and return the handles.
 pub fn needs<N: Needs>() -> N::Held {
-    list_and_end(&N::entries());
+    list_and_end(&N::entries(), &N::scopes());
     lock(&N::scopes());
     N::hold()
 }
@@ -381,8 +422,8 @@ fn container_of(service: &str) -> String {
     })
 }
 
-/// In list mode print `entries` as the needs of the running cell and end it; else do nothing.
-fn list_and_end(entries: &[(&str, &str)]) {
+/// In list mode print `entries` as the needs of the running cell, and those of `scopes` it queues for, and end it; else do nothing.
+fn list_and_end(entries: &[(&str, &str)], scopes: &[(&str, Scope)]) {
     if std::env::var(LIST_VAR).is_ok_and(|v| v == LIST_VALUE) {
         if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
             panic!("{}", list_refusal());
@@ -393,6 +434,9 @@ fn list_and_end(entries: &[(&str, &str)]) {
             .to_string();
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", list_line(&cell, entries));
+        if let Some(line) = queue_line(&cell, scopes) {
+            let _ = writeln!(out, "{line}");
+        }
         let _ = out.flush();
         std::process::exit(0);
     }
@@ -414,6 +458,17 @@ pub fn list_refusal() -> String {
 pub fn list_line(cell: &str, entries: &[(&str, &str)]) -> String {
     let services: Vec<&str> = entries.iter().map(|(_, service)| *service).collect();
     format!("{LIST_MARK} {cell} {}", services.join(","))
+}
+
+/// The listed line of the services one cell holds alone or in turn, or `None` when it queues for none.
+pub fn queue_line(cell: &str, scopes: &[(&str, Scope)]) -> Option<String> {
+    let queued: std::collections::BTreeSet<&str> = scopes
+        .iter()
+        .filter(|(_, scope)| *scope != Scope::ObjectsOnly)
+        .map(|(service, _)| *service)
+        .collect();
+    let services = Vec::from_iter(queued).join(",");
+    (!services.is_empty()).then(|| format!("{QUEUE_MARK} {cell} {services}"))
 }
 
 /// Stop with the down text of `name` unless `entry` is ready at `at`, or by container health when `at` is `None`: the one refusal every live path goes through.

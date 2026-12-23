@@ -557,8 +557,7 @@ fn a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(leg: Leg)
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(Leg::Baseline);
 }
 
@@ -566,8 +565,7 @@ fn a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_deliv
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers(Leg::StreamOnly);
 }
 
@@ -612,16 +610,14 @@ fn a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(leg: Leg) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_text_over_a_date_or_a_guid_is_refused_and_its_remedy_delivers() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(Leg::Baseline);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_export_declared_text_over_a_date_or_a_guid_is_refused_and_its_remedy_delivers() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_declared_text_over_a_date_or_a_guid_is_refused_on_every_cdc_leg(Leg::StreamOnly);
 }
 
@@ -672,8 +668,7 @@ const CDC_TYPED_TEXT_REFUSED: &[(&str, &str, &str)] = &[
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     for (ty, values, oracle) in CDC_TYPED_TEXT {
         let label = ty.split('(').next().unwrap_or(ty).to_lowercase();
         let mut scn = CdcScenario::mssql_with(
@@ -723,8 +718,7 @@ fn a_baseline_and_a_stream_deliver_one_spelling_of_a_text_over_a_typed_column() 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     for (ty, literal, read) in CDC_TYPED_TEXT_REFUSED {
         let label = ty.split('(').next().unwrap_or(ty).to_lowercase();
         let scn = cdc_scenario(&format!("cdctyr_{label}"), ty, literal, |r| {
@@ -783,8 +777,7 @@ fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_only_as_timestamp_tz() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let literal = "'2300-01-01 00:00:00.0000001 +02:00'";
     let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| r);
     assert_refused(
@@ -815,8 +808,7 @@ fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_only_as_t
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_over_a_text_column_or_a_nanosecond_timestamp_is_delivered() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     for (ty, literal, declared, want) in [
         ("NVARCHAR(40)", "N'abc'", "text", "abc"),
         (
@@ -844,8 +836,7 @@ fn a_cdc_baseline_declared_over_a_text_column_or_a_nanosecond_timestamp_is_deliv
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_baseline_declared_text_over_a_date_keeps_the_batch_tables_refusal() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = cdc_scenario("cdcdate_ms", "DATE", "'2024-02-29'", |r| {
         declared_text(r.cdc_line("initial: snapshot"))
     });

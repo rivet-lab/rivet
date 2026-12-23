@@ -1,4 +1,4 @@
-//! Toxiproxy admin client + cross-binary serialisation guard.
+//! Toxiproxy admin client: a toxic goes through a `Front`, which only the cell that holds Toxiproxy alone gets.
 //!
 //! We avoid pulling in `reqwest` for the admin path because (a) it is already a
 //! dependency but its blocking client would spin up a tokio runtime per call
@@ -9,7 +9,7 @@
 
 use std::net::TcpStream;
 
-use super::need::{Held, StandEntry, Toxiproxy};
+use super::need::{Held, Sole, StandEntry, Toxiproxy};
 use super::unique_name;
 
 /// A Toxiproxy route in front of one stand entry: the only value a toxic is added through.
@@ -107,7 +107,7 @@ fn listening_on(proxies: &serde_json::Value, port: u16) -> Option<(String, Strin
 }
 
 /// The route of `toxi` in front of `behind`, created when nothing listens on its port yet (Toxiproxy starts empty), enabled and free of toxics.
-pub fn ensure_toxi_front(toxi: &Held<Toxiproxy>, behind: &Held<impl StandEntry>) -> Front {
+pub fn ensure_toxi_front(toxi: &Sole<Toxiproxy>, behind: &Held<impl StandEntry>) -> Front {
     let service = behind.entry().service.as_str();
     let (_, listen) = toxi
         .entry()
@@ -264,11 +264,6 @@ pub fn toxi_enable(front: &Front) {
         "enable {}: status {code}, body:\n{body}",
         front.proxy
     );
-}
-
-/// Take the suite-wide lock on the Toxiproxy admin API, blocking until it is free.
-pub fn toxiproxy_guard() -> super::held_lock::HeldLock {
-    super::held_lock::HeldLock::take("rivet_qa_toxiproxy.lock")
 }
 
 /// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the first retry starts, and grade exactly-once delivery.

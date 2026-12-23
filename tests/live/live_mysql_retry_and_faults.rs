@@ -19,14 +19,13 @@
 
 use std::time::Duration;
 
-use crate::common::need::{DuckDb, Mysql, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Mysql, Toxiproxy, needs};
 use crate::common::*;
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_clean_via_toxi_works_as_a_baseline_and_exports_successfully() {
-    let _g = toxiproxy_guard();
-    let (mysql, toxi) = needs::<(Mysql, Toxiproxy)>();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     let table = seed_mysql_numeric_table(5);
@@ -51,8 +50,7 @@ fn mysql_clean_via_toxi_works_as_a_baseline_and_exports_successfully() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
-    let _g = toxiproxy_guard();
-    let (mysql, toxi) = needs::<(Mysql, Toxiproxy)>();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     let toxic = toxi_add_latency(&front, 50);
@@ -85,8 +83,7 @@ fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
-    let _g = toxiproxy_guard();
-    let (mysql, toxi) = needs::<(Mysql, Toxiproxy)>();
+    let (mysql, toxi) = needs::<(Mysql, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     toxi_disable(&front);
@@ -118,8 +115,7 @@ fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_export_recovers_after_mid_stream_proxy_disable_then_enable_with_retries() {
-    let _g = toxiproxy_guard();
-    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Toxiproxy)>();
+    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     let table = seed_mysql_numeric_table(50);
@@ -241,8 +237,7 @@ fn seed_mysql_padded_table(rows: i64, pad_bytes: usize) -> MysqlTable {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
-    let _g = toxiproxy_guard();
-    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Toxiproxy)>();
+    let (mysql, _duckdb, toxi) = needs::<(Mysql, DuckDb, Alone<Toxiproxy>)>();
     let front = ensure_toxi_front(&toxi, &mysql);
 
     let table = seed_mysql_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());
