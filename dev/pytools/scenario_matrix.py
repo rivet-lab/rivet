@@ -24,13 +24,30 @@ ARTIFACTS = "docs/scenario-artifact-matrix.yaml"
 MOD_LINE = '#[path = "offline/scenario_cells.rs"]\nmod scenario_cells;\n'
 
 
+def crash_text(crash: dict, columns: list[str]) -> str:
+    """One derived crash row: the guarantees its body holds, the engine cells citing one of them, and the engines' other runners."""
+    if crash["guarantee"] not in crash["holds"]:
+        raise AxisError(f"{crash['id']}: its body does not declare {crash['guarantee']}")
+    if not crash["columns"] or not set(crash["columns"]) <= set(columns):
+        raise AxisError(f"{crash['id']}: cells {crash['columns']} are not among the columns {columns}")
+    cell = f"{{ guarantee: {crash['guarantee']} }}\n"
+    out = [f"  - id: {crash['id']}\n    what: {json.dumps(crash['what'], ensure_ascii=False)}\n    holds: [{', '.join(crash['holds'])}]\n"]
+    out.extend(f"    {c}: {cell}" for c in crash["columns"])
+    if crash["runners"]:
+        out.append("    runners:\n")
+        out.extend(f"      {r}: {cell}" for r in crash["runners"])
+    return "".join(out) + "\n"
+
+
 def matrix_text(matrix: dict) -> str:
     """The matrix file one registry entry makes."""
     name = matrix["slug"]
-    ids = [r["id"] for r in matrix["rows"]]
+    crashes = matrix.get("crashes", [])
+    ids = [r["id"] for r in crashes + matrix["rows"]]
     if len(set(ids)) != len(ids):
         raise AxisError(f"{name}: a row id is named twice: {sorted(i for i in ids if ids.count(i) > 1)}")
     out = [matrix["header"], f"axis: {matrix['axis']}\n", f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
+    out.extend(crash_text(c, matrix["columns"]) for c in crashes)
     for row in matrix["rows"]:
         out.append(f"  - id: {row['id']}\n")
         if row.get("kind"):
@@ -387,6 +404,22 @@ def artifact_self_test() -> None:
     raise AssertionError("a scenario the runner drives nowhere: generated without a refusal")
 
 
+def crash_self_test() -> None:
+    """A derived crash row: its text, and each registry it refuses."""
+    crash = {"id": "a_crash", "what": "a hook", "holds": ["One", "Two"], "guarantee": "Two", "columns": ["local"], "runners": ["s3_other"]}
+    entry = dict(FIXTURE["matrices"][0], crashes=[crash])
+    text = matrix_text(entry)
+    assert '  - id: a_crash\n    what: "a hook"\n    holds: [One, Two]\n    local: { guarantee: Two }\n    runners:\n      s3_other: { guarantee: Two }\n\n  - id: a_once\n' in text, text
+    assert "runners:" not in crash_text(dict(crash, runners=[]), ["local"]), "a row with no other runner has no `runners:`"
+    cases = {"a guarantee the body does not declare": {"guarantee": "Three"}, "a column the matrix does not have": {"columns": ["gcs"]}, "a row with no cell": {"columns": []}, "a row named twice": {"id": "a_once"}}
+    for case, change in cases.items():
+        try:
+            matrix_text(dict(entry, crashes=[dict(crash, **change)]))
+        except AxisError:
+            continue
+        raise AssertionError(f"{case}: generated without a refusal")
+
+
 def self_test() -> None:
     """The generator over a fixture: what it writes, the stale file it names and each registry it refuses."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -443,6 +476,7 @@ def self_test() -> None:
         except AxisError:
             continue
         raise AssertionError(f"{case}: generated without a refusal")
+    crash_self_test()
     live_self_test()
     print("scenario_matrix self-test: ok")
 

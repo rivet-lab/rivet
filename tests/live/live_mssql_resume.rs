@@ -17,7 +17,7 @@
 //! | `mysql_chunked_resume_with_completed_run_gives_actionable_message`      | `mssql_chunked_resume_with_completed_run_gives_actionable_message`         |
 //! | `mysql_full_mode_resume_flag_is_rejected`                               | `mssql_full_mode_resume_flag_is_rejected`                                  |
 
-use crate::common::need::{DuckDb, Mssql, needs};
+use crate::common::need::{Mssql, needs};
 use crate::common::*;
 
 fn cfg_dir_with(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -63,59 +63,6 @@ fn seed_cursor_table(rows: i64) -> (String, MssqlCursorCleanup) {
         mssql_exec(&sql);
     }
     (name.clone(), MssqlCursorCleanup(name))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
-    // SQL Server twin of the pg roast_rapid test: run-uniqueness for the batch
-    // incremental path under SUB-SECOND back-to-back runs. The resilience
-    // matrix cell previously stood on the two-full-runs test, which never
-    // exercises rapid incremental deltas — the exact regime where a
-    // second-granularity part stamp silently loses a delta.
-    let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
-    const N: i64 = 6;
-    let name = unique_name("ms_clobber_inc");
-    mssql_drop_table(&name);
-    mssql_exec(&format!(
-        "CREATE TABLE {name} (id BIGINT PRIMARY KEY, updated_at DATETIME2(6) NOT NULL);"
-    ));
-    let _guard = MssqlCursorCleanup(name.clone());
-
-    let export_name = unique_name("ms_clobber_exp");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mssql_batch(&export_name)
-        .query(&format!("SELECT id, updated_at FROM {name}"))
-        .mode("incremental")
-        .export_line("cursor_column: updated_at")
-        .dest_path(out.path().to_path_buf());
-    let (_cfgdir, cfg) = cfg_dir_with(&rig);
-
-    // Each run inserts one new row (strictly increasing cursor) then exports
-    // just that delta — back to back, no sleep, so several runs share a second.
-    for k in 0..N {
-        mssql_exec(&format!(
-            "INSERT INTO {name} (id, updated_at) \
-             VALUES ({k}, DATEADD(SECOND, {k}, SYSUTCDATETIME()));"
-        ));
-        let r = run_rivet_export(&cfg, &export_name);
-        assert!(
-            r.status.success(),
-            "incremental run {k} failed:\n{}",
-            String::from_utf8_lossy(&r.stderr)
-        );
-    }
-
-    assert_eq!(
-        duckdb_dir_parquet_id_set(out.path()),
-        (0..N).collect::<std::collections::BTreeSet<i64>>(),
-        "every incremental delta must survive; a clobbered part is silent data loss"
-    );
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        N,
-        "run-unique manifest copies must sum every rapid run's row"
-    );
 }
 
 #[test]

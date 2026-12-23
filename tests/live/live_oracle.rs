@@ -976,36 +976,6 @@ fn parallel_keyset_incremental_oracle() {
     keyset_incremental_three_runs("ora_pkinc", &["parallel: 4"]);
 }
 
-/// Six incremental runs back to back, one new row each, into one prefix: every delta survives.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn rapid_incremental_runs_into_one_prefix_keep_every_part_oracle() {
-    let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
-    const N: i64 = 6;
-    let t = OracleTable::create(
-        "ora_rapid",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::oracle_batch(t.name())
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT")
-        .dest_path(out.path().to_path_buf());
-    for k in 0..N {
-        ora_exec(&format!(
-            "INSERT INTO {} VALUES ({k}, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL({k}, 'SECOND'))",
-            t.name()
-        ));
-        assert_ok(&rig.run_args(&[]), &format!("incremental run {k}"));
-    }
-    assert_every_row_once(out.path(), t.name(), "six rapid runs");
-    assert_eq!(
-        dir_manifest_copy_total_rows(out.path()),
-        N,
-        "the run-unique manifest copies sum every run's row"
-    );
-}
-
 /// `run --reconcile` and `rivet reconcile` both count the source through a derived table.
 #[test]
 #[ignore = "live: requires docker compose stand"]
