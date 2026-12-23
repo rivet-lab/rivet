@@ -137,7 +137,7 @@ guarantees:
       postgres: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       mysql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       mssql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      mongo: { test: a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
+      mongo: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       oracle: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_format: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
@@ -151,7 +151,7 @@ guarantees:
       postgres: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       mysql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       mssql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      mongo: { test: a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
+      mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       plan_and_apply: { test: plan_and_apply_under_another_host_spelling_are_refused_postgres, asserts: "assert_refused(&applied, refused);" }
       previous_release: { test: a_cursor_written_by_the_previous_release_is_refused_under_another_host_spelling_and_walked_out_postgres, asserts: "walks_out_of_a_respelled_source(&mut rig);" }

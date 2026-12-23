@@ -66,7 +66,7 @@ define_matrix! {
     };
     Destination => {
         slug: "destination",
-        header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
+        header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n# That an export lands whole in GCS and in S3 is graded per source engine by docs/cross-config-matrix.yaml (dest_gcs, dest_s3).\n\n"
     };
     UrlSafety => {
         slug: "url-safety",
@@ -83,6 +83,14 @@ define_matrix! {
     Resilience => {
         slug: "resilience",
         header: "# Resilience matrix: what a crash, an outage or a repeated run may leave and lose, over the batch exports and the faults every export shares, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `UnitPhase::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `batch_crash_*` row is a phase of `UnitPhase::ALL` (tests/scenarios/src/crash.rs): `holds:` lists the guarantees its body declares and each cell cites the one\n# the phase stands for. An engine column is that engine's default runner, `runners:` holds the others with crash cells, named `<engine>_<runner>`; a runner the capability seam refuses\n# on its engine, or whose run never reaches the phase, has no cell. The live cells are tests/live/resilience_batch_crash.rs.\n# Every other row is a scenario. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`; a `gap:` cell names a test that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# The CDC side is docs/cdc-matrix.yaml. The faults are injected by crates/rivet-core/src/test_hook.rs.\n\n"
+    };
+    Sabotage => {
+        slug: "sabotage",
+        header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner as kill rows is ADR-0042's target and still owed.\n\n"
+    };
+    CrossConfig => {
+        slug: "cross-config",
+        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A row per leaf field of the config schema is ADR-0042's target and still owed.\n\n"
     };
 }
 
@@ -184,7 +192,9 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::UrlSafety
         | Matrix::OperatorContract
         | Matrix::ModeTransition
-        | Matrix::Resilience => ("SourceType", Axis::Source.columns()),
+        | Matrix::Resilience
+        | Matrix::Sabotage
+        | Matrix::CrossConfig => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -239,7 +249,7 @@ fn column_first(stem: &str, column: Column) -> String {
     format!("{}_{stem}", column.label())
 }
 
-/// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable; `Open` names why no test grades the row yet.
+/// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable; `Open` names why no test grades the row yet, `OpenSource` why none does on any engine.
 #[derive(Clone, Copy)]
 pub enum Body {
     Once(fn()),
@@ -250,6 +260,7 @@ pub enum Body {
     ExternalSourceFirst(ExternalPerSource),
     LiveSource(LiveBody),
     Open(&'static str),
+    OpenSource(&'static str),
 }
 
 /// The outcome of running one cell of a row.
@@ -268,7 +279,8 @@ impl Body {
             Body::Source(_)
             | Body::ExternalPerSource(_)
             | Body::ExternalSourceFirst(_)
-            | Body::LiveSource(_) => Axis::Source,
+            | Body::LiveSource(_)
+            | Body::OpenSource(_) => Axis::Source,
         }
     }
 
@@ -295,7 +307,8 @@ impl Body {
                 | Body::ExternalPerSource(_)
                 | Body::ExternalSourceFirst(_)
                 | Body::LiveSource(_)
-                | Body::Open(_),
+                | Body::Open(_)
+                | Body::OpenSource(_),
                 _,
             ) => Ran::NoSuchCell,
         }
@@ -325,25 +338,27 @@ pub struct Decl {
     pub body: Body,
 }
 
-/// Whether a code owes a row of the fail-loud matrix: every refusal, integrity and internal code does.
-pub const fn owes_a_row(code: Code) -> bool {
+/// Whether a code owes a row of `matrix`: every refusal, integrity and internal code a fail-loud row, every refusal and busy code, each a stop with a way out, a sabotage row.
+pub fn owes_a_row(matrix: Matrix, code: Code) -> bool {
     match code.kind {
-        ErrorKind::Refusal | ErrorKind::Integrity | ErrorKind::Internal => true,
-        ErrorKind::Usage | ErrorKind::Environment(_) | ErrorKind::Busy | ErrorKind::Transient => {
-            false
-        }
+        ErrorKind::Refusal => matches!(matrix, Matrix::FailLoud | Matrix::Sabotage),
+        ErrorKind::Integrity | ErrorKind::Internal => matrix == Matrix::FailLoud,
+        ErrorKind::Busy => matrix == Matrix::Sabotage,
+        ErrorKind::Usage | ErrorKind::Environment(_) | ErrorKind::Transient => false,
     }
 }
 
-/// The ids of the codes of `all` that owe a fail-loud row and that no graded row of `rows` names.
-pub fn codes_without_a_row(all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
+/// The ids of the codes of `all` that owe `matrix` a row and that no row of `rows` it counts names: a fail-loud row counts once a test grades it, a sabotage row open too, as a counted gap.
+pub fn codes_without_a_row(matrix: Matrix, all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
     all.iter()
         .copied()
-        .filter(|c| owes_a_row(*c))
+        .filter(|c| owes_a_row(matrix, *c))
         .filter(|c| {
             !rows
                 .iter()
-                .filter(|d| d.listed_in(Matrix::FailLoud) && d.open().is_none())
+                .filter(|d| {
+                    d.listed_in(matrix) && (matrix == Matrix::Sabotage || d.open().is_none())
+                })
                 .any(|d| d.codes.iter().any(|named| named.id == c.id))
         })
         .map(|c| c.id)
@@ -381,6 +396,12 @@ impl Decl {
 
     /// The columns the row owes a test and does not have, each with why: a missing test or stand, never a fact about the engine.
     pub fn open_columns(&self) -> Vec<(Column, &'static str)> {
+        if let Body::OpenSource(why) = self.body {
+            let refused = self.refused();
+            let mut columns = self.body.axis().columns();
+            columns.retain(|c| !refused.contains(c));
+            return columns.into_iter().map(|c| (c, why)).collect();
+        }
         self.gaps
             .iter()
             .map(|&(s, why)| (Column::Source(s), why))
@@ -423,7 +444,7 @@ impl Decl {
     /// Why no test grades the row yet; none for a graded row.
     pub const fn open(&self) -> Option<&'static str> {
         match self.body {
-            Body::Open(why) => Some(why),
+            Body::Open(why) | Body::OpenSource(why) => Some(why),
             Body::External(_)
             | Body::ExternalPerSource(_)
             | Body::ExternalSourceFirst(_)
@@ -437,7 +458,7 @@ impl Decl {
     /// The row's graded cells: none for an open row, one for an external test or a row that runs once, else one per column of the axis the seam does not refuse.
     pub fn cells(&self) -> Vec<Cell> {
         match self.body {
-            Body::Open(_) => Vec::new(),
+            Body::Open(_) | Body::OpenSource(_) => Vec::new(),
             Body::External(e) => vec![Cell {
                 column: None,
                 test: e.test.to_string(),
@@ -506,7 +527,11 @@ impl Decl {
                 .into_iter()
                 .map(|c| (vec![live.file], live.test(c)))
                 .collect(),
-            Body::Once(_) | Body::Destination(_) | Body::Source(_) | Body::Open(_) => Vec::new(),
+            Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_)
+            | Body::Open(_)
+            | Body::OpenSource(_) => Vec::new(),
         }
     }
 
@@ -519,7 +544,8 @@ impl Decl {
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_)
-            | Body::Open(_) => {
+            | Body::Open(_)
+            | Body::OpenSource(_) => {
                 return Vec::new();
             }
         };
@@ -540,7 +566,8 @@ impl Decl {
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_)
-            | Body::Open(_) => None,
+            | Body::Open(_)
+            | Body::OpenSource(_) => None,
         }
     }
 
@@ -1311,619 +1338,6 @@ define_scenarios! {
             test: "a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers",
         }),
     };
-    RefusalStateUrlTlsRequired => {
-        matrix: FailLoud,
-        id: "refusal_state_url_tls_required",
-        what: "RIVET_STATE_URL_TLS_REQUIRED: a PostgreSQL state URL for a remote host that names no `sslmode`",
-        codes: &[codes::STATE_URL_TLS_REQUIRED],
-        body: Body::External(External {
-            file: "tests/live/live_pg_state.rs",
-            test: "a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out",
-        }),
-    };
-    RefusalStateUrlLeavesStateBehind => {
-        matrix: FailLoud,
-        id: "refusal_state_url_leaves_state_behind",
-        what: "RIVET_STATE_URL_LEAVES_STATE_BEHIND: `RIVET_STATE_URL=sqlite:<path>` naming an empty file while the file beside the config holds the state; unsetting the variable delivers, another empty file refuses",
-        codes: &[codes::STATE_URL_LEAVES_STATE_BEHIND],
-        body: Body::External(External {
-            file: "tests/live/live_pg_state.rs",
-            test: "a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out",
-        }),
-    };
-    RefusalSourceCdcCheckpointShared => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_checkpoint_shared",
-        what: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED: a second config written as a copy of the first (one checkpoint, the destination pointed elsewhere) is refused by code on every run before it reads a change while the first keeps delivering; a checkpoint of its own delivers the source, and deleting the shared file alone leaves the refusal",
-        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalSourceCdcCheckpointSharedACheckpointAnotherConfigReadsIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalSourceCdcCheckpointSharedACheckpointAnotherConfigReadsIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalSourceCdcCheckpointSharedACheckpointAnotherConfigReadsIsRefusedAndWalkedOutMongo => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo",
-        what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo",
-        }),
-    };
-    RefusalSourceCdcCheckpointSharedACheckpointAnotherConfigReadsIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCopyTargetNotEmpty => {
-        matrix: FailLoud,
-        id: "refusal_state_copy_target_not_empty",
-        what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written",
-        codes: &[
-            codes::STATE_COPY_TARGET_NOT_EMPTY,
-            codes::STATE_COPY_COUNT_MISMATCH,
-        ],
-        body: Body::External(External {
-            file: "tests/live/live_init_delta.rs",
-            test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out",
-        }),
-    };
-    RefusalSourceSessionTimeZoneNotApplied => {
-        matrix: FailLoud,
-        id: "refusal_source_session_time_zone_not_applied",
-        what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses",
-        codes: &[codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED],
-        body: Body::External(External {
-            file: "tests/live/live_pool_safety.rs",
-            test: "a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read",
-        }),
-    };
-    RefusalStateCursorOwnerMismatch => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_owner_mismatch",
-        what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal",
-        codes: &[codes::STATE_CURSOR_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_cursor_column_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorOwnerMismatchAChangedCursorColumnIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_cursor_column_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateCursorOwnerMismatchAChangedCursorColumnIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_cursor_column_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorOwnerMismatchAChangedCursorColumnIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_cursor_column_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCursorIncomparable => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_incomparable",
-        what: "RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal",
-        codes: &[codes::STATE_CURSOR_INCOMPARABLE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorIncomparableAStoredCursorOfAnotherTypeIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_incomparable__a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_incomparable`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_INCOMPARABLE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorIncomparableAStoredCursorOfAnotherTypeIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_incomparable__a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_incomparable`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_INCOMPARABLE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCursorPastManifest => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_past_manifest",
-        what: "RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor past the `cursor_high` of the destination's success manifest; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal",
-        codes: &[codes::STATE_CURSOR_PAST_MANIFEST],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_cursor_past_the_manifest_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorPastManifestACursorPastTheManifestIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_PAST_MANIFEST],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_cursor_past_the_manifest_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateCursorPastManifestACursorPastTheManifestIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_PAST_MANIFEST],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_cursor_past_the_manifest_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorPastManifestACursorPastTheManifestIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_PAST_MANIFEST],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_cursor_past_the_manifest_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCursorStreamMismatch => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_stream_mismatch",
-        what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)",
-        codes: &[codes::STATE_CURSOR_STREAM_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_repointed_incremental_export_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorStreamMismatchARepointedIncrementalExportIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_STREAM_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_repointed_incremental_export_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateCursorStreamMismatchARepointedIncrementalExportIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_STREAM_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_repointed_incremental_export_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorStreamMismatchARepointedIncrementalExportIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_STREAM_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_repointed_incremental_export_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateInterruptedRunOwnerMismatch => {
-        matrix: FailLoud,
-        id: "refusal_state_interrupted_run_owner_mismatch",
-        what: "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run and the export now runs as `incremental`; both named remedies deliver, `state reset` and an emptied destination leave the refusal",
-        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateInterruptedRunOwnerMismatchAnUnfinishedChunkRunUnderAnotherModeIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateInterruptedRunOwnerMismatchAnUnfinishedChunkRunUnderAnotherModeIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateInterruptedRunOwnerMismatchAnUnfinishedChunkRunUnderAnotherModeIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body.",
-        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateChunkPlanChanged => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_plan_changed",
-        what: "RIVET_STATE_CHUNK_PLAN_CHANGED: an unfinished range-chunk run and a run under another `chunk_size`; restoring the settings and `state reset-chunks` deliver, `state reset` leaves the refusal",
-        codes: &[codes::STATE_CHUNK_PLAN_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateChunkPlanChangedAChangedChunkPlanIsRefusedOnResumeAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_PLAN_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateChunkPlanChangedAChangedChunkPlanIsRefusedOnResumeAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_PLAN_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateChunkPlanChangedAChangedChunkPlanIsRefusedOnResumeAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_PLAN_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateRunShapeChanged => {
-        matrix: FailLoud,
-        id: "refusal_state_run_shape_changed",
-        what: "RIVET_STATE_RUN_SHAPE_CHANGED: an unfinished range-chunk run and a run under another `compression`; restoring the setting and `state reset-chunks` deliver, `state reset` leaves the refusal",
-        codes: &[codes::STATE_RUN_SHAPE_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateRunShapeChangedAChangedRunShapeIsRefusedOnResumeAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_run_shape_changed`, graded by this body.",
-        codes: &[codes::STATE_RUN_SHAPE_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateRunShapeChangedAChangedRunShapeIsRefusedOnResumeAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_run_shape_changed`, graded by this body.",
-        codes: &[codes::STATE_RUN_SHAPE_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateRunShapeChangedAChangedRunShapeIsRefusedOnResumeAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_run_shape_changed`, graded by this body.",
-        codes: &[codes::STATE_RUN_SHAPE_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateChunkWindowsBroken => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_windows_broken",
-        what: "RIVET_STATE_CHUNK_WINDOWS_BROKEN: an unfinished range-chunk run whose stored windows overlap, and a run; `state reset-chunks` delivers, `state reset` leaves the refusal",
-        codes: &[codes::STATE_CHUNK_WINDOWS_BROKEN],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateChunkWindowsBrokenBrokenChunkWindowsAreRefusedOnResumeAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_WINDOWS_BROKEN],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateChunkWindowsBrokenBrokenChunkWindowsAreRefusedOnResumeAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_WINDOWS_BROKEN],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateChunkWindowsBrokenBrokenChunkWindowsAreRefusedOnResumeAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_WINDOWS_BROKEN],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateKeysetSequentialAnchorUnfinished => {
-        matrix: FailLoud,
-        id: "refusal_state_keyset_sequential_anchor_unfinished",
-        what: "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED: an unfinished sequential keyset-incremental run and the export now runs with `parallel: 2`; `parallel: 1` delivers, `state reset-chunks` leaves the refusal",
-        codes: &[codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateKeysetSequentialAnchorUnfinishedAnUnfinishedSequentialKeysetRunUnderParallelIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body.",
-        codes: &[codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateKeysetSequentialAnchorUnfinishedAnUnfinishedSequentialKeysetRunUnderParallelIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body.",
-        codes: &[codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateKeysetSequentialAnchorUnfinishedAnUnfinishedSequentialKeysetRunUnderParallelIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body.",
-        codes: &[codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateSchemaNewer => {
-        matrix: FailLoud,
-        id: "refusal_state_schema_newer",
-        what: "RIVET_STATE_SCHEMA_NEWER: a state database at a schema newer than the binary; a state database it created delivers, `state reset` on the newer one leaves the refusal",
-        codes: &[codes::STATE_SCHEMA_NEWER],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_newer_state_schema_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateSchemaNewerANewerStateSchemaIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_schema_newer`, graded by this body.",
-        codes: &[codes::STATE_SCHEMA_NEWER],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_newer_state_schema_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateSchemaNewerANewerStateSchemaIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_schema_newer`, graded by this body.",
-        codes: &[codes::STATE_SCHEMA_NEWER],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_newer_state_schema_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateSchemaNewerANewerStateSchemaIsRefusedAndWalkedOutMongo => {
-        matrix: FailLoud,
-        id: "refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mongo",
-        what: "the condition of row `refusal_state_schema_newer`, graded by this body.",
-        codes: &[codes::STATE_SCHEMA_NEWER],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_newer_state_schema_is_refused_and_walked_out_mongo",
-        }),
-    };
-    RefusalStateSchemaNewerANewerStateSchemaIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_schema_newer`, graded by this body.",
-        codes: &[codes::STATE_SCHEMA_NEWER],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_newer_state_schema_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalSourceCdcForeignCheckpoint => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_foreign_checkpoint",
-        what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream",
-        codes: &[codes::SOURCE_CDC_FOREIGN_CHECKPOINT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_of_another_server_is_refused_by_code_mysql",
-        }),
-    };
-    RefusalSourceCdcForeignCheckpointACheckpointOfAnotherDatabaseIsRefusedByCodeMssql => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_foreign_checkpoint__a_checkpoint_of_another_database_is_refused_by_code_mssql",
-        what: "the condition of row `refusal_source_cdc_foreign_checkpoint`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_FOREIGN_CHECKPOINT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_of_another_database_is_refused_by_code_mssql",
-        }),
-    };
-    RefusalSourceCdcForeignCheckpointACheckpointOfAnotherDatabaseIsRefusedByCodeOracle => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_foreign_checkpoint__a_checkpoint_of_another_database_is_refused_by_code_oracle",
-        what: "the condition of row `refusal_source_cdc_foreign_checkpoint`, graded by this body.",
-        codes: &[codes::SOURCE_CDC_FOREIGN_CHECKPOINT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_of_another_database_is_refused_by_code_oracle",
-        }),
-    };
-    RefusalSourceCdcLogGap => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_log_gap",
-        what: "RIVET_SOURCE_CDC_LOG_GAP: the retained log no longer reaches back to the checkpoint",
-        codes: &[codes::SOURCE_CDC_LOG_GAP],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle",
-        }),
-    };
-    RefusalSourceCdcUndecodable => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_undecodable",
-        what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode. The MySQL cell is a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since); the Oracle column is the cell of the row it cites",
-        codes: &[codes::SOURCE_CDC_UNDECODABLE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_nameless_backlog_is_refused_by_code_mysql",
-        }),
-    };
-    RefusalSourceCdcUndecodableAfterAnAlter => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_undecodable_after_an_alter",
-        what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode, the scenario of refusal_source_cdc_undecodable. The Oracle cell is a change written before an ALTER of its table, which the stream cannot decode against the table as it is now; each other column is the cell of the row it cites",
-        codes: &[codes::SOURCE_CDC_UNDECODABLE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_change_older_than_an_alter_is_refused_by_code_oracle",
-        }),
-    };
-    RefusalSourceCdcCellUnsupported => {
-        matrix: FailLoud,
-        id: "refusal_source_cdc_cell_unsupported",
-        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry",
-        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "a_cell_the_stream_cannot_carry_is_refused_by_code_postgres",
-        }),
-    };
-    RefusalSourceValueUnrepresentable => {
-        matrix: FailLoud,
-        id: "refusal_source_value_unrepresentable",
-        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold. The PostgreSQL cell reads it with no declared type: refused twice, and casting it in the query or declaring it `text` delivers; each other column is the cell of the row it cites",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "an_unrepresentable_value_is_refused_by_code_postgres",
-        }),
-    };
-    RefusalSourceValueUnrepresentableUnderADeclaredType => {
-        matrix: FailLoud,
-        id: "refusal_source_value_unrepresentable_under_a_declared_type",
-        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MySQL cell is a value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers; each other column is the cell of the row it cites",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "an_unrepresentable_value_is_refused_by_code_mysql",
-        }),
-    };
-    RefusalSourceValueUnrepresentablePastTheNanosecondRangeOfEachTemporalType => {
-        matrix: FailLoud,
-        id: "refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type",
-        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
-        body: Body::External(External {
-            file: "tests/live/live_mssql_ns_override.rs",
-            test: "a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql",
-        }),
-    };
-    RefusalSourceValueUnrepresentablePastTheNanosecondRangeOfOneColumn => {
-        matrix: FailLoud,
-        id: "refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column",
-        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites",
-        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
-        body: Body::External(External {
-            file: "tests/live/live_oracle.rs",
-            test: "a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle",
-        }),
-    };
-    RefusalDestRelativePathMoved => {
-        matrix: FailLoud,
-        id: "refusal_dest_relative_path_moved",
-        what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal",
-        codes: &[codes::DEST_RELATIVE_PATH_MOVED],
-        body: Body::External(External {
-            file: "tests/live/live_destination_parity.rs",
-            test: "a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow",
-        }),
-    };
     RefusalLoadValueOutOfTargetRange => {
         matrix: FailLoud,
         id: "refusal_load_value_out_of_target_range",
@@ -1962,16 +1376,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/load_tests/driver.rs",
             test: "each_append_stop_carries_its_code",
-        }),
-    };
-    RefusalLoadColumnUnitChanged => {
-        matrix: FailLoud,
-        id: "refusal_load_column_unit_changed",
-        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds",
-        codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
-        body: Body::External(External {
-            file: "tests/live/live_load_unit_upgrade.rs",
-            test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery",
         }),
     };
     RefusalLoadColumnRespelled => {
@@ -2014,16 +1418,6 @@ define_scenarios! {
             test: "each_snowflake_stop_before_the_copy_carries_its_code",
         }),
     };
-    RefusalLoadCdcPositionUnorderable => {
-        matrix: FailLoud,
-        id: "refusal_load_cdc_position_unorderable",
-        what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it",
-        codes: &[codes::LOAD_CDC_POSITION_UNORDERABLE],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_remedy_loads_it",
-        }),
-    };
     RefusalLoadRunNotLoadable => {
         matrix: FailLoud,
         id: "refusal_load_run_not_loadable",
@@ -2042,157 +1436,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/load_tests/driver.rs",
             test: "each_whole_table_stop_carries_its_code",
-        }),
-    };
-    RefusalLoadKeyColumnLandsInexact => {
-        matrix: FailLoud,
-        also: &[Matrix::OperatorContract],
-        id: "refusal_load_key_column_lands_inexact",
-        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused (exit 5) on every attempt and by `rivet check`, and touches no warehouse object; declaring the column `int64` under `columns:` and running the export again then delivers the source, ordered as a number, and reloading without that run is refused again. A PostgreSQL, MySQL or SQL Server numeric lands as an integer or a decimal, never as text; the classification is unit-tested at the shared seam (`preflight::key_admission`)",
-        codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
-        body: Body::External(External {
-            file: "tests/live/live_load_key_admission.rs",
-            test: "an_oracle_number_cursor_is_refused_into_clickhouse",
-        }),
-    };
-    RefusalStateChunkCheckpointGone => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_checkpoint_gone",
-        what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal",
-        codes: &[codes::STATE_CHUNK_CHECKPOINT_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateChunkCheckpointGoneAChunkCheckpointRemovedUnderItsRunIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_CHECKPOINT_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateChunkCheckpointGoneAChunkCheckpointRemovedUnderItsRunIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_CHECKPOINT_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateChunkCheckpointGoneAChunkCheckpointRemovedUnderItsRunIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body.",
-        codes: &[codes::STATE_CHUNK_CHECKPOINT_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCursorDestinationMismatch => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_destination_mismatch",
-        what: "RIVET_STATE_CURSOR_DESTINATION_MISMATCH: `destination.path` edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export); the destination restored continues and `state reset` delivers the source where the config points now, `state reset-chunks` and `state accept` leave the refusal",
-        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorDestinationMismatchAnIncrementalExportWhoseDestinationPathIsEditedIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateCursorDestinationMismatchAnIncrementalExportWhoseDestinationPathIsEditedIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorDestinationMismatchAResumeExportWhoseDestinationPathIsEditedIsRefusedAndWalkedOutMongo => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_destination_mismatch__a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo",
-        what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo",
-        }),
-    };
-    RefusalStateCursorDestinationMismatchAnIncrementalExportWhoseDestinationPathIsEditedIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle",
-        }),
-    };
-    RefusalStateCursorSourceRespelled => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_source_respelled",
-        what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
-        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres",
-        }),
-    };
-    RefusalStateCursorSourceRespelledAnIncrementalExportReachedUnderAnotherHostSpellingIsRefusedAndWalkedOutMysql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql",
-        what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql",
-        }),
-    };
-    RefusalStateCursorSourceRespelledAnIncrementalExportReachedUnderAnotherHostSpellingIsRefusedAndWalkedOutMssql => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql",
-        what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql",
-        }),
-    };
-    RefusalStateCursorSourceRespelledAResumeExportReachedUnderAnotherHostSpellingIsRefusedAndWalkedOutMongo => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_source_respelled__a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo",
-        what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo",
-        }),
-    };
-    RefusalStateCursorSourceRespelledAnIncrementalExportReachedUnderAnotherHostSpellingIsRefusedAndWalkedOutOracle => {
-        matrix: FailLoud,
-        id: "refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle",
-        what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body.",
-        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
-        body: Body::External(External {
-            file: "tests/live/live_sabotage.rs",
-            test: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle",
         }),
     };
     RefusalPlanArtifactStale => {
@@ -2225,86 +1468,6 @@ define_scenarios! {
             test: "null_keyed_rows_in_integer_range_bail_not_silently_dropped",
         }),
     };
-    RefusalPlanCursorNullable => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_nullable",
-        what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "nullable_cursor_is_refused_postgres",
-        }),
-    };
-    RefusalPlanCursorNullableNullableCursorIsRefusedMysql => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_nullable__nullable_cursor_is_refused_mysql",
-        what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "nullable_cursor_is_refused_mysql",
-        }),
-    };
-    RefusalPlanCursorNullableNullableCursorIsRefusedMssql => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_nullable__nullable_cursor_is_refused_mssql",
-        what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "nullable_cursor_is_refused_mssql",
-        }),
-    };
-    RefusalPlanCursorNullableNullableCursorIsRefusedOracle => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_nullable__nullable_cursor_is_refused_oracle",
-        what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "nullable_cursor_is_refused_oracle",
-        }),
-    };
-    RefusalPlanCursorTypeUnsupported => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_type_unsupported",
-        what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)",
-        codes: &[codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "unrenderable_cursor_is_refused_postgres",
-        }),
-    };
-    RefusalPlanCursorTypeUnsupportedUnrenderableCursorIsRefusedMysql => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_mysql",
-        what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "unrenderable_cursor_is_refused_mysql",
-        }),
-    };
-    RefusalPlanCursorTypeUnsupportedUnrenderableCursorIsRefusedMssql => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_mssql",
-        what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "unrenderable_cursor_is_refused_mssql",
-        }),
-    };
-    RefusalPlanCursorTypeUnsupportedUnrenderableCursorIsRefusedOracle => {
-        matrix: FailLoud,
-        id: "refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_oracle",
-        what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body.",
-        codes: &[codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
-        body: Body::External(External {
-            file: "tests/live/live_cursor_admission.rs",
-            test: "unrenderable_cursor_is_refused_oracle",
-        }),
-    };
     RefusalSourceKeysetKeyCoarse => {
         matrix: FailLoud,
         id: "refusal_source_keyset_key_coarse",
@@ -2323,56 +1486,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check",
-        }),
-    };
-    RefusalDestCommittedPartGone => {
-        matrix: FailLoud,
-        id: "refusal_dest_committed_part_gone",
-        what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes",
-        codes: &[codes::DEST_COMMITTED_PART_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_a_finished_export_with_a_gone_part_is_refused_postgres",
-        }),
-    };
-    RefusalDestCommittedPartGoneResumeOverAFinishedExportWithAGonePartIsRefusedMysql => {
-        matrix: FailLoud,
-        id: "refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mysql",
-        what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body.",
-        codes: &[codes::DEST_COMMITTED_PART_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_a_finished_export_with_a_gone_part_is_refused_mysql",
-        }),
-    };
-    RefusalDestCommittedPartGoneResumeOverAFinishedExportWithAGonePartIsRefusedMssql => {
-        matrix: FailLoud,
-        id: "refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mssql",
-        what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body.",
-        codes: &[codes::DEST_COMMITTED_PART_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_a_finished_export_with_a_gone_part_is_refused_mssql",
-        }),
-    };
-    RefusalDestCommittedPartGoneResumeOverAFinishedExportWithAGonePartIsRefusedMongo => {
-        matrix: FailLoud,
-        id: "refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mongo",
-        what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body.",
-        codes: &[codes::DEST_COMMITTED_PART_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_a_finished_export_with_a_gone_part_is_refused_mongo",
-        }),
-    };
-    RefusalDestCommittedPartGoneResumeOverAFinishedExportWithAGonePartIsRefusedOracle => {
-        matrix: FailLoud,
-        id: "refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_oracle",
-        what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body.",
-        codes: &[codes::DEST_COMMITTED_PART_GONE],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_a_finished_export_with_a_gone_part_is_refused_oracle",
         }),
     };
     RefusalDestControlArtifactInvalid => {
@@ -2533,56 +1646,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/init/mod.rs",
             test: "init_stops_carry_their_codes",
-        }),
-    };
-    RefusalDestPrefixForeignExport => {
-        matrix: FailLoud,
-        id: "refusal_dest_prefix_foreign_export",
-        what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export",
-        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_another_exports_prefix_is_refused_postgres",
-        }),
-    };
-    RefusalDestPrefixForeignExportResumeOverAnotherExportsPrefixIsRefusedMysql => {
-        matrix: FailLoud,
-        id: "refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mysql",
-        what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body.",
-        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_another_exports_prefix_is_refused_mysql",
-        }),
-    };
-    RefusalDestPrefixForeignExportResumeOverAnotherExportsPrefixIsRefusedMssql => {
-        matrix: FailLoud,
-        id: "refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mssql",
-        what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body.",
-        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_another_exports_prefix_is_refused_mssql",
-        }),
-    };
-    RefusalDestPrefixForeignExportResumeOverAnotherExportsPrefixIsRefusedMongo => {
-        matrix: FailLoud,
-        id: "refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mongo",
-        what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body.",
-        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_another_exports_prefix_is_refused_mongo",
-        }),
-    };
-    RefusalDestPrefixForeignExportResumeOverAnotherExportsPrefixIsRefusedOracle => {
-        matrix: FailLoud,
-        id: "refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_oracle",
-        what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body.",
-        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
-        body: Body::External(External {
-            file: "tests/live/live_operator_contract.rs",
-            test: "resume_over_another_exports_prefix_is_refused_oracle",
         }),
     };
     RefusalLoadSplitGenerationsMixed => {
@@ -2843,26 +1906,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-pipeline/src/pipeline/job.rs",
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
-        }),
-    };
-    FullExportRoundTripsGcsMysql => {
-        matrix: Destination,
-        id: "full_export_round_trips_and_reads_back_gcs_mysql",
-        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the GCS emulator over mysql, read back via the store's own list/get, an independent oracle.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_dest_gcs_mysql",
-        }),
-    };
-    FullExportRoundTripsS3Mysql => {
-        matrix: Destination,
-        id: "full_export_round_trips_and_reads_back_s3_mysql",
-        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the S3 emulator over mysql, read back via the store's own list/get, an independent oracle.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_dest_s3_mysql",
         }),
     };
     FullExportRoundTripsAzureMysql => {
@@ -3258,6 +2301,7 @@ define_scenarios! {
     };
     ChunkingKeysetParallelFanout => {
         matrix: Chunking,
+        also: &[Matrix::CrossConfig],
         id: "keyset_parallel_fanout",
         what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers.",
         codes: &[],
@@ -3848,7 +2892,7 @@ define_scenarios! {
     };
     ChunkingSnapshotFull => {
         matrix: Chunking,
-        also: &[Matrix::Resilience],
+        also: &[Matrix::CrossConfig, Matrix::Resilience],
         id: "snapshot_full",
         what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs.",
         codes: &[],
@@ -4664,15 +3708,14 @@ define_scenarios! {
     };
     CdcTablePutBackIsRefusedUntilRebaselined => {
         matrix: Cdc,
-        also: &[Matrix::FailLoud],
+        also: &[Matrix::FailLoud, Matrix::Sabotage],
         id: "cdc_table_put_back_is_refused_until_rebaselined",
         what: "a table taken out of `tables:` and put back is not continued over its old baseline: it is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5) on every run until its files are moved out and its `cdc_snapshot` row deleted, and moving only the files is refused again; the next run re-reads the table and captures it again, and the destination then holds the source.",
         codes: &[codes::STATE_CDC_TABLE_REJOINED],
         needs: CDC_TABLES,
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-            ],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc.rs",
+            body: "a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined",
             stem: "cdc_table_removed_and_put_back_is_refused_until_rebaselined",
         }),
     };
@@ -6377,6 +5420,7 @@ define_scenarios! {
     };
     ContractConcurrentFullRuns => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "concurrent_full_runs",
         what: "RESULTS 4: a second concurrent `full` run is refused, or the prefix holds each key once",
         codes: &[],
@@ -6494,9 +5538,10 @@ define_scenarios! {
     };
     ContractResumeForceRemedy => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "resume_force_remedy",
         what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal",
-        codes: &[],
+        codes: &[codes::DEST_ALREADY_COMPLETE],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
@@ -6506,6 +5551,7 @@ define_scenarios! {
     };
     ContractRunInProgressCode => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "run_in_progress_code",
         what: "RESULTS 11: a second run beside a live checkpointed run is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), and the refused command run again delivers",
         codes: &[],
@@ -6611,9 +5657,10 @@ define_scenarios! {
     };
     ContractCorruptCheckpointCode => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "corrupt_checkpoint_code",
         what: "RESULTS 13: a corrupt CDC checkpoint is refused as RIVET_SOURCE_CDC_CHECKPOINT_INVALID (exit 5); restoring the file or the re-baseline delivers the source, and deleting the file alone is refused again under the same code (PostgreSQL: it runs, the slot is the anchor)",
-        codes: &[],
+        codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
@@ -6668,9 +5715,10 @@ define_scenarios! {
     };
     ContractCdcTruncateCode => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "cdc_truncate_code",
         what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server refuses the TRUNCATE of a captured table itself (Msg 4711), so the stream goes on and delivers",
-        codes: &[],
+        codes: &[codes::SOURCE_CDC_TRUNCATED],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
@@ -6699,9 +5747,10 @@ define_scenarios! {
     };
     ContractLogGoneAfterAChangesRun => {
         matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
         id: "log_gone_after_a_changes_run",
         what: "RESULTS 17: retained changes removed past a checkpoint a changes run advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)",
-        codes: &[],
+        codes: &[codes::SOURCE_CDC_LOG_GAP],
         needs: &[],
         gaps: &[
             (SourceType::Oracle, "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
@@ -8059,6 +7108,1948 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_resume.rs",
             test: "incremental_export_with_unwritable_state_db_fails_loud_not_silent",
+        }),
+    };
+    SabotageRefusalStateUrlTlsRequired => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_url_tls_required",
+        what: "RIVET_STATE_URL_TLS_REQUIRED: a PostgreSQL state URL for a remote host that names no `sslmode`",
+        codes: &[codes::STATE_URL_TLS_REQUIRED],
+        body: Body::External(External { file: "tests/live/live_pg_state.rs", test: "a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out" }),
+    };
+    SabotageRefusalStateUrlLeavesStateBehind => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_url_leaves_state_behind",
+        what: "RIVET_STATE_URL_LEAVES_STATE_BEHIND: `RIVET_STATE_URL=sqlite:<path>` naming an empty file while the file beside the config holds the state; unsetting the variable delivers, another empty file refuses",
+        codes: &[codes::STATE_URL_LEAVES_STATE_BEHIND],
+        body: Body::External(External { file: "tests/live/live_pg_state.rs", test: "a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalSourceCdcCheckpointShared => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_checkpoint_shared",
+        what: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED: a second config written as a copy of the first (one checkpoint, the destination pointed elsewhere) is refused by code on every run before it reads a change while the first keeps delivering; a checkpoint of its own delivers the source, and deleting the shared file alone leaves the refusal",
+        codes: &[codes::SOURCE_CDC_CHECKPOINT_SHARED],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_operator_contract.rs", body: "a_checkpoint_another_config_reads_is_refused_and_walked_out", stem: "a_checkpoint_another_config_reads_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopyTargetNotEmpty => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copy_target_not_empty",
+        what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written",
+        codes: &[
+            codes::STATE_COPY_TARGET_NOT_EMPTY,
+            codes::STATE_COPY_COUNT_MISMATCH,
+        ],
+        body: Body::External(External { file: "tests/live/live_init_delta.rs", test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalSourceSessionTimeZoneNotApplied => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_session_time_zone_not_applied",
+        what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses",
+        codes: &[codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED],
+        body: Body::External(External { file: "tests/live/live_pool_safety.rs", test: "a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read" }),
+    };
+    SabotageRefusalStateCursorOwnerMismatch => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_owner_mismatch",
+        what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal",
+        codes: &[codes::STATE_CURSOR_OWNER_MISMATCH],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_changed_cursor_column_is_refused_and_walked_out", stem: "a_changed_cursor_column_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCursorIncomparable => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_incomparable",
+        what: "RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal. MySQL compares such a cursor as 0 and never refuses: its cell checks that the next run reads the table from its start and delivers the source",
+        codes: &[codes::STATE_CURSOR_INCOMPARABLE],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again", stem: "a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again" }),
+    };
+    SabotageRefusalStateCursorPastManifest => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_past_manifest",
+        what: "RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor past the `cursor_high` of the destination's success manifest; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal",
+        codes: &[codes::STATE_CURSOR_PAST_MANIFEST],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_past_the_manifest_is_refused_and_walked_out", stem: "a_cursor_past_the_manifest_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCursorStreamMismatch => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_stream_mismatch",
+        what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)",
+        codes: &[codes::STATE_CURSOR_STREAM_MISMATCH],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_repointed_incremental_export_is_refused_and_walked_out", stem: "a_repointed_incremental_export_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateInterruptedRunOwnerMismatchMongo => {
+        matrix: Sabotage,
+        id: "refusal_state_interrupted_run_owner_mismatch_mongo",
+        what: "an unfinished MongoDB `resume: true` run continued under another shape",
+        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
+        body: Body::Open("an unfinished MongoDB `resume: true` run under another shape is the RESULTS 14 cell (live_operator_contract, an uncoded refusal); the coded refusal needs a MongoDB crash point before the walk can be written"),
+    };
+    SabotageRefusalStateInterruptedRunOwnerMismatch => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_interrupted_run_owner_mismatch",
+        what: "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run and the export now runs as `incremental`; both named remedies deliver, `state reset` and an emptied destination leave the refusal",
+        codes: &[codes::STATE_INTERRUPTED_RUN_OWNER_MISMATCH],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out", stem: "an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateChunkPlanChanged => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_chunk_plan_changed",
+        what: "RIVET_STATE_CHUNK_PLAN_CHANGED: an unfinished range-chunk run and a run under another `chunk_size`; restoring the settings and `state reset-chunks` deliver, `state reset` leaves the refusal",
+        codes: &[codes::STATE_CHUNK_PLAN_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out", stem: "a_changed_chunk_plan_is_refused_on_resume_and_walked_out" }),
+    };
+    SabotageRefusalStateRunShapeChanged => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_run_shape_changed",
+        what: "RIVET_STATE_RUN_SHAPE_CHANGED: an unfinished range-chunk run and a run under another `compression`; restoring the setting and `state reset-chunks` deliver, `state reset` leaves the refusal",
+        codes: &[codes::STATE_RUN_SHAPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_changed_run_shape_is_refused_on_resume_and_walked_out", stem: "a_changed_run_shape_is_refused_on_resume_and_walked_out" }),
+    };
+    SabotageRefusalStateChunkWindowsBroken => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_chunk_windows_broken",
+        what: "RIVET_STATE_CHUNK_WINDOWS_BROKEN: an unfinished range-chunk run whose stored windows overlap, and a run; `state reset-chunks` delivers, `state reset` leaves the refusal",
+        codes: &[codes::STATE_CHUNK_WINDOWS_BROKEN],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "broken_chunk_windows_are_refused_on_resume_and_walked_out", stem: "broken_chunk_windows_are_refused_on_resume_and_walked_out" }),
+    };
+    SabotageRefusalStateKeysetSequentialAnchorUnfinished => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_keyset_sequential_anchor_unfinished",
+        what: "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED: an unfinished sequential keyset-incremental run and the export now runs with `parallel: 2`; `parallel: 1` delivers, `state reset-chunks` leaves the refusal",
+        codes: &[codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out", stem: "an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateSchemaNewer => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_schema_newer",
+        what: "RIVET_STATE_SCHEMA_NEWER: a state database at a schema newer than the binary; a state database it created delivers, `state reset` on the newer one leaves the refusal",
+        codes: &[codes::STATE_SCHEMA_NEWER],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_newer_state_schema_is_refused_and_walked_out", stem: "a_newer_state_schema_is_refused_and_walked_out" }),
+    };
+    SabotageCorruptManifestTruncated => {
+        matrix: Sabotage,
+        id: "corrupt_manifest_truncated",
+        what: "manifest.json cut in half: `validate` fails twice (exit 3) naming RIVET_VERIFY_MANIFEST_INCONSISTENT, the next run delivers and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_truncated_manifest", stem: "validate_sees_a_truncated_manifest" }),
+    };
+    SabotageCorruptManifestNotJson => {
+        matrix: Sabotage,
+        id: "corrupt_manifest_not_json",
+        what: "manifest.json replaced by text that is not JSON: `validate` fails naming RIVET_VERIFY_MANIFEST_INCONSISTENT, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_manifest_that_is_not_json", stem: "validate_sees_a_manifest_that_is_not_json" }),
+    };
+    SabotageCorruptManifestDropsAPart => {
+        matrix: Sabotage,
+        id: "corrupt_manifest_drops_a_part",
+        what: "manifest.json with its last part removed from the list: `validate` fails naming a RIVET_VERIFY finding, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_manifest_that_drops_a_part", stem: "validate_sees_a_manifest_that_drops_a_part" }),
+    };
+    SabotageCorruptManifestNamesAGhostPart => {
+        matrix: Sabotage,
+        id: "corrupt_manifest_names_a_ghost_part",
+        what: "manifest.json naming a part that is not in the destination: `validate` fails naming a RIVET_VERIFY finding, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_manifest_naming_a_part_that_is_not_there", stem: "validate_sees_a_manifest_naming_a_part_that_is_not_there" }),
+    };
+    SabotageCorruptSuccessWithoutManifest => {
+        matrix: Sabotage,
+        id: "corrupt_success_without_manifest",
+        what: "`_SUCCESS` and the parts present, manifest.json removed: `validate` does not exit 0",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_fails_on_a_marker_without_a_manifest", stem: "validate_fails_on_a_marker_without_a_manifest" }),
+    };
+    SabotageCorruptManifestWithoutSuccess => {
+        matrix: Sabotage,
+        id: "corrupt_manifest_without_success",
+        what: "manifest.json present, `_SUCCESS` removed: the next run delivers and writes the marker again",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_restores_a_removed_success_marker", stem: "a_run_restores_a_removed_success_marker" }),
+    };
+    SabotageCorruptPartTruncated => {
+        matrix: Sabotage,
+        id: "corrupt_part_truncated",
+        what: "a part cut in half: `validate` fails naming RIVET_VERIFY_PART_SIZE_MISMATCH, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_truncated_part", stem: "validate_sees_a_truncated_part" }),
+    };
+    SabotageCorruptPartReplaced => {
+        matrix: Sabotage,
+        id: "corrupt_part_replaced",
+        what: "a part replaced by the bytes of its sibling: `validate` fails naming a RIVET_VERIFY finding, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_part_replaced_by_its_sibling", stem: "validate_sees_a_part_replaced_by_its_sibling" }),
+    };
+    SabotageCorruptPartRemoved => {
+        matrix: Sabotage,
+        id: "corrupt_part_removed",
+        what: "a part deleted: `validate` fails naming a RIVET_VERIFY finding; the next full or non-resume chunked run delivers it again, incremental and keyset_incremental do not (docs/semantics.md, Known non-guarantees)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_sees_a_removed_part", stem: "validate_sees_a_removed_part" }),
+    };
+    SabotageCorruptPrefixRemoved => {
+        matrix: Sabotage,
+        id: "corrupt_prefix_removed",
+        what: "the whole prefix of a recorded delivery removed (parts, manifest and `_SUCCESS`): `validate` fails naming RIVET_VERIFY_DELIVERY_ABSENT, the next run delivers",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_fails_on_a_removed_prefix_of_a_recorded_delivery", stem: "validate_fails_on_a_removed_prefix_of_a_recorded_delivery" }),
+    };
+    SabotageCorruptChunkTaskMarkedCompleted => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_task_marked_completed",
+        what: "an unfinished range-chunk run whose pending task is marked `completed` in chunk_task: the resume delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_task_marked_completed_delivers_or_refuses", stem: "a_resume_over_a_task_marked_completed_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkTaskBounds => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_task_bounds",
+        what: "an unfinished range-chunk run whose pending task has a lowered upper bound (a hole between two tasks): the resume delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_edited_task_bounds_delivers_or_refuses", stem: "a_resume_over_edited_task_bounds_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkTasksDeleted => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_tasks_deleted",
+        what: "an unfinished range-chunk run whose chunk_task rows are deleted, chunk_run kept: the resume delivers the source or refuses (a run that committed no part is planned again over the source's key span)",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_deleted_tasks_delivers_or_refuses", stem: "a_resume_over_deleted_tasks_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkRunDeleted => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_run_deleted",
+        what: "an unfinished range-chunk run whose chunk_run row is deleted, tasks kept: the next run delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_deleted_chunk_run_delivers_or_refuses", stem: "a_resume_over_a_deleted_chunk_run_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkRunMarkedCompleted => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_run_marked_completed",
+        what: "an unfinished range-chunk run whose chunk_run row is marked `completed`: the next run delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses", stem: "a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkPlanFingerprint => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_plan_fingerprint",
+        what: "an unfinished range-chunk run whose stored plan fingerprint is edited: the resume delivers the source, or is refused by code naming `rivet state reset-chunks`, which then delivers it",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out", stem: "an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out" }),
+    };
+    SabotageCorruptCommittedPartTruncated => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_truncated",
+        what: "a part an unfinished range-chunk run committed, cut in half before the resume: the resume delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_truncated_committed_part_delivers_or_refuses", stem: "a_resume_over_a_truncated_committed_part_delivers_or_refuses" }),
+    };
+    SabotageCorruptCommittedPartRemoved => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_removed",
+        what: "a part an unfinished range-chunk run committed, deleted before the resume: the resume delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_removed_committed_part_delivers_or_refuses", stem: "a_resume_over_a_removed_committed_part_delivers_or_refuses" }),
+    };
+    SabotageCorruptDeclaredChunkUnlogged => {
+        matrix: Sabotage,
+        id: "corrupt_declared_chunk_unlogged",
+        what: "a failed range-chunk run leaves a manifest declaring its committed chunks and the `file_log` row of one is gone before the resume: the resume reads that chunk again, delivers the source and leaves no superseded part in the prefix",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source", stem: "a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source" }),
+    };
+    SabotageCorruptCommittedPartReplaced => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_replaced",
+        what: "a part an unfinished range-chunk run committed, replaced by its sibling's bytes before the resume: the resume delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_over_a_replaced_committed_part_delivers_or_refuses", stem: "a_resume_over_a_replaced_committed_part_delivers_or_refuses" }),
+    };
+    SabotageCorruptCommittedPartReplacedAtItsSize => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_replaced_at_its_size",
+        what: "under `verify: content`, an unfinished range-chunk run whose first committed part is replaced by its sibling's rows at exactly its own size: `--resume` reads the part back, finds keys outside its chunk and reads the chunk again",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers", stem: "a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers" }),
+    };
+    SabotageCorruptCursorMovedBack => {
+        matrix: Sabotage,
+        id: "corrupt_cursor_moved_back",
+        what: "the stored incremental cursor moved back: the run delivers the source or refuses",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_moved_back_delivers_or_refuses", stem: "a_cursor_moved_back_delivers_or_refuses" }),
+    };
+    SabotageCorruptCursorMovedForward => {
+        matrix: Sabotage,
+        id: "corrupt_cursor_moved_forward",
+        what: "the stored incremental cursor moved forward past rows the export never delivered: the run delivers the source, or is refused by code naming `rivet state reset`, which then delivers it",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out", stem: "a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out" }),
+    };
+    SabotageCorruptCursorWrongType => {
+        matrix: Sabotage,
+        id: "corrupt_cursor_wrong_type",
+        what: "the stored incremental cursor replaced by a value of another type: the run delivers the source, or is refused by code naming `rivet state reset`, which then delivers it",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out", stem: "a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out" }),
+    };
+    SabotageRefusalSourceCursorFinerThanMicrosecond => {
+        matrix: Sabotage,
+        id: "refusal_source_cursor_finer_than_microsecond",
+        what: "RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND: an incremental cursor on a column finer than a microsecond",
+        codes: &[codes::SOURCE_CURSOR_FINER_THAN_MICROSECOND],
+        body: Body::Open("no cell asserts this refusal by code; the walk needs a TIMESTAMP(9) cursor column on the Oracle stand, which the machine this row was built on does not have"),
+    };
+    SabotageRefusalSourceCdcForeignCheckpoint => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_foreign_checkpoint",
+        what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream. A PostgreSQL slot and a MongoDB resume token belong to their server and the checkpoint keeps no server identity, so there is nothing to refuse: those cells check that it names none and that the stream goes on from it",
+        codes: &[codes::SOURCE_CDC_FOREIGN_CHECKPOINT],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_operator_contract.rs", body: "a_checkpoint_of_another_server_is_refused_or_names_no_server", stem: "a_checkpoint_of_another_server_is_refused_or_names_no_server" }),
+    };
+    SabotageRefusalSourceCdcLogGapMongoDelivery => {
+        matrix: Sabotage,
+        id: "refusal_source_cdc_log_gap_mongo_delivery",
+        what: "the re-baseline after a MongoDB log gap, graded by the rig oracle",
+        codes: &[],
+        body: Body::Open("retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo refuses by code twice, walks the wrong remedy, follows the re-baseline recipe and counts the snapshot itself: the rig oracle has no reader for the throwaway replica set the cell starts, so the walk helper cannot grade `DeliversTheSource` there (a reader for a cell-started replica set would close it)"),
+    };
+    SabotageRefusalSourceCdcLogGap => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_log_gap",
+        what: "RIVET_SOURCE_CDC_LOG_GAP: an Oracle checkpoint older than the redo the server still holds; the re-baseline delivers the source",
+        codes: &[codes::SOURCE_CDC_LOG_GAP],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle" }),
+    };
+    SabotageRefusalSourceCdcUndecodable => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_undecodable",
+        what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode. The MySQL cell is a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since); the Oracle column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_UNDECODABLE],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "a_nameless_backlog_is_refused_by_code_mysql" }),
+    };
+    SabotageRefusalSourceCdcUndecodableAfterAnAlter => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_undecodable_after_an_alter",
+        what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode, the scenario of refusal_source_cdc_undecodable. The Oracle cell is a change written before an ALTER of its table, which the stream cannot decode against the table as it is now; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_UNDECODABLE],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "a_change_older_than_an_alter_is_refused_by_code_oracle" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupported => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "a_cell_the_stream_cannot_carry_is_refused_by_code_postgres" }),
+    };
+    SabotageRefusalSourceValueUnrepresentable => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold. The PostgreSQL cell reads it with no declared type: refused twice, and casting it in the query or declaring it `text` delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "an_unrepresentable_value_is_refused_by_code_postgres" }),
+    };
+    SabotageRefusalSourceValueUnrepresentableUnderADeclaredType => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_under_a_declared_type",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MySQL cell is a value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_operator_contract.rs", test: "an_unrepresentable_value_is_refused_by_code_mysql" }),
+    };
+    SabotageRefusalSourceValueUnrepresentablePastTheNanosecondRangeOfEachTemporalType => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql" }),
+    };
+    SabotageRefusalSourceValueUnrepresentablePastTheNanosecondRangeOfOneColumn => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_oracle.rs", test: "a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle" }),
+    };
+    SabotageRefusalSourceProbeUnreadable => {
+        matrix: Sabotage,
+        id: "refusal_source_probe_unreadable",
+        what: "RIVET_SOURCE_PROBE_UNREADABLE: a chunk, page or partition key of a type the min/max probe cannot read",
+        codes: &[codes::SOURCE_PROBE_UNREADABLE],
+        body: Body::Open("asserted by its code, once, in live_planner_zero_rows; the walk is not written: refuse twice, each of the three remedies the text names (another key column, no `parallel:`, `mode: full`), and one wrong remedy"),
+    };
+    SabotageRefusalStateChunkRunOwnerUnknown => {
+        matrix: Sabotage,
+        id: "refusal_state_chunk_run_owner_unknown",
+        what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share",
+        codes: &[codes::STATE_CHUNK_RUN_OWNER_UNKNOWN],
+        needs: CHUNKED,
+        body: Body::OpenSource("needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row"),
+    };
+    SabotageRefusalStateChunkRunSuperseded => {
+        matrix: Sabotage,
+        id: "refusal_state_chunk_run_superseded",
+        what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it",
+        codes: &[codes::STATE_CHUNK_RUN_SUPERSEDED],
+        needs: CHUNKED,
+        body: Body::OpenSource("needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's"),
+    };
+    SabotageRefusalDestRelativePathMoved => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_dest_relative_path_moved",
+        what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal",
+        codes: &[codes::DEST_RELATIVE_PATH_MOVED],
+        body: Body::External(External { file: "tests/live/live_destination_parity.rs", test: "a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow" }),
+    };
+    SabotageRefusalLoadValueOutOfTargetRange => {
+        matrix: Sabotage,
+        id: "refusal_load_value_out_of_target_range",
+        what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold",
+        codes: &[codes::LOAD_VALUE_OUT_OF_TARGET_RANGE],
+        body: Body::Open("a_null_array_is_refused_not_loaded_as_an_empty_array (live_clickhouse_load.rs) asserts the NULL-array refusal by code and exit 5, and the_remedies_the_null_array_refusal_names_load loads both remedies; the walk (refuse twice, a wider declared type, a fixed source value, one wrong remedy) still needs a ClickHouse or BigQuery load cell"),
+    };
+    SabotageRefusalLoadAdoptionColumnMismatch => {
+        matrix: Sabotage,
+        id: "refusal_load_adoption_column_mismatch",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH: an adopted warehouse table missing the export's new columns",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        body: Body::Open("no cell asserts this refusal by code; the walk needs a ClickHouse or BigQuery load cell: refuse twice, `ALTER TABLE ... ADD COLUMN`, and one wrong remedy (renaming the table aside, which the text forbids)"),
+    };
+    SabotageRefusalLoadTargetNotRivets => {
+        matrix: Sabotage,
+        id: "refusal_load_target_not_rivets",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::Open("refused twice by code in live_clickhouse_load (no remedy walked) and asserted by its code in live_load_spec; the walk needs a load cell: drop, rename, another table, and one wrong remedy"),
+    };
+    SabotageRefusalLoadBufferNotCompacted => {
+        matrix: Sabotage,
+        id: "refusal_load_buffer_not_compacted",
+        what: "RIVET_LOAD_BUFFER_NOT_COMPACTED: a whole-table pass over a base whose buffer still holds older changes",
+        codes: &[codes::LOAD_BUFFER_NOT_COMPACTED],
+        body: Body::Open("asserted by its code offline (load::tests::the_pre_write_ownership_and_buffer_checks_carry_their_codes); the walk needs a BigQuery base-and-buffer load cell: refuse twice, `rivet compact`, drop the buffer, and one wrong remedy"),
+    };
+    SabotageRefusalLoadChangelogPartitionChanged => {
+        matrix: Sabotage,
+        id: "refusal_load_changelog_partition_changed",
+        what: "RIVET_LOAD_CHANGELOG_PARTITION_CHANGED: a change log partitioned otherwise than the load declares",
+        codes: &[codes::LOAD_CHANGELOG_PARTITION_CHANGED],
+        body: Body::Open("asserted by its code offline (load::tests::each_append_stop_carries_its_code); the walk needs a BigQuery load cell: refuse twice, `--rebuild-changelog`, the partition set back, and one wrong remedy"),
+    };
+    SabotageRefusalLoadColumnUnitChanged => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_column_unit_changed",
+        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds",
+        codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
+        body: Body::External(External { file: "tests/live/live_load_unit_upgrade.rs", test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }),
+    };
+    SabotageRefusalLoadColumnRespelled => {
+        matrix: Sabotage,
+        id: "refusal_load_column_respelled",
+        what: "RIVET_LOAD_COLUMN_RESPELLED: a source column renamed between runs that are still unloaded",
+        codes: &[codes::LOAD_COLUMN_RESPELLED],
+        body: Body::Open("asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a BigQuery load cell over two runs with two spellings and the manual remedy the text describes"),
+    };
+    SabotageRefusalLoadCompactBaseMissing => {
+        matrix: Sabotage,
+        id: "refusal_load_compact_base_missing",
+        what: "RIVET_LOAD_COMPACT_BASE_MISSING: `rivet compact` over a buffer whose base table does not exist",
+        codes: &[codes::LOAD_COMPACT_BASE_MISSING],
+        body: Body::Open("asserted by its code offline (compact::tests::each_compact_refusal_carries_its_code); the walk needs a BigQuery compact cell: refuse twice, load the backfill, drop the buffer, and one wrong remedy"),
+    };
+    SabotageRefusalLoadEmptyRunUnsupported => {
+        matrix: Sabotage,
+        id: "refusal_load_empty_run_unsupported",
+        what: "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED: the newest run of a Snowflake full load exported 0 rows",
+        codes: &[codes::LOAD_EMPTY_RUN_UNSUPPORTED],
+        body: Body::Open("asserted by its code offline (snowflake::tests::each_snowflake_stop_before_the_copy_carries_its_code); the walk needs a Snowflake load cell: refuse twice, TRUNCATE by hand, and one wrong remedy"),
+    };
+    SabotageRefusalLoadRebaselineOverChanges => {
+        matrix: Sabotage,
+        id: "refusal_load_rebaseline_over_changes",
+        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES: a CDC re-baseline snapshot over a change log that already holds changes",
+        codes: &[codes::LOAD_REBASELINE_OVER_CHANGES],
+        body: Body::Open("asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a CDC load cell: refuse twice, TRUNCATE the change log, and one wrong remedy"),
+    };
+    SabotageRefusalLoadCdcPositionUnorderable => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_cdc_position_unorderable",
+        what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it",
+        codes: &[codes::LOAD_CDC_POSITION_UNORDERABLE],
+        body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_remedy_loads_it" }),
+    };
+    SabotageRefusalLoadRunNotLoadable => {
+        matrix: Sabotage,
+        id: "refusal_load_run_not_loadable",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        body: Body::Open("asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code, load::tests::each_whole_table_stop_carries_its_code); the walk needs a load cell over a prefix with a part removed: refuse twice, re-run the export, and one wrong remedy"),
+    };
+    SabotageRefusalLoadSourcesShared => {
+        matrix: Sabotage,
+        id: "refusal_load_sources_shared",
+        what: "RIVET_LOAD_SOURCES_SHARED: a prefix or target table shared by two exports or two sources",
+        codes: &[codes::LOAD_SOURCES_SHARED],
+        body: Body::Open("asserted by its code offline (reconcile::tests::each_reconcile_refusal_carries_its_code); the walk needs a load cell over two exports on one prefix: refuse twice, a prefix each, and one wrong remedy"),
+    };
+    SabotageRefusalLoadStagingObjectUnsafe => {
+        matrix: Sabotage,
+        id: "refusal_load_staging_object_unsafe",
+        what: "RIVET_LOAD_STAGING_OBJECT_UNSAFE: an object under the staging prefix a rivet export did not write",
+        codes: &[codes::LOAD_STAGING_OBJECT_UNSAFE],
+        body: Body::Open("asserted by its code offline (reconcile, partition_budget and load tests); the walk needs a load cell with a planted object: refuse twice, remove it, and one wrong remedy"),
+    };
+    SabotageRefusalLoadTableBusy => {
+        matrix: Sabotage,
+        id: "refusal_load_table_busy",
+        what: "RIVET_LOAD_TABLE_BUSY: another `rivet load` or `rivet compact` holds the table's lease",
+        codes: &[codes::LOAD_TABLE_BUSY],
+        body: Body::Open("asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); live on BigQuery (live_load_lease_keeper::a_second_load_beside_a_live_one_is_busy_and_retryable_then_loads): a second load beside a first stopped under its lease is refused by code with exit 2 on two cycles, writes nothing, and the same command loads once the first ends; not walked through the rig's refusal walk (one wrong remedy)"),
+    };
+    SabotageRefusalLoadKeyColumnLandsInexact => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_key_column_lands_inexact",
+        what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again",
+        codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
+        body: Body::External(External { file: "tests/live/live_load_key_admission.rs", test: "an_oracle_number_cursor_is_refused_into_clickhouse" }),
+    };
+    SabotageRefusalLoadTargetObjectConflict => {
+        matrix: Sabotage,
+        id: "refusal_load_target_object_conflict",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT: the warehouse object at the target name is not what the load writes (a view, another object, a table beside its change log)",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        body: Body::Open("asserted by its code offline (load::tests::each_whole_table_stop_carries_its_code and siblings); the walk needs a load cell: refuse twice, drop or rename the object, and one wrong remedy"),
+    };
+    SabotageCorruptKeysetRangeRows => {
+        matrix: Sabotage,
+        id: "corrupt_keyset_range_rows",
+        what: "the `keyset_range` rows of an unfinished parallel keyset run edited: the resume delivers the source or refuses",
+        codes: &[],
+        body: Body::OpenSource("not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows"),
+    };
+    SabotageTakeawaySourceSessionFull => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_full",
+        what: "every session of the login a live run (`mode: full`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionIncremental => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_incremental",
+        what: "every session of the login a live run (`mode: incremental`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionRange => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_range",
+        what: "every session of the login a live run (range-chunked, no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_range_checkpoint",
+        what: "every session of the login a live run (range-chunked, `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionKeyset => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_keyset",
+        what: "every session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionKeysetCheckpoint => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_keyset_checkpoint",
+        what: "every session of the login a live run (keyset (`chunk_by_key`), `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionCdc => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_cdc",
+        what: "the session of a live CDC stream killed on the server (walsender, binlog dump thread, capture reader, LogMiner session, change stream)",
+        codes: &[],
+        body: Body::OpenSource("not written: a bounded CDC run ends in milliseconds and `tuning.throttle_ms` does not slow a stream, so the cell needs a backlog that keeps the stream's session alive until it is killed, per engine"),
+    };
+    SabotageTakeawayDestinationReadOnlyRange => {
+        matrix: Sabotage,
+        id: "takeaway_destination_read_only_range",
+        what: "the local destination of a live run (range-chunked, no checkpoint) made read-only after its first part: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly", stem: "a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawayDestinationReadOnlyRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "takeaway_destination_read_only_range_checkpoint",
+        what: "the local destination of a live run (range-chunked, `chunk_checkpoint: true`) made read-only after its first part: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly", stem: "a_range_checkpoint_run_whose_destination_turns_read_only_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawayBucketRemovedS3 => {
+        matrix: Sabotage,
+        id: "takeaway_bucket_removed_s3",
+        what: "the s3 bucket of a live range-checkpoint run removed with everything in it once it holds an object, then created again empty: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_s3_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageTakeawayBucketRemovedGcs => {
+        matrix: Sabotage,
+        id: "takeaway_bucket_removed_gcs",
+        what: "the gcs bucket of a live range-checkpoint run removed with everything in it once it holds an object, then created again empty: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_gcs_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageTakeawayBucketRemovedAzure => {
+        matrix: Sabotage,
+        id: "takeaway_bucket_removed_azure",
+        what: "the azure bucket of a live range-checkpoint run removed with everything in it once it holds an object, then created again empty: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageTakeawayStateReadOnlyIncremental => {
+        matrix: Sabotage,
+        id: "takeaway_state_read_only_incremental",
+        what: "the SQLite state files of a live run (`mode: incremental`) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly", stem: "a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawayStateReadOnlyRange => {
+        matrix: Sabotage,
+        id: "takeaway_state_read_only_range",
+        what: "the SQLite state files of a live run (range-chunked, no checkpoint) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly", stem: "a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawayStateReadOnlyRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "takeaway_state_read_only_range_checkpoint",
+        what: "the SQLite state files of a live run (range-chunked, `chunk_checkpoint: true`) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly", stem: "a_range_checkpoint_run_whose_state_turns_read_only_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawayPostgresStateCutOff => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_cut_off",
+        what: "the Postgres state database of a live range-checkpoint run (a scratch database on the state server) closed to connections and its sessions ended, then opened again: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageTakeawaySelectRevoked => {
+        matrix: Sabotage,
+        id: "takeaway_select_revoked",
+        what: "the SELECT of the login a live range-checkpoint run reads as (a login the cell creates) revoked after its first part: the run delivers or fails loudly, every run without the privilege fails loudly, and with it granted back a run delivers the source and `validate` passes",
+        codes: &[],
+        gaps: &[
+            (SourceType::Mongo, "needs an auth-enabled MongoDB the cell may create a user on: the standalone on :27017 runs without access control, and the stand's auth instance (:27020) has one fixed read-only user"),
+            (SourceType::Oracle, "needs a least-privileged Oracle login under which the export's unqualified table still resolves to RIVET's (a logon trigger that sets CURRENT_SCHEMA); not written: no Oracle within reach of the machine this row was built on to read what the source's catalog probes do under such a login"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_whose_select_is_revoked_fails_loudly_and_recovers", stem: "a_run_whose_select_is_revoked_fails_loudly_and_recovers" }),
+    };
+    SabotageRefusalStateChunkCheckpointGone => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_chunk_checkpoint_gone",
+        what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal",
+        codes: &[codes::STATE_CHUNK_CHECKPOINT_GONE],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out", stem: "a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateLeaseLost => {
+        matrix: Sabotage,
+        id: "refusal_state_lease_lost",
+        what: "RIVET_STATE_LEASE_LOST: a PostgreSQL-state `rivet load` or `rivet compact` whose table lease stopped being its own (not renewed within the TTL, or taken by another holder) before the warehouse write",
+        codes: &[codes::STATE_LEASE_LOST],
+        body: Body::Open("refused by its code with the ledger row `refused` and no warehouse table, refused again as busy while the other holder is there, then loaded once that holder ends (the remedy the action names) in live_load_lease_keeper::a_load_whose_lease_is_taken_mid_load_writes_nothing_and_is_recorded_refused; not walked through the rig's refusal walk (one wrong remedy), and `rivet compact` has no cell"),
+    };
+    SabotageRefusalStateRunLeaseLost => {
+        matrix: Sabotage,
+        id: "refusal_state_run_lease_lost",
+        what: "RIVET_STATE_RUN_LEASE_LOST: a batch run stalled past its export lease TTL while another run took the export over stops as busy (exit 2) naming the code, publishes no manifest and no `_SUCCESS`, removes the parts it wrote, and the manifest the run that took over left names only parts that exist",
+        codes: &[codes::STATE_RUN_LEASE_LOST],
+        body: Body::Open("refused by its code with exit 2 and no manifest of its own, the manifest of the run that took the export over naming only parts that exist and the destination holding every source id once, in property_no_debris_after_stop_published::a_run_that_lost_its_lease_publishes_nothing_and_keeps_the_manifest_whole_postgres, and for a stall inside the --reconcile count, after the first lease check, in property_no_debris_after_stop_published::a_lease_lost_while_the_run_counts_its_source_publishes_nothing_postgres; not walked through the rig's refusal walk (a rerun of a snapshot delivers the rows again by design, so the walk's remedy step is not graded)"),
+    };
+    SabotageRefusalStateRunInProgress => {
+        matrix: Sabotage,
+        id: "refusal_state_run_in_progress",
+        what: "RIVET_STATE_RUN_IN_PROGRESS: `state reset` beside a live checkpointed run of the export; refused twice, `state reset-chunks` beside it is refused too and `--stuck-checkpoints` leaves its checkpoint, then `wait for it to finish` and (a second live run) `stop that process` each let the reset through, and a run then delivers the source",
+        codes: &[codes::STATE_RUN_IN_PROGRESS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_state_reset_beside_a_live_run_is_refused_and_walked_out", stem: "a_state_reset_beside_a_live_run_is_refused_and_walked_out" }),
+    };
+    SabotageResetChunksOtherSourceBesideLiveRun => {
+        matrix: Sabotage,
+        id: "reset_chunks_other_source_beside_live_run",
+        what: "`state reset-chunks` and `--stuck-checkpoints` from a config of the same export name on another source, beside a live checkpointed run: both answer without removing a chunk run or task, and the run delivers every row (RIVET_STATE_CHUNK_CHECKPOINT_GONE is not reached)",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_reset_live_run.rs", body: "a_reset_from_another_source_leaves_the_live_runs_checkpoint", stem: "a_reset_from_another_source_leaves_the_live_runs_checkpoint" }),
+    };
+    SabotageResetChunksUnresolvedSourceBesideLiveRun => {
+        matrix: Sabotage,
+        id: "reset_chunks_unresolved_source_beside_live_run",
+        what: "`state reset-chunks` and `--stuck-checkpoints` from the run's own config with its `url_env` unset, beside a live checkpointed run: both stop by code (RIVET_CONFIG_SECRET_UNSET) naming the unresolved source, nothing is removed, and the run delivers every row",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_reset_live_run.rs", body: "a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint", stem: "a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint" }),
+    };
+    SabotageRefusalStateUpgradeBesideLiveRun => {
+        matrix: Sabotage,
+        id: "refusal_state_upgrade_beside_live_run",
+        what: "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN: this build runs an export beside a run of the previous release paused under its run lease on the SQLite state of its older schema; refused with the schema unchanged and the previous release then runs again and delivers; beside a lease file the cell holds it is refused twice, `rivet state reset` is refused the same way, and `Stop or wait for that run of the older release, then run again` (the cell lets go) migrates the state and delivers the source",
+        codes: &[codes::STATE_UPGRADE_BESIDE_LIVE_RUN],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_sqlite_state_postgres" }),
+    };
+    SabotageRefusalStateLockTimeout => {
+        matrix: Sabotage,
+        id: "refusal_state_lock_timeout",
+        what: "RIVET_STATE_LOCK_TIMEOUT: `state reset --lock-wait 2` beside a live checkpointed run of the export; it waits, names the holder, and stops by code twice, the same wait again stops again, and `give --lock-wait more seconds` takes the lease once the run ends, then a run delivers the source",
+        codes: &[codes::STATE_LOCK_TIMEOUT],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out", stem: "a_state_reset_waiting_beside_a_live_run_times_out_and_is_walked_out" }),
+    };
+    SabotageBesideRunIncremental => {
+        matrix: Sabotage,
+        id: "beside_run_incremental",
+        what: "a second `rivet run` beside a live one of the same export (`mode: incremental`): each delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_second_incremental_run_beside_a_live_one_delivers_or_refuses", stem: "a_second_incremental_run_beside_a_live_one_delivers_or_refuses" }),
+    };
+    SabotageBesideRunRange => {
+        matrix: Sabotage,
+        id: "beside_run_range",
+        what: "a second `rivet run` beside a live one of the same export (range-chunked, no checkpoint): each delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        gaps: &[
+            (SourceType::Oracle, "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_second_range_run_beside_a_live_one_delivers_or_refuses", stem: "a_second_range_run_beside_a_live_one_delivers_or_refuses" }),
+    };
+    SabotageBesideRunKeyset => {
+        matrix: Sabotage,
+        id: "beside_run_keyset",
+        what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), no checkpoint): each delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        gaps: &[
+            (SourceType::Oracle, "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_second_keyset_run_beside_a_live_one_delivers_or_refuses", stem: "a_second_keyset_run_beside_a_live_one_delivers_or_refuses" }),
+    };
+    SabotageBesideRunKeysetCheckpoint => {
+        matrix: Sabotage,
+        id: "beside_run_keyset_checkpoint",
+        what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), `chunk_checkpoint: true`): each delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        gaps: &[
+            (SourceType::Oracle, "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses", stem: "a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses" }),
+    };
+    SabotageBesideRunSameInstant => {
+        matrix: Sabotage,
+        id: "beside_run_same_instant",
+        what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. MongoDB has the row beside_run_same_instant_parallel_reader, one run of the parallel reader and the name only: its export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "incremental_runs_started_together_each_declare_their_own_part", stem: "incremental_runs_started_together_each_declare_their_own_part" }),
+    };
+    SabotageBesideRunSameInstantParallelReader => {
+        matrix: Sabotage,
+        id: "beside_run_same_instant_parallel_reader",
+        what: "every part a run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "parallel_parts_are_named_after_their_run_mongo" }),
+    };
+    SabotageBesideRunCdc => {
+        matrix: Sabotage,
+        id: "beside_run_cdc",
+        what: "a second `rivet run` beside a live one of the same CDC stream",
+        codes: &[],
+        body: Body::OpenSource("not written: two bounded runs of one stream overlap only with a backlog that keeps the first alive, the same fixture takeaway_source_session_cdc needs"),
+    };
+    SabotageBesideStateReset => {
+        matrix: Sabotage,
+        id: "beside_state_reset",
+        what: "`rivet state reset` and `rivet state reset-chunks` beside a live incremental run that continues a stored cursor (no run lease): each delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_state_reset_beside_a_live_incremental_run_delivers_or_refuses", stem: "a_state_reset_beside_a_live_incremental_run_delivers_or_refuses" }),
+    };
+    SabotageBesideLeaseFileRemoved => {
+        matrix: Sabotage,
+        id: "beside_lease_file_removed",
+        what: "the lease file of a live checkpointed run deleted beside it (SQLite state), then `rivet state reset`: the reset and the live run each deliver or refuse by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_deleted_lease_file_beside_a_live_run_delivers_or_refuses", stem: "a_deleted_lease_file_beside_a_live_run_delivers_or_refuses" }),
+    };
+    SabotageBesideValidate => {
+        matrix: Sabotage,
+        id: "beside_validate",
+        what: "`rivet validate` beside a live range-checkpoint run: it passes or fails verification loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        gaps: &[
+            (SourceType::Mongo, "not written for MongoDB: the generator stages a SQL range-checkpoint export"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "validate_beside_a_live_run_delivers_or_fails_loudly", stem: "validate_beside_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageBesideReconcile => {
+        matrix: Sabotage,
+        id: "beside_reconcile",
+        what: "`rivet reconcile` beside a live range-checkpoint run: it reports or fails loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "reconcile_beside_a_live_run_delivers_or_fails_loudly", stem: "reconcile_beside_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageBesideRepair => {
+        matrix: Sabotage,
+        id: "beside_repair",
+        what: "`rivet repair --execute` beside a live range-checkpoint run: it repairs or fails loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        gaps: &[
+            (SourceType::Oracle, "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "repair_beside_a_live_run_delivers_or_fails_loudly", stem: "repair_beside_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageBesideLoad => {
+        matrix: Sabotage,
+        id: "beside_load",
+        what: "`rivet load` beside a live run of the export it loads",
+        codes: &[],
+        body: Body::Open("not written: `rivet load` beside a live run needs a `load:` block and a warehouse the cell may write (ClickHouse on the stand, or BigQuery); the load reads the manifest the run is about to replace"),
+    };
+    SabotageCorruptChunkTaskMarkedCompletedResume => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_task_marked_completed_resume",
+        what: "an unfinished range-chunk run whose pending task is marked `completed` in chunk_task, continued with `rivet run --resume`: it delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "run_resume_over_a_task_marked_completed_delivers_or_refuses", stem: "run_resume_over_a_task_marked_completed_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkTaskBoundsResume => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_task_bounds_resume",
+        what: "an unfinished range-chunk run whose pending task has a lowered upper bound (a hole between two tasks), continued with `rivet run --resume`: it delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "run_resume_over_edited_task_bounds_delivers_or_refuses", stem: "run_resume_over_edited_task_bounds_delivers_or_refuses" }),
+    };
+    SabotageCorruptChunkTasksDeletedResume => {
+        matrix: Sabotage,
+        id: "corrupt_chunk_tasks_deleted_resume",
+        what: "an unfinished range-chunk run whose chunk_task rows are deleted, chunk_run kept, continued with `rivet run --resume`: it delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "run_resume_over_deleted_tasks_delivers_or_refuses", stem: "run_resume_over_deleted_tasks_delivers_or_refuses" }),
+    };
+    SabotageCorruptCommittedPartTruncatedResume => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_truncated_resume",
+        what: "an unfinished range-chunk run one of whose committed parts is cut in half, continued with `rivet run --resume`: it delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "run_resume_over_a_truncated_committed_part_delivers_or_refuses", stem: "run_resume_over_a_truncated_committed_part_delivers_or_refuses" }),
+    };
+    SabotageCorruptCommittedPartReplacedResume => {
+        matrix: Sabotage,
+        id: "corrupt_committed_part_replaced_resume",
+        what: "an unfinished range-chunk run one of whose committed parts is replaced by its sibling's bytes, continued with `rivet run --resume`: it delivers the source or refuses",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "run_resume_over_a_replaced_committed_part_delivers_or_refuses", stem: "run_resume_over_a_replaced_committed_part_delivers_or_refuses" }),
+    };
+    SabotageCorruptStagedPartSnowflakeFullLoad => {
+        matrix: Sabotage,
+        id: "corrupt_staged_part_snowflake_full_load",
+        what: "a Snowflake full load over a run whose staged part is unreadable: the COPY fails, the table keeps the rows the last load landed (read through DuckDB's snowflake extension) and no staging table is left; the next export and load land the source. The load never reads the source engine, so a PostgreSQL and a MySQL source carry its one code path",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_snowflake_load.rs", test: "snowflake_full_load_that_fails_keeps_the_last_table" }),
+    };
+    SabotageCorruptStagedPartSnowflakeFullLoadMysql => {
+        matrix: Sabotage,
+        id: "corrupt_staged_part_snowflake_full_load_mysql",
+        what: "the condition of row `corrupt_staged_part_snowflake_full_load` over a MySQL source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_snowflake_load.rs", test: "snowflake_full_load_of_a_mysql_table_that_fails_keeps_the_last_table" }),
+    };
+    SabotageKillFull => {
+        matrix: Sabotage,
+        id: "kill_full",
+        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_run_killed_at_each_point_recovers", stem: "a_full_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillIncremental => {
+        matrix: Sabotage,
+        id: "kill_incremental",
+        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_killed_at_each_point_recovers", stem: "a_incremental_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillRange => {
+        matrix: Sabotage,
+        id: "kill_range",
+        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_killed_at_each_point_recovers", stem: "a_range_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "kill_range_checkpoint",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillRangeCheckpointParallel => {
+        matrix: Sabotage,
+        id: "kill_range_checkpoint_parallel",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillKeyset => {
+        matrix: Sabotage,
+        id: "kill_keyset",
+        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_killed_at_each_point_recovers", stem: "a_keyset_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillKeysetCheckpoint => {
+        matrix: Sabotage,
+        id: "kill_keyset_checkpoint",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillKeysetCheckpointParallel => {
+        matrix: Sabotage,
+        id: "kill_keyset_checkpoint_parallel",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        codes: &[],
+        needs: STRATEGIES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers" }),
+    };
+    SabotageKillThenSourceGrowsRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_range_checkpoint",
+        what: "a checkpointed run (range-chunked) killed at `after_chunk_complete:2`, then three more source rows: the next run plans the keys past the stored plan and delivers the source as it is now, every id declared once, and the export validates",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source", stem: "a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source" }),
+    };
+    SabotageKillThenSourceGrowsRangeCheckpointResume => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_range_checkpoint_resume",
+        what: "the same crash and growth, continued with `rivet run --resume`: it delivers the source as it is now, every id declared once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source", stem: "a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source" }),
+    };
+    SabotageKillThenSourceGrowsRangeCheckpointParallel => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_range_checkpoint_parallel",
+        what: "a checkpointed run (range-chunked, `parallel: 2`) killed at `after_chunk_complete:2`, then three more source rows: the next run plans the keys past the stored plan and delivers the source as it is now, every id declared once, and the export validates",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source", stem: "a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source" }),
+    };
+    SabotageKillThenSourceGrowsRangeCheckpointParallelResume => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_range_checkpoint_parallel_resume",
+        what: "the same crash and growth under `parallel: 2`, continued with `rivet run --resume`: it delivers the source as it is now, every id declared once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source", stem: "a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source" }),
+    };
+    SabotageKillThenSourceGrowsKeysetCheckpoint => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_keyset_checkpoint",
+        what: "a checkpointed run (keyset) killed at `after_keyset_page:2`, then three more source rows: the next run delivers the source as it is now, every id declared once, and the export validates",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source", stem: "a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source" }),
+    };
+    SabotageKillThenSourceGrowsKeysetCheckpointParallel => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_keyset_checkpoint_parallel",
+        what: "a checkpointed run (keyset, `parallel: 2`) killed when its last key range committed (`keyset_parallel_range_committed:1`), then three more source rows: the next run reads past the highest key that range recorded and delivers the source as it is now, every id declared once",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source", stem: "a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source" }),
+    };
+    SabotageKillThenSourceGrowsKeysetCheckpointParallelNoRecordedTop => {
+        matrix: Sabotage,
+        id: "kill_then_source_grows_keyset_checkpoint_parallel_no_recorded_top",
+        what: "the same crash and growth over ranges that recorded no highest key (`keyset_range.max_key` NULL, as a state written before the key was recorded): the next run reads the committed last range again, declares none of its parts twice, and delivers the source as it is now",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source", stem: "a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source" }),
+    };
+    SabotageKillThenSourceFillsEmptyRangeCheckpoint => {
+        matrix: Sabotage,
+        id: "kill_then_source_fills_empty_range_checkpoint",
+        what: "a range-checkpoint run of an empty table killed after its one task completed (`after_chunk_complete:0`), then 40 source rows: the next run, which holds no part, is planned again and delivers the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source", stem: "a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source" }),
+    };
+    SabotageKillThenSourceFillsEmptyRangeCheckpointResume => {
+        matrix: Sabotage,
+        id: "kill_then_source_fills_empty_range_checkpoint_resume",
+        what: "the same crash over an empty table that then fills, continued with `rivet run --resume`: it delivers the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source", stem: "a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source" }),
+    };
+    SabotageKillChunkRunOpenFails => {
+        matrix: Sabotage,
+        id: "kill_chunk_run_open_fails",
+        what: "the first `chunk_task` insert of a new chunk run fails (a trigger in the SQLite state; the run and its tasks are one transaction, crates/rivet-state/src/state/checkpoint.rs `open_chunk_run`): the run fails loudly twice and leaves no unfinished chunk run, and with the trigger dropped a run delivers the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers", stem: "a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers" }),
+    };
+    SabotageKillStateReset => {
+        matrix: Sabotage,
+        id: "kill_state_reset",
+        what: "the process killed inside `rivet state reset`",
+        codes: &[],
+        body: Body::Open("not written: `state reset` ends in milliseconds and has no named point (crates/rivet-core/src/test_hook.rs), so a kill between two of its statements cannot be placed from outside rivet; a cell needs a hook point there or a state backend that stalls one statement (a row lock on a scratch Postgres state)"),
+    };
+    SabotageKillRepair => {
+        matrix: Sabotage,
+        id: "kill_repair",
+        what: "the process killed inside `rivet repair --execute`",
+        codes: &[],
+        body: Body::Open("not written: needs a mismatched chunk for `repair` to re-export and a kill between its part and its ledger update; `repair` has no named point of its own (the chunk runner's `after_chunk_file` does not fire under it)"),
+    };
+    SabotageKillLoad => {
+        matrix: Sabotage,
+        id: "kill_load",
+        what: "the process killed at each named point of `rivet load` (ClickHouse full load; cited from tests/live/live_clickhouse_load.rs)",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_full_load_killed_at_each_fault_point_re_runs_to_the_source" }),
+    };
+    SabotageRefusalStateCursorDestinationMismatch => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_destination_mismatch",
+        what: "RIVET_STATE_CURSOR_DESTINATION_MISMATCH: `destination.path` edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export); the destination restored continues and `state reset` delivers the source where the config points now, `state reset-chunks` and `state accept` leave the refusal",
+        codes: &[codes::STATE_CURSOR_DESTINATION_MISMATCH],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out", stem: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCursorSourceRespelled => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_cursor_source_respelled",
+        what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalPlanArtifactStale => {
+        matrix: Sabotage,
+        id: "refusal_plan_artifact_stale",
+        what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`",
+        codes: &[codes::PLAN_ARTIFACT_STALE],
+        body: Body::Open("asserted by its code offline (apply_cmd: stale_error_without_force_is_rejected, cursor_drift_detected_no_prior_state); the walk needs a plan cell: refuse twice, `rivet plan` again, and `--force` as the second remedy"),
+    };
+    SabotageRefusalPlanChunkKeyNull => {
+        matrix: Sabotage,
+        id: "refusal_plan_chunk_key_null",
+        what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop",
+        codes: &[codes::PLAN_CHUNK_KEY_NULL],
+        body: Body::Open("asserted by its code offline (detect: null_keyed_rows_in_integer_range_bail_not_silently_dropped); the walk needs a chunked cell with a NULL key: refuse twice, a NOT NULL column, a `WHERE col IS NOT NULL` query, `mode: full`, and one wrong remedy"),
+    };
+    SabotageRefusalPlanCursorNullable => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_plan_cursor_nullable",
+        what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again",
+        codes: &[codes::PLAN_CURSOR_NULLABLE],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "nullable_cursor_is_refused", stem: "nullable_cursor_is_refused" }),
+    };
+    SabotageRefusalPlanCursorTypeUnsupported => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_plan_cursor_type_unsupported",
+        what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)",
+        codes: &[codes::PLAN_CURSOR_TYPE_UNSUPPORTED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "unrenderable_cursor_is_refused", stem: "unrenderable_cursor_is_refused" }),
+    };
+    SabotageRefusalSourceKeysetKeyCoarse => {
+        matrix: Sabotage,
+        id: "refusal_source_keyset_key_coarse",
+        what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
+        codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
+        body: Body::Open("asserted by its code offline (keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a keyset cell on a sub-microsecond key: refuse twice, a cast in a curated query, a unique integer key, and one wrong remedy"),
+    };
+    SabotageRefusalStateChunkRunUnfinished => {
+        matrix: Sabotage,
+        id: "refusal_state_chunk_run_unfinished",
+        what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export",
+        codes: &[codes::STATE_CHUNK_RUN_UNFINISHED],
+        body: Body::Open("asserted by its code offline (chunked: an_unfinished_chunk_run_is_refused_by_code_raced_or_not); the walk needs a chunked cell crashed mid-run: refuse twice, `--resume`, `rivet state reset-chunks`, and one wrong remedy"),
+    };
+    SabotageRefusalDestCommittedPartGone => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_dest_committed_part_gone",
+        what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes",
+        codes: &[codes::DEST_COMMITTED_PART_GONE],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_operator_contract.rs", body: "resume_over_a_finished_export_with_a_gone_part_is_refused", stem: "resume_over_a_finished_export_with_a_gone_part_is_refused" }),
+    };
+    SabotageRefusalDestControlArtifactInvalid => {
+        matrix: Sabotage,
+        id: "refusal_dest_control_artifact_invalid",
+        what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap",
+        codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
+        body: Body::Open("asserted by its code offline (validate_manifest: read_capped_boundary_is_exact; repair_cmd: a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code); the walk needs a cell with a damaged manifest.json: refuse twice, restore it, remove it, and one wrong remedy"),
+    };
+    SabotageRefusalSourceKeysetKeyUnordered => {
+        matrix: Sabotage,
+        id: "refusal_source_keyset_key_unordered",
+        what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`",
+        codes: &[codes::SOURCE_KEYSET_KEY_UNORDERED],
+        body: Body::Open("asserted by its code offline (mongo: an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code); the walk needs a collection seeded with two `_id` types under `page_size`: refuse twice, drop `page_size` and `parallel`, normalise `_id`, and one wrong remedy"),
+    };
+    SabotageRefusalSourceIdTypesMixed => {
+        matrix: Sabotage,
+        id: "refusal_source_id_types_mixed",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
+        codes: &[codes::SOURCE_ID_TYPES_MIXED],
+        body: Body::Open("asserted by its code and exit class on a live stand (live_clickhouse_load: a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write, a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type, a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes, and the default-`pk` siblings a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write, a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type, a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes); the walk with its remedies needs a rig cell: refuse twice, load with `mode: full`, and one wrong remedy"),
+    };
+    SabotageRefusalInitCdcNameTaken => {
+        matrix: Sabotage,
+        id: "refusal_init_cdc_name_taken",
+        what: "RIVET_INIT_CDC_NAME_TAKEN: `rivet init -o` for a CDC table whose checkpoint already exists (the config that wrote it moved aside) or whose checkpoint or destination another config in the directory names; refused twice writing nothing, `-o <other>.yaml` writes a scaffold that runs",
+        codes: &[codes::INIT_CDC_NAME_TAKEN],
+        body: Body::Open("walked by the plain CLI cell init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql (init has no rig, so it cannot enter through refuses_twice_and_walks_out) and asserted offline by lib:a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused"),
+    };
+    SabotageRefusalInitNothingExportable => {
+        matrix: Sabotage,
+        id: "refusal_init_nothing_exportable",
+        what: "RIVET_INIT_NOTHING_EXPORTABLE: `rivet init` whose scaffold leaves out every table it found (a CDC init of tables whose names fail the `table:` identifier gate on any engine, an Oracle CDC init of tables LogMiner cannot mine, or a MongoDB init of collections that fail the gate, one table or a schema); refused writing nothing, naming each table and its reason, and another `--mode` (or `--include` of a table it can export) writes a scaffold that runs",
+        codes: &[codes::INIT_NOTHING_EXPORTABLE],
+        body: Body::OpenSource("init has no rig, so no cell walks it: a CDC init of only gate-refused names (a hyphen, a leading digit, a space) is asserted offline by lib:a_cdc_scaffold_leaves_out_a_name_the_table_gate_refuses_on_every_engine (MySQL also by lib:whole_db_cdc_on_mysql_of_only_ungated_tables_leaves_every_one_out_and_is_refused); plain CLI cells walk it on MongoDB (init_mongo_of_only_ungated_collections_is_refused_writing_nothing and its --mode cdc twin) and on Oracle"),
+    };
+    SabotageRefusalInitConfigExists => {
+        matrix: Sabotage,
+        id: "refusal_init_config_exists",
+        what: "RIVET_INIT_CONFIG_EXISTS: `rivet init -o <path>` over a config already at the path; the scaffold is written only beside it (`-o <new-path>`) or after the old one is moved aside",
+        codes: &[codes::INIT_CONFIG_EXISTS],
+        body: Body::Open("asserted by its code offline (init: init_stops_carry_their_codes); the walk needs an init cell: refuse twice, move the config aside, `-o <new-path>` as the second remedy, and one wrong remedy"),
+    };
+    SabotageRefusalDestPrefixModeMismatch => {
+        matrix: Sabotage,
+        id: "refusal_dest_prefix_mode_mismatch",
+        what: "RIVET_DEST_PREFIX_MODE_MISMATCH: an export whose destination prefix already holds a manifest of the other mode (a batch export over a CDC prefix, or the reverse); the export runs only from its own prefix",
+        codes: &[codes::DEST_PREFIX_MODE_MISMATCH],
+        body: Body::Open("asserted by its code offline (manifest: cross_shape_overwrite_is_refused_same_shape_allowed); the walk needs a run cell: refuse twice, point the export at its own prefix, and one wrong remedy"),
+    };
+    SabotageRefusalDestPrefixForeignExport => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_dest_prefix_foreign_export",
+        what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export",
+        codes: &[codes::DEST_PREFIX_FOREIGN_EXPORT],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_operator_contract.rs", body: "resume_over_another_exports_prefix_is_refused", stem: "resume_over_another_exports_prefix_is_refused" }),
+    };
+    SabotageRefusalLoadSplitGenerationsMixed => {
+        matrix: Sabotage,
+        id: "refusal_load_split_generations_mixed",
+        what: "RIVET_LOAD_SPLIT_GENERATIONS_MIXED: a Full load over a `--pool --split` prefix whose parts span more than one split generation (a plain snapshot beside split units, two bottom or top windows, or interior bounds that do not tile); the load runs only from a fresh prefix or after the stale generation is cleared",
+        codes: &[codes::LOAD_SPLIT_GENERATIONS_MIXED],
+        body: Body::Open("asserted by its code offline (manifest/census: ensure_single_generation_refuses_a_mixed_and_a_non_tiling_selection); the walk needs a split-run-then-load cell: refuse twice, load from a fresh prefix, clear the stale generation as the second remedy, and one wrong remedy"),
+    };
+    SabotageRefusalLoadSpecMissing => {
+        matrix: Sabotage,
+        id: "refusal_load_spec_missing",
+        what: "RIVET_LOAD_SPEC_MISSING: `rivet load` for an export whose column types no run recorded in the state DB; the load runs only after `rivet run` for that export",
+        codes: &[codes::LOAD_SPEC_MISSING],
+        body: Body::Open("asserted by its code offline (preflight: an_unknown_target_and_an_export_with_no_recorded_spec_are_refused_by_code); the walk needs a load cell over a state DB with no spec: refuse twice, `rivet run` the export, and one wrong remedy"),
+    };
+    SabotageEditDestinationPathCursorStoredBeforeDestinationsWereRecorded => {
+        matrix: Sabotage,
+        id: "edit_destination_path_cursor_stored_before_destinations_were_recorded",
+        what: "a cursor (incremental; MongoDB `resume`) whose row holds no destination (`export_state.destination` NULL, as rivet 0.31 and earlier wrote it): a run with the config unchanged continues and records where it delivers, and a destination moved after that is refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination", stem: "a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination" }),
+    };
+    SabotageEditDestinationPathUnfinishedCheckpoint => {
+        matrix: Sabotage,
+        id: "edit_destination_path_unfinished_checkpoint",
+        what: "`destination.path` edited between two runs with no reset, an unfinished range-checkpoint run: the run delivers the source, every source id declared once where the config now points, and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_run_whose_destination_path_is_edited_delivers_the_source", stem: "an_unfinished_run_whose_destination_path_is_edited_delivers_the_source" }),
+    };
+    SabotageEditFormatIncremental => {
+        matrix: Sabotage,
+        id: "edit_format_incremental",
+        what: "`format` (parquet to csv) edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export): refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); the format restored continues, `state reset` over the emptied destination delivers the source as csv, `state reset-chunks` and `state accept` leave the refusal",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_format_is_edited_is_refused_and_walked_out", stem: "an_incremental_export_whose_format_is_edited_is_refused_and_walked_out" }),
+    };
+    SabotageEditFormatUnfinishedCheckpoint => {
+        matrix: Sabotage,
+        id: "edit_format_unfinished_checkpoint",
+        what: "`format` (parquet to csv) edited between two runs with no reset, an unfinished range-checkpoint run whose parts are parquet: refused twice (RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH); the format restored finishes the run, `state reset-chunks` starts a full pass as csv, `state reset` and `rivet run --resume` leave the refusal",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out", stem: "an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out" }),
+    };
+    SabotageEditFormatUnfinishedCheckpointRefusedTwice => {
+        matrix: Sabotage,
+        id: "edit_format_unfinished_checkpoint_refused_twice",
+        what: "the same edit under an unfinished range-checkpoint run, refused twice and nothing walked: the cell a Postgres state grades whole (a walk of more than one remedy applies its first only there)",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_run_whose_format_is_edited_is_refused_twice", stem: "an_unfinished_run_whose_format_is_edited_is_refused_twice" }),
+    };
+    SabotageEditCompressionIncremental => {
+        matrix: Sabotage,
+        id: "edit_compression_incremental",
+        what: "`compression` (the default to gzip) edited between two runs with no reset, an incremental export that ran once and has three new source rows: the run continues, every source id declared once, and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_compression_is_edited_delivers_the_source", stem: "an_incremental_export_whose_compression_is_edited_delivers_the_source" }),
+    };
+    SabotageEditDestinationStore => {
+        matrix: Sabotage,
+        id: "edit_destination_store",
+        what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres" }),
+    };
+    SabotageVersionsNewThenOld => {
+        matrix: Sabotage,
+        id: "versions_new_then_old",
+        what: "this build runs an export, then the previous release (`RIVET_PREV_RELEASE_BIN`, through `Rig::as_previous_release`) runs it on the same state and prefix: the old binary delivers the source or refuses by code, and this build then delivers the source and `validate` passes; SQLite state, and a scratch database of the cell's own when the pass grades Postgres state",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "the_previous_release_after_this_build_delivers_or_refuses", stem: "the_previous_release_after_this_build_delivers_or_refuses" }),
+    };
+    SabotageVersionsTakeTurns => {
+        matrix: Sabotage,
+        id: "versions_take_turns",
+        what: "the previous release and this build take turns on one export (old, new, old, new; a job still pinned old during a rolling upgrade), the source growing between turns: the old binary delivers first, each later turn delivers the source or refuses by code, and this build delivers last",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "the_two_releases_taking_turns_deliver_or_refuse", stem: "the_two_releases_taking_turns_deliver_or_refuse" }),
+    };
+    SabotageVersionsNewBesideLiveOld => {
+        matrix: Sabotage,
+        id: "versions_new_beside_live_old",
+        what: "this build starts 700 ms into a live incremental run of the previous release, on a state the old binary created: each delivers or refuses by code, and this build then delivers the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses", stem: "this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses" }),
+    };
+    SabotageVersionsOldAgainAfterNewRefusedBesideIt => {
+        matrix: Sabotage,
+        id: "versions_old_again_after_new_refused_beside_it",
+        what: "the previous release holds its run lease, paused after its first fetch, on a Postgres state of its older schema (a database of the cell's own) while this build runs the export: this build stops by RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN with the schema unchanged, the paused run delivers, the previous release runs again on that state and delivers (no RIVET_STATE_SCHEMA_NEWER); beside a `state_lease` row the cell holds the refusal is walked out of: refused twice, `rivet state reset` refused the same way, and `give --lock-wait the seconds it needs` waits for the row to go, migrates the state and delivers, then this build delivers again",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "the_previous_release_runs_again_after_this_build_was_refused_beside_it_on_postgres_state_postgres" }),
+    };
+    SabotageExhaustDestinationVolumeFull => {
+        matrix: Sabotage,
+        id: "exhaust_destination_volume_full",
+        what: "the volume under the local destination of a live run filled once the run has committed a part (`TinyVolume`: a 4 MB disk image of the cell's own): the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly", stem: "a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly" }),
+    };
+    SabotageExhaustStateVolumeFull => {
+        matrix: Sabotage,
+        id: "exhaust_state_volume_full",
+        what: "the volume under the SQLite state of a live run filled once the run has committed a part: the run delivers or fails loudly, so does every run while it is full, and with the space back a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_whose_state_volume_fills_up_delivers_or_fails_loudly", stem: "a_run_whose_state_volume_fills_up_delivers_or_fails_loudly" }),
+    };
+    SabotageCrashRunningRowsClosed => {
+        matrix: Sabotage,
+        id: "crash_running_rows_closed",
+        what: "a run that resumes nothing (`mode: full`) crashed after its part (`RIVET_TEST_PANIC_AT=after_file_write`) leaves its `running` rows; the next run, holding the export's run lease, closes them `interrupted` in run_status and export_metrics and delivers the source",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_crashed_runs_rows_are_closed_by_the_next", stem: "a_crashed_runs_rows_are_closed_by_the_next" }),
+    };
+    SabotageExhaustOpenFiles => {
+        matrix: Sabotage,
+        id: "exhaust_open_files",
+        what: "every run capped at 8 open files (`RLIMIT_NOFILE`, `Rig::open_files`) fails loudly, never by a crash, and a run without the cap then delivers the source and `validate` passes; the cells of the other engines run on the SQLite state, since a Postgres state puts the PostgreSQL client, the open defect of the postgres cell, into every run",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers", stem: "a_run_out_of_file_descriptors_fails_loudly_and_the_next_delivers" }),
+    };
+    SabotageExhaustMemoryCap => {
+        matrix: Sabotage,
+        id: "exhaust_memory_cap",
+        what: "a run under a memory cap below what its batches need",
+        codes: &[],
+        body: Body::OpenSource("not written: the stand cannot cap a run's memory from outside rivet. macOS refuses a lower RLIMIT_AS, RLIMIT_DATA and RLIMIT_RSS (measured: `setrlimit` answers `current limit exceeds maximum limit` for each), so a cell needs a Linux cgroup (a container of its own per run)"),
+    };
+    SabotageDdlColumnDropped => {
+        matrix: Sabotage,
+        id: "ddl_column_dropped",
+        what: "a column dropped from the table (MongoDB: a field unset in every document) of a live range-checkpoint run once it has committed a part, the statement back before the run ends: the run delivers or fails loudly, and a run then delivers the source as it is now and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_column_dropped_under_a_live_run_delivers_or_fails_loudly", stem: "a_column_dropped_under_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageDdlColumnRetyped => {
+        matrix: Sabotage,
+        id: "ddl_column_retyped",
+        what: "a column of the table of a live range-checkpoint run retyped (INT to text; MongoDB: a field of every document, text to INT) once it has committed a part; Oracle refuses that change on a column that holds values (ORA-01439), so its run meets the refused statement: the run delivers or fails loudly, and a run then delivers the source as it is now and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_column_retyped_under_a_live_run_delivers_or_fails_loudly", stem: "a_column_retyped_under_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageDdlTableDropped => {
+        matrix: Sabotage,
+        id: "ddl_table_dropped",
+        what: "the table (MongoDB: the collection) of a live range-checkpoint run dropped once it has committed a part: the run delivers or fails loudly, every run of the dropped table fails loudly, and with the table there again holding the rows it held a run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_table_dropped_under_a_live_run_delivers_or_fails_loudly", stem: "a_table_dropped_under_a_live_run_delivers_or_fails_loudly" }),
+    };
+    SabotageDdlTableDroppedAfterDelivery => {
+        matrix: Sabotage,
+        id: "ddl_table_dropped_after_delivery",
+        what: "the collection of a MongoDB export dropped only after its run delivered and exited 0 (a run that cannot be paced): the run is graded against the collection put back with the documents it held, never against the one that is gone",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_dropped_after_its_run_delivered_is_graded_against_it_put_back_mongo" }),
+    };
+    SabotageDdlTableDroppedBeforeAKeysetPage => {
+        matrix: Sabotage,
+        id: "ddl_table_dropped_before_a_keyset_page",
+        what: "the collection of a MongoDB export dropped while a wire proxy holds a later keyset page (the find then returns 0 documents with no error): the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the drop, leaves the marker and manifests of the run before it as they were, and with the collection put back a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_dropped_before_a_keyset_page_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableDroppedBeforeAFullScan => {
+        matrix: Sabotage,
+        id: "ddl_table_dropped_before_a_full_scan",
+        what: "the collection of a MongoDB export dropped while a wire proxy holds its full-scan find: the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the drop, leaves the marker and manifests of the run before it as they were, and with the collection put back a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_dropped_before_a_full_scan_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableDroppedBeforeAnIdRangeRead => {
+        matrix: Sabotage,
+        id: "ddl_table_dropped_before_an_id_range_read",
+        what: "the collection of a parallel MongoDB export dropped while a wire proxy holds every worker's `_id`-range find: the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the drop, leaves the marker and manifests of the run before it as they were, and with the collection put back a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableCreatedAgainUnderAKeysetPage => {
+        matrix: Sabotage,
+        id: "ddl_table_created_again_under_a_keyset_page",
+        what: "a MongoDB keyset export whose collection is dropped and created again with the same documents (a new UUID) while a wire proxy holds a later page: the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the change although the page returned documents",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_created_again_under_a_later_keyset_page_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableCreatedAgainUnderAFullScan => {
+        matrix: Sabotage,
+        id: "ddl_table_created_again_under_a_full_scan",
+        what: "a MongoDB full-scan export whose collection is dropped and created again with the same documents while a wire proxy holds the find: the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the change, leaves the previous marker and manifests as they were",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_created_again_under_a_full_scan_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableCreatedAgainUnderAnIdRangeRead => {
+        matrix: Sabotage,
+        id: "ddl_table_created_again_under_an_id_range_read",
+        what: "a parallel MongoDB export whose collection is dropped and created again while a wire proxy holds every worker's `_id`-range find: the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND naming the change, leaves the previous marker and manifests as they were",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableCreatedAgainBeforeTheWorkersConnect => {
+        matrix: Sabotage,
+        id: "ddl_table_created_again_before_the_workers_connect",
+        what: "a parallel MongoDB export whose collection is dropped and created again while a wire proxy holds the run's `$sample` of `_id` boundaries: every worker reads under the UUID the run pinned, so the run is refused RIVET_SOURCE_COLLECTION_NOT_FOUND instead of a worker pinning the new collection",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_created_again_before_the_workers_connect_is_refused_by_code_mongo" }),
+    };
+    SabotageDdlTableCreatedAgainAfterARefusedResume => {
+        matrix: Sabotage,
+        id: "ddl_table_created_again_after_a_refused_resume",
+        what: "a resumable keyset MongoDB export refused after its first page because its collection was dropped and created again with other `_id`s: the next run is refused by the code of the stored progress until `rivet state reset`, then delivers exactly the new collection, never exit 0 over zero rows from the old anchor",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo" }),
+    };
+    SabotageHostileText => {
+        matrix: Sabotage,
+        id: "hostile_text",
+        what: "text with a NUL (where the engine stores one: not PostgreSQL), control characters, quotes and a backslash, characters outside the basic plane, right-to-left text and the empty string; each value alone in a table of its own, exported whole twice: both runs deliver it as the source holds it (the default oracle compares the value) and `validate` passes, or both fail loudly",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "hostile_text_is_delivered_or_fails_loudly", stem: "hostile_text_is_delivered_or_fails_loudly" }),
+    };
+    SabotageHostileBytes => {
+        matrix: Sabotage,
+        id: "hostile_bytes",
+        what: "bytes that are not UTF-8 (00 FF FE 80, and none at all) in a binary column, and in a single-byte text column on MySQL and SQL Server; each value alone in a table of its own, exported whole twice: both runs deliver it as the source holds it (the default oracle compares the value) and `validate` passes, or both fail loudly",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "bytes_that_are_not_utf8_are_delivered_or_fail_loudly", stem: "bytes_that_are_not_utf8_are_delivered_or_fail_loudly" }),
+    };
+    SabotageHostileHugeCell => {
+        matrix: Sabotage,
+        id: "hostile_huge_cell",
+        what: "one text cell of 8 MB; each value alone in a table of its own, exported whole twice: both runs deliver it as the source holds it (the default oracle compares the value) and `validate` passes, or both fail loudly",
+        codes: &[],
+        gaps: &[
+            (SourceType::Oracle, "not written: a CLOB past 4000 bytes takes a PL/SQL block, and the cell's `SqlEngine::exec` sends one statement"),
+        ],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_huge_cell_is_delivered_or_fails_loudly", stem: "a_huge_cell_is_delivered_or_fails_loudly" }),
+    };
+    SabotageHostileNumbers => {
+        matrix: Sabotage,
+        id: "hostile_numbers",
+        what: "the ends of each integer, decimal and float type, NaN and the infinities; each value alone in a table of its own, exported whole twice: both runs deliver it as the source holds it (the default oracle compares the value) and `validate` passes, or both fail loudly",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "the_ends_of_each_numeric_type_are_delivered_or_fail_loudly", stem: "the_ends_of_each_numeric_type_are_delivered_or_fail_loudly" }),
+    };
+    SabotageHostileDates => {
+        matrix: Sabotage,
+        id: "hostile_dates",
+        what: "the first and last moment of each date and timestamp type, and PostgreSQL's `infinity`; each value alone in a table of its own, exported whole twice: both runs deliver it as the source holds it (the default oracle compares the value) and `validate` passes, or both fail loudly",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "the_ends_of_each_date_type_are_delivered_or_fail_loudly", stem: "the_ends_of_each_date_type_are_delivered_or_fail_loudly" }),
+    };
+    SabotageClockStateAheadIncremental => {
+        matrix: Sabotage,
+        id: "clock_state_ahead_incremental",
+        what: "an incremental export ran once and every run its state records (run_status, export_metrics) is dated 2099, as after the host clock stepped back or a run on a host whose clock ran fast; three more source rows: the run delivers the source or refuses by code, and a delivered export validates",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses", stem: "an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses" }),
+    };
+    SabotageClockStateAheadUnfinished => {
+        matrix: Sabotage,
+        id: "clock_state_ahead_unfinished",
+        what: "an unfinished range-checkpoint run whose `running` rows and chunk_run row are dated 2099: the next run delivers the source or refuses by code, and a delivered export validates",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses", stem: "an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses" }),
+    };
+    SabotageClockProcessUnderASteppedClock => {
+        matrix: Sabotage,
+        id: "clock_process_under_a_stepped_clock",
+        what: "two runs of one export, the second under a clock set before the first's",
+        codes: &[],
+        body: Body::OpenSource("not written: the run itself would have to read another clock (its run id, part names and manifest names carry the wall clock, which the state edit of clock_state_ahead_* does not move). The host clock is shared by every process on the stand, libfaketime is not installed on it, and the product has no clock seam (none is added for a test)"),
+    };
+    SabotageLoadWarehouseAway => {
+        matrix: Sabotage,
+        id: "load_warehouse_away",
+        what: "the warehouse taken away under a live `rivet load` (connection cut, table dropped mid-load)",
+        codes: &[],
+        body: Body::Open("not written: the stand's ClickHouse is shared and may not be stopped or cut off, so a cell needs a proxy of its own in front of it (as tests/live/live_pool_toxiproxy.rs has for sources); the load's kill points are kill_load, its refusals refusal_load_*"),
+    };
+    SabotageSignalAtSnapshotOpen => {
+        matrix: Sabotage,
+        id: "signal_at_snapshot_open",
+        what: "SIGKILL, SIGTERM and SIGINT at the one park point the signal rows do not use: `pg_after_snapshot_open` (RIVET_TEST_PAUSE_AT, a snapshot open and nothing read)",
+        codes: &[],
+        body: Body::Open("not written: the signal primitive (`Rig::stopped`) is not on main yet; with it this is one cell. Every other point a run can be killed at is a panic point (kill_* rows), and a signal there needs a park hook the product does not have"),
+    };
+    SabotageSigkillFullFirstPartStaged => {
+        matrix: Sabotage,
+        id: "sigkill_full_first_part_staged",
+        what: "SIGKILL of a `mode: full` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
+    };
+    SabotageSigkillIncrementalFirstPartStaged => {
+        matrix: Sabotage,
+        id: "sigkill_incremental_first_part_staged",
+        what: "SIGKILL of a `mode: incremental` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
+    };
+    SabotageSigkillRangeFirstPartStaged => {
+        matrix: Sabotage,
+        id: "sigkill_range_first_part_staged",
+        what: "SIGKILL of a checkpointed range-chunk run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
+    };
+    SabotageSigkillRangeAPartCommitted => {
+        matrix: Sabotage,
+        id: "sigkill_range_a_part_committed",
+        what: "SIGKILL of a checkpointed range-chunk run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run", stem: "a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run" }),
+    };
+    SabotageSigkillKeysetFirstPartStaged => {
+        matrix: Sabotage,
+        id: "sigkill_keyset_first_part_staged",
+        what: "SIGKILL of a checkpointed keyset run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
+    };
+    SabotageSigkillKeysetAPartCommitted => {
+        matrix: Sabotage,
+        id: "sigkill_keyset_a_part_committed",
+        what: "SIGKILL of a checkpointed keyset run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run", stem: "a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run" }),
+    };
+    SabotageGracefulFullFirstPartStaged => {
+        matrix: Sabotage,
+        id: "graceful_full_first_part_staged",
+        what: "SIGTERM and SIGINT of a `mode: full` run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill" }),
+    };
+    SabotageGracefulIncrementalFirstPartStaged => {
+        matrix: Sabotage,
+        id: "graceful_incremental_first_part_staged",
+        what: "SIGTERM and SIGINT of a `mode: incremental` run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill" }),
+    };
+    SabotageGracefulRangeFirstPartStaged => {
+        matrix: Sabotage,
+        id: "graceful_range_first_part_staged",
+        what: "SIGTERM and SIGINT of a checkpointed range-chunk run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill" }),
+    };
+    SabotageGracefulRangeAPartCommitted => {
+        matrix: Sabotage,
+        id: "graceful_range_a_part_committed",
+        what: "SIGTERM and SIGINT of a checkpointed range-chunk run parked with one part committed and the next staged: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill" }),
+    };
+    SabotageGracefulKeysetFirstPartStaged => {
+        matrix: Sabotage,
+        id: "graceful_keyset_first_part_staged",
+        what: "SIGTERM and SIGINT of a checkpointed keyset run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill" }),
+    };
+    SabotageGracefulKeysetAPartCommitted => {
+        matrix: Sabotage,
+        id: "graceful_keyset_a_part_committed",
+        what: "SIGTERM and SIGINT of a checkpointed keyset run parked with one part committed and the next staged: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill", stem: "a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill" }),
+    };
+    SabotageDeadOwnerOnAnotherHost => {
+        matrix: Sabotage,
+        id: "dead_owner_on_another_host",
+        what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers", stem: "a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers" }),
+    };
+    SabotageDeadOwnerPidReused => {
+        matrix: Sabotage,
+        id: "dead_owner_pid_reused",
+        what: "the run lease of a killed range run whose owner's pid is alive again as an unrelated process (Postgres state): the run is refused twice, and waiting the lease out delivers the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers", stem: "a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers" }),
+    };
+    SabotageSigkillCdcStream => {
+        matrix: Sabotage,
+        id: "sigkill_cdc_stream",
+        what: "SIGKILL of a `mode: cdc` run mid-drain: the next run closes the gap and the slot, capture position or checkpoint has one owner",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/gremlin_cdc.rs",
+            test: "gremlin_cdc_sigkill_mid_drain_recovers_without_gap",
+        }),
+    };
+    SabotageSigkillCdcStreamPostgres => {
+        matrix: Sabotage,
+        id: "sigkill_cdc_stream_postgres",
+        what: "the condition of row `sigkill_cdc_stream` on a PostgreSQL stream",
+        codes: &[],
+        body: Body::Open("not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell"),
+    };
+    SabotageSigkillCdcStreamMssql => {
+        matrix: Sabotage,
+        id: "sigkill_cdc_stream_mssql",
+        what: "the condition of row `sigkill_cdc_stream` on a SQL Server stream",
+        codes: &[],
+        body: Body::Open("not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell"),
+    };
+    SabotageSigkillCdcStreamMongo => {
+        matrix: Sabotage,
+        id: "sigkill_cdc_stream_mongo",
+        what: "the condition of row `sigkill_cdc_stream` on a MongoDB stream",
+        codes: &[],
+        body: Body::Open("not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell"),
+    };
+    SabotageSigkillCdcStreamOracle => {
+        matrix: Sabotage,
+        id: "sigkill_cdc_stream_oracle",
+        what: "the condition of row `sigkill_cdc_stream` on an Oracle stream",
+        codes: &[],
+        body: Body::Open("not written: a CdcScenario cell that parks the stream between a flush and its ack with a real signal (the `cdc_after_flush_before_ack` point is a panic point), on a backlog large enough to be seen mid-drain; MySQL has the one cell"),
+    };
+    SabotageGracefulCdcStream => {
+        matrix: Sabotage,
+        id: "graceful_cdc_stream",
+        what: "SIGTERM and SIGINT of a `mode: cdc` run mid-drain, held to the SIGKILL of the same point",
+        codes: &[],
+        body: Body::OpenSource("not written: needs the mid-drain park of the sigkill_cdc_stream row on every engine first"),
+    };
+    SabotageStopParallelRunner => {
+        matrix: Sabotage,
+        id: "stop_parallel_runner",
+        what: "a stop of a `parallel: N` range or keyset run and of MongoDB's parallel scan, by SIGKILL and gracefully",
+        codes: &[],
+        body: Body::OpenSource("not written: `Rig::stopped` parks a parallel run the same way (every worker blocks at its own rename); the cells need the shapes and their x5 on each engine"),
+    };
+    SabotageStopAfterTheCommit => {
+        matrix: Sabotage,
+        id: "stop_after_the_commit",
+        what: "a stop between a committed part and the manifest, between the manifest and the cursor, and after the last chunk's completion (the after_file_write, after_manifest_update, after_cursor_commit, after_chunk_complete and keyset_after_data_complete points)",
+        codes: &[],
+        body: Body::OpenSource("cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test"),
+    };
+    SabotageDeadOwnerStateCopiedElsewhere => {
+        matrix: Sabotage,
+        id: "dead_owner_state_copied_elsewhere",
+        what: "the SQLite state and destination of a killed run copied to another working directory, then run there",
+        codes: &[],
+        body: Body::OpenSource("not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded"),
+    };
+    CrossConfigDestLocalOneFile => {
+        matrix: CrossConfig,
+        id: "dest_local_one_file",
+        what: "`destination: local` over a PostgreSQL query: one Parquet file with every row, counted by rivet's reader and by DuckDB",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_parity.rs",
+            test: "local_destination_produces_one_parquet_with_all_rows",
+        }),
+    };
+    CrossConfigDestGcs => {
+        matrix: CrossConfig,
+        id: "dest_gcs",
+        what: "`destination: gcs` (fake-gcs-server): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_gcs_destination_holds_every_row",
+            stem: "stand_dest_gcs",
+        }),
+    };
+    CrossConfigDestS3 => {
+        matrix: CrossConfig,
+        id: "dest_s3",
+        what: "`destination: s3` (MinIO): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "an_s3_destination_holds_every_row",
+            stem: "stand_dest_s3",
+        }),
+    };
+    CrossConfigFormatParquetTypesPg => {
+        matrix: CrossConfig,
+        id: "format_parquet_types_pg",
+        what: "`format: parquet` over the PostgreSQL type matrix: each column has its Arrow type, and the anchor values read back",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "pg_golden_full_type_matrix_schema_coverage",
+        }),
+    };
+    CrossConfigFormatParquetTypesMysql => {
+        matrix: CrossConfig,
+        id: "format_parquet_types_mysql",
+        what: "`format: parquet` over the MySQL type matrix: each column has its Arrow type, and the anchor values read back",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_full_type_matrix_schema_coverage",
+        }),
+    };
+    CrossConfigFormatCsv => {
+        matrix: CrossConfig,
+        id: "format_csv",
+        what: "`format: csv`: the run writes CSV files alone and they hold each key once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_csv_export_holds_every_key",
+            stem: "stand_format_csv",
+        }),
+    };
+    CrossConfigFormatCsvDecimalsPostgres => {
+        matrix: CrossConfig,
+        id: "format_csv_decimals_postgres",
+        what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/postgres_csv_roundtrip.rs",
+            test: "postgres_type_matrix_csv_decimal_and_row_count",
+        }),
+    };
+    CrossConfigFormatCsvDecimalsMysql => {
+        matrix: CrossConfig,
+        id: "format_csv_decimals_mysql",
+        what: "`format: csv` over the MySQL type matrix: decimals as text at their scale",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/mysql_csv_roundtrip.rs",
+            test: "mysql_type_matrix_csv_decimal_text_preserved",
+        }),
+    };
+    CrossConfigCompressionCodecs => {
+        matrix: CrossConfig,
+        id: "compression_codecs",
+        what: "`compression:` zstd, snappy, gzip and none: every column chunk is stored under that codec and DuckDB reads each key once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "every_codec_is_written_and_read_back",
+            stem: "stand_compression_codecs",
+        }),
+    };
+    CrossConfigCompressionCodecsValuesPostgres => {
+        matrix: CrossConfig,
+        id: "compression_codecs_values_postgres",
+        what: "each codec over the PostgreSQL type matrix: DuckDB reads the same decimal sums and row count",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/compression_matrix.rs",
+            test: "duckdb_validates_postgres_parquet_compression_codecs",
+        }),
+    };
+    CrossConfigMetaColumns => {
+        matrix: CrossConfig,
+        id: "meta_columns",
+        what: "`meta_columns:` adds `_rivet_exported_at` and a `_rivet_row_hash` that differs on every row; a SQL engine exports its type matrix, which holds a timestamp with a time zone",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "meta_columns_land_and_tell_rows_apart",
+            stem: "stand_meta_columns",
+        }),
+    };
+    CrossConfigReconcile => {
+        matrix: CrossConfig,
+        id: "reconcile",
+        what: "`run --reconcile` reports a match and exits 0; on a SQL engine `rivet reconcile` matches every chunk window and its report names what it compared (MongoDB records no windows)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "reconcile_agrees_with_the_source",
+            stem: "reconcile_agrees_with_the_source",
+        }),
+    };
+    CrossConfigParallelRangePostgres => {
+        matrix: CrossConfig,
+        id: "parallel_range_postgres",
+        what: "`parallel: 4` over a PostgreSQL range export: each id lands exactly once",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_performance_smoke.rs",
+            test: "task_9_2_chunked_parallelism_exports_all_rows_without_duplicates",
+        }),
+    };
+    CrossConfigEnvironmentTuningProfile => {
+        matrix: CrossConfig,
+        id: "environment_tuning_profile",
+        what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "the_environment_picks_the_profile",
+            stem: "stand_environment_profile",
+        }),
+    };
+    CrossConfigCrossDbParity => {
+        matrix: CrossConfig,
+        id: "cross_db_parity",
+        what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_db_parity.rs",
+            body: "one_seed_exports_alike",
+            stem: "one_seed_exports_alike",
+        }),
+    };
+    CrossConfigPartitionByEveryEntryPoint => {
+        matrix: CrossConfig,
+        id: "partition_by_every_entry_point",
+        what: "`rivet apply <config>`, with `--pool` and with `--parallel-export-processes`, delivers the partition tree `rivet run` delivers",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "every_apply_form_partitions_like_run",
+            stem: "apply_forms_partition_like_run",
+        }),
+    };
+    CrossConfigSealedPlanOfPartitionByRefused => {
+        matrix: CrossConfig,
+        id: "sealed_plan_of_partition_by_refused",
+        what: "`rivet plan --output` of a `partition_by` export is refused and writes no artifact; `rivet apply` of the printed preview is refused before any write and names `rivet apply <config.yaml>`, which delivers the tree",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works",
+            stem: "a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works",
+        }),
+    };
+    CrossConfigSealedPlanOfPartitionByRefusedOffline => {
+        matrix: CrossConfig,
+        id: "sealed_plan_of_partition_by_refused_offline",
+        what: "a plan that still holds the `{partition}` token is refused before a source or a destination is opened",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/job.rs",
+            test: "a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write",
+        }),
+    };
+    CrossConfigStdoutUnderChildProcesses => {
+        matrix: CrossConfig,
+        id: "stdout_under_child_processes",
+        what: "`destination: stdout` beside a local export with `--parallel-export-processes` delivers what the serial run delivers, in CSV byte for byte and in Parquet id for id, and says why it runs in-process",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "stdout_survives_child_processes",
+            stem: "stdout_survives_child_processes",
+        }),
+    };
+    CrossConfigIncrementalSettle => {
+        matrix: CrossConfig,
+        id: "incremental_settle",
+        what: "`settle:` on another column than the cursor: a settled row above a still-settling key waits for it, so no row is skipped",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_incremental_settle.rs",
+            body: "settle_on_another_column_never_skips_an_out_of_order_row",
+            stem: "settle_on_another_column_never_skips_an_out_of_order_row",
+        }),
+    };
+    CrossConfigQueryTextNonAscii => {
+        matrix: CrossConfig,
+        id: "query_text_non_ascii",
+        what: "`query:` that opens with non-ASCII text does what its ASCII spelling does: a SQL engine delivers the rows and the literal, MongoDB refuses a hand-written query in either spelling",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_non_ascii_query.rs",
+            body: "a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling",
+            stem: "a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling",
+        }),
+    };
+    CrossConfigConfigVarSubstitution => {
+        matrix: CrossConfig,
+        id: "config_var_substitution",
+        what: "`${VAR}` in `query:` is replaced from the parameters",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_inline_with_params_substitutes_vars",
+        }),
+    };
+    CrossConfigConfigVarSubstitutionStrictUnset => {
+        matrix: CrossConfig,
+        id: "config_var_substitution_strict_unset",
+        what: "`${VAR}` in `query:` that neither a parameter nor the environment sets is an error",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_inline_missing_var_returns_error",
+        }),
+    };
+    CrossConfigConfigQueryFromFile => {
+        matrix: CrossConfig,
+        id: "config_query_from_file",
+        what: "`query_file:` is read from beside the config and its `${VAR}` are replaced",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_file_with_params_substitutes",
         }),
     };
 }

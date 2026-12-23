@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """One table for the hosted half of the release gate: every slice's verdict line and its non-green stages.
 
-    hosted_gate_verdict.py --artifacts DIR --sha SHA --slices N [--json FILE]   print the table, exit 1 unless every slice is green; FILE gets the verdict record the tag reads
+    hosted_gate_verdict.py --artifacts DIR --sha SHA --slices N --binary-sha256 HEX [--json FILE]
+                                       print the table, exit 1 unless every slice is green on the build job's binary HEX; FILE gets the verdict record the tag reads
     hosted_gate_verdict.py --self-test
 
 Each slice artifact `DIR/<slice>/` holds `record.json` (the slice's last timings line), `gate.log` (its output) and `exit-code.txt`.
@@ -72,8 +73,8 @@ def scenario_counts(log: str) -> dict[str, Counter]:
     return out
 
 
-def problems_of(rec: dict | None, sha: str) -> list[str]:
-    """Why a slice record does not count as green for `sha`; empty when it does."""
+def problems_of(rec: dict | None, sha: str, binary_sha256: str) -> list[str]:
+    """Why a slice record does not count as green for `sha` on the binary `binary_sha256`; empty when it does."""
     if rec is None:
         return ["no verdict line: the gate died before it reported"]
     found = []
@@ -86,6 +87,8 @@ def problems_of(rec: dict | None, sha: str) -> list[str]:
     stamp = rec.get("binary")
     if not (isinstance(stamp, str) and stamp and sha.startswith(stamp)):
         found.append(f"graded a binary stamped {stamp!r}, not this commit")
+    if not binary_sha256 or rec.get("binary_sha256") != binary_sha256:
+        found.append(f"graded the binary {str(rec.get('binary_sha256'))[:12]}, not the build job's {binary_sha256[:12] or '(none)'}")
     if not (isinstance(rec.get("stages"), list) and rec["stages"] and all(isinstance(n, str) for n in rec["stages"])):
         found.append("recorded no stage list")
     if rec.get("verdict") != GREEN:
@@ -93,12 +96,12 @@ def problems_of(rec: dict | None, sha: str) -> list[str]:
     return found
 
 
-def render(root: Path, sha: str, slices: int, github: dict[str, str] | None = None) -> tuple[str, bool]:
+def render(root: Path, sha: str, slices: int, binary_sha256: str, github: dict[str, str] | None = None) -> tuple[str, bool]:
     """The markdown table for every slice 0..`slices`, headed by the ref of `github`, and whether the whole hosted half is green."""
     rows, ok = [], True
     for i in range(slices + 1):
         rec, log = load_slice(root, i)
-        bad = problems_of(rec, sha)
+        bad = problems_of(rec, sha, binary_sha256)
         if rec is not None and rec.get("shard") != f"{i}/{slices}":
             bad.append(f"shard {rec.get('shard')!r}, expected '{i}/{slices}'")
         if (code := load_side(root, i, "exit-code.txt")) != 0:
@@ -125,12 +128,16 @@ def verdict_record(root: Path, sha: str, slices: int, env: dict[str, str]) -> di
             "github": run_identity(env), "records": out}
 
 
+#: The binary every slice of the self-test fixture graded.
+BINARY = "e" * 64
+
+
 def _fixture(root: Path, index: int, **over) -> None:
     """Write a slice artifact under `root`: a green record and a log, with `over` replacing record fields."""
     d = root / f"slice-{index}"
     d.mkdir(parents=True)
     rec = {"gate": SHARD_KIND, "shard": f"{index}/3", "sha": "a" * 40, "binary": "a" * 9, "dirty": False, "verdict": GREEN,
-           "passed": 10, "failed": 0, "skipped": 0, "total_min": 1.0, "binary_sha256": f"{index:x}" * 64,
+           "passed": 10, "failed": 0, "skipped": 0, "total_min": 1.0, "binary_sha256": BINARY,
            "stages": ["live modules"], "skipped_env": [], "host": {"system": "Linux", "machine": "x86_64"}}
     code = over.pop("exit_code", 0)
     rec.update(over)
@@ -142,7 +149,7 @@ def _fixture(root: Path, index: int, **over) -> None:
 
 
 def self_test() -> None:
-    """A green set passes, slices that each built their own binary pass, and every way a slice can be missing, red, stale, dirty or of another commit's binary fails."""
+    """A green set passes, and every way a slice can be missing, red, stale, dirty or of another binary than the build job's fails."""
     sha = "a" * 40
     cases = {
         "green": ({}, True),
@@ -152,7 +159,8 @@ def self_test() -> None:
         "dirty tree": ({0: {"dirty": True}}, False),
         "half's own kind": ({1: {"gate": "release-oracle-full-hosted"}}, False),
         "wrong shard label": ({2: {"shard": "1/3"}}, False),
-        "each slice builds its own binary": ({1: {"binary_sha256": "d" * 64}}, True),
+        "a slice graded another binary": ({1: {"binary_sha256": "d" * 64}}, False),
+        "no binary hash": ({1: {"binary_sha256": None}}, False),
         "binary of another commit": ({1: {"binary": "c" * 9}}, False),
         "no binary stamp": ({1: {"binary": ""}}, False),
         "no stage list": ({2: {"stages": []}}, False),
@@ -164,13 +172,13 @@ def self_test() -> None:
             root = Path(tmp)
             for i in range(4):
                 _fixture(root, i, **over.get(i, {}))
-            text, ok = render(root, sha, 3)
+            text, ok = render(root, sha, 3, BINARY)
             assert ok is want, f"{name}: expected {want}, got {ok}\n{text}"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for i in range(4):
             _fixture(root, i, **({"verdict": "NOT RELEASABLE"} if i == 1 else {}))
-        text, _ = render(root, sha, 3)
+        text, _ = render(root, sha, 3, BINARY)
         assert "slice 1: live | FAIL 1" in text and "RED: verdict NOT RELEASABLE" in text, text
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -178,7 +186,8 @@ def self_test() -> None:
             _fixture(root, i)
         env = {"GITHUB_RUN_ID": "7", "GITHUB_REF": "refs/heads/main", "GITHUB_REF_NAME": "main", "GITHUB_REF_TYPE": "branch", "GITHUB_EVENT_NAME": "schedule",
                "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com"}
-        text, _ = render(root, sha, 3, run_identity(env))
+        text, ok = render(root, sha, 3, BINARY, run_identity(env))
+        assert ok and not render(root, sha, 3, "")[1], "a build job that reported no hash leaves the half red"
         assert "Ref: `refs/heads/main` (branch `main`), event `schedule`, run https://github.com/o/r/actions/runs/7" in text, text
         got = verdict_record(root, sha, 3, env)
         assert got["github"]["ref_name"] == "main" and got["github"]["ref_type"] == "branch" and got["github"]["run_url"].endswith("/o/r/actions/runs/7"), got["github"]
@@ -196,15 +205,16 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--artifacts", type=Path)
     ap.add_argument("--sha")
     ap.add_argument("--slices", type=int)
+    ap.add_argument("--binary-sha256", help="the hash the build job reported; every slice must have graded that binary")
     ap.add_argument("--json", type=Path, help="write the verdict record the tag reads to this file")
     ap.add_argument("--self-test", action="store_true")
     ns = ap.parse_args(argv)
     if ns.self_test:
         self_test()
         return 0
-    if ns.artifacts is None or not ns.sha or not ns.slices:
-        ap.error("--artifacts, --sha and --slices are required")
-    text, ok = render(ns.artifacts, ns.sha, ns.slices, run_identity(dict(os.environ)))
+    if ns.artifacts is None or not ns.sha or not ns.slices or ns.binary_sha256 is None:
+        ap.error("--artifacts, --sha, --slices and --binary-sha256 are required")
+    text, ok = render(ns.artifacts, ns.sha, ns.slices, ns.binary_sha256, run_identity(dict(os.environ)))
     if ns.json:
         ns.json.write_text(json.dumps(verdict_record(ns.artifacts, ns.sha, ns.slices, dict(os.environ)), indent=1) + "\n")
     sys.stdout.write(text)

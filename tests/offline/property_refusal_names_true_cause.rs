@@ -2,6 +2,7 @@
 
 use rivet::config::SourceType;
 use rivet_core::facade::error::codes;
+use rivet_scenarios::attr::{Matrix, Scenario};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
@@ -2034,11 +2035,13 @@ enum Verdict {
     NotGraded(String),
 }
 
-fn sabotage_rows() -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root().join("docs/sabotage-matrix.yaml")).expect("sabotage");
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("- id: "))
-        .map(str::to_string)
+/// The codes the rows of the sabotage matrix name.
+fn sabotage_codes() -> BTreeSet<&'static str> {
+    Scenario::ALL
+        .iter()
+        .map(|s| s.decl())
+        .filter(|d| d.listed_in(Matrix::Sabotage))
+        .flat_map(|d| d.codes.iter().map(|c| c.id))
         .collect()
 }
 
@@ -2128,18 +2131,14 @@ fn cause_job<'a>(
 }
 
 /// The cell of a cause that no offline run injects.
-fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (String, Verdict) {
+fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<&str>) -> (String, Verdict) {
     let ev = match inj {
         Inj::Stand => {
-            let row = format!("refusal_{}", id.trim_start_matches("RIVET_").to_lowercase());
-            if rows.contains(&row) {
-                format!("needs the live stand; sabotage row {row} injects it")
-            } else {
-                format!(
-                    "needs the live stand; no sabotage row {row}, kind {}",
-                    doc.kind
-                )
-            }
+            let has = if rows.contains(id) { "a" } else { "no" };
+            format!(
+                "needs the live stand; {has} sabotage row names the code, kind {}",
+                doc.kind
+            )
         }
         Inj::Offline(_) | Inj::OfflineSql(_) | Inj::Internal => format!(
             "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
@@ -2152,7 +2151,7 @@ fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (Str
 /// Every cell of the matrix, as `(key, verdict)`, in a fixed order whatever order the jobs finish in.
 fn cells() -> Vec<(String, Verdict)> {
     let docs = doc_codes();
-    let rows = sabotage_rows();
+    let rows = sabotage_codes();
     let (subs, commands) = subcommands();
     let registry: BTreeSet<&str> = codes::ALL.iter().map(|c| c.id).collect();
     let mut every: BTreeSet<String> = docs.keys().cloned().collect();

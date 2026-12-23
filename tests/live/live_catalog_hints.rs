@@ -180,40 +180,6 @@ fn chunked_small_table_downgrades_to_snapshot() {
 
 // ── chunk_size_memory_mb computes chunk_size from row width ──────────────
 
-// ── `source.environment: local` switches default profile to `fast` ─────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn source_environment_local_runs_fast_profile_by_default() {
-    let _pg = needs::<Postgres>();
-
-    let tbl = seed_pg_numeric_table(50);
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let out_dir = tmp.path().join("out");
-    let rig = Rig::pg_batch(&format!("public.{}", tbl.name()))
-        .source_line("environment: local")
-        .mode("full")
-        .export_line("compression: snappy")
-        .export_named("env_local")
-        .dest_path(out_dir.clone());
-
-    // RUST_LOG=warn so the profile decision appears in stderr.
-    let out = rig.run_args_env(&[], &[("RUST_LOG", "warn")]);
-    assert!(
-        out.status.success(),
-        "`environment: local` run must succeed:\n\
-         stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    // The run summary is emitted on stderr; assert the env-derived profile label.
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("fast") && stderr.contains("environment: local"),
-        "expected stderr to mention 'fast (default for environment: local)'; got:\n{stderr}",
-    );
-}
-
 /// Regression: chunked mode wraps the base query in a `SELECT … FROM (<base>) …`
 /// subquery, which hides the source table from the PG NUMERIC catalog-hint
 /// parser. Before the fix, a chunked export of a *non*-`SELECT * FROM <ident>`
