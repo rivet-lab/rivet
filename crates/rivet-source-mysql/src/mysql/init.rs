@@ -57,26 +57,17 @@ fn list_tables(conn: &mut mysql::PooledConn, database: &str) -> Result<Vec<Strin
     Ok(rows)
 }
 
+/// The row estimate and the data plus index bytes of a `TABLE_STATS_SQL` row; no byte count when both are absent or zero.
+fn table_stats((rows, data, index): (Option<u64>, Option<u64>, Option<u64>)) -> (i64, Option<i64>) {
+    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let bytes = data.unwrap_or(0).saturating_add(index.unwrap_or(0));
+    (rows.map_or(0, signed), (bytes > 0).then(|| signed(bytes)))
+}
+
 fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introspected> {
     let row_and_size: Option<(Option<u64>, Option<u64>, Option<u64>)> =
         conn.exec_first(TABLE_STATS_SQL, (table,))?;
-    let (row_estimate, total_bytes) = match row_and_size {
-        Some((rows, data, idx)) => {
-            #[expect(clippy::as_conversions)]
-            let r = rows.map(|n| n as i64).unwrap_or(0);
-            let bytes = match (data, idx) {
-                #[expect(clippy::as_conversions)]
-                (Some(d), Some(i)) => Some((d + i) as i64),
-                #[expect(clippy::as_conversions)]
-                (Some(d), None) => Some(d as i64),
-                #[expect(clippy::as_conversions)]
-                (None, Some(i)) => Some(i as i64),
-                (None, None) => None,
-            };
-            (r, bytes.filter(|v| *v > 0))
-        }
-        None => (0, None),
-    };
+    let (row_estimate, total_bytes) = row_and_size.map_or((0, None), table_stats);
 
     #[allow(clippy::type_complexity)]
     let rows: Vec<(String, String, String, String, Option<u32>, Option<u32>)> =
@@ -341,6 +332,25 @@ mod tests {
                 !sql.contains('{') && !sql.contains('}'),
                 "no format placeholder allowed in: {sql}"
             );
+        }
+    }
+
+    #[test]
+    fn table_stats_sums_the_lengths_and_saturates() {
+        let past_i64 = i64::MAX.unsigned_abs() + 1;
+        for (row, stats) in [
+            ((None, None, None), (0, None)),
+            ((Some(7), Some(0), Some(0)), (7, None)),
+            ((Some(7), Some(16384), None), (7, Some(16384))),
+            ((Some(7), None, Some(4096)), (7, Some(4096))),
+            ((Some(7), Some(16384), Some(4096)), (7, Some(20480))),
+            (
+                (Some(past_i64), Some(past_i64), Some(0)),
+                (i64::MAX, Some(i64::MAX)),
+            ),
+            ((Some(0), Some(u64::MAX), Some(1)), (0, Some(i64::MAX))),
+        ] {
+            assert_eq!(table_stats(row), stats, "{row:?}");
         }
     }
 

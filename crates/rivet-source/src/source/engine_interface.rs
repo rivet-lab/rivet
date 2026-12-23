@@ -12,6 +12,9 @@ use crate::source::cdc::{
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
+use crate::types::EngineTypes;
+#[cfg(any(test, feature = "testkit"))]
+use crate::types::UnreadTypes;
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -44,6 +47,9 @@ impl Engines {
 pub trait EngineInterface: Sync {
     /// The engine this interface answers for.
     fn source_type(&self) -> SourceType;
+
+    /// What this engine knows about its own column types, as the override table asks it.
+    fn types(&self) -> &dyn EngineTypes;
 
     /// What `rivet init` reads from this engine's catalog and writes in a config for it.
     fn init(&self) -> InitEngine;
@@ -218,12 +224,16 @@ pub struct CdcAnchor<'a> {
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
 #[cfg(any(test, feature = "testkit"))]
-pub struct ReadsNothing(pub SourceType);
+pub struct ReadsNothing(pub UnreadTypes);
 
 #[cfg(any(test, feature = "testkit"))]
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
-        self.0
+        self.0.0
+    }
+
+    fn types(&self) -> &dyn EngineTypes {
+        &self.0
     }
 
     fn init(&self) -> InitEngine {
@@ -398,7 +408,7 @@ mod reads_nothing_tests {
     /// The test engine refuses a grants read and names no capture-instance relation.
     #[test]
     fn the_test_engine_answers_the_load_probe_with_nothing() {
-        let engine = ReadsNothing(SourceType::Postgres);
+        let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
         assert!(
             engine
                 .readable_columns("postgresql://u@127.0.0.1:1/app", None, &["t".to_string()])

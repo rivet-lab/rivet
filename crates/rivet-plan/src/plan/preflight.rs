@@ -147,7 +147,7 @@ mod tests {
     /// `check` vets the exports it diagnosed once no diagnosis refused, and a refusal of the diagnosis comes first.
     #[test]
     fn check_vets_the_cdc_tables_after_the_diagnosis_and_not_before_it() {
-        let engine = ReadsNothing(SourceType::Oracle);
+        let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Oracle));
         let stream = stream();
         let run = |refuses| {
             diagnosed_then_vetted(
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_probe_that_does_not_open_refuses_the_diagnosis() {
         let engines = Engines {
-            of: |_| &ReadsNothing(SourceType::Postgres),
+            of: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres)),
             all: || &[],
         };
         let config = Config::from_yaml(
@@ -188,7 +188,7 @@ mod tests {
     /// Every export gets the diagnostic of its own facts, in order.
     #[test]
     fn each_export_is_diagnosed_from_the_facts_of_the_probe() {
-        let engine = ReadsNothing(SourceType::Postgres);
+        let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
         let (a, mut b) = (batch(), batch());
         b.name = "second".to_string();
         let probe = Box::new(ScriptedProbe { refuses: false });

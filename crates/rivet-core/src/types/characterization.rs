@@ -1,7 +1,7 @@
 //! Offline characterization of what each source engine does per native type.
 
 use super::override_table::override_is_read;
-use super::{Delivery, RivetType, TimeUnit, TypeMapping};
+use super::{Delivery, EngineTypes, RivetType, TimeUnit, TypeMapping};
 use crate::engine::SourceType;
 
 const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
@@ -68,11 +68,11 @@ fn probes() -> Vec<RivetType> {
     ]
 }
 
-/// The probes `engine` reads as an override of a column its mapper typed as `m`.
-fn reads(engine: SourceType, m: &TypeMapping) -> String {
+/// The probes the engine reads as an override of a column its mapper typed as `m`.
+fn reads(types: &dyn EngineTypes, m: &TypeMapping) -> String {
     let read: Vec<String> = probes()
         .iter()
-        .filter(|p| override_is_read(engine, &m.source_native_type, &m.rivet_type, p))
+        .filter(|p| override_is_read(types, &m.source_native_type, &m.rivet_type, p))
         .map(RivetType::label)
         .collect();
     if read.is_empty() {
@@ -92,7 +92,7 @@ fn delivery(m: &TypeMapping) -> String {
 }
 
 /// The pinned line of a mapping: type, Arrow type, delivery, fidelity, and the override pairs read.
-pub(crate) fn line(engine: SourceType, m: &TypeMapping) -> String {
+pub(crate) fn line(types: &dyn EngineTypes, m: &TypeMapping) -> String {
     format!(
         "{} | {} | {} | {} | reads {}",
         m.rivet_type.label(),
@@ -101,7 +101,7 @@ pub(crate) fn line(engine: SourceType, m: &TypeMapping) -> String {
             .map_or_else(|| "-".to_string(), |a| a.to_string()),
         delivery(m),
         m.fidelity.label(),
-        reads(engine, m),
+        reads(types, m),
     )
 }
 
@@ -123,7 +123,8 @@ fn marks(case: &str, expect: &str) -> (String, Vec<String>) {
 }
 
 /// The rows whose line or ledger mark differs from the pinned table; empty when the table holds.
-pub fn wrong_rows(engine: SourceType, cases: &[Case]) -> Vec<String> {
+pub fn wrong_rows(types: &dyn EngineTypes, cases: &[Case]) -> Vec<String> {
+    let engine = types.source_type();
     assert!(
         !cases.is_empty(),
         "{engine:?}: an empty table grades nothing"
@@ -143,7 +144,7 @@ pub fn wrong_rows(engine: SourceType, cases: &[Case]) -> Vec<String> {
             c.name
         );
         let (core, red) = marks(&c.name, c.expect);
-        let got = line(engine, &c.mapping);
+        let got = line(types, &c.mapping);
         if got != core {
             wrong.push(format!("{:<28} want {core}\n{:<28} got  {got}", c.name, ""));
         }

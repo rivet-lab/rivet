@@ -41,7 +41,9 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 782 -> 780 (2026-12-18): three hand Mongo cells of live_mode_transition.rs wrote `MongoTest::url(27017, ..)`; the one `LiveSource::Mongo` arm of tests/common/sql_engine.rs writes it for all of them.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
 // 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
-const PORT_LITERAL_PIN: usize = 673; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 673 -> 650 (2026-12-22): ADR-0043 H4, the gate's skip-on-down probes and the `services=` port lists are gone.
+// 650 -> 647 (2026-12-23): the hand MongoDB copies of the cross-config cells are deleted.
+const PORT_LITERAL_PIN: usize = 647; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -63,7 +65,11 @@ const DSN_LITERAL_PIN: usize = 424; // ratchet-pin: stand-dsn-literals (review 2
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
 // 2895 -> 2874 (2026-12-22): the generated chunking cells carry one derived reason each.
 // 2340 -> 2338 (2026-12-22): the generated time-window cells carry one derived reason each.
-const IGNORE_REASON_PIN: usize = 1766; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 1766 -> 1763 (2026-12-23): the stale-estimate cells carry the generated reason (-4); the MongoDB log-gone cell of the CDC row has its own (+1).
+// 1763 -> 1541 (2026-12-23): the generated mode-transition cells carry the generated reason, the stand, not the service.
+// 1541 -> 992 (2026-12-23): the generated sabotage cells carry the generated reason, the stand, not the service.
+// 992 -> 974 (2026-12-23): the generated cross-config cells carry the generated reason, the stand, not the service.
+const IGNORE_REASON_PIN: usize = 974; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.

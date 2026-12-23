@@ -154,8 +154,8 @@ impl Rig {
         (ending(".parquet"), ending(".tmp"))
     }
 
-    /// Start `rivet run` with `envs`, park it at `at`, send `how` and reap it; panics unless it was parked there and alive when the signal went.
-    pub fn stopped(&self, at: Parked, how: Stop, envs: &[(&str, &str)]) -> Left {
+    /// Start `rivet run` with `extra` arguments and `envs`, park it at `at`, send `how` and reap it; panics unless it was parked there and alive when the signal went.
+    pub fn stopped(&self, at: Parked, how: Stop, extra: &[&str], envs: &[(&str, &str)]) -> Left {
         use std::os::unix::process::ExitStatusExt as _;
         const WINDOW_MS: u64 = 4000;
         let block_ms = match at {
@@ -165,7 +165,7 @@ impl Rig {
         let mut envs = envs.to_vec();
         envs.push(("RIVET_TEST_BLOCK_AT", "before_commit_rename"));
         envs.push(("RIVET_TEST_BLOCK_MS", &block_ms));
-        let mut run = self.spawn_mid_run(&envs, |rig| {
+        let mut run = self.spawn_mid_run_args(extra, &envs, |rig| {
             let (parts, staged) = rig.parts_and_staged();
             not_parked(at, parts, staged).is_none()
         });
@@ -200,7 +200,7 @@ impl Rig {
 
     /// [`Rig::stopped`], held to [`not_a_stop`], then the next plain run: it delivers the source or gives one coded refusal twice.
     pub fn stopped_then_run(&self, at: Parked, how: Stop, envs: &[(&str, &str)]) -> StoppedRun {
-        let left = self.stopped(at, how, envs);
+        let left = self.stopped(at, how, &[], envs);
         if let Some(why) = not_a_stop(&left, how) {
             panic!("a run stopped by {how:?} at {at:?} {why}: {left:?}");
         }

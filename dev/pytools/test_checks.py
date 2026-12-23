@@ -111,7 +111,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
-    "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
+    "crates/rivet-config/tests/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_all_null_column_without_panic": "totality",
@@ -121,11 +121,11 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_very_wide_schema_without_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_handles_numeric_extremes_without_panic": "totality",
-    "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
+    "crates/rivet-pipeline/tests/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 175  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 171  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min
@@ -328,7 +328,7 @@ mod tests {
         "crates/k/tests/e.rs": "#[test]\nfn borrowed() { rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
-        + generated_regions.CONTRACT
+        + generated_regions.SCENARIO_LIVE
         + "\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }

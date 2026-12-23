@@ -25,7 +25,8 @@ __all__ = ["Kind", "StandVerdict", "ALIVE", "classify", "judge", "BringUpError"]
 WATCH = "stand:"
 UNAVAILABLE_EXIT = 75
 ORACLE_PANIC_TEXTS = ("oracle error: ", "rig oracle printed no JSON verdict", "oracle verdict ", "the rig oracle's pairs: ")
-PANIC = re.compile(r"live test requires (?:\w+ reachable on |`[^`]+` healthy|the stand at )")
+DOWN_MARK = "RIVET-STAND-DOWN"
+DOWN_LINE = re.compile(re.escape(DOWN_MARK) + r" [\w.-]+: ")
 ORACLE_PANIC = re.compile(r"^[ \t]*(?:" + "|".join(map(re.escape, ORACLE_PANIC_TEXTS)) + r").*", re.M)
 ORACLE_CRASH_TEXT = "oracle crashed: "
 ORACLE_LINE = re.compile(r"^[ \t]*(?:" + "|".join(map(re.escape, (*ORACLE_PANIC_TEXTS, ORACLE_CRASH_TEXT))) + r").*", re.M)
@@ -75,8 +76,8 @@ def classify(evidence: Iterable[StandVerdict]) -> StandVerdict:
 
 
 def from_text(text: str) -> StandVerdict:
-    """DOWN when a live cell's panic says its stand was not there (`needs`), UNREADABLE when the rig oracle graded nothing (timed out, killed, transport unavailable), else ALIVE (an `oracle crashed:` exit is a harness finding)."""
-    if PANIC.search(text):
+    """DOWN when a live cell's panic carries the down mark of a stand service (`need.rs`), UNREADABLE when the rig oracle graded nothing (timed out, killed, transport unavailable), else ALIVE (an `oracle crashed:` exit is a harness finding)."""
+    if DOWN_LINE.search(text):
         return down(text.strip()[:300])
     crash = ORACLE_PANIC.search(text)
     return unreadable(crash.group(0).strip()[:300]) if crash else ALIVE
@@ -141,9 +142,10 @@ def self_test() -> None:
     assert classify([]) == ALIVE and classify([ALIVE, ALIVE]) == ALIVE
     assert classify([ALIVE, unreadable("a")]).kind is Kind.UNREADABLE
     assert classify([unreadable("a"), down("b"), down("c")]) == down("b; c"), "DOWN outranks UNREADABLE"
-    assert from_text("live test requires Postgres reachable on 127.0.0.1:5433.").kind is Kind.DOWN
-    assert from_text("live test requires `rivet-mongo` healthy (got \"starting\").").kind is Kind.DOWN
-    assert from_text("live test requires the stand at http://x (refused)").kind is Kind.DOWN
+    assert from_text("thread 't' panicked at x.rs:1:1:\nRIVET-STAND-DOWN postgres-state: live test requires Postgres reachable on 127.0.0.1:5433.").kind is Kind.DOWN
+    assert from_text("live test requires Postgres reachable.").alive, "the words alone are not the mark"
+    need_rs = (Path(__file__).resolve().parents[2] / "tests" / "common" / "need.rs").read_text()
+    assert f'pub const DOWN_MARK: &str = "{DOWN_MARK}";' in need_rs, "need.rs and stand_health.DOWN_MARK spell the mark differently"
     assert from_text("assertion failed: rows == 3").alive, "a product panic is not the stand"
     for crash in ("oracle error: dev/release_oracle/rig_oracle.py grade exited exit status: 1 (an oracle bug, never a verdict)",
                   "rig oracle printed no JSON verdict (EOF while parsing a value):",

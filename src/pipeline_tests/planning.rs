@@ -2,7 +2,8 @@
 
 use crate::config::Config;
 use crate::pipeline::planning::test_support::{
-    declared_text_leg, named_leg, one_export_config, warnings_of,
+    dated, declare, declared_text_leg, mssql_baseline_text_refusal, named_leg, one_export_config,
+    warnings_of,
 };
 use crate::pipeline::planning::{
     PlanFlags, Probe, missing_relation_of, plan_and_admit, plan_run, stream_verdicts,
@@ -247,4 +248,53 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         );
     }
     assert!(plan(&cdc_config("mongo"), true).is_empty());
+}
+
+/// A SQL Server CDC baseline leg that declares text over a date-time is refused by code naming the column and the type, for every date-time spelling the catalog returns.
+#[test]
+fn a_cdc_baseline_leg_declaring_text_over_a_sql_server_date_time_is_refused() {
+    use crate::config::SourceType::Mssql;
+    use crate::types::RivetType;
+    for (native, said) in [
+        ("datetime2", "`datetime2`"),
+        ("datetimeoffsetn", "`datetimeoffset`"),
+        ("datetimen", "`datetime or smalldatetime`"),
+        ("datetime", "`datetime`"),
+        ("datetime4", "`smalldatetime`"),
+    ] {
+        for text in [RivetType::Text, RivetType::String] {
+            let err = mssql_baseline_text_refusal(
+                Some("parent"),
+                crate::engines::of(Mssql).types(),
+                &[dated(native)],
+                &declare(text),
+            )
+            .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+            let said_all = format!("{err:#}");
+            assert!(
+                said_all.contains(&format!(
+                    "export 'parent': column 'v' is declared text over a {said} column"
+                )),
+                "{native}: {said_all}"
+            );
+            let want = match native {
+                "datetime2" => Some("declare `v: timestamp` instead"),
+                "datetimeoffsetn" => Some("declare `v: timestamp_tz` instead"),
+                _ => None,
+            };
+            assert!(
+                said_all.contains("Remove `v` from `columns:`"),
+                "{native}: {said_all}"
+            );
+            assert_eq!(
+                said_all.contains("1677-09-21..2262-04-11"),
+                want.is_some(),
+                "{native}: {said_all}"
+            );
+            if let Some(want) = want {
+                assert!(said_all.contains(want), "{native}: {said_all}");
+            }
+        }
+    }
 }

@@ -259,7 +259,7 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_mssql_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(SourceType::Mssql, &cases);
+    let wrong = wrong_rows(&crate::mssql::MssqlEngine, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),

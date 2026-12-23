@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::LoadTarget;
-use crate::config::{Config, ExportConfig, SourceConfig, SourceType};
+use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
 use crate::state::{LoadSpecColumn, StateStore};
@@ -95,9 +96,9 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
     }
 }
 
-/// Whether the export is a SQL Server one loading into a warehouse table that keeps the column type an earlier load created.
+/// Whether the export is of an engine that gained nanoseconds, loading into a warehouse table that keeps the column type an earlier load created.
 fn warehouse_keeps_column_type(config: &Config, export: &ExportConfig) -> bool {
-    config.source.source_type == SourceType::Mssql
+    config.source.source_type.gained_nanoseconds()
         && match config.load.as_ref().map(|l| &l.target) {
             Some(LoadTarget::Bigquery { .. }) => true,
             Some(LoadTarget::Clickhouse { .. }) => {
@@ -160,7 +161,7 @@ pub(crate) fn refuse_unchecked_microseconds(
     probe: impl FnOnce() -> Result<Vec<TypeMapping>>,
     why: anyhow::Error,
 ) -> Result<()> {
-    if source.source_type != SourceType::Mssql {
+    if !source.source_type.gained_nanoseconds() {
         return Ok(());
     }
     let recorded = recorded_microseconds(source, export_name, vec![None], state, overrides)?;

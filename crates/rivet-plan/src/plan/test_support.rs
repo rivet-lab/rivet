@@ -92,6 +92,6 @@ pub(crate) fn engines(
     source_type: crate::config::SourceType,
 ) -> &'static dyn crate::source::engine_interface::EngineInterface {
     Box::leak(Box::new(crate::source::engine_interface::ReadsNothing(
-        source_type,
+        crate::types::UnreadTypes(source_type),
     )))
 }

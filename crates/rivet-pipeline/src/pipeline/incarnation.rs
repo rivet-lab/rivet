@@ -1,12 +1,13 @@
 //! **Layer: Execution** — binds the progress of a MongoDB export to the collection incarnation it reads.
 
+use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 
 /// The collection a MongoDB plan that continues stored progress reads; `None` when the plan has nothing to bind.
 fn collection_to_bind(plan: &ResolvedRunPlan) -> Option<&str> {
     let holds_progress = plan.strategy.continues_stored_cursor() || plan.strategy.is_resumable();
-    if plan.source.source_type != crate::config::SourceType::Mongo
+    if plan.source.source_type.progress_identity() != ProgressIdentity::Incarnation
         || !holds_progress
         || seeded!("mongo-progress-not-bound-to-incarnation", true, false)
     {
