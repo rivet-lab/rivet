@@ -13,6 +13,7 @@
 //! Needs the CDC stand and the warehouse env (`BIGQUERY_TEST_PROJECT`,
 //! `RIVET_TEST_GCS_BUCKET`, optional `RIVET_TEST_BQ_DATASET`); SKIPS without it.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// A source the cycle can write to and count — one impl per engine.
@@ -265,6 +266,7 @@ fn partner_shape_three_tables_one_stream_mysql() {
     let Some(bq) = BqLive::from_env("multi_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut conn = cdc_conn();
     let tables: Vec<String> = (0..3)
         .map(|i| unique_name(&format!("multi_my{i}")))
@@ -290,6 +292,7 @@ fn partner_shape_three_tables_one_stream_postgres() {
     let Some(bq) = BqLive::from_env("multi_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..3)
@@ -453,6 +456,7 @@ fn a_table_empty_at_baseline_takes_its_first_changes_mysql() {
     let Some(bq) = BqLive::from_env("empty_my") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let mut conn = cdc_conn();
     let tables: Vec<String> = (0..2)
         .map(|i| unique_name(&format!("empty_my{i}")))
@@ -477,6 +481,7 @@ fn a_table_empty_at_baseline_takes_its_first_changes_postgres() {
     let Some(bq) = BqLive::from_env("empty_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..2)

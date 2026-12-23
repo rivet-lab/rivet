@@ -1,8 +1,10 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
+use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::load::LoadMode;
 
 macro_rules! define_matrix {
     ($($variant:ident => { slug: $slug:literal, header: $header:literal };)+) => {
@@ -44,15 +46,31 @@ define_matrix! {
     };
     Chunking => {
         slug: "chunking",
-        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
+        header: "# Chunking behaviour coverage matrix: what the chunking planner (crates/rivet-plan/src/plan/build.rs::resolve_chunked_strategy, crates/rivet-pipeline/src/pipeline/chunked/detect.rs) and the\n# keyset runners must do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`;\n# where the engines share one live body, those tests are generated into its file.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, a shared offline test, per-engine tests that grade different\n# things, or per-engine tests whose names share no stem. Such rows are not engine-complete: a new engine does not force a test for them.\n# This file exists because range chunking divides the KEY SPAN, not the row count, and the sparse-key guard shipped with no engine-level test (3428 near-empty\n# windows on a 520k-row table, 31 minutes over a tunnel).\n\n"
     };
     Cdc => {
         slug: "cdc",
         header: "# CDC behaviour matrix: what a `mode: cdc` run must do, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<engine>_<stem>` or\n# `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: a fact of one engine, or per-engine tests that do not all exist or grade different\n# things. Such rows are not engine-complete: a new engine does not force a test for them.\n\n"
     };
+    CliFlag => {
+        slug: "cli-flag",
+        header: "# Export-strategy flag matrix: what the read-strategy flags and the strategy decisions of init, plan and run do, mapped to the test that fixes it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A `kind: flag` row is keyed by its `--flag` (`flag:` in its declaration) and compared with the clap tree (tests/offline/cli_flag_matrix_guard.rs).\n# GOLDEN rows seed clean hand-authored shapes; GARBAGE rows seed an anonymized field shape. src/init/catalog_replay.rs replays init's pure strategy decision over\n# src/init/fixtures/hostile_catalog.json (schema and statistics, no rows); tests/live/chunking_stand.rs runs the flags through the binary on the docker databases.\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
+    };
+    CliSurface => {
+        slug: "cli-surface",
+        header: "# CLI surface matrix: a contract every command with the flag honours, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `Leaf::ALL` of src/cli/roles.rs, the leaves of the clap tree. The rows that say `Every command` sweep the leaves whose clap arguments hold the flag,\n# so a new command, or a new flag on one, is graded with no edit here. The other rows each name one narrower test.\n\n"
+    };
+    LoadMode => {
+        slug: "load-mode",
+        header: "# Load-mode matrix: how `rivet load` and `rivet compact` write to the warehouse, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `LoadMode::ALL` (crates/rivet-load/src/load_settings.rs). Most load modes have their own write contract, so every row runs once: it opens with the modes its subject serves\n# (`Every mode` for a shared seam), names one test and claims only what it asserts. A new load mode, engine or warehouse does not force a row.\n\n"
+    };
     Destination => {
         slug: "destination",
         header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
+    };
+    UrlSafety => {
+        slug: "url-safety",
+        header: "# URL and credential safety matrix: a password in a connection string survives the parse and reaches no output, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row that says every engine sweeps `SourceType::ALL` inside its one test. A row with an engine in its id grades that engine's own parser or server.\n# A row that runs once claims only what its test asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n\n"
     };
 }
 
@@ -62,6 +80,8 @@ pub enum Axis {
     Once,
     Destination,
     Source,
+    Command,
+    LoadMode,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -69,6 +89,8 @@ pub enum Axis {
 pub enum Column {
     Destination(DestinationType),
     Source(SourceType),
+    Command(Leaf),
+    LoadMode(LoadMode),
 }
 
 impl Column {
@@ -77,6 +99,8 @@ impl Column {
         match self {
             Column::Destination(d) => d.label(),
             Column::Source(s) => s.label(),
+            Column::Command(l) => l.path(),
+            Column::LoadMode(m) => m.ledger_str(),
         }
     }
 
@@ -85,6 +109,8 @@ impl Column {
         match self {
             Column::Destination(_) => "Destination",
             Column::Source(_) => "Source",
+            Column::Command(_) => "Command",
+            Column::LoadMode(_) => "LoadMode",
         }
     }
 
@@ -93,6 +119,8 @@ impl Column {
         match self {
             Column::Destination(d) => ("DestinationType", format!("{d:?}")),
             Column::Source(s) => ("SourceType", format!("{s:?}")),
+            Column::Command(l) => ("Leaf", format!("{l:?}")),
+            Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
         }
     }
 }
@@ -102,7 +130,7 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source => "columns",
+            Axis::Destination | Axis::Source | Axis::Command | Axis::LoadMode => "columns",
         }
     }
 
@@ -120,6 +148,12 @@ impl Axis {
                 .copied()
                 .map(Column::Source)
                 .collect(),
+            Axis::Command => Leaf::ALL.iter().copied().map(Column::Command).collect(),
+            Axis::LoadMode => LoadMode::ALL
+                .iter()
+                .copied()
+                .map(Column::LoadMode)
+                .collect(),
         }
     }
 }
@@ -127,10 +161,15 @@ impl Axis {
 /// The matrix's column enum name and its columns, as its file declares them.
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
+        Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud | Matrix::PoolSplit | Matrix::Chunking | Matrix::Cdc => {
-            ("SourceType", Axis::Source.columns())
-        }
+        Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
+        Matrix::FailLoud
+        | Matrix::PoolSplit
+        | Matrix::Chunking
+        | Matrix::Cdc
+        | Matrix::CliFlag
+        | Matrix::UrlSafety => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -256,12 +295,13 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, prose, codes, needed capabilities and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
     pub also: &'static [Matrix],
     pub id: &'static str,
+    pub flag: Option<&'static str>,
     pub what: &'static str,
     pub codes: &'static [Code],
     pub needs: &'static [Capability],
@@ -303,7 +343,9 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination => self.needs.is_empty(),
+            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode => {
+                self.needs.is_empty()
+            }
         }
     }
 
@@ -315,7 +357,7 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) => false,
+                Column::Destination(_) | Column::Command(_) | Column::LoadMode(_) => false,
             })
             .collect()
     }
@@ -467,6 +509,16 @@ macro_rules! also_of {
     };
 }
 
+/// The `flag:` of a row, none when the row declares none.
+macro_rules! flag_of {
+    () => {
+        None
+    };
+    ($flag:literal) => {
+        Some($flag)
+    };
+}
+
 /// The `needs:` of a row, none when the row declares none.
 macro_rules! needs_of {
     () => {
@@ -482,6 +534,7 @@ macro_rules! define_scenarios {
         matrix: $matrix:ident,
         $(also: $also:expr,)?
         id: $id:literal,
+        $(flag: $flag:literal,)?
         what: $what:literal,
         codes: $codes:expr,
         $(needs: $needs:expr,)?
@@ -511,6 +564,7 @@ macro_rules! define_scenarios {
                         matrix: Matrix::$matrix,
                         also: also_of!($($also)?),
                         id: $id,
+                        flag: flag_of!($($flag)?),
                         what: $what,
                         codes: $codes,
                         needs: needs_of!($($needs)?),
@@ -870,7 +924,7 @@ define_scenarios! {
         what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
         }),
     };
@@ -890,7 +944,7 @@ define_scenarios! {
         what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before",
         codes: &[codes::SOURCE_CONNECT_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/planning.rs",
+            file: "src/pipeline_tests/planning.rs",
             test: "an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan",
         }),
     };
@@ -1070,7 +1124,7 @@ define_scenarios! {
         what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/cli.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
             test: "inspect_handlers_reject_an_unknown_export",
         }),
     };
@@ -2063,7 +2117,7 @@ define_scenarios! {
         what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "stale_error_without_force_is_rejected",
         }),
     };
@@ -2073,7 +2127,7 @@ define_scenarios! {
         what: "the condition of row `refusal_plan_artifact_stale`, graded by this body.",
         codes: &[codes::PLAN_ARTIFACT_STALE],
         body: Body::External(External {
-            file: "src/pipeline/apply_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
             test: "cursor_drift_detected_no_prior_state",
         }),
     };
@@ -2083,7 +2137,7 @@ define_scenarios! {
         what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop",
         codes: &[codes::PLAN_CHUNK_KEY_NULL],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "null_keyed_rows_in_integer_range_bail_not_silently_dropped",
         }),
     };
@@ -2173,7 +2227,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
         codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code",
         }),
     };
@@ -2183,7 +2237,7 @@ define_scenarios! {
         what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export",
         codes: &[codes::STATE_CHUNK_RUN_UNFINISHED],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check",
         }),
     };
@@ -2243,7 +2297,7 @@ define_scenarios! {
         what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "read_capped_boundary_is_exact",
         }),
     };
@@ -2253,7 +2307,7 @@ define_scenarios! {
         what: "the condition of row `refusal_dest_control_artifact_invalid`, graded by this body.",
         codes: &[codes::DEST_CONTROL_ARTIFACT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/repair_cmd.rs",
+            file: "crates/rivet-pipeline/src/pipeline/repair_cmd.rs",
             test: "a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code",
         }),
     };
@@ -2473,7 +2527,7 @@ define_scenarios! {
         what: "`--resume` over a complete prefix is refused by code, never re-run silently",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         body: Body::External(External {
-            file: "src/pipeline/finalize.rs",
+            file: "crates/rivet-pipeline/src/pipeline/finalize.rs",
             test: "the_resume_gate_and_needs_run_follow_the_prefix_verdict",
         }),
     };
@@ -2483,7 +2537,7 @@ define_scenarios! {
         what: "a written part short of its counted rows is an integrity stop by code, never a delivered part",
         codes: &[codes::DEST_PART_ROWS_MISMATCH],
         body: Body::External(External {
-            file: "src/pipeline/validate.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate.rs",
             test: "a_part_short_of_its_counted_rows_is_an_integrity_stop_by_code",
         }),
     };
@@ -2513,7 +2567,7 @@ define_scenarios! {
         what: "a row count past what the state store counts stops as an internal run invariant",
         codes: &[codes::INTERNAL_RUN_INVARIANT],
         body: Body::External(External {
-            file: "src/pipeline/unit_driver.rs",
+            file: "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
             test: "a_row_count_past_what_the_state_store_counts_is_refused",
         }),
     };
@@ -2563,7 +2617,7 @@ define_scenarios! {
         what: "a checksum mismatch or a malformed manifest hash stops as an internal value-converter failure",
         codes: &[codes::INTERNAL_VALUE_CONVERTER],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "a_checksum_mismatch_and_a_malformed_manifest_hash_carry_their_codes",
         }),
     };
@@ -2623,7 +2677,7 @@ define_scenarios! {
         what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body.",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "src/pipeline/cdc_job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
             test: "a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
         }),
     };
@@ -2633,7 +2687,7 @@ define_scenarios! {
         what: "a planner probe bound that cannot be rendered on a non-empty table is refused by code",
         codes: &[codes::SOURCE_PROBE_UNREADABLE],
         body: Body::External(External {
-            file: "src/pipeline/chunked/detect.rs",
+            file: "crates/rivet-pipeline/src/pipeline/chunked/detect.rs",
             test: "unrenderable_bound_on_a_non_empty_table_is_an_error",
         }),
     };
@@ -2703,7 +2757,7 @@ define_scenarios! {
         what: "a run whose validation fails gives the exit and code `rivet validate` gives",
         codes: &[codes::VALIDATE_FAILED],
         body: Body::External(External {
-            file: "src/pipeline/job.rs",
+            file: "crates/rivet-pipeline/src/pipeline/job.rs",
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
@@ -2789,8 +2843,10 @@ define_scenarios! {
     };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
+        also: &[Matrix::CliFlag],
         id: "range_split_resume_after_source_growth",
-        what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
+        flag: "--split",
+        what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -2826,7 +2882,7 @@ define_scenarios! {
         what: "TWO adjacent units hard-crash (no manifest): reconstruct must rebuild the FULL partition, never truncate. A leading gap must not answer None and re-sample (silent loss); an interior gap must not become an open-ended unit that re-covers a survivor (silent dup).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
         }),
     };
@@ -2836,7 +2892,7 @@ define_scenarios! {
         what: "the condition of row `reconstruct_survives_adjacent_crashes`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
         }),
     };
@@ -2846,7 +2902,7 @@ define_scenarios! {
         what: "A unit whose window was SYNTHESIZED by the adjacent-crash fill must run FRESH, never resume its stale per-unit checkpoint against the changed window (keyset would silently dup or lose; chunked would loudly bail). This includes the OPEN TAIL after a trailing adjacent crash: it widens with no filled hole, and the parallel keyset runner would skip the done hi=None range, so the tail is marked fresh iff its ordinal left no manifest. An exactly recovered single crash still resumes. The interior-fill half is asserted by `reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor`.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
         }),
     };
@@ -2856,7 +2912,7 @@ define_scenarios! {
         what: "the condition of row `fill_synthesized_unit_runs_fresh_not_stale_checkpoint`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
         }),
     };
@@ -2866,7 +2922,7 @@ define_scenarios! {
         what: "rivet validate must presence- and size-check EVERY split unit's parts, not just the canonical (last-writer) manifest, else a missing part of a non-last unit is invisible (silent loss, the trust oracle passes).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/validate_manifest.rs",
+            file: "crates/rivet-pipeline/src/pipeline/validate_manifest.rs",
             test: "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
         }),
     };
@@ -2876,7 +2932,7 @@ define_scenarios! {
         what: "The Form-B value-checksum and per-part row-count re-read must cover EVERY split unit, not just the canonical, else a value corruption or row mis-count in a non-last unit silently passes. The fold takes same-family split-window siblings and excludes foreign and plain ones.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_folds_every_same_family_split_sibling",
         }),
     };
@@ -2886,7 +2942,7 @@ define_scenarios! {
         what: "A plain export's older copy of the same family is not a split unit and is not folded into the re-read.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_leaves_a_plain_exports_history_alone",
         }),
     };
@@ -2896,7 +2952,7 @@ define_scenarios! {
         what: "A Failed or Interrupted attempt of a unit whose parts gc collected must not fail `validate --depth full` on a prefix whose successes are whole: the re-read folds only Success units of the export's own family. The live rows above assert the same over a finished split prefix on every engine that splits.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/value_readback.rs",
+            file: "crates/rivet-pipeline/src/pipeline/value_readback.rs",
             test: "split_unit_manifests_skips_a_failed_sibling_attempt",
         }),
     };
@@ -2906,7 +2962,7 @@ define_scenarios! {
         what: "The completed-unit tiling of a --pool --split prefix counts only Success units of the export's own family: a foreign export sharing the prefix neither fills a gap (a _SUCCESS over missing rows) nor breaks a whole tiling (a false refusal).",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling",
         }),
     };
@@ -2916,7 +2972,7 @@ define_scenarios! {
         what: "the condition of row `a_foreign_family_unit_never_tiles_the_range`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "a_foreign_family_unit_does_not_break_a_whole_tiling",
         }),
     };
@@ -2986,7 +3042,7 @@ define_scenarios! {
         what: "Split declines what it cannot cut correctly (incremental cursor_column, append-only keyset_incremental, CDC, an engine that refuses range_split) on the FRESH path and on resume, where reconstruct must not resurrect a now-unsplittable split.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "incremental_and_cdc_exports_are_not_splittable",
         }),
     };
@@ -2996,7 +3052,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
         }),
     };
@@ -3006,7 +3062,7 @@ define_scenarios! {
         what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/split.rs",
+            file: "crates/rivet-pipeline/src/pipeline/split.rs",
             test: "the_range_split_is_declined_exactly_where_the_seam_refuses",
         }),
     };
@@ -3144,7 +3200,7 @@ define_scenarios! {
         what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
         }),
     };
@@ -3184,7 +3240,7 @@ define_scenarios! {
         what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
             test: "every_sampler_read_runs_under_the_statement_timeout",
         }),
     };
@@ -3577,7 +3633,7 @@ define_scenarios! {
         what: "Offline, for every engine of `SqlEngine::ALL` and every type: `rivet init` marks a column not usable as a keyset key exactly when the planner refuses it.",
         codes: &[],
         body: Body::External(External {
-            file: "src/init/mod.rs",
+            file: "crates/rivet-source/src/source/init/table.rs",
             test: "init_and_the_planner_refuse_the_same_keyset_keys",
         }),
     };
@@ -3671,6 +3727,7 @@ define_scenarios! {
     };
     ChunkingChunkCountN => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_count_n",
         what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
         codes: &[],
@@ -3682,8 +3739,9 @@ define_scenarios! {
     };
     ChunkingChunkByDays => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "chunk_by_days",
-        what: "`chunk_by_days: 7` over a 35-day span writes 5 parts and every row once (DuckDB).",
+        what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::ExternalPerSource(ExternalPerSource {
@@ -3748,6 +3806,7 @@ define_scenarios! {
     };
     ChunkingGuardSparseBailWarn => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_sparse_bail_warn",
         what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
         codes: &[],
@@ -3759,6 +3818,7 @@ define_scenarios! {
     };
     ChunkingGuardNullKeyedRangeBail => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "guard_null_keyed_range_bail",
         what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
         codes: &[],
@@ -3802,6 +3862,7 @@ define_scenarios! {
     };
     ChunkingKeysetUnsignedKeyCompleteness => {
         matrix: Chunking,
+        also: &[Matrix::CliFlag],
         id: "keyset_unsigned_key_completeness",
         what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2).",
         codes: &[],
@@ -3816,7 +3877,7 @@ define_scenarios! {
         what: "Offline: the cursor read-back takes a UInt64 value near u64::MAX from a batch.",
         codes: &[],
         body: Body::External(External {
-            file: "src/pipeline/sink/cursor.rs",
+            file: "crates/rivet-pipeline/src/pipeline/sink/cursor.rs",
             test: "cursor_unsigned_integers_field_bug",
         }),
     };
@@ -4873,6 +4934,1216 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-source-pg/src/source/postgres/cdc.rs",
             test: "live_a_session_open_does_not_read_the_types_of_uncaptured_tables",
+        }),
+    };
+    CliInitModeFull => {
+        matrix: CliFlag,
+        id: "init_mode_forced_full",
+        flag: "--mode",
+        what: "`rivet init --mode <mode>` forces the scaffolded extraction mode: the config `--mode full` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_full",
+        }),
+    };
+    CliInitModeIncremental => {
+        matrix: CliFlag,
+        id: "init_mode_forced_incremental",
+        what: "The config `rivet init --mode incremental` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_incremental",
+        }),
+    };
+    CliInitModeChunked => {
+        matrix: CliFlag,
+        id: "init_mode_forced_chunked",
+        what: "The config `rivet init --mode chunked` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_chunked",
+        }),
+    };
+    CliInitModeCdc => {
+        matrix: CliFlag,
+        id: "init_mode_forced_cdc",
+        what: "The config `rivet init --mode cdc` writes runs as written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/live_operator_contract.rs"],
+            stem: "the_config_init_writes_runs_cdc",
+        }),
+    };
+    CliInitModeTimeWindowScaffold => {
+        matrix: CliFlag,
+        id: "init_mode_forced_time_window__scaffold",
+        what: "The config `rivet init --mode time_window` scaffolds from PostgreSQL catalog facts names `time_column:` and `days_window:` (offline: no test runs that config).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/yaml_scaffold.rs",
+            test: "time_window_mode_scaffolds_time_column_and_days_window",
+        }),
+    };
+    CliInitMongoRefusesSqlModes => {
+        matrix: CliFlag,
+        id: "init_mode_refused__mongo",
+        what: "MongoDB: `rivet init --mode` incremental, chunked or time_window is refused with the modes MongoDB supports, and no config is written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init.rs",
+            test: "init_mongo_refuses_a_forced_mode_mongo_cannot_run",
+        }),
+    };
+    CliStrategyOnDistilledCatalog => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile",
+        what: "The `mode` / `chunk_by_key` / `cursor_column` scaffold of `rivet init` is a PURE function of catalog shape, locked for the whole distilled GARBAGE profile (bigint/int/unsigned PK -> keyset(id); PK beats a present timestamp cursor; small keyed table -> full below the 100k threshold) by the OFFLINE oracle. The decision does not read the engine.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/init/catalog_replay.rs",
+            test: "scaffold_strategy_matches_every_distilled_field_shape",
+        }),
+    };
+    CliStrategyOnDistilledCatalogOracle => {
+        matrix: CliFlag,
+        id: "strategy_selection_on_garbage_profile__oracle_live_catalog",
+        what: "Oracle: every distilled GARBAGE shape created on the server, `rivet init` reads Oracle's catalog and scaffolds the strategy the fixture expects, except the decimal-key shapes: `NUMBER(p,0)` is an integer key on Oracle, so they page by `keyset(ID)` where the fixture says `full`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "init_scaffolds_every_distilled_field_shape_oracle",
+        }),
+    };
+    CliNonIntegerChunkColumnBails => {
+        matrix: CliFlag,
+        id: "noninteger_chunk_column_bails",
+        what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_non_integer_chunk_column_bail",
+        }),
+    };
+    CliNondefaultSchemaProbeDegrades => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__postgres",
+        what: "GARBAGE, PostgreSQL: an unqualified `table:` reached through search_path in a non-default schema makes the introspection probe (which assumes `public`) throw; the run degrades to the fast path with a can't-verify warning and exports every row. SQL Server introspection names the dbo schema, so it has no such probe.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres",
+        }),
+    };
+    CliCurrentSchemaUnqualifiedOracle => {
+        matrix: CliFlag,
+        id: "nondefault_schema_chunked_degrades__oracle_current_schema",
+        what: "Oracle: an unqualified `table:` another schema owns, reached through the session's CURRENT_SCHEMA, range-chunks every row once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "chunked_over_an_unqualified_table_resolved_through_current_schema_oracle",
+        }),
+    };
+    CliWideTableIntrospectionMssql => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__mssql",
+        what: "GARBAGE, SQL Server: a table wide enough that STRING_AGG over its column names exceeds 8000 bytes (Msg 9829, #21) still plans and exports chunked. PostgreSQL and MySQL read catalog rows with no STRING_AGG, so they have no such cap.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/chunking_stand.rs",
+            test: "stand_wide_table_introspection_mssql",
+        }),
+    };
+    CliWideTableOracle => {
+        matrix: CliFlag,
+        id: "wide_table_introspection__oracle_thousand_columns",
+        what: "Oracle: a 1000-column table with a LOB pages by key, and the zero-length-as-NULL degradation is warned.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "a_thousand_column_table_with_a_lob_pages_by_key",
+        }),
+    };
+    CliTimeWindow => {
+        matrix: CliFlag,
+        id: "time_window_bounded_range",
+        what: "GOLDEN: `mode: time_window` with a 40-day window over rows dated today, 30 and 60 days ago exports the first two dates and none of the third.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::TimeWindow)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_time_window_exports_only_the_rows_inside_it",
+            stem: "stand_time_window",
+        }),
+    };
+    CliTimeWindowOracleColumnTypes => {
+        matrix: CliFlag,
+        id: "time_window_date_and_timestamp_columns__oracle",
+        what: "Oracle: `mode: time_window` on DATE and TIMESTAMP columns reads only the rows inside the window.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "time_window_on_date_and_timestamp_reads_only_the_window",
+        }),
+    };
+    CliTimeWindowNumericHint => {
+        matrix: CliFlag,
+        id: "time_window_numeric_from_the_catalog__postgres",
+        what: "PostgreSQL: a `mode: time_window` export over `query:` with an undeclared NUMERIC column takes its type from the catalog and succeeds with no override.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_catalog_hints.rs",
+            test: "time_window_resolves_numeric_via_base_catalog_hint",
+        }),
+    };
+    CliKeysetKeyTypeExtractable => {
+        matrix: CliFlag,
+        id: "keyset_key_type_extractable",
+        what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            files: &["tests/live/chunking_stand.rs"],
+            stem: "stand_keyset_decimal_key_bails",
+        }),
+    };
+    CliMongoParallelNeedsPageSize => {
+        matrix: CliFlag,
+        id: "mongo_parallel_needs_page_size",
+        what: "MongoDB: `parallel: N` on a `mode: full` export without `source.mongo.page_size` is planned as one snapshot; with it, as keyset pages.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-plan/src/plan/build.rs",
+            test: "full_strategy_mongo_parallel_without_page_size_is_snapshot_and_warns",
+        }),
+    };
+    UrlUserinfoRoundtripMssql => {
+        matrix: UrlSafety,
+        id: "userinfo_roundtrip__mssql",
+        what: "SQL Server: a structured user with a backslash and a password with / : @ ? # ! % come back as exact plaintext from build_url_from_fields -> parse_mssql_url (round 1 regressed here).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "mssql_url_from_fields_roundtrips_through_parse_mssql_url",
+        }),
+    };
+    UrlUserinfoRoundtripOracle => {
+        matrix: UrlSafety,
+        id: "userinfo_roundtrip__oracle",
+        what: "Oracle: a structured user and password come back as exact plaintext (/ : @ ? # ! %) from build_url_from_fields -> parse_oracle_url.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-oracle/src/source/oracle/mod.rs",
+            test: "oracle_url_from_fields_roundtrips_through_parse_oracle_url",
+        }),
+    };
+    UrlEncodeUserinfoAtConstruction => {
+        matrix: UrlSafety,
+        id: "encode_userinfo_at_construction",
+        what: "build_url_from_fields percent-encodes / : @ ? # of the password, so a raw delimiter cannot make the URL ambiguous or defeat redaction (PostgreSQL URL; one USERINFO encode set serves every scheme).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/source.rs",
+            test: "build_url_percent_encodes_userinfo_so_delimiters_cant_leak",
+        }),
+    };
+    UrlRedactDelimiterPasswordEveryScheme => {
+        matrix: UrlSafety,
+        id: "redact_delimiter_password_every_engine_scheme",
+        what: "The general log redactor masks a password holding a URL delimiter under every scheme and scheme alias of `SourceType::ALL`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/capability.rs",
+            test: "every_engine_scheme_hides_a_password_with_a_delimiter_in_it",
+        }),
+    };
+    UrlRedactDelimiterPasswordGeneral => {
+        matrix: UrlSafety,
+        id: "redact_delimiter_password_general",
+        what: "The general log redactor masks a password in a postgresql:// URL holding a raw / ? # @ :, with and without a stray `@` in the query, bare, in an error and in a log line.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "redact_secrets_url_safety_matrix",
+        }),
+    };
+    UrlRedactQueryPasswordKeyAnySpelling => {
+        matrix: UrlSafety,
+        id: "redact_query_password_key_any_spelling",
+        what: "A URL query pair whose key names a password is masked by the general redactor, whatever the key's case and whatever pair comes before it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "a_query_pair_whose_key_names_a_password_is_masked_in_any_case",
+        }),
+    };
+    UrlQueryPairPasswordPercentEncodedKey => {
+        matrix: UrlSafety,
+        id: "query_pair_password_percent_encoded_key",
+        what: "A query pair whose key is spelled with percent escapes (pass%77ord, %70wd) is read decoded and its value masked by the general redactor; a key that decodes to a non-secret stays.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "a_percent_encoded_query_key_that_names_a_password_is_masked",
+        }),
+    };
+    UrlRedactKeywordValuePasswordGeneral => {
+        matrix: UrlSafety,
+        id: "redact_keyword_value_password_general",
+        what: "The general redactor masks the password of a keyword/value string in every grammar: whitespace-ended (libpq), `;`-ended (ADO, JDBC), quoted and braced (ODBC), whatever the password is made of (@ / ? # = & : ; ' \" { , )).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/redact.rs",
+            test: "redact_secrets_keyword_value_matrix",
+        }),
+    };
+    UrlKeywordValuePasswordReachesNoSink => {
+        matrix: UrlSafety,
+        id: "keyword_value_password_reaches_no_sink",
+        what: "End to end on a command that fails before a server answers, on every engine: the password of every keyword/value form is in no sink: stdout, stderr, --json-errors, doctor (text and --json), init, the state DB, .rivet/runs reports.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/keyword_value_credentials.rs",
+            test: "a_keyword_value_password_reaches_no_sink_on_any_engine",
+        }),
+    };
+    UrlQueryPairPasswordReachesNoSink => {
+        matrix: UrlSafety,
+        id: "query_pair_password_reaches_no_sink",
+        what: "End to end on a command that fails before a server answers, on every engine: a password written as a URL query pair (password, PASSWORD, Password, pass%77ord, a percent-encoded value, sslpassword, a pair after another) is in no sink.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/keyword_value_credentials.rs",
+            test: "a_query_pair_password_reaches_no_sink_on_any_engine",
+        }),
+    };
+    UrlKeywordValueStringStillConnectsPostgres => {
+        matrix: UrlSafety,
+        id: "keyword_value_string_still_connects__postgres",
+        what: "PostgreSQL: a keyword/value string authenticates and delivers every row, unquoted and quoted with a space, and its password is in no sink of the succeeding path.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_keyword_value_credentials.rs",
+            test: "a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink",
+        }),
+    };
+    UrlKeywordValueStringIsRefusedMssql => {
+        matrix: UrlSafety,
+        id: "keyword_value_string_is_refused__mssql",
+        what: "SQL Server: a JDBC-property or ADO string is refused as before, and the refusal names it with the password masked.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "a_keyword_value_string_is_refused_and_its_error_redacts_the_password",
+        }),
+    };
+    UrlKeywordValueStateScopeAdopted => {
+        matrix: UrlSafety,
+        id: "keyword_value_state_scope_adopted",
+        what: "A cursor stored under a scope key that holds the unmasked password of a keyword/value string is adopted by the masked scope, not orphaned; another source and another export are untouched.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_cursor_stored_with_its_password_unmasked_is_adopted_by_the_masked_scope",
+        }),
+    };
+    UrlAtSignAfterTheAuthority => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority",
+        what: "An `@` in a URL's query or fragment is not a userinfo end: two hosts never share a source state key, on every engine's scheme.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/source.rs",
+            test: "an_at_sign_after_the_authority_does_not_make_two_hosts_one_source",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityMssqlParser => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority__mssql_parser",
+        what: "SQL Server: the URL parser never dials a host other than the one the loopback gate reads; an `@` only in the path is refused.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-source-mssql/src/mssql/mod.rs",
+            test: "the_loopback_gate_and_the_parser_dial_the_same_host",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityUpgrade => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority_upgrade",
+        what: "A cursor stored by an earlier release under the key an `@` in the query produced is refused under the key of the same URL now with RIVET_STATE_CURSOR_SOURCE_RESPELLED, and `rivet state accept` continues from it (a PostgreSQL URL).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_cursor_stored_under_the_old_at_in_query_key_is_refused_then_accepted",
+        }),
+    };
+    UrlAtSignAfterTheAuthorityLivePostgres => {
+        matrix: UrlSafety,
+        id: "at_sign_after_the_authority_live__postgres",
+        what: "PostgreSQL: two source URLs that differ before an `@` in their query are two sources: the second, delivered to a destination of its own, holds the table whole.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mode_transition.rs",
+            test: "two_hosts_with_an_at_in_the_query_are_two_sources_postgres",
+        }),
+    };
+    UrlQueryPairPasswordStateUrl => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_url",
+        what: "A RIVET_STATE_URL whose password is a query pair, at a state that answers: check, doctor, init and state copy (its note and its not-empty refusal) print it masked or not at all.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_the_state_url_reaches_no_output",
+        }),
+    };
+    UrlQueryPairPasswordStateUrlDead => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_url_dead",
+        what: "A RIVET_STATE_URL whose password is a query pair, at a state that does not answer: check, doctor, init and state copy print something, and never the password.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_a_dead_state_url_reaches_no_output",
+        }),
+    };
+    UrlQueryPairPasswordStateCopyNote => {
+        matrix: UrlSafety,
+        id: "query_pair_password_state_copy_note",
+        what: "The note `rivet state copy --to <pg url>` prints holds no query-pair password of the target URL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/copy.rs",
+            test: "the_done_note_holds_no_query_password_of_the_target",
+        }),
+    };
+    UrlQueryPairPasswordSourceUrlSucceedingPathPostgres => {
+        matrix: UrlSafety,
+        id: "query_pair_password_source_url_succeeding_path__postgres",
+        what: "PostgreSQL: a source URL whose password is a query pair, at a server that answers, is named by check, doctor, plan and run without the password.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/sec_state_url_query_password.rs",
+            test: "a_query_pair_password_in_the_source_url_reaches_no_output",
+        }),
+    };
+    UrlMaskedPlanNeedsARecoveryPath => {
+        matrix: UrlSafety,
+        id: "masked_plan_needs_a_recovery_path",
+        what: "The gate of `rivet apply` refuses a plan whose source URL or keyword/value string holds a masked password and names the `url_env` remedy, unless the plan holds another way to the credential (url_env, password_env, a secret reference, host with user).",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/apply_cmd.rs",
+            test: "redacted_url_gate_requires_a_recovery_path",
+        }),
+    };
+    LoadLoadModeOfEveryExportMode => {
+        matrix: LoadMode,
+        id: "load_mode_of_every_export_mode",
+        what: "Every mode: which load mode an export gets, for every `ExportMode` with and without `keyset_incremental`: `cdc` loads as cdc, `incremental` as incremental, `chunked` as incremental only with `keyset_incremental`, everything else as full.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load_settings.rs",
+            test: "load_mode_of_every_mode_with_and_without_keyset_incremental",
+        }),
+    };
+    LoadFullLoadsTheNewestSnapshotOnly => {
+        matrix: LoadMode,
+        id: "full_loads_the_newest_snapshot_only",
+        what: "full: of several staged runs `latest_full` selects the one that finished last, never all of them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_picks_the_newest_snapshot_not_all",
+        }),
+    };
+    LoadFullSelectionReadsNoLedger => {
+        matrix: LoadMode,
+        id: "full_selection_reads_no_ledger",
+        what: "full: `latest_full` selects the newest of two runs from the runs alone; it is given no record of what is already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_re_materializes_even_when_the_latest_is_already_loaded",
+        }),
+    };
+    LoadFullSelectsNothingFromAnEmptyStaging => {
+        matrix: LoadMode,
+        id: "full_selects_nothing_from_an_empty_staging",
+        what: "full: `latest_full` of no staged runs selects nothing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_of_no_staged_runs_is_empty_so_the_caller_no_ops_without_truncating",
+        }),
+    };
+    LoadModeFullEmptyStagingKeepsTheTable => {
+        matrix: LoadMode,
+        id: "full_empty_staging_keeps_the_table",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was",
+        }),
+    };
+    LoadContinuedKeyRunPlansAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_plans_as_append",
+        what: "incremental: a MongoDB `mode: full` export with `source.mongo.resume` plans an append ordered by `_id`; without `resume` it plans a full load with no cursor.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_mongo_resume_export_plans_an_append_ordered_by_its_id",
+        }),
+    };
+    LoadContinuedKeyRunLoadsAsAppend => {
+        matrix: LoadMode,
+        id: "continued_key_run_loads_as_append",
+        what: "incremental: MongoDB `source.mongo.resume` into ClickHouse: the second run's 500 new documents join the first 2000, and the table holds the collection's ids.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mongo_resume_export_into_clickhouse_accumulates_every_run",
+        }),
+    };
+    LoadAppendSelectsOnlyTheNewRunsParts => {
+        matrix: LoadMode,
+        id: "append_selects_only_the_new_runs_parts",
+        what: "Every mode: `select_load_keys` picks the part of the new run named by its manifest and not the file of the run already loaded.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_picks_only_the_new_runs_parts",
+        }),
+    };
+    LoadIncrementalViewRanksByCursor => {
+        matrix: LoadMode,
+        id: "incremental_view_ranks_by_cursor",
+        what: "incremental: on BigQuery and Snowflake the current-state view ranks each key's rows by the cursor, NULL cursors last, has `__is_deleted` always FALSE and no delete logic, and drops the meta columns.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
+        }),
+    };
+    LoadIncrementalViewQuotesIdentifiers => {
+        matrix: LoadMode,
+        id: "incremental_view_quotes_identifiers",
+        what: "incremental: the current-state view quotes its names the BigQuery way, and holds no backtick on Snowflake.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "inc_dedup_view_quotes_identifiers_per_dialect",
+        }),
+    };
+    LoadCdcViewRanksByPositionThenSeq => {
+        matrix: LoadMode,
+        id: "cdc_view_ranks_by_position_then_seq",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, the current-state view ranks each key by `__pos`, then `__seq`, keeps the first, and flags a delete instead of dropping it.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "every_warehouse_and_engine_orders_by_seq_last_and_drops_meta_columns",
+        }),
+    };
+    LoadCdcViewKeepsSnapshotRowsLive => {
+        matrix: LoadMode,
+        id: "cdc_view_keeps_snapshot_rows_live",
+        what: "cdc: on BigQuery and Snowflake, for every source engine with a change log, a snapshot row (NULL `__op` and `__pos`) reads as live and ranks below every change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "snapshot_backfill_rows_are_live_and_rank_oldest_on_every_dialect",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__bigquery",
+        what: "cdc: the BigQuery view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactBigquery => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__bigquery",
+        what: "cdc: `rivet compact` on BigQuery over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampViewSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_view__snowflake",
+        what: "cdc: the Snowflake view over a MongoDB change log whose resume tokens run against its stamps equals the source: rows rank by clusterTime, then ordinal, then token; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake",
+        }),
+    };
+    LoadMongoChangeIsRankedByItsStampCompactSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_change_is_ranked_by_its_stamp_compact__snowflake",
+        what: "cdc: `rivet compact` on Snowflake over a MongoDB buffer whose resume tokens run against its stamps leaves the base equal to the source; a row with no clusterTime ranks below every stamped one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedBigquery => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__bigquery",
+        what: "cdc: a MongoDB re-snapshot loaded into BigQuery over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_bigquery",
+        }),
+    };
+    LoadMongoReSnapshotOverTheStreamIsRefusedSnowflake => {
+        matrix: LoadMode,
+        id: "mongo_re_snapshot_over_the_stream_is_refused__snowflake",
+        what: "cdc: a MongoDB re-snapshot loaded into Snowflake over a change log that still holds the stream is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; after a TRUNCATE of the log the view equals the source. ClickHouse is graded in docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo_order_warehouses.rs",
+            test: "a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated_snowflake",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMysql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mysql",
+        what: "cdc: a MySQL stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_mysql_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncatePostgres => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__postgres",
+        what: "cdc: a PostgreSQL stream into ClickHouse is baselined again after its slot is dropped, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_postgres_re_baseline_after_a_dropped_slot_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadReBaselineAfterALostLogWaitsForTheTruncateMssql => {
+        matrix: LoadMode,
+        id: "re_baseline_after_a_lost_log_waits_for_the_truncate__mssql",
+        what: "cdc: a SQL Server stream into ClickHouse is baselined again after its checkpoint and snapshot record are removed, with a key deleted and another updated in between: the load is refused with RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) and the view is unchanged; the TRUNCATE the refusal prints, run as printed, lets the load serve the source.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_sql_server_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate",
+        }),
+    };
+    LoadDeleteIsATombstoneInTheView => {
+        matrix: LoadMode,
+        id: "delete_is_a_tombstone_in_the_view",
+        what: "cdc: a MongoDB delete is a row with `__is_deleted` true in the BigQuery and Snowflake views, and the updated document stays live.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_mongo_cdc_delete_flag",
+        }),
+    };
+    LoadLedgerRecordsTheRunsALoadConsumed => {
+        matrix: LoadMode,
+        id: "ledger_records_the_runs_a_load_consumed",
+        what: "incremental and cdc: a successful load records its extraction runs as loaded for its target table and for no other table.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "store_load_records_run_and_marks_source_runs",
+        }),
+    };
+    LoadFailedLoadStaysRetryable => {
+        matrix: LoadMode,
+        id: "failed_load_stays_retryable",
+        what: "incremental and cdc: a failed load is recorded with the runs it tried and marks none of them loaded; a later success marks them.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_journal_store.rs",
+            test: "failed_load_leaves_its_source_runs_retryable",
+        }),
+    };
+    LoadInitialSnapshotBackfillMysql => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mysql",
+        what: "cdc: `initial: snapshot` of a MySQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view, and the Snowflake base after `rivet compact`, hold as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mysql",
+        }),
+    };
+    LoadInitialSnapshotBackfillPostgres => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__postgres",
+        what: "cdc: `initial: snapshot` of a PostgreSQL table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_pg",
+        }),
+    };
+    LoadInitialSnapshotBackfillMongo => {
+        matrix: LoadMode,
+        id: "initial_snapshot_backfill__mongo",
+        what: "cdc: `initial: snapshot` of a MongoDB table with rows from before the stream, then an insert, an update and a delete: the BigQuery view holds as many live rows as the source, one tombstone, and a backfilled row no change touched; the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_cdc_backfill_snapshot_mongo",
+        }),
+    };
+    LoadCompletedSnapshotIsNotTakenAgain => {
+        matrix: LoadMode,
+        id: "completed_snapshot_is_not_taken_again",
+        what: "cdc: when every table's snapshot is recorded as done, the snapshot plan is empty and keeps the evidence a resume needs.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
+            test: "snapshot_plan_all_done_snapshots_nothing_but_keeps_resume_evidence",
+        }),
+    };
+    LoadMultiplexTablesOnePlanPerTable => {
+        matrix: LoadMode,
+        id: "multiplex_tables_one_plan_per_table",
+        what: "cdc: a `tables:` export builds one load plan per table, each with its own warehouse table and its own staged prefix.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "build_plans_fans_a_multiplex_tables_export_out_to_one_plan_per_table",
+        }),
+    };
+    LoadFullOverwritesItsOwnTableOnly => {
+        matrix: LoadMode,
+        id: "full_overwrites_its_own_table_only",
+        what: "full: a load creates an absent table and overwrites one a rivet load wrote; a table with another clustering, one with no record of a rivet load, and a view are refused with nothing written.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_overwrites_its_own_table_and_refuses_the_rest",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogIncremental => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__incremental",
+        what: "incremental: the first append over a table a full load wrote adopts it as `<table>__changes`, then appends and creates the view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_becomes_the_changelog_before_the_first_append",
+        }),
+    };
+    LoadFullTableBecomesTheChangelogCdc => {
+        matrix: LoadMode,
+        id: "full_table_becomes_the_changelog__cdc",
+        what: "cdc: the first append over a table a full load wrote adopts it before it appends.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_is_adopted_on_the_cdc_path_too",
+        }),
+    };
+    LoadCleanupSourceEndToEndFull => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__full",
+        what: "full: a MySQL table loaded into BigQuery and Snowflake with `cleanup_source: true` equals the source in rows, distinct ids, NULL counts and types, and the staged files are gone; the values are compared on BigQuery.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_smoke_batch_mysql",
+        }),
+    };
+    LoadCleanupSourceEndToEndIncremental => {
+        matrix: LoadMode,
+        id: "cleanup_source_end_to_end__incremental",
+        what: "incremental: two MySQL runs into BigQuery with `cleanup_source: true`: the view holds every row once at its newest cursor with no tombstone, and the staged files are gone.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/oracle_fixture_matrix.rs",
+            test: "warehouse_cell_incremental_dedup_mysql",
+        }),
+    };
+    LoadLoadIsTypedFromItsOwnRun => {
+        matrix: LoadMode,
+        id: "load_is_typed_from_its_own_run",
+        what: "full: on a state database shared by two configs whose exports have one name, the load of the MySQL export has the columns of its own run, not those of the PostgreSQL export that wrote the name last.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_spec_pin.rs",
+            test: "a_load_is_typed_from_its_own_run_not_from_the_last_writer_of_its_name",
+        }),
+    };
+    LoadEachRunKeepsItsOwnSpec => {
+        matrix: LoadMode,
+        id: "each_run_keeps_its_own_spec",
+        what: "Every mode: the state keeps the columns and key of each run, while the row by export name follows the last writer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "each_run_keeps_its_own_spec_while_the_by_name_row_follows_the_last_writer",
+        }),
+    };
+    LoadRunSpecBorrowsOnlyTheInitKey => {
+        matrix: LoadMode,
+        id: "run_spec_borrows_only_the_init_key",
+        what: "Every mode: a run that recorded no key takes the key `init` recorded, and never a key another run wrote.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_spec_store.rs",
+            test: "the_run_spec_borrows_an_init_recorded_key_but_never_another_runs",
+        }),
+    };
+    LoadPerTableLoadOverride => {
+        matrix: LoadMode,
+        id: "per_table_load_override",
+        what: "cdc: a `tables:` export takes a `load: tables:` block per table over the export's and the top-level one: partition, key and clustering.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_multiplex_export_takes_per_table_load_overrides",
+        }),
+    };
+    LoadOneLoadPerTableAtATime => {
+        matrix: LoadMode,
+        id: "one_load_per_table_at_a_time",
+        what: "Every mode: the load lease of a warehouse table (SQLite state) is refused to a second holder until the first drops it; another table's lease is free.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/load_lease.rs",
+            test: "a_second_load_of_the_same_table_waits_for_the_first_to_release",
+        }),
+    };
+    LoadByNamePlanDefersItsKeyFit => {
+        matrix: LoadMode,
+        id: "by_name_plan_defers_its_key_fit",
+        what: "incremental: a plan built from the spec by export name may name a key that spec lacks, and `check_spec_fit` then refuses it; a column named like a rivet meta column is refused in a cdc load and allowed in a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "a_by_name_plan_defers_its_key_fit_to_the_pin_and_still_owes_it",
+        }),
+    };
+    LoadInitRunLoadCompactPostgres => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__postgres",
+        what: "incremental: the config `rivet init --mode incremental` writes for a PostgreSQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_postgres",
+        }),
+    };
+    LoadInitRunLoadCompactMysql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mysql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a MySQL table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mysql",
+        }),
+    };
+    LoadInitRunLoadCompactMssql => {
+        matrix: LoadMode,
+        id: "init_run_load_compact__mssql",
+        what: "incremental: the config `rivet init --mode incremental` writes for a SQL Server table drives run, load and compact into BigQuery: the first pass is a base table, compact merges the next delta one row per key, and after `state reset` the base keeps the rows the source no longer holds.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_generated_config_drives_run_load_compact_into_the_warehouse_mssql",
+        }),
+    };
+    LoadBaseAndBufferCycleMysql => {
+        matrix: LoadMode,
+        id: "base_and_buffer_cycle__mysql",
+        what: "cdc: under `backfill: auto` into BigQuery the baseline is a physical table with the flag as data, changes wait in `<table>__changes`, and compact merges them, keeps a delete as a flag, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags",
+        }),
+    };
+    LoadWholeTablePassByModeAndLayout => {
+        matrix: LoadMode,
+        id: "whole_table_pass_by_mode_and_layout",
+        what: "Every mode: which run is a whole-table pass: a full load, and a full leg of a cdc stream under the base-and-buffer layout; a cdc leg, a full leg under the view layout and an incremental run are not.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_whole_table_pass_is_a_full_load_or_a_base_and_buffer_baseline_leg",
+        }),
+    };
+    LoadEmptyFullRunReachesTheWarehouse => {
+        matrix: LoadMode,
+        id: "empty_full_run_reaches_the_warehouse",
+        what: "full: a run with no rows still reaches the warehouse write, with no files.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "an_empty_full_run_reaches_the_warehouse_write",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesMysql => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__mysql",
+        what: "cdc: a MySQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_mysql",
+        }),
+    };
+    LoadTableEmptyAtBaselineTakesItsFirstChangesPostgres => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_takes_its_first_changes__postgres",
+        what: "cdc: a PostgreSQL table with no rows at the baseline is an empty base in BigQuery, and its first insert, update and delete reach it through run, load and compact; when a sibling's base is dropped by hand, compact names that table, merges the other and exits 5.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_multi_table_cycle.rs",
+            test: "a_table_empty_at_baseline_takes_its_first_changes_postgres",
+        }),
+    };
+    LoadTableEmptyAtBaselineCompactsAsANoOp => {
+        matrix: LoadMode,
+        id: "table_empty_at_baseline_compacts_as_a_no_op",
+        what: "cdc: the load of an empty MySQL baseline says it created the base empty, compact then exits 0 with nothing to merge, and a second load does not write the base again.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_compact.rs",
+            test: "a_table_empty_at_baseline_gets_an_empty_base_and_compact_says_the_no_op",
+        }),
+    };
+    LoadMissingBaseOfAnEmptyBaselineIsBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_of_an_empty_baseline_is_built",
+        what: "cdc: a state of rivet 0.31 or older, with the empty baseline recorded as loaded and no base, is healed by the next load, once.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_base_an_empty_baseline_never_built_is_built_by_the_next_load",
+        }),
+    };
+    LoadMissingBaseThatMayHaveHeldRowsIsNotBuilt => {
+        matrix: LoadMode,
+        id: "missing_base_that_may_have_held_rows_is_not_built",
+        what: "cdc: a missing base is not built empty when a compaction merged rows, two baselines ran, the baseline had rows, no baseline is recorded, or the layout is a view.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_missing_base_that_may_have_held_rows_is_never_built_empty",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLivePostgres => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__postgres",
+        what: "cdc: a PostgreSQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_postgres",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMysql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mysql",
+        what: "cdc: a MySQL baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mysql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMssql => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mssql",
+        what: "cdc: a SQL Server baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mssql",
+        }),
+    };
+    LoadBaselineWithoutTheFlagLandsLiveMongo => {
+        matrix: LoadMode,
+        id: "baseline_without_the_flag_lands_live__mongo",
+        what: "cdc: a MongoDB baseline staged with no `__is_deleted` column loads into a Snowflake base with the flag FALSE on every row, never NULL.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_baseline_without_the_flag_lands_live_mongo",
+        }),
+    };
+    LoadCompactMergeSqlFlagsAndPrunesBigquery => {
+        matrix: LoadMode,
+        id: "compact_merge_sql_flags_and_prunes__bigquery",
+        what: "cdc: the BigQuery MERGE of `rivet compact` flags a tombstone and never deletes, un-flags a row written again, inserts no unknown deleted key, and bounds the buffer and the base by the same constants.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load-bigquery/src/bigquery/cdc_tests.rs",
+            test: "compact_merge_flags_deletes_and_prunes_both_sides_by_constants",
+        }),
+    };
+    LoadCompactCycleSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__postgres",
+        what: "cdc: a PostgreSQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_postgres",
+        }),
+    };
+    LoadCompactCycleSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mysql",
+        what: "cdc: a MySQL stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mysql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMssql => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mssql",
+        what: "cdc: a SQL Server stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mssql",
+        }),
+    };
+    LoadCompactCycleSnowflakeMongo => {
+        matrix: LoadMode,
+        id: "compact_cycle_snowflake__mongo",
+        what: "cdc: a MongoDB stream compacted into a Snowflake base ends with the live rows of the source and the delete flagged, drops its buffer, and merges a leftover `__changes__merging` again without a change.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_compact_cycle_mongo",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakePostgres => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__postgres",
+        what: "incremental: a PostgreSQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_postgres",
+        }),
+    };
+    LoadIncrementalBufferCompactsSnowflakeMysql => {
+        matrix: LoadMode,
+        id: "incremental_buffer_compacts_snowflake__mysql",
+        what: "incremental: a MySQL incremental export into Snowflake: the first cycle is a base table, the next three rows wait in `<table>__changes`, and compact adds them to the base, drops the buffer and is then a no-op.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_snowflake_compact.rs",
+            test: "snowflake_incremental_buffer_compacts_into_its_base_mysql",
+        }),
+    };
+    LoadWholeTablePassOverABufferedBaseIsRefused => {
+        matrix: LoadMode,
+        id: "whole_table_pass_over_a_buffered_base_is_refused",
+        what: "incremental and cdc: `refuse_stale_buffer` stops a whole-table pass while `<table>__changes` holds rows, or cannot be read, and names both recoveries; an empty or absent buffer and the view layout pass.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_whole_table_pass_over_a_buffered_base_is_refused_until_the_buffer_is_dealt_with",
+        }),
+    };
+    LoadRunAfterThePinnedOneIsRefused => {
+        matrix: LoadMode,
+        id: "run_after_the_pinned_one_is_refused",
+        what: "Every mode: a run that finished after the run the plan was typed from is refused for this cycle, and the refusal names both.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_run_that_finished_after_the_pinned_one_is_refused_this_cycle",
+        }),
+    };
+    LoadAppendSkipsTheRunsAlreadyLoaded => {
+        matrix: LoadMode,
+        id: "append_skips_the_runs_already_loaded",
+        what: "incremental and cdc: `select_runs` leaves out a run the ledger holds as loaded, and with no ledger entries selects every run.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_append_modes_filter_loaded_and_load_all_when_stateless",
+        }),
+    };
+    LoadFullReloadsALoadedRun => {
+        matrix: LoadMode,
+        id: "full_reloads_a_loaded_run",
+        what: "full: `select_runs` selects the newest run even when the ledger holds it as loaded, and only that run when the ledger is empty.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_picks_the_latest_even_when_loaded_and_even_when_stateless",
+        }),
+    };
+    LoadFailedLedgerReadStopsAnAppend => {
+        matrix: LoadMode,
+        id: "failed_ledger_read_stops_an_append",
+        what: "Every mode: a failed read of the ledger is fatal to an incremental and a cdc load and not to a full one.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "a_failed_ledger_read_stops_an_append_but_not_an_overwrite",
+        }),
+    };
+    LoadPartsFallBackToTheListing => {
+        matrix: LoadMode,
+        id: "parts_fall_back_to_the_listing",
+        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part",
+        }),
+    };
+    LoadTableBesideAChangelogIsRefused => {
+        matrix: LoadMode,
+        id: "table_beside_a_changelog_is_refused",
+        what: "incremental: a `<table>` beside an existing `<table>__changes` is refused, and nothing is renamed or appended.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_table_beside_an_existing_changelog_is_refused_untouched",
+        }),
+    };
+    LoadStagingNameIsReservedInEveryMode => {
+        matrix: LoadMode,
+        id: "staging_name_is_reserved_in_every_mode",
+        what: "Every mode of `LoadMode::ALL`: an export into `<table>__staging` beside an export into `<table>` is refused, in either order.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/plan.rs",
+            test: "reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode",
+        }),
+    };
+    LoadTablesOutsideCdcIsRefused => {
+        matrix: LoadMode,
+        id: "tables_outside_cdc_is_refused",
+        what: "full: `tables:` on a `mode: full` export is refused when the config is read.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/tests/validation.rs",
+            test: "tables_outside_cdc_mode_is_rejected",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableBigquery => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__bigquery",
+        what: "full: a PostgreSQL table loaded into BigQuery, emptied at the source, exported and loaded again: the BigQuery table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_init_delta.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_warehouse_table",
+        }),
+    };
+    LoadEmptiedSourceEmptiesTheTableClickhouse => {
+        matrix: LoadMode,
+        id: "emptied_source_empties_the_table__clickhouse",
+        what: "full: a PostgreSQL table loaded into ClickHouse, truncated at the source, exported and loaded again: the ClickHouse table is empty too.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_full_load_of_an_emptied_source_empties_the_clickhouse_table",
+        }),
+    };
+    CliSurfaceLastZeroEveryCommand => {
+        matrix: CliSurface,
+        id: "last_zero_is_not_an_empty_state",
+        what: "Every command with `--last` prints its empty-state text for `--last 1` on a state with no rows and not for `--last 0`, which asks for no rows.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "every_command_with_a_last_flag_tells_zero_rows_from_an_empty_state",
+        }),
+    };
+    CliSurfaceUnknownExportMetrics => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected__metrics",
+        what: "`rivet metrics`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
+            test: "show_metrics_unknown_export_bails_with_known_names",
+        }),
+    };
+    CliSurfaceUnknownExportJournal => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected__journal",
+        what: "`rivet journal`: the handler refuses an unknown export and names the declared ones, instead of an empty-state answer.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
+            test: "show_journal_unknown_export_bails_with_known_names",
+        }),
+    };
+    CliSurfaceUnknownExportEveryCommand => {
+        matrix: CliSurface,
+        id: "unknown_export_rejected",
+        what: "Every command with `--export` refuses a name the config does not define with RIVET_CLI_EXPORT_UNKNOWN and lists the names it knows, before any connect. The handlers of `state files`, `state chunks` and `state progression` are also graded by `cli_unknown_export_loud` of docs/fail-loud-matrix.yaml.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "every_command_with_an_export_flag_refuses_an_unknown_name",
+        }),
+    };
+    CliSurfaceZeroRowRequest => {
+        matrix: CliSurface,
+        id: "zero_row_request_predicate",
+        what: "The predicate `is_zero_row_request`: only a limit of 0 is a zero-row request.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cli.rs",
+            test: "is_zero_row_request_only_for_last_zero",
+        }),
+    };
+    CliSurfaceEmptyLoads => {
+        matrix: CliSurface,
+        id: "empty_loads_message__state_loads",
+        what: "`rivet state loads`: the message of an empty list is absent for `--last 0`, names the `--target` that matched nothing, and says the ledger is empty otherwise.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/cli/dispatch.rs",
+            test: "empty_loads_message_distinguishes_zero_request_and_filter_miss",
+        }),
+    };
+    CliSurfaceStateRuns => {
+        matrix: CliSurface,
+        id: "missing_config_and_last_zero__state_runs",
+        what: "`rivet state runs` refuses a config that is not a file, and says `--last 0` shows no rows by construction.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/offline/cli_contract.rs",
+            test: "state_runs_refuses_a_missing_config_and_last_zero_tells_the_truth",
         }),
     };
 }

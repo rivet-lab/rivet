@@ -6,6 +6,10 @@
 use std::process::Command;
 
 fn main() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a build script reads the environment cargo gives it"
+    )]
     let sha = std::env::var("RIVET_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())

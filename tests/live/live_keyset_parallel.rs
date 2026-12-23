@@ -560,13 +560,9 @@ fn parallel_keyset_crash_after_later_range_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
-    let _mysql = needs::<Mysql>();
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_nbs");
-    // :3306 GLOBAL flip — mutually exclude with every other shared-batch-server
-    // GLOBAL mutator (binlog-compression, governor tmp-storage) and the timing
-    // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
-    let _serial = quiet_window_guard();
     let mut c = mysql_connect();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
@@ -574,7 +570,7 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     .unwrap();
     let _g = MysqlTable::adopt(table.clone());
     let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
-    let _mode = MysqlGlobal::set("sql_mode", &mode);
+    let _mode = MysqlGlobal::set(&mysql, "sql_mode", &mode);
     assert!(
         MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
         "the flip landed"
@@ -669,7 +665,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 
 /// THE SEAM the retry guard reads. `decide_export_retry` bails with
 /// `BailDuplicateGuard` only when `summary.files_committed > 0`
-/// (`src/pipeline/single.rs`), and `record_part` is the sole production site
+/// (`crates/rivet-pipeline/src/pipeline/single.rs`), and `record_part` is the sole production site
 /// that raises it. Parallel keyset used to `bail!` on a worker error ABOVE that
 /// drain, so the guard read ZERO while ranges were already durable — a TRANSIENT
 /// worker failure then retried the whole export over parts on disk.
@@ -1184,7 +1180,7 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_ps", 2000);
     let rig = crash_rig(Rig::pg_batch(&format!("public.{table}")));
     rig.run_ok();
@@ -1210,7 +1206,7 @@ fn a_parallel_keyset_failure_resumed_sequentially_exports_every_row_once() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sequential_keyset_crash_resumed_in_parallel_exports_every_row_once() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = pg_shape_table("pk_shape_sp", 2000);
     let rig = Rig::pg_batch(&format!("public.{table}")).restage(
         "chunked",

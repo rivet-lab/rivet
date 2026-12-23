@@ -61,7 +61,7 @@ from pathlib import Path
 
 SCHEMA = "rivet-harness-metrics/v1"
 
-# The mutation gate's numbers, in the vocabulary ci.yml and mutants_classify.py
+# The mutation gate's numbers, in the vocabulary mutants.yml and mutants_classify.py
 # already publish. `in_scope` is the whole in-diff corpus before
 # .cargo/mutants.toml, `graded` what survives it, and the offline/live split is
 # the classifier's P1/P2 — the class that CAN be killed offline and the class

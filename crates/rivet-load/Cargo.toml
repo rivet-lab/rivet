@@ -1,11 +1,11 @@
 [package]
-name = "rivet-load"
-version = "0.34.0"
+name = "rivet-cli-load"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's shared load layer: the warehouse target interface, the load driver, planning, the ledger and the type report (ADR-0044)."
+description = "Rivet's shared load layer: the warehouse target interface, the load driver, planning, the ledger and the type report. Internal to rivet-cli, no stable API (ADR-0044)."
 
 [lib]
 name = "rivet_load"
@@ -18,21 +18,21 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
-rivet-config = { path = "../rivet-config", version = "=0.34.0" }
-rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0" }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
-rivet-state = { path = "../rivet-state", version = "=0.34.0" }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-source = { workspace = true }
+rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 
 [dev-dependencies]
-rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-state = { path = "../rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 
 [features]

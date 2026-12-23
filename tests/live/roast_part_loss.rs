@@ -1,10 +1,10 @@
 //! ROAST-RED live-part-loss: chunked/keyset runners drop rotated file parts.
 //!
-//! `ExportSink::maybe_split` (src/pipeline/sink/mod.rs) rotates the temp file
+//! `ExportSink::maybe_split` (crates/rivet-pipeline/src/pipeline/sink/mod.rs) rotates the temp file
 //! into `sink.completed_parts` whenever `max_file_size` is reached — but
 //! `completed_parts` is drained only by the single-export path
-//! (src/pipeline/single.rs).  The chunked runners (src/pipeline/chunked/exec.rs)
-//! and the keyset runner (src/pipeline/keyset.rs) upload only `sink.tmp.path()`
+//! (crates/rivet-pipeline/src/pipeline/single.rs).  The chunked runners (crates/rivet-pipeline/src/pipeline/chunked/exec.rs)
+//! and the keyset runner (crates/rivet-pipeline/src/pipeline/keyset.rs) upload only `sink.tmp.path()`
 //! — the LAST partial part — while recording `rows = sink.total_rows` in the
 //! manifest.  Every rotated part is silently deleted when the sink drops,
 //! so the destination loses data while the manifest looks healthy.
@@ -58,7 +58,7 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     // 2000 rows × ~1KB payload ≈ 2MB of CSV.  chunk_size 1000 → 2 range
     // chunks; batch_size 250 → each batch writes ~250KB, far above the 64KB
@@ -122,7 +122,7 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     // VARCHAR PK → chunked mode auto-selects keyset (no integer chunk column).
     // 1000 rows × ~1KB payload; chunk_size 500 → 2 keyset pages; batch_size
@@ -207,7 +207,7 @@ fn roast_keyset_split_parts_all_rows_reach_destination() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_keyset_split_parts_parquet_all_rows_reach_destination() {
-    let _mysql = needs::<Mysql>();
+    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
 
     const N: usize = 1_000;
     let table = unique_name("roast_keyset_pq");

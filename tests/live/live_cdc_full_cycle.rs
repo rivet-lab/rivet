@@ -13,7 +13,7 @@
 //! at their own project. The step-by-step operator version of this scenario is
 //! `docs/cdc-full-cycle.md`.
 
-use crate::common::need::{MongoRs, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 fn load_ok(rig: &Rig) {
@@ -205,6 +205,7 @@ fn full_cdc_cycle_mysql() {
     let Some(bq) = BqLive::from_env("cycle_mysql") else {
         return;
     };
+    let _mysql_cdc = needs::<MysqlCdc>();
     let scn = CdcScenario::mysql_with("cycle_my", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });
@@ -217,6 +218,7 @@ fn full_cdc_cycle_postgres() {
     let Some(bq) = BqLive::from_env("cycle_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let scn = CdcScenario::pg_with("cycle_pg", "id BIGINT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });
@@ -229,7 +231,7 @@ fn full_cdc_cycle_mssql() {
     let Some(bq) = BqLive::from_env("cycle_ms") else {
         return;
     };
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("cycle_ms", "id INT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });
@@ -255,6 +257,7 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
     let Some(bq) = BqLive::from_env("rb_trunc_pg") else {
         return;
     };
+    let _postgres_cdc = needs::<PostgresCdc>();
     let table = unique_name("rb_trunc_pg");
     let slot = unique_name("rb_trunc_pg_slot");
     let _slot = Slot::new(slot.clone());
@@ -344,17 +347,18 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
 /// changes between its checkpoint and the slot went to the other reader) instead of continuing
 /// past them with exit 0.
 #[test]
-#[ignore = "live: requires docker compose --profile cdc postgres-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("rivet_slot_shared");
     let slot = unique_name("rivet_shared_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT)"
     ))
     .expect("table");
-    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let config = |name: &str| {
         Rig::pg_cdc(&tbl, &slot)
@@ -393,18 +397,19 @@ fn a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes() {
 #[test]
 #[ignore = "live+exclusive: the slot position is compared with the checkpoint, an unrelated writer moves it; requires postgres-cdc + RIVET_LEASE_CARRIER_BIN — set RIVET_TEST_EXCLUSIVE=1"]
 fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_continues() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("rivet_pg_upgrade");
     let other = unique_name("rivet_pg_upgrade_other");
     let slot = unique_name("rivet_upgrade_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          CREATE TABLE {other} (id BIGINT PRIMARY KEY)"
     ))
     .expect("tables");
-    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
-    let _o = PgTable::adopt_on(postgres_cdc_url(), other.clone());
+    let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    let _o = PgTable::adopt_on(&postgres_cdc.url(), other.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let rig = Rig::pg_cdc(&tbl, &slot).checkpoint_path(ckpt.clone());
@@ -488,15 +493,16 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc + RIVET_PREV_RELEASE_BIN"]
 fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
+    let postgres_cdc = needs::<PostgresCdc>();
     let tbl = unique_name("rivet_pg_wayback");
     let slot = unique_name("rivet_wayback_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT)"
     ))
     .expect("table");
-    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let out = tempfile::tempdir().unwrap();

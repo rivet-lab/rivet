@@ -1,12 +1,14 @@
 //! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
 
 use super::need::{
-    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, down_text, list_line, list_refusal, source_entry,
-    under_nextest,
+    Alone, ENTRIES, InTurn, LIST_MARK, Mysql, MysqlCdc, Needs, QUEUE_MARK, Toxiproxy, down_text,
+    list_line, list_refusal, queue_line, source_entry, stream_entry, stream_scope, under_nextest,
 };
 use super::nonvacuity::require_enumerated;
 use super::stand::readiness::Down;
-use super::stand::stand;
+use super::stand::{Role, Subject, stand};
+use super::stand_lock::Scope;
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -95,9 +97,14 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
                 },
                 Down::Stranger {
                     service: service.clone(),
-                    addr,
+                    addr: addr.clone(),
                     want: entry.identity(),
                     answered: "another server".into(),
+                },
+                Down::Elsewhere {
+                    service: service.clone(),
+                    addr,
+                    why: "no container of this machine publishes it".into(),
                 },
                 Down::Unhealthy {
                     service,
@@ -135,6 +142,31 @@ fn a_declaration_lists_its_cell_and_services() {
     assert_eq!(line, format!("{LIST_MARK} module::cell mysql,mysql-cdc"));
 }
 
+/// A second line names each server the cell holds alone or in turn, and there is none when it queues for nothing.
+#[test]
+fn a_declaration_lists_the_servers_its_cell_queues_for() {
+    let queued = <(Mysql, (InTurn<MysqlCdc>, Alone<Toxiproxy>))>::scopes();
+    assert_eq!(
+        queue_line("module::cell", &queued),
+        Some(format!("{QUEUE_MARK} module::cell mysql-cdc,toxiproxy"))
+    );
+    assert_eq!(
+        queue_line("module::cell", &<(Mysql, MysqlCdc)>::scopes()),
+        None
+    );
+}
+
+/// SQL Server and Oracle streams are taken in turn, the others beside each other.
+#[test]
+fn a_stream_is_taken_in_the_scope_its_engine_needs() {
+    let in_turn: Vec<SourceType> = SourceType::ALL
+        .iter()
+        .copied()
+        .filter(|e| stream_scope(*e) == Scope::InTurn)
+        .collect();
+    assert_eq!(in_turn, [SourceType::Mssql, SourceType::Oracle]);
+}
+
 /// List mode is honoured only where nextest runs one test per process; libtest gets a refusal that fails the cell.
 #[test]
 fn list_mode_is_refused_outside_nextest() {
@@ -152,5 +184,25 @@ fn an_engine_value_names_the_marker_of_its_primary_source() {
         let entry = stand().primary_source(engine).expect("a primary source");
         assert_eq!(entry.service, service, "{engine:?}");
         assert!(ENTRIES.contains(&(name, service)), "{engine:?}: {name}");
+    }
+}
+
+/// The engine a stream body takes as a value names its cdc source entry, under the marker's own name; an engine without one names its primary source.
+#[test]
+fn an_engine_value_names_the_marker_of_its_stream_source() {
+    for engine in rivet::config::SourceType::ALL {
+        let (name, service) = stream_entry(engine);
+        let entry = stand().stream_source(engine).expect("a stream source");
+        let sources = stand()
+            .entries()
+            .iter()
+            .filter(|e| e.source && e.role == Role::Cdc && e.subject == Subject::Engine(engine));
+        assert_eq!(entry.service, service, "{engine:?}");
+        assert!(ENTRIES.contains(&(name, service)), "{engine:?}: {name}");
+        assert_eq!(
+            entry.role == Role::Cdc,
+            sources.count() > 0,
+            "{engine:?}: {service} is not a cdc source though the stand holds one"
+        );
     }
 }

@@ -9,7 +9,7 @@
 //! File-level assertions (naming, manifest) are intentionally left to
 //! per-backend tests — the parity check is the minimum bar.
 
-use crate::common::need::{FakeGcs, Minio, Postgres, needs};
+use crate::common::need::{DuckDb, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 
 fn parquet_rows(path: &std::path::Path) -> usize {
@@ -44,7 +44,7 @@ fn export(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn local_destination_produces_one_parquet_with_all_rows() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = seed_pg_numeric_table(25);
     let out_dir = tempfile::tempdir().unwrap();
 
@@ -71,7 +71,7 @@ fn local_destination_produces_one_parquet_with_all_rows() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn s3_minio_destination_produces_one_parquet_with_all_rows() {
-    let (_pg, minio) = needs::<(Postgres, Minio)>();
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
 
     let bucket = "rivet-qa-parity";
     ensure_minio_bucket(bucket);
@@ -131,7 +131,7 @@ fn s3_minio_destination_produces_one_parquet_with_all_rows() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn gcs_fake_destination_produces_one_parquet_with_all_rows() {
-    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
+    let (_pg, gcs, _duckdb) = needs::<(Postgres, FakeGcs, DuckDb)>();
 
     let bucket = "rivet-qa-parity-gcs";
     ensure_gcs_bucket(bucket);

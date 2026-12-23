@@ -10,7 +10,7 @@
 //! | I4 | Schema-wide MySQL init | Seeded table name appears in YAML; `source.type = mysql` |
 //! | I5 | Unreachable DB URL | Non-zero exit; stderr contains actionable message |
 
-use crate::common::need::{Mssql, Mysql, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// The schema-wide scaffold of `url`: `check` and `run` over its `table` export agree, and the run delivers.
@@ -327,8 +327,9 @@ fn init_mssql_schema_wide_discovers_seeded_table() {
 /// `listCollections` has no order, so a whole-database MongoDB init scaffolds its collections
 /// through rivet's one catalog ordering (byte order of the name), the same on every run.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_schema_wide_lists_collections_in_rivets_order() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit_order");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -371,8 +372,9 @@ fn init_mongo_schema_wide_lists_collections_in_rivets_order() {
 /// A batch init whose every collection name fails the `table:` gate, one collection or the database,
 /// is refused by code writing no file and naming the collection with its reason; beside a gated name it scaffolds and runs.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_of_only_ungated_collections_is_refused_writing_nothing() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit_gate");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -435,8 +437,9 @@ fn init_mongo_of_only_ungated_collections_is_refused_writing_nothing() {
 /// A `--mode cdc` init whose every collection fails the `table:` gate, one collection or the database,
 /// is refused by code writing no file; beside a gated name it leaves that name out and the config runs.
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_cdc_of_only_ungated_collections_is_refused_writing_nothing() {
+    let _mongo_rs = needs::<MongoRs>();
     let port = mongo_rs_port();
     let db = unique_name("minit_cdcgate");
     let _guard = MongoDbGuard {
@@ -510,8 +513,9 @@ fn init_mongo_cdc_of_only_ungated_collections_is_refused_writing_nothing() {
 // ─── MongoDB: a forced mode the source cannot run is refused, never rewritten ──
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
+    let _mongo = needs::<Mongo>();
     let db = unique_name("minit");
     let _guard = MongoDbGuard {
         port: 27017,
@@ -574,8 +578,9 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
 
 /// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it).
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
+    let _mssql = needs::<Mssql>();
     let db = SqlEngine::Mssql.second_database("rivet_init_shipped");
     SqlEngine::Mssql.exec(&format!("EXEC {}.sys.sp_cdc_enable_db", db.name));
     assert_eq!(
@@ -603,8 +608,9 @@ fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
 /// skips the server counters without sending the query the server denies, so the driver logs no
 /// `permission was denied` ERROR line per sample (0.32.0 and earlier logged two per run).
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mssql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     mssql_cdc_exec(
         "IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'rivet_lowpriv') \
            CREATE LOGIN rivet_lowpriv WITH PASSWORD = N'Low_Passw0rd!', CHECK_POLICY = OFF; \

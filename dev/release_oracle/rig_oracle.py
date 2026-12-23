@@ -26,7 +26,9 @@ manifests declare, and grades per column
 
 Per mode (values and counts): a snapshot run (full, chunked, keyset) is its own new
 Success manifests against the whole source (no new manifest over a non-empty source is a
-failure; a `--resume` run is graded the same way, against the source as it is now); a
+failure; a `--resume` run is graded the same way, against the source as it is now, and one
+that skipped a finished export by the newest delivery standing in its destination; a
+`time_window` run owes the source rows since the UTC midnight its window opens); a
 delta run (incremental, keyset-incremental, Mongo resume) is every Success manifest in the
 destination, latest version per key, against every source row past the cursor where this
 stream's previous graded run ended (the oracle's own record; rivet's `cursor_low` and
@@ -257,11 +259,9 @@ def arrow_to_duck(delivery: str, text_forms: set[str]) -> str | None:
 @functools.cache
 def _ledger_doc() -> dict:
     """The parsed type ledger (`docs/type-capability-matrix.yaml`)."""
-    import yaml
+    from .core import ROOT, read_yaml
 
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
-        return yaml.safe_load(f)
+    return read_yaml(ROOT / "docs" / "type-capability-matrix.yaml")
 
 
 def server_text(engine: str) -> str | None:
@@ -342,7 +342,7 @@ def declared_parts(root: str, manifests: list[str]) -> list[str]:
 
 
 def pairs(spec: dict) -> dict:
-    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`)."""
+    """`(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare: every manifest copy, or the newest run's alone (`latest`); a value `column.field` is a field of a JSON column."""
     import duckdb
     import glob
 
@@ -355,8 +355,10 @@ def pairs(spec: dict) -> dict:
     files = declared_parts(root, names)
     if not files:
         return {"pairs": []}
+    column, _, field = spec["value"].partition(".")
+    value = f"json_extract_string({_qi(column)}, '$.{field}')" if field else _qi(column)
     sql = (
-        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({_qi(spec['value'])} AS BIGINT) "
+        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({value} AS BIGINT) "
         f"FROM read_parquet({_plist(files)}) ORDER BY 1, 2"
     )
     with duckdb.connect() as con:
@@ -841,6 +843,22 @@ def _columns(ora, rel: str) -> list[tuple[str, str]]:
 def range_window(col: str, ranges: list) -> str:
     """The predicate that keeps rows whose `col` lies in one of the inclusive integer `ranges`, by value whether the source reads the column as a number or as text (an Oracle NUMBER)."""
     return " OR ".join(f"CAST({_qi(col)} AS DECIMAL(38,9)) BETWEEN {int(lo)} AND {int(hi)}" for lo, hi in ranges)
+
+
+def window_clause(spec: dict) -> str:
+    """The `WHERE` that keeps the rows a `time_window` run owes, those at or after the UTC midnight its window opens; empty for any other mode."""
+    w = spec.get("window")
+    if not w:
+        return ""
+    opens = dt.datetime.fromisoformat(w["since"]).replace(tzinfo=dt.timezone.utc)
+    if w["unix"]:
+        return f" WHERE CAST({_qi(w['column'])} AS DECIMAL(38,9)) >= {int(opens.timestamp())}"
+    return f" WHERE CAST({_qi(w['column'])} AS TIMESTAMP) >= TIMESTAMP '{w['since']} 00:00:00'"
+
+
+def standing_delivery(root: str, manifests: list[str]) -> list[str]:
+    """The newest of the Success `manifests` in each directory under `root`: the delivery a `--resume` that skipped a finished export left standing."""
+    return sorted({os.path.dirname(n): n for n in in_run_order(root, manifests)}.values())
 
 
 def _is_num(t: str) -> bool:
@@ -1564,7 +1582,7 @@ def grade_stdout(spec: dict) -> dict:
     with Oracle(config=config, **kw, **_attach(spec)) as ora:
         ora.db.sql("SET TimeZone = 'UTC'")
         src, key, native = _source(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         key = spec.get("key") or key
         # No byte at all is a run that printed nothing: graded as an empty delivery, never as an unreadable file.
         dst = _parts(ora, [printed], fmt) if os.path.getsize(printed) else None
@@ -1596,6 +1614,9 @@ def grade(spec: dict) -> dict:
         # A sealed plan replayed after an exit-0 apply of it owes nothing new: the delivery of that apply must still stand.
         spec = {**spec, "manifests": applied, "new_manifests": applied, "nothing_new": False}
         notes.append(f"a replay of a sealed plan that an earlier apply delivered to exit 0: nothing new owed; graded that apply's {len(applied)} manifest(s)")
+    elif standing := standing_delivery(out_dir, spec.get("standing") or []):
+        spec = {**spec, "manifests": standing, "new_manifests": standing, "nothing_new": False}
+        notes.append(f"a `--resume` skipped an export a prior run completed: graded the {len(standing)} manifest(s) that run left")
     graded = in_run_order(out_dir, spec["manifests"])
     snaps = declared_parts(snap_dir, spec["snapshot_manifests"])
     others = spec.get("stream_dirs") or []
@@ -1615,7 +1636,7 @@ def grade(spec: dict) -> dict:
         try:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
@@ -1705,15 +1726,13 @@ def grade(spec: dict) -> dict:
             src = f"(SELECT * FROM {src} WHERE {range_window(rc, spec['ranges'])})"
         elif spec.get("replay") and not cumulative and dst and key:
             # A sealed plan's ranges were computed when it was planned; the source may have moved since. A `--resume` plans the
-            # keys the source holds now (src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
+            # keys the source holds now (crates/rivet-pipeline/src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
             kl = ", ".join(_qi(k) for k in key)
             on = " AND ".join(f"CAST(s.{_qi(k)} AS VARCHAR) = CAST(e.{_qi(k)} AS VARCHAR)" for k in key)
             src = f"(SELECT s.* FROM {src} s SEMI JOIN (SELECT DISTINCT {kl} FROM got) e ON {on})"
             partial.append("a sealed plan replays the chunk ranges it was planned with: the delivered rows are graded, completeness against the live source is not")
         f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"))
         if spec.get("nothing_new") and not cumulative:
-            if spec.get("resume"):
-                raise Unreachable("a `--resume` run wrote no new manifest: it skipped an export a prior run completed")
             if f["src_count"] == 0:
                 raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
             extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
@@ -1889,7 +1908,7 @@ def grade_load(spec: dict) -> dict:
         leaf = fq.split(".")[-1]
         src, key, native = _source(ora, spec, renders)
         key = spec.get("key") or key
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
         if target == "clickhouse":
@@ -2504,6 +2523,8 @@ def _self_test() -> None:
     _stdout_self_test()
     _mongo_mixed_id_self_test()
     _range_window_self_test()
+    _window_clause_self_test()
+    _standing_delivery_self_test()
     _zone_less_self_test()
     _absent_table_self_test()
     _folded_duplicate_self_test()
@@ -2931,6 +2952,36 @@ def _range_window_self_test() -> None:
         assert "no database" in str(e), e
     else:
         raise AssertionError("a mongodb URL with no database must be a named skip, never a driver traceback")
+
+
+def _window_clause_self_test() -> None:
+    """A time window keeps its opening midnight and drops the instant before it, for every form a source reads the column in."""
+    w = {"column": "t", "since": "2026-03-07", "unix": False}
+    assert window_clause({}) == "" and window_clause({"window": None}) == "", "another mode owes the whole source"
+    with _Mem() as ora:
+        ora.db.sql("SET TimeZone = 'UTC'")
+        for kind in ("TIMESTAMP", "TIMESTAMPTZ", "VARCHAR"):
+            rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES ('2026-03-06 23:59:59.999999'), ('2026-03-07 00:00:00'), ('2026-03-09 01:00:00'), (NULL)) v(x))"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': w})}") == 2, kind
+        days = "(SELECT CAST(x AS DATE) AS t FROM (VALUES ('2026-03-06'), ('2026-03-07')) v(x))"
+        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause({'window': w})}") == 1, "DATE"
+        for kind in ("BIGINT", "VARCHAR"):
+            rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES (1772841599), (1772841600)) v(x))"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
+
+
+def _standing_delivery_self_test() -> None:
+    """The newest manifest of each directory stands: an older run's copy beside it does not, another partition's does."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as root:
+        for name, at in (("d=1/manifest-b.json", "2026-01-01"), ("d=1/manifest-a.json", "2026-01-02"), ("d=2/manifest-c.json", "2026-01-01")):
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            with open(os.path.join(root, name), "w") as f:
+                json.dump({"finished_at": at}, f)
+        names = ["d=1/manifest-a.json", "d=1/manifest-b.json", "d=2/manifest-c.json"]
+        assert standing_delivery(root, names) == ["d=1/manifest-a.json", "d=2/manifest-c.json"], standing_delivery(root, names)
+    assert standing_delivery("/nowhere", []) == [], "a destination with no delivery has none standing"
 
 
 class _Mem:

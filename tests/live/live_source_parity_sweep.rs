@@ -10,6 +10,7 @@
 //! Requires the full docker stack + `uv` (the sweeps read through the uv-pinned duckdb
 //! package; batch: postgres/mysql/mssql; CDC: the `cdc` profile with `rivet` seeded on mssql-cdc).
 
+use crate::common::need::*;
 use std::process::Command;
 
 /// Run one sweep as `uv run python -m <module> source-parity`, on the uv-pinned duckdb.
@@ -66,11 +67,13 @@ fn run_sweep(module: &str) {
 #[test]
 #[ignore = "live: full docker stack (batch engines) + uv"]
 fn source_parity_batch_matches_source_independently() {
+    needs::<(Postgres, Mysql, Mssql)>();
     run_sweep("dev.pytools.sweep");
 }
 
 #[test]
 #[ignore = "live: cdc docker profile + uv"]
 fn source_parity_cdc_matches_source_independently() {
+    needs::<(PostgresCdc, MysqlCdc, InTurn<MssqlCdc>)>();
     run_sweep("dev.pytools.cdc_soak");
 }

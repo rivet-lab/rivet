@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::need::{Mongo, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 const ROWS: i64 = 12;
@@ -139,8 +139,9 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(s: CdcScen
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::pg_with(
         "guar_ack",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -149,8 +150,9 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_postgres()
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::mysql_with(
         "guar_ack",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -159,9 +161,9 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::mssql_with(
         "guar_ack",
         "id BIGINT PRIMARY KEY, v BIGINT",
@@ -170,8 +172,9 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::mongo_with(
         "guar_ack",
         |r, _| r,
@@ -180,9 +183,9 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mongo() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker(CdcScenario::oracle_with(
         "guar_ack",
         |r, _| r,
@@ -190,25 +193,27 @@ fn a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_postgres() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::pg_with("guar_fail", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r),
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mysql() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::mysql_with("guar_fail", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r),
     );
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::mssql_with("guar_fail", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
             r.repoint(&format!("dbo.{t}"))
@@ -217,8 +222,9 @@ fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_ms
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mongo() {
+    let _mongo_rs = needs::<MongoRs>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::mongo_with("guar_fail", |r, _| r),
     );
@@ -226,9 +232,9 @@ fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mo
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle (LogMiner)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle() {
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike(
         CdcScenario::oracle_with("guar_fail", |r, _| r),
     );
@@ -414,6 +420,7 @@ fn a_sealed_plan_carries_no_state_url(rig: Rig) {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_sealed_plan_carries_no_state_url_postgres() {
+    needs::<(Postgres, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Pg, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -421,6 +428,7 @@ fn a_sealed_plan_carries_no_state_url_postgres() {
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_sealed_plan_carries_no_state_url_mysql() {
+    needs::<(Mysql, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Mysql, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -428,6 +436,7 @@ fn a_sealed_plan_carries_no_state_url_mysql() {
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_sealed_plan_carries_no_state_url_mssql() {
+    needs::<(Mssql, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Mssql, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -436,6 +445,7 @@ fn a_sealed_plan_carries_no_state_url_mssql() {
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_sealed_plan_carries_no_state_url_oracle() {
+    needs::<(Oracle, PostgresState)>();
     let (rig, _guard) = sql_export(SqlEngine::Oracle, "guar_plan");
     a_sealed_plan_carries_no_state_url(rig);
 }
@@ -443,6 +453,7 @@ fn a_sealed_plan_carries_no_state_url_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_carries_no_state_url_mongo() {
+    needs::<(Mongo, PostgresState)>();
     let (url, _guard) = mongo_db("guar_plan");
     a_sealed_plan_carries_no_state_url(Rig::mongo_batch("t").source_url(&url));
 }

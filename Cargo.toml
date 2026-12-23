@@ -1,6 +1,6 @@
 [package]
 name = "rivet-cli"
-version = "0.34.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -24,26 +24,23 @@ path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
 anyhow = "1"
-rivet-config = { path = "crates/rivet-config", version = "=0.34.0" }
-rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
-rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0" }
-rivet-load = { path = "crates/rivet-load", version = "=0.34.0" }
-rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0" }
-rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
-rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0" }
-rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0" }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
-rivet-source-mysql = { path = "crates/rivet-source-mysql", version = "=0.34.0" }
-rivet-source-mssql = { path = "crates/rivet-source-mssql", version = "=0.34.0" }
-rivet-source-oracle = { path = "crates/rivet-source-oracle", version = "=0.34.0", optional = true }
-rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0" }
-rivet-source-mongo = { path = "crates/rivet-source-mongo", version = "=0.34.0" }
-rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
-# Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
-# integrity can be verified against the object's listing metadata with no
-# download (both already in the tree transitively).
-base64 = "0.22"
-md-5 = "0.11"
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-delivery = { workspace = true }
+rivet-env = { workspace = true }
+rivet-load = { workspace = true }
+rivet-load-bigquery = { workspace = true }
+rivet-load-clickhouse = { workspace = true }
+rivet-load-snowflake = { workspace = true }
+rivet-pipeline = { workspace = true }
+rivet-plan = { workspace = true }
+rivet-source = { workspace = true }
+rivet-source-mysql = { workspace = true }
+rivet-source-mssql = { workspace = true }
+rivet-source-oracle = { workspace = true, optional = true }
+rivet-source-pg = { workspace = true }
+rivet-source-mongo = { workspace = true }
+rivet-state = { workspace = true }
 # `canonical_extension_types` enables Arrow's canonical extension wrappers
 # (`arrow_schema::extension::{Uuid, Json}`) — see Cargo dep on `parquet`
 # below for the writer-side pairing.
@@ -54,16 +51,10 @@ md-5 = "0.11"
 # a real MySQL config lost 63 of 65 exports to it. Offsets and naive timestamps
 # rendered fine, which is why nothing else caught it.
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
-# Direct dep on `arrow-schema` so we can use the `extension` module — the
-# `arrow` facade re-exports `DataType` / `Field` but not the `extension`
-# submodule. Version is pinned to match `arrow`'s transitive choice.
-arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
-csv = "1"
 env_logger = "0.11"
-libc = "0.2"
 log = "0.4"
 # `native-tls` feature wires the same OpenSSL-backed TLS stack the rest of
 # the workspace already vendors (see `native-tls = { ... features = ["vendored"] }`
@@ -72,13 +63,6 @@ log = "0.4"
 # crate panics at connect time with "Client had asked for TLS connection
 # but TLS support is disabled" — operator-facing panic, no recoverable error.
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-# MongoDB source driver (async, tokio). Bridged to the sync `Source` trait via a
-# per-source tokio runtime + `block_on`, exactly like the MSSQL/tiberius engine
-# (ADR-0011 keeps `Source` sync). Default features pull `rustls-tls` — the SAME
-# TLS stack tiberius/opendal/reqwest already link, so no second TLS tree is
-# added. `bson` is re-exported as `mongodb::bson` (no separate dep). One driver
-# crate + one wire protocol (OP_MSG) covers the whole MongoDB 4.4–8.0 range.
-mongodb = "3.9.1"
 # `arrow_canonical_extension_types` enables parquet-rs to emit native Parquet
 # `LogicalType::Uuid` / `LogicalType::Json` whenever an Arrow field carries the
 # corresponding `arrow.uuid` / `arrow.json` extension type metadata. Without
@@ -88,9 +72,6 @@ mongodb = "3.9.1"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 clap_complete = "4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-rand = "0.10"
-uuid = "1"
-rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -99,54 +80,77 @@ tikv-jemallocator = { version = "0.7", optional = true }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
 # builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# Single reqwest version (0.12) shared with the one reqsign 0.16 / opendal pull
-# in. Keeping one HTTP+TLS stack avoids duplicating rustls / hyper / h2 in the
-# release binary. `rustls-tls` is selected explicitly so it matches the TLS
-# backend opendal already links.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
-indicatif = "0.18"
-console = "0.16"
 # Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+
+[workspace.package]
+version = "0.34.0"
+
+[workspace.dependencies]
+rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.34.0" }
+rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.34.0" }
+rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.34.0" }
+rivet-env = { package = "rivet-cli-env", path = "crates/rivet-env", version = "=0.34.0" }
+rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.34.0" }
+rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.34.0" }
+rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
+rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.34.0" }
+rivet-pipeline = { package = "rivet-cli-pipeline", path = "crates/rivet-pipeline", version = "=0.34.0" }
+rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.34.0" }
+rivet-source = { package = "rivet-cli-source", path = "crates/rivet-source", version = "=0.34.0" }
+rivet-source-mongo = { package = "rivet-cli-source-mongo", path = "crates/rivet-source-mongo", version = "=0.34.0" }
+rivet-source-mssql = { package = "rivet-cli-source-mssql", path = "crates/rivet-source-mssql", version = "=0.34.0" }
+rivet-source-mysql = { package = "rivet-cli-source-mysql", path = "crates/rivet-source-mysql", version = "=0.34.0" }
+rivet-source-oracle = { package = "rivet-cli-source-oracle", path = "crates/rivet-source-oracle", version = "=0.34.0" }
+rivet-source-pg = { package = "rivet-cli-source-pg", path = "crates/rivet-source-pg", version = "=0.34.0" }
+rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", version = "=0.34.0" }
 
 # The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
 # `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
 [workspace.metadata.layers]
-rivet-core = []
-rivet-config = ["rivet-core"]
-rivet-state = ["rivet-core", "rivet-config"]
-rivet-delivery = ["rivet-core", "rivet-config", "rivet-state"]
-rivet-source = ["rivet-core", "rivet-config"]
-"rivet-source-*" = ["rivet-core", "rivet-config", "rivet-source"]
-rivet-load = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source"]
-"rivet-load-*" = ["rivet-core", "rivet-config", "rivet-source", "rivet-load"]
-rivet-plan = ["rivet-core", "rivet-config", "rivet-state", "rivet-delivery", "rivet-source", "rivet-load"]
+rivet-cli-env = []
+rivet-cli-core = ["rivet-cli-env"]
+rivet-cli-config = ["rivet-cli-env", "rivet-cli-core"]
+rivet-cli-state = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
+rivet-cli-delivery = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state"]
+rivet-cli-source = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config"]
+"rivet-cli-source-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source"]
+rivet-cli-load = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source"]
+"rivet-cli-load-*" = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-plan = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-delivery", "rivet-cli-source", "rivet-cli-load"]
+rivet-cli-pipeline = ["rivet-cli-env", "rivet-cli-core", "rivet-cli-config", "rivet-cli-state", "rivet-cli-source", "rivet-cli-delivery", "rivet-cli-load", "rivet-cli-plan"]
 rivet-cli = ["*"]
 rivet-scenarios = ["rivet-cli"]
 
 [dev-dependencies]
+arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
+uuid = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 oracledb = "=26.0.0-beta.4"
 simdutf8 = "0.1"
 atoi = "3"
-rivet-config = { path = "crates/rivet-config", version = "=0.34.0", features = ["testkit"] }
-rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0", features = ["testkit"] }
-rivet-load = { path = "crates/rivet-load", version = "=0.34.0", features = ["testkit"] }
-rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0", features = ["testkit"] }
-rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0", features = ["testkit"] }
-rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0", features = ["testkit"] }
-rivet-plan = { path = "crates/rivet-plan", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-source-mysql = { path = "crates/rivet-source-mysql", version = "=0.34.0", features = ["testkit"] }
-rivet-source-pg = { path = "crates/rivet-source-pg", version = "=0.34.0", features = ["testkit"] }
-rivet-state = { path = "crates/rivet-state", version = "=0.34.0", features = ["testkit"] }
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-delivery = { workspace = true, features = ["testkit"] }
+rivet-env = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+rivet-load-bigquery = { workspace = true, features = ["testkit"] }
+rivet-load-clickhouse = { workspace = true, features = ["testkit"] }
+rivet-load-snowflake = { workspace = true, features = ["testkit"] }
+rivet-pipeline = { workspace = true, features = ["testkit"] }
+rivet-plan = { workspace = true, features = ["testkit"] }
+rivet-source = { workspace = true, features = ["testkit"] }
+rivet-source-mysql = { workspace = true, features = ["testkit"] }
+rivet-source-pg = { workspace = true, features = ["testkit"] }
+rivet-state = { workspace = true, features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
 reqsign = "0.16"
 percent-encoding = "2"
@@ -171,7 +175,7 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "c
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time", "test-util"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 # MongoDB live-test helper (tests/common/mongo.rs) seeds fixtures + drives
-# transactions through the async driver directly — same crate the lib uses.
+# transactions through the async driver directly — same crate rivet-source-mongo uses.
 mongodb = "3.9.1"
 futures-util = "0.3"
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
@@ -197,7 +201,7 @@ jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
 oracle = ["dep:rivet-source-oracle", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

@@ -240,6 +240,44 @@ pub(crate) fn begin(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) 
     Some(case)
 }
 
+/// The destinations, checkpoints and state of a config at one moment, to hold a command that only reads to it.
+pub struct Watch {
+    scope: refusal::Scope,
+    before: refusal::Snapshot,
+}
+
+impl Watch {
+    /// Fingerprint what the config at `cfg` names, for a command run with `envs`.
+    pub fn over(cfg: &Path, envs: &[(&str, &str)]) -> Watch {
+        let argv = ["run", "--config", &cfg.display().to_string()].map(String::from);
+        let scope = parse(&argv, envs, cfg.parent())
+            .expect("the walk's config parses")
+            .scope(envs);
+        let before = refusal::Snapshot::take(&scope);
+        Watch { scope, before }
+    }
+
+    /// Everything that is not as it was, one line each; what could not be compared is a line too.
+    pub fn changed(&self) -> Vec<String> {
+        let after = refusal::Snapshot::take(&self.scope);
+        let (found, blind) = refusal::diff(&self.scope, &self.before, &after);
+        let found = found
+            .into_iter()
+            .map(|f| format!("{:?}: {}", f.kind, f.what));
+        let blind = blind
+            .into_iter()
+            .filter(|b| !b.starts_with("shared Postgres state"));
+        found.chain(blind).collect()
+    }
+
+    /// The same watch over the destinations and checkpoints alone, for a command that writes state.
+    pub fn without_state(mut self) -> Watch {
+        self.scope.state = None;
+        self.before = refusal::Snapshot::take(&self.scope);
+        self
+    }
+}
+
 /// Grade a finished invocation by how it exited: exit 0, or a one-export failure whose `stderr` names its rows delivered ([`refusal::names_its_delivery`]), against its source ([`finish`]); anything else against the snapshot taken before it. Returns whether a known defect disagreed as marked.
 pub(crate) fn settle(
     case: Case,
@@ -856,7 +894,7 @@ impl Case {
                 "snapshot_manifests": graded(&now_snap, &seen_snap),
                 "new_snapshot_manifests": fresh(&now_snap, &seen_snap),
                 "snapshot": self.declares_snapshot(e),
-                "resume": self.resume,
+                "standing": if self.resume && nothing_new && !cumulative { now.iter().cloned().collect() } else { Vec::new() },
                 "replay": self.replay.as_array().is_some_and(|r| !r.is_empty()),
                 "ranges": self.replay,
                 "plan_applied": if nothing_new && !cumulative { self.plan_delivery(e, &now) } else { Vec::new() },
@@ -1019,6 +1057,33 @@ impl Case {
             "state_missing": state_missing,
             "ledger_unrecorded": self.unrecorded,
             "capture_instance": e.get("cdc").and_then(|c| s(c, "capture_instance")),
+            "window": self.window(e)?,
+        }))
+    }
+
+    /// The rows a `time_window` export owes, `null` for any other mode: its column and the UTC day its window opens (docs/modes/time-window.md), counted from the harness's clock.
+    fn window(&self, e: &Value) -> Result<serde_json::Value, String> {
+        if s(e, "mode") != Some("time_window") {
+            return Ok(serde_json::Value::Null);
+        }
+        let column = s(e, "time_column").ok_or("time_window: no `time_column`")?;
+        let days = e
+            .get("days_window")
+            .and_then(Value::as_u64)
+            .ok_or("time_window: no `days_window`")?;
+        let day = &self.began[..10];
+        if chrono::Utc::now().format("%Y-%m-%d").to_string() != day {
+            return Err("time_window: UTC midnight passed during the run, so the day its window opened is not known".into());
+        }
+        let since = day
+            .parse::<chrono::NaiveDate>()
+            .ok()
+            .and_then(|d| d.checked_sub_days(chrono::Days::new(days)))
+            .ok_or("time_window: the window opens before the calendar does")?;
+        Ok(serde_json::json!({
+            "column": column,
+            "since": since.format("%Y-%m-%d").to_string(),
+            "unix": s(e, "time_column_type") == Some("unix"),
         }))
     }
 
@@ -1047,12 +1112,6 @@ impl Case {
                     other.unwrap_or("?")
                 ));
             }
-        }
-        if s(e, "mode") == Some("time_window") {
-            return Err(
-                "time_window: the window is relative to the run's clock and no manifest records it"
-                    .into(),
-            );
         }
         Ok(())
     }
@@ -1908,12 +1967,13 @@ fn unproxied(url: &str) -> String {
         })
 }
 
-/// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
+/// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
+    let url = super::forward::behind(url);
     if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
-    unproxied(url).replace(":6432/", ":5432/")
+    unproxied(&url).replace(":6432/", ":5432/")
 }
 
 #[test]

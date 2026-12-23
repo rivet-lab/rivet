@@ -75,7 +75,7 @@ def classify(evidence: Iterable[StandVerdict]) -> StandVerdict:
 
 
 def from_text(text: str) -> StandVerdict:
-    """DOWN when a live cell's panic says its stand was not there (`require_alive`), UNREADABLE when the rig oracle graded nothing (timed out, killed, transport unavailable), else ALIVE (an `oracle crashed:` exit is a harness finding)."""
+    """DOWN when a live cell's panic says its stand was not there (`needs`), UNREADABLE when the rig oracle graded nothing (timed out, killed, transport unavailable), else ALIVE (an `oracle crashed:` exit is a harness finding)."""
     if PANIC.search(text):
         return down(text.strip()[:300])
     crash = ORACLE_PANIC.search(text)

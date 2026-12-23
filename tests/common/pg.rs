@@ -5,11 +5,12 @@
 use postgres::{Client as PgClient, NoTls};
 
 use super::env::POSTGRES_URL;
+use super::need::{self, Sole};
 use super::unique_name;
 use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
-/// failure with the driver's message — callers should call `require_alive`
+/// failure with the driver's message — callers declare `needs::<Postgres>()`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
     super::drove(SourceType::Postgres);
@@ -209,6 +210,16 @@ impl Slot {
         Self::on(super::env::postgres_cdc_url(), name)
     }
 
+    /// Guard the slot a `rivet cdc` without `--slot` makes on the CDC stand, one name for every such run: a cell takes the server in turn for it, and what a killed one left goes first.
+    pub fn the_default(in_turn: &super::need::Held<super::need::PostgresCdc>) -> Self {
+        let slot = || Self {
+            name: rivet::config::DEFAULT_PG_SLOT.to_string(),
+            url: in_turn.url(),
+        };
+        drop(slot());
+        slot()
+    }
+
     /// Guard `name` on the instance at `url`; panics unless `name` is minted by this process, so a sweep can judge a leaked slot's owner.
     pub fn on(url: &str, name: impl Into<String>) -> Self {
         let name = name.into();
@@ -290,7 +301,12 @@ impl PgSetting {
     /// failure and is a fixture breaking its neighbours. A caller must gate itself
     /// (an env var plus `--test-threads=1`) or not use this variant. `set` is free
     /// of the problem entirely, so prefer it whenever the setting is reloadable.
-    pub fn set_with_restart(name: &str, value: &str, container: &'static str) -> Self {
+    pub fn set_with_restart(
+        _alone: &Sole<need::PostgresCdc>,
+        name: &str,
+        value: &str,
+        container: &'static str,
+    ) -> Self {
         Self::apply(name, value);
         restart(container);
         Self {

@@ -11,6 +11,7 @@
 //! Each stand's healthcheck also opens a session every 5-10 s; it only ever ADDS, so each
 //! test takes the minimum over three runs.
 
+use crate::common::need::*;
 use crate::common::*;
 
 /// Every run here is measured, and the default oracle's own read of the source would be counted with it.
@@ -48,6 +49,7 @@ fn a_postgres_cdc_run_opens_at_most_two_source_connections() {
     if not_exclusive() {
         return;
     }
+    let _postgres_cdc = needs::<PostgresCdc>();
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
     let tbl = unique_name("rivet_cdc_conns");
     let slot = unique_name("rivet_conns_slot");
@@ -88,6 +90,7 @@ fn a_mysql_cdc_run_opens_at_most_two_source_connections() {
     if not_exclusive() {
         return;
     }
+    let _mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable;
     let mut c = mysql::Conn::new(mysql::Opts::from_url(mysql_cdc_url()).unwrap()).unwrap();
     let connections = |c: &mut mysql::Conn| -> i64 {
@@ -130,7 +133,7 @@ fn a_sql_server_cdc_run_opens_at_most_two_source_connections() {
     if not_exclusive() {
         return;
     }
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let logins = || {
         mssql_cdc_query_i64(
             "SELECT CAST(cntr_value AS INT) FROM sys.dm_os_performance_counters \
@@ -182,6 +185,7 @@ const KEYSET: &[&str] = &["chunk_by_key: id", "chunk_checkpoint: true"];
 /// Connections one steady-state BATCH run opens, per engine: the fewest of three runs.
 /// `lines` restages the export as `chunked` with those lines (e.g. keyset); empty keeps `full`.
 fn batch_run_opens(engine: SqlEngine, lines: &[&str]) -> i64 {
+    engine.alive();
     let (t, _guard) = engine.create("rivet_batch_conns", "id INT PRIMARY KEY, v INT");
     engine.exec(&format!("INSERT INTO {t} VALUES (1, 10), (2, 20)"));
     let rig = engine.rig(&t).no_oracle(COUNTED);

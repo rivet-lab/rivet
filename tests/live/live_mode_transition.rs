@@ -1445,7 +1445,7 @@ fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
 
 /// P-02: config A crashes after chunk 0; config B (same export name, table name and chunk settings, ANOTHER database) must deliver its own rows, twice; A then resumes its own run.
 fn range_chunk_shared_name_another_source(engine: SqlEngine) {
-    engine.alive();
+    engine.alive_with_second_database();
     let other = engine.second_database("chunk_other");
     let (table, _guard) = engine.range_table("chunk_shared");
     engine.insert(&table, 1..=10, 180, Some(10));

@@ -98,7 +98,7 @@ Sweep of every `SourceType::` match outside `src/config/capability.rs` (1056 occ
 - CDC text declaration, type seam (`src/types/override_table.rs`): `refuse_cdc_text_declaration` (`src/types/override_table.rs:526`) is the table; its callers `refuse_mssql_datetime_text_declared` (`src/pipeline/planning.rs:136`), `refuse_text_the_stream_renders_otherwise` (`src/pipeline/planning.rs:154`, a Postgres-only fork) and `refuse_stream_text_declaration` (`src/source/cdc/mod.rs:1365`, a `Postgres | Mssql` fork) repeat the engine list, so they are the capability candidate `CdcStreamRendersText`. `override_is_read` and `refusal_message` (`src/types/override_table.rs:348`, `:642`) and `check_engine` (`src/types/kind_doc.rs:120`) are the type seam itself.
 - Cursor admission, capability candidate: `refuse_text_declared_temporal` (`src/plan/cursor_admission.rs:82`, Postgres) and `admission` (`src/plan/cursor_admission.rs:120`, Mongo has no probe).
 - SQL Server column and load facts, type seam: `warehouse_keeps_column_type` (`src/pipeline/load_spec.rs:99`), `refuse_unchecked_microseconds` (`src/pipeline/load_spec.rs:153`) and `resolved_units` (`src/preflight/type_report.rs:327`) each fork on `Mssql` alone for a `datetime2` fact.
-- CDC event shape, adapter data: `split_move` (`src/source/cdc/partition_guard.rs:135`) and `partition_moves` (`src/source/cdc/partition_guard.rs:299`) fork per engine over what an UPDATE that moves a partition looks like on the wire, and `stamp_text` (`src/source/cdc/value.rs:1357`) over how each engine renders a value; not yet placed.
+- CDC event shape, adapter data: `stamp_text` (`src/source/cdc/value.rs:1357`) forks over how each engine renders a value; not yet placed. (Delivered 2026-12-22: an UPDATE without its previous partition value is refused through `SourceType::partition_move_without_old_value()`, and `split_move` names no engine.)
 - CDC job steps keyed on the engine: `snapshot_targets` (`src/pipeline/cdc_job.rs:450`, `Mssql` and `Mysql` forks), `refuse_mixed_id_types` (`src/pipeline/cdc_job.rs:291`, Mongo); not yet placed.
 - Mongo has collections, not tables: `collection_to_bind` (`src/pipeline/incarnation.rs:9`) and the `mongo` fork inside `write_run_manifest` (`src/pipeline/finalize.rs:291`); capability candidate.
 - A label written twice: `reject_unrecoverable_inline_url` (`src/pipeline/apply_cmd.rs:405`, the match at `:437`) spells the engine name by hand where `SourceType::label` already does; a naming, not a decision.
@@ -113,6 +113,8 @@ One module holds the dialect facts shared by SQL engines: identifier quoting, th
 The four quoting sites (`src/sql.rs:28-44`, `src/init/mod.rs:1806-1811`, `src/init/yaml_scaffold.rs:630-636` and `src/load/plan.rs:838-842`) become one function. The `src/load/plan.rs` site does not escape the quote character; it gets the escape in its own PR, since no input reaches it today.
 
 Amendment 2026-12-22 (temporal literals): how an engine spells a date or a timestamp literal so it parses whatever the session's date settings are (SQL Server `YYYYMMDD` and ISO `T`, Oracle `DATE` / `TIMESTAMP`) is one match of the dialect module, `temporal_form` behind `date_format()`, `date_literal()` and `timestamp_literal()`. The tables in `crates/rivet-plan/src/plan/partition.rs` (`date_literal`, `date_literal_format`) and `crates/rivet-plan/src/plan/contract.rs` (`time_window_query`) are gone: 7 rows of `tests/offline/ledgers/engine-branches.txt`.
+
+Amendment 2026-12-23 (value literals and probe shapes): the SQL that `crates/rivet-core/src/sql.rs` and `crates/rivet-source/src/source/query.rs` still spelled per engine is answered by the dialect module: `SqlEngine::select_first()` (an unordered first `n` rows: `TOP` on SQL Server, `page_limit()` elsewhere; the bounded count, the NULL-key probe and the first-row probe are built from it), `SqlEngine::key_literal()` (the inline key literal, with the SQL Server typing by value and key), `SqlEngine::seconds_ago()` (the source clock of a settle window), the `COUNT` spelling `count_expr()` is built from, `row_estimate_sql()` (the row-estimate shape D5 names; `engine_interface.rs` is not used, since the text needs no source connection and the planner reads it from the dialect alone), and the `OFFSET 0 ROWS` a SQL Server derived table needs after a bare `ORDER BY`. The statements are byte for byte unchanged. 26 rows of `tests/offline/ledgers/engine-branches.txt` are gone and the dialect module's own engine sites grew by 20, so 6 engine decisions fewer are spelled.
 
 ### D6 - One batch pacer; the probe and the floors stay, and their bound is documented
 
@@ -183,7 +185,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | resilience | 4 of 14 from `UnitPhase::ALL` (`guarantee_cells.rs`), 10 hand | `SourceType`, text; `runners:` keys from `BatchRunner::ALL` | 32 / 3 / 16 / 19 guarantee | fully generated for the crash rows, semi for the rest | the crash rows are guarantee x phase x runner x engine (D8) |
 | runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | semi-generated | most `na` say a runner has no such step |
 | sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
-| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `Leftover::ALL` (ADR-0043 H8) |
+| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows become `CommonKind` |
@@ -221,7 +223,7 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - fuzz: a fuzz-target enum for its rows (the entry fns of `src/fuzz.rs`).
 - source-conformance: a `Source` method enum for its rows.
 - release-gate: a typed gate-check id for its rows.
-- scenario-artifact: a scenario enum for its rows and an artifact-class enum (`Leftover::ALL`) for its expectations.
+- scenario-artifact: a scenario registry for its rows and an artifact-class enum (`ArtifactClass::ALL`, `tests/scenarios/src/artifact.rs`) for its expectations. Not `Leftover::ALL`: that enum names what the rig oracle may find after a failed run, and the matrix counts the state rows, files and markers every scenario leaves.
 - cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
 
 #### Amendment 2026-12-13 (owner) - Duplicates, vacuous tests, typed outcome, candidates, decisions
@@ -247,7 +249,7 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
   9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
   10. One ladder spec emits both migration ladders.
-  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row). Delivered in `crates/rivet-core/src/runner.rs`; the answers that need the config model are `RunnerCapabilities` beside `EngineCapabilities`.
   12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
   13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
 
@@ -266,7 +268,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
 | R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
 
-**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
+**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs`) over `Capability`, listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs`); for a runner, `RunnerCapabilities::runs_on` and `needs()` (`crates/rivet-config/src/config/capability.rs`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
 
 **Per matrix.**
 
@@ -280,32 +282,32 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
 | cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
-| cli-flag | S | `--mode` rows from `ExportMode::ALL`; strategy cases from the scenario attribute | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
-| cli-surface | S | scenario attribute (2 properties) | `Leaf::ALL` (`src/cli/roles.rs:97`) filtered by `Role` (`roles.rs:7`), replacing the hand `state` subcommand columns | none | none |
+| cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
+| cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
 | cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |
 | csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
-| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`src/pipeline/unit_driver.rs:45`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`crates/rivet-core/src/runner.rs`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
 | guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
-| load-mode | S | scenario attribute | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`), replacing the hand `full`, `incremental`, `cdc` keys | `Capability::CdcLoad` | none |
+| load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
 | load-spec | A | `PartitionKind::ALL` x `Granularity::ALL` (to add; `PartitionForm`, `crates/rivet-config/src/config/load.rs:641`, carries data; `Granularity`, `load.rs:579`, has no `ALL`) | `LoadTargetKind::ALL` (`load.rs:145`) | an exhaustive `LoadTargetKind` answer for a partition kind (to add beside `PartitionKind`) | none |
 | mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
 | operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer | none |
 | perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
-| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`unit_driver.rs:76`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
+| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
 | sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
-| scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |
+| scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
 | type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
 | type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
-| url-safety | S | scenario attribute | `SourceType::ALL` | a connection-URL capability (to add, `Capability`); today's "driver owns the parse" `na` becomes its answer | none |
+| url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
 | warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
 | bench | R | `dev/bench/smoke.py` results | none | none | none |
 
@@ -322,7 +324,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
 | `EngineStep` with `ALL`: the D2 steps | `rivet-source`, beside `EngineInterface` | the hand method rows | source-conformance |
 | `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
-| a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | url-safety |
+| a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | none yet: the url-safety rows need no engine column (2026-12-22); it is added with its first product reader (decision 2) |
 | `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
 | scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 13 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
 | typed gate-check id | `dev/release_oracle` (ADR-0043 H10) | the `sc_*` and `verify_*` name scan | release-gate |
@@ -354,7 +356,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | Group | First lands | Matrices, one PR each | Waits for ADR-0044 |
 |---|---|---|---|
 | 0 | nothing; types exist | mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
-| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety (with its capability); then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
+| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety; then the scenario rows of the group 0 and 2 matrices; fail-loud landed in this group on 2026-12-21 | no |
 | 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
 | 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
 | 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |
@@ -458,7 +460,7 @@ ADR-0042 is closed when all of these hold on main:
 The owner's choices for the remaining rows:
 
 - Per-engine type facts (`crates/rivet-core/src/types/override_table.rs`, `NanosSource`) move to the engines, behind the engine interface; the type module does not become a home.
-- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates.
+- `src/init/engine.rs` and `src/init/<engine>.rs` move to the engine choice and the engines' own crates. Delivered 2026-12-22: `EngineInterface::init` returns the engine's `InitEngine`, each engine crate's `init.rs` reads its catalog, `crates/rivet-source/src/source/init/` holds the table facts and the steps every introspection shares, and the scaffold choices (`TableStrategy`) stay in `src/init/mod.rs`; 13 ledger rows deleted.
 - The per-engine preflight probes (`src/preflight/`) move into the engine crates after ADR-0044 extracts them.
 - Step 6 (Mongo parallel onto `run_keyset_parallel`) is a behaviour change, frozen until the ADR-0044 split is done; it is tracked on its own and is not part of this closing condition.
 

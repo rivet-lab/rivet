@@ -108,7 +108,7 @@ def host_platform() -> str:
     return "linux" if sys.platform.startswith("linux") else "macos" if sys.platform == "darwin" else sys.platform
 
 
-PHASE_TABLE = "src/pipeline/unit_driver.rs"
+PHASE_TABLE = "crates/rivet-core/src/runner.rs"
 PHASE_HOOK = re.compile(r"^\s*\w+ => (\w+), parks: (?:true|false);", re.M)
 RUNNER_TABLE = re.compile(r'=>\s*"[^"]*"\s*\[([^\]]*)\];')
 RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
@@ -989,7 +989,7 @@ def selector_self_test() -> None:
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "tests" / "live").mkdir(parents=True)
-        (root / "src" / "pipeline").mkdir(parents=True)
+        (root / PHASE_TABLE).parent.mkdir(parents=True)
         (root / "tests" / "live" / "scn.rs").write_text(macro)
         (root / PHASE_TABLE).write_text(table)
         assert generated_cell("scn", "second", "mongo_single", root) == "scn::second::mongo_single"
@@ -1399,7 +1399,8 @@ def self_test() -> int:
         done = Cargo(Path("/t"), base, None, ("seeded",), packed).build([], Path(td) / "unpack.log")
         assert done.returncode == 0 and (base / "target" / "nextest" / "binaries-metadata.json").is_file(), done.stdout
         assert (base / "target" / "tmp").is_dir(), "an unpacked build has no CARGO_TARGET_TMPDIR, which a test baked it in writes to"
-    from dev.seeded import shards, verdict
+    from dev.seeded import recall_seconds, shards, verdict
+    recall_seconds.self_test()
     shards.self_test()
     verdict.self_test()
     pool_self_test()

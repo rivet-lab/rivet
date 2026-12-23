@@ -3,7 +3,7 @@
 //! `rivet check --type-report --strict` gives. The oracle for delivered rows is DuckDB.
 #![cfg(feature = "oracle")]
 
-use crate::common::need::{DuckDb, Oracle, Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Parquet files anywhere under `dir`.
@@ -43,10 +43,10 @@ fn oracle_ts9_table() -> OracleTable {
 
 /// An undeclared Oracle CDC `TIMESTAMP(9)` is delivered as nanosecond text with or without `--strict`; the declared `timestamp` still delivers microseconds.
 #[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+#[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestamp_delivers_the_row()
 {
-    let _serial = cross_process_serial("oracle_cdc");
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let t = OracleTable::create("tp_cts9", "id NUMBER(10) PRIMARY KEY, ts9 TIMESTAMP(9)");
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
@@ -254,7 +254,7 @@ fn check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_d
 #[test]
 #[ignore = "live: requires docker compose postgres + duckdb"]
 fn a_postgres_json_interval_oid_enum_array_is_delivered_as_a_list_of_its_elements() {
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
     let table = unique_name("tp_arr_wire");
     let ty = format!("{table}_st");
     let mut c = pg_connect();

@@ -283,17 +283,35 @@ impl Family {
 /// The family of a product file (path under the repo root), else `None`.
 pub fn family_of(rel: &str) -> Option<Family> {
     const TABLE: &[(&str, Family)] = &[
-        ("src/pipeline/commit.rs", Family::Commit),
-        ("src/pipeline/run_store.rs", Family::Commit),
-        ("src/pipeline/unit_driver.rs", Family::Commit),
+        (
+            "crates/rivet-pipeline/src/pipeline/commit.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/run_store.rs",
+            Family::Commit,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/unit_driver.rs",
+            Family::Commit,
+        ),
         (
             "crates/rivet-delivery/src/destination/local.rs",
             Family::Commit,
         ),
-        ("src/pipeline/single.rs", Family::Single),
-        ("src/pipeline/chunked/", Family::Chunked),
-        ("src/pipeline/keyset.rs", Family::Keyset),
-        ("src/pipeline/cdc/", Family::Cdc),
+        (
+            "crates/rivet-pipeline/src/pipeline/single.rs",
+            Family::Single,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/chunked/",
+            Family::Chunked,
+        ),
+        (
+            "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            Family::Keyset,
+        ),
+        ("crates/rivet-pipeline/src/pipeline/cdc/", Family::Cdc),
         (
             "crates/rivet-source-mysql/src/mysql/cdc.rs",
             Family::MysqlCdc,
@@ -303,7 +321,10 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("crates/rivet-load-clickhouse/src/", Family::Load),
         ("crates/rivet-load-snowflake/src/", Family::Load),
         ("src/load/", Family::Load),
-        ("src/pipeline/mongo_parallel.rs", Family::Mongo),
+        (
+            "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs",
+            Family::Mongo,
+        ),
         (
             "crates/rivet-source-pg/src/source/postgres/",
             Family::PgSource,
@@ -315,27 +336,27 @@ pub fn family_of(rel: &str) -> Option<Family> {
         .map(|(_, f)| *f)
 }
 
-/// The product file that defines `UnitPhase` and its hook names.
-pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
+/// The product file that fires the hook of every `UnitPhase`.
+pub const UNIT_PHASE_FILE: &str = "crates/rivet-pipeline/src/pipeline/unit_driver.rs";
 
 /// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
 pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
     ("SourceRead", UNIT_PHASE_FILE, "finish_read", Family::Read),
     (
         "FileWrite",
-        "src/pipeline/commit.rs",
+        "crates/rivet-pipeline/src/pipeline/commit.rs",
         "record_part",
         Family::Commit,
     ),
     (
         "ManifestUpdate",
-        "src/pipeline/commit.rs",
+        "crates/rivet-pipeline/src/pipeline/commit.rs",
         "record_part",
         Family::Commit,
     ),
     (
         "CursorCommit",
-        "src/pipeline/run_store.rs",
+        "crates/rivet-pipeline/src/pipeline/run_store.rs",
         "commit",
         Family::Commit,
     ),

@@ -6,7 +6,12 @@
 
 #![allow(dead_code)]
 
+use super::need::{ClickHouse, FakeGcs, Needs, needs_source, needs_stream};
 use super::*;
+use rivet::config::SourceType;
+
+/// The stand entries a ClickHouse warehouse runs on: the server and the store its parts are staged in.
+type OnClickHouse = (ClickHouse, FakeGcs);
 
 /// The fake-gcs bucket the ClickHouse cycles stage their parts in.
 const CH_BUCKET: &str = "rivet-qa-three-cycles";
@@ -70,6 +75,28 @@ fn to_i64(v: &serde_json::Value) -> i64 {
     }
 }
 
+impl WarehouseKind {
+    /// Declare the batch source of `engine`, the stand entries this warehouse runs on and `N` as the cell's needs, and hand back `N`'s handles.
+    pub fn needs_source<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_source::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_source::<N>(engine)
+            }
+        }
+    }
+
+    /// [`WarehouseKind::needs_source`] of a stream: the stream source of `engine` in place of its batch source.
+    pub fn needs_stream<N: Needs>(self, engine: SourceType) -> N::Held {
+        match self {
+            WarehouseKind::ClickHouse => needs_stream::<(N, OnClickHouse)>(engine).0,
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                needs_stream::<N>(engine)
+            }
+        }
+    }
+}
+
 impl Warehouse {
     /// The stand's warehouse of `kind` for a cell labelled `label`, or `None` (a named skip) when its credential is absent.
     pub fn of(kind: WarehouseKind, label: &str) -> Option<Self> {
@@ -83,8 +110,6 @@ impl Warehouse {
         match kind {
             WarehouseKind::DuckDb => {}
             WarehouseKind::ClickHouse => {
-                require_alive(LiveService::ClickHouse);
-                require_alive(LiveService::FakeGcs);
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
                 clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
@@ -157,6 +182,25 @@ impl Warehouse {
              user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
             self.ch.as_ref().expect("a ClickHouse database").0
         )
+    }
+
+    /// The config `text` with every export landing in the ClickHouse stage and a `load:` block keyed on `pk`, as the operator edits a config `rivet init` wrote.
+    pub fn shape_config(&self, text: &str, pk: &str) -> String {
+        let yaml = |text: &str| -> serde_yaml_ng::Value {
+            serde_yaml_ng::from_str(text).expect("a config is YAML")
+        };
+        let mut config = yaml(text);
+        let stage = unique_name("cyc");
+        for export in config["exports"].as_sequence_mut().expect("exports") {
+            let name = export["name"].as_str().expect("an export's name");
+            export["destination"] = yaml(&format!(
+                "{{ type: gcs, bucket: {CH_BUCKET}, prefix: {stage}/{name}/, \
+                 endpoint: \"{FAKE_GCS_ENDPOINT}\", allow_anonymous: true }}"
+            ));
+        }
+        let load = yaml(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk));
+        config["load"] = load["load"].clone();
+        serde_yaml_ng::to_string(&config).expect("a config renders")
     }
 
     /// `rig`'s ClickHouse `load:` line pointed at `url`, over the same config and state.
@@ -291,11 +335,21 @@ impl Warehouse {
         live: bool,
         whole: bool,
     ) -> Vec<(i64, i64)> {
-        let filter = if live { " WHERE NOT __is_deleted" } else { "" };
-        let mut rows = match self.kind {
+        match self.kind {
             WarehouseKind::DuckDb => {
                 super::verify::declared_pairs(&rig.out_dir(), key, value, whole)
             }
+            WarehouseKind::ClickHouse | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                self.loaded_pairs(table, key, value, live)
+            }
+        }
+    }
+
+    /// [`Warehouse::pairs`] of a table `rivet load` wrote. Not for the local destination.
+    pub fn loaded_pairs(&self, table: &str, key: &str, value: &str, live: bool) -> Vec<(i64, i64)> {
+        let filter = if live { " WHERE NOT __is_deleted" } else { "" };
+        let mut rows: Vec<(i64, i64)> = match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
             WarehouseKind::ClickHouse => clickhouse_run_sql_json(&format!(
                 "SELECT {key} AS k, {value} AS v FROM {}.{table}{filter}",
                 self.ch.as_ref().expect("ClickHouse").0

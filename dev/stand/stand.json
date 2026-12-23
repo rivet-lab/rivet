@@ -699,7 +699,8 @@
       "stacks": [
         "core",
         "lean",
-        "full"
+        "full",
+        "mongo"
       ],
       "half": null,
       "seed_sql": null,
@@ -1297,7 +1298,8 @@
       "stacks": [
         "core",
         "lean",
-        "full"
+        "full",
+        "mongo"
       ],
       "half": null,
       "seed_sql": null,

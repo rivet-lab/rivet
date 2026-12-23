@@ -215,7 +215,7 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
 
 impl SqlEngine {
     /// The source engine this driver opens.
-    fn source_type(self) -> SourceType {
+    pub fn source_type(self) -> SourceType {
         match self {
             SqlEngine::Mysql => SourceType::Mysql,
             SqlEngine::Pg => SourceType::Postgres,
@@ -239,6 +239,14 @@ impl SqlEngine {
     pub fn alive_with<N: need::Needs>(self) -> N::Held {
         self.drove();
         need::needs_source::<N>(self.source_type())
+    }
+
+    /// [`SqlEngine::alive`] of a cell that opens a [`SqlEngine::second_database`]: the service that database lives in is declared beside the engine's own entry.
+    pub fn alive_with_second_database(self) {
+        self.drove();
+        let mut sources = vec![need::source_entry(self.source_type())];
+        sources.extend(self.second_service().map(|(s, _)| need::service_entry(s)));
+        need::needs_beside::<()>(&sources);
     }
 
     /// Whether the engine's catalog holds unquoted names in upper case (Oracle).
@@ -369,6 +377,26 @@ impl SqlEngine {
         }
     }
 
+    /// The timestamp-without-zone column type, microseconds kept.
+    pub fn timestamp(self) -> &'static str {
+        match self {
+            SqlEngine::Mysql => "DATETIME(6)",
+            SqlEngine::Pg => "TIMESTAMP",
+            SqlEngine::Mssql => "DATETIME2(6)",
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "TIMESTAMP(6)",
+        }
+    }
+
+    /// `text` (`YYYY-MM-DD HH:MM:SS.ffffff`) as a literal of [`SqlEngine::timestamp`].
+    pub fn timestamp_literal(self, text: &str) -> String {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("TIMESTAMP '{text}'"),
+            _ => format!("'{text}'"),
+        }
+    }
+
     /// The widest integer column type range chunking accepts as its key (Oracle: `NUMBER(18)`).
     pub fn range_int(self) -> &'static str {
         match self {
@@ -380,13 +408,7 @@ impl SqlEngine {
 
     /// The column definitions of [`SqlEngine::table`], with integer columns of type `i`.
     fn standard_columns(self, i: &str) -> String {
-        let ts = match self {
-            SqlEngine::Mysql => "DATETIME(6)",
-            SqlEngine::Pg => "TIMESTAMP",
-            SqlEngine::Mssql => "DATETIME2(6)",
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => "TIMESTAMP(6)",
-        };
+        let ts = self.timestamp();
         let text = match self {
             SqlEngine::Mysql => "VARCHAR(64) CHARACTER SET utf8mb4",
             SqlEngine::Pg => "TEXT",
@@ -987,21 +1009,23 @@ pub fn labels_are_the_ids_own(batch: &arrow::record_batch::RecordBatch) {
     }
 }
 
-/// Sorted `(id, time_spent)` of every part under `out`; the column names match in either case (Oracle's are upper-case).
+/// The column `name` of `b`, matched in either case (Oracle's are upper-case).
+fn column(b: &arrow::record_batch::RecordBatch, name: &str) -> arrow::array::ArrayRef {
+    let schema = b.schema();
+    let i = schema
+        .fields()
+        .iter()
+        .position(|f| f.name().eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
+    b.column(i).clone()
+}
+
+/// Sorted `(id, time_spent)` of every part under `out`.
 pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
     let mut rows = Vec::new();
     for b in read_all_parts(out) {
         labels_are_the_ids_own(&b);
-        let col = |name: &str| {
-            let schema = b.schema();
-            let i = schema
-                .fields()
-                .iter()
-                .position(|f| f.name().eq_ignore_ascii_case(name))
-                .unwrap_or_else(|| panic!("no `{name}` column in {:?}", schema.fields()));
-            b.column(i).clone()
-        };
-        let (id, spent) = (col("id"), col("time_spent"));
+        let (id, spent) = (column(&b, "id"), column(&b, "time_spent"));
         let id = id.as_any().downcast_ref::<Int64Array>().unwrap();
         let spent = spent.as_any().downcast_ref::<Int32Array>().unwrap();
         for i in 0..b.num_rows() {
@@ -1014,16 +1038,26 @@ pub fn read_id_spent(out: &Path) -> Vec<(i64, Option<i32>)> {
 
 /// Sorted ids of every part under `out`.
 pub fn read_ids(out: &Path) -> Vec<i64> {
-    read_id_spent(out).into_iter().map(|r| r.0).collect()
+    sorted_ids(&read_all_parts(out), |b| column(b, "id"))
 }
 
 /// Sorted `id` values of `batches`.
 pub fn ids_of(batches: &[arrow::record_batch::RecordBatch]) -> Vec<i64> {
+    sorted_ids(batches, |b| {
+        b.column_by_name("id").expect("an id column").clone()
+    })
+}
+
+/// Sorted values of the BIGINT column `id` picks in each batch.
+fn sorted_ids(
+    batches: &[arrow::record_batch::RecordBatch],
+    id: impl Fn(&arrow::record_batch::RecordBatch) -> arrow::array::ArrayRef,
+) -> Vec<i64> {
     let mut ids: Vec<i64> = batches
         .iter()
         .flat_map(|b| {
             labels_are_the_ids_own(b);
-            let col = b.column_by_name("id").expect("an id column");
+            let col = id(b);
             let col = col
                 .as_any()
                 .downcast_ref::<Int64Array>()

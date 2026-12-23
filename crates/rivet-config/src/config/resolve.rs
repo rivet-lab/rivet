@@ -7,7 +7,7 @@ pub fn resolve_vars(
         let value = if let Some(v) = params.and_then(|p| p.get(var_name)) {
             v.clone()
         } else {
-            match crate::host_env::var(var_name) {
+            match crate::host_env::operator_var(var_name) {
                 Ok(v) => v,
                 Err(_) => crate::config_bail!(
                     crate::error::codes::CONFIG_SECRET_UNSET,

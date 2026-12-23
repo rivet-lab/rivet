@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Run the rig and return (exit code, stderr, wall time).
@@ -59,6 +59,7 @@ fn error_line(stderr: &str) -> String {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres-cdc"]
 fn pg_cdc_tls_failure_is_not_buried_behind_the_setup_hint() {
+    let _postgres_cdc = needs::<PostgresCdc>();
     let slot = unique_name("tls_slot");
     let _slot = Slot::new(slot.clone());
     let rig = Rig::pg_cdc("public.tls_probe", &slot).source_line("tls: { mode: verify-full }");
@@ -85,6 +86,7 @@ fn tls_verdict(at: &str) -> String {
 #[test]
 #[ignore = "live: requires docker compose up -d mysql-cdc"]
 fn mysql_cdc_tls_failure_is_not_buried_behind_the_setup_hint() {
+    let _mysql_cdc = needs::<MysqlCdc>();
     let rig = Rig::mysql_cdc("tls_probe").source_line("tls: { mode: verify-full }");
     let (code, stderr, _) = run_timed(&rig);
     assert_ne!(code, Some(0), "stderr:\n{stderr}");

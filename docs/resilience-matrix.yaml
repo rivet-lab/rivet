@@ -3,8 +3,8 @@
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
 # have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
 # guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
-# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in src/pipeline/unit_driver.rs).
-# A runner the capability seam refuses on its engine (BatchRunner::needs, src/pipeline/unit_driver.rs) has no cell: the cell is derived, and the live cell asserts the run is refused.
+# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in crates/rivet-core/src/runner.rs).
+# A runner the capability seam refuses on its engine (RunnerCapabilities::needs, crates/rivet-config/src/config/capability.rs) has no cell: the cell is derived, and the live cell asserts the run is refused.
 #
 # The fault-injection engine is crates/rivet-core/src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
@@ -13,7 +13,7 @@
 # a crash before a boundary must leave recoverable state, never lose or double.
 #
 # BUG this matrix caught + FIXED: the batch full/incremental part-name stamp in
-# src/pipeline/single.rs was SECOND-granularity (%Y%m%d_%H%M%S, no run id) while keyset /
+# crates/rivet-pipeline/src/pipeline/single.rs was SECOND-granularity (%Y%m%d_%H%M%S, no run id) while keyset /
 # mongo_parallel / cdc all used millisecond precision. Two sub-second runs into the same
 # prefix collided → silent overwrite (LocalDestination idempotent_overwrite); an
 # incremental delta's rows were lost. Proven live (roast_rapid_incremental_runs_... lost

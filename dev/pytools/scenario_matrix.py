@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools import contract_cells, generated_regions  # noqa: E402
+from dev.pytools import contract_cells, generated_regions, scenario_artifacts  # noqa: E402
 from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 
 BEGIN = generated_regions.SCENARIO
@@ -20,6 +20,7 @@ STATE_PARAM = "&StateCell"
 CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
 MAX_WIDTH = 100
 SUITE = "tests/offline_suite.rs"
+ARTIFACTS = "docs/scenario-artifact-matrix.yaml"
 MOD_LINE = '#[path = "offline/scenario_cells.rs"]\nmod scenario_cells;\n'
 
 
@@ -31,7 +32,10 @@ def matrix_text(matrix: dict) -> str:
         raise AxisError(f"{name}: a row id is named twice: {sorted(i for i in ids if ids.count(i) > 1)}")
     out = [matrix["header"], f"axis: {matrix['axis']}\n", f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
     for row in matrix["rows"]:
-        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"  - id: {row['id']}\n")
+        if row.get("kind"):
+            out.append(f"    kind: {row['kind']}\n")
+        out.append(f"    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
         if row.get("codes"):
             out.append(f"    code: [{', '.join(row['codes'])}]\n")
         if row.get("needs"):
@@ -49,6 +53,31 @@ def matrix_text(matrix: dict) -> str:
             if columns != whole:
                 raise AxisError(f"{name}/{row['id']}: cells {columns} are not the columns {matrix['columns']}")
             out.extend(f"    {c['column']}: {{ test: {c['test']} }}\n" for c in row["cells"])
+        out.append("\n")
+    return "".join(out).rstrip("\n") + "\n"
+
+
+def artifact_text(artifacts: dict) -> str:
+    """The scenario-artifact matrix the artifact registry makes, in the shape dev/pytools/scenario_artifacts.py reads."""
+    out = [artifacts["header"], "version: 1\n\n", f"engines: [{', '.join(artifacts['engines'])}]\n", "\nartifact_classes:\n"]
+    for c in artifacts["classes"]:
+        out.append(f"  - id: {c['id']}\n    what: {json.dumps(c['what'], ensure_ascii=False)}\n")
+    out.append("\nscenarios:\n")
+    for row in artifacts["rows"]:
+        refused = {engine for engine, _ in row["refused"]}
+        gaps = {e: scenario_artifacts.driver_gap(e, row["streams"]) for e in artifacts["engines"] if e not in refused}
+        driven = [e for e, why in gaps.items() if why is None]
+        if not driven:
+            raise AxisError(f"{row['id']}: the runner drives it on no engine")
+        out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
+        out.append(f"    engines: [{', '.join(driven)}]\n")
+        if row["refused"]:
+            out.append(f"    refused: {{ {', '.join(f'{engine}: {need}' for engine, need in row['refused'])} }}\n")
+        if len(driven) < len(gaps):
+            out.append("    gaps:\n")
+            out.extend(f"      {e}: {json.dumps(why)}\n" for e, why in gaps.items() if why is not None)
+        out.append("    expect:\n")
+        out.extend(f"      {key}: {value}\n" for key, value in row["expect"])
         out.append("\n")
     return "".join(out).rstrip("\n") + "\n"
 
@@ -144,6 +173,8 @@ def wanted(root: Path, registry: dict) -> dict[str, str | None]:
     matrices = registry["matrices"]
     cells = root / CELLS
     out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
+    if "artifacts" in registry:
+        out[ARTIFACTS] = artifact_text(registry["artifacts"])
     out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
     return out | live_files(root, registry)
 
@@ -159,7 +190,7 @@ def difference(rel: str, have: str, want: str) -> str:
         message = f"{rel}:{line}: committed nothing, generated `{lines[line - 1]}`"
     while line < len(lines) and lines[line - 1].startswith("#["):
         line += 1
-    named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )(\w+)", text))]
+    named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )([\w-]+)", text))]
     return f"{message} (row `{named[-1]}`)" if named else message
 
 
@@ -207,7 +238,7 @@ FIXTURE = {
             "axis": "DestinationType",
             "columns": ["local", "s3"],
             "rows": [
-                {"id": "a_once", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
+                {"id": "a_once", "kind": "behaviour", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
                 {"id": "a_external", "what": "a body elsewhere", "axis": "once", "cells": [cell(None, "t_external", None)]},
                 {"id": "a_coded_external", "what": "a body elsewhere that raises codes", "axis": "once", "codes": ["RIVET_A", "RIVET_B"], "cells": [cell(None, "t_one", None)]},
                 {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
@@ -285,6 +316,43 @@ def live_self_test() -> None:
             raise AssertionError(f"{case}: generated without a refusal")
 
 
+ARTIFACT_FIXTURE = {
+    "header": "# header\n\n",
+    "engines": ["postgres", "mongo"],
+    "classes": [{"id": "parts_on_disk", "what": "the parts"}, {"id": "success_marker", "what": "the marker"}],
+    "rows": [
+        {"id": "a_clean", "what": "one: \"run\"", "refused": [], "streams": True, "expect": [["parts_on_disk", '">0"'], ["success_marker", "1"]]},
+        {"id": "a_needing", "what": "a refused engine", "refused": [["mongo", "mode_chunked"]], "streams": False, "expect": [["parts_on_disk", "[]"]]},
+    ],
+}
+
+
+def artifact_self_test() -> None:
+    """The artifact matrix over a fixture, read back by the runner that executes it."""
+    text = artifact_text(ARTIFACT_FIXTURE)
+    declared, classes, (clean, needing) = scenario_artifacts.parse_matrix(text)
+    assert (declared, classes) == (["postgres", "mongo"], ["parts_on_disk", "success_marker"]), text
+    assert (clean.engines, clean.gaps, clean.expect) == (["postgres"], {"mongo": scenario_artifacts.driver_gap("mongo", True)}, {"parts_on_disk": ">0", "success_marker": "1"}), clean
+    assert (needing.engines, needing.gaps, needing.expect) == (["postgres"], {}, {"parts_on_disk": "[]"}), needing
+    assert "    engines: [postgres]\n    refused: { mongo: mode_chunked }\n    expect:\n" in text, text
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "docs").mkdir()
+        (root / "tests/offline").mkdir(parents=True)
+        (root / SUITE).write_text("// suite\n")
+        registry = {"matrices": [], "artifacts": ARTIFACT_FIXTURE}
+        write(root, registry)
+        assert stale(root, registry) == [], stale(root, registry)
+        (root / ARTIFACTS).write_text(text.replace("success_marker: 1", "success_marker: 0"))
+        assert "(row `a_clean`)" in stale(root, registry)[0], stale(root, registry)
+    nowhere = dict(ARTIFACT_FIXTURE, engines=["oracle"], rows=ARTIFACT_FIXTURE["rows"][:1])
+    try:
+        artifact_text(nowhere)
+    except AxisError:
+        return
+    raise AssertionError("a scenario the runner drives nowhere: generated without a refusal")
+
+
 def self_test() -> None:
     """The generator over a fixture: what it writes, the stale file it names and each registry it refuses."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -303,6 +371,7 @@ def self_test() -> None:
         assert "    local: { test: a_per_column_on_local }\n    s3: { test: a_per_column_on_s3 }\n" in text and "na:" not in text, text
         rust = (root / CELLS).read_text()
         assert "Scenario::APerColumn.run_cell(Some(Column::Destination(DestinationType::S3)));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
+        assert '  - id: a_once\n    kind: behaviour\n    what: "one body"\n' in text and text.count("kind:") == 1, text
         assert "    needs: [range_split]\n    local: { test: t_each_local }\n" in text and "t_each_s3" not in text, text
         assert '  - id: an_open\n    what: "no test yet"\n    varies: none\n    cell: { gap: "no stand: \\"x\\"" }\n' in text, text
         assert "t_external" not in rust and "t_each" not in rust, "a body elsewhere has no wrapper"
@@ -346,6 +415,7 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["--self-test"]:
             self_test()
+            artifact_self_test()
             return 0
         if argv not in ([], ["--write"]):
             print(__doc__, file=sys.stderr)

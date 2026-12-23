@@ -6,6 +6,7 @@
 //! names another host, or a pid that is alive again) must expire and let the next run through.
 
 use super::live_sabotage::{mongo_rig, seeded};
+use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 
@@ -103,7 +104,7 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
         Some(db) => rig.on_state(db.url()),
         None => rig,
     };
-    rig.stopped(Parked::APartCommitted, Stop::Kill, &[]);
+    rig.stopped(Parked::APartCommitted, Stop::Kill, &[], &[]);
     rig.edit_state(
         &format!(
             "UPDATE state_lease SET holder = {holder_sql}, expires_at = now() + interval '{KEPT_S} seconds' \
@@ -237,12 +238,14 @@ fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill
 
 /// The sabotage row `dead_owner_on_another_host` on the source `kind`.
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(kind: SourceType) {
+    let _state = needs_source::<PostgresState>(kind);
     let engine = sql(kind);
     owner_on_another_host(engine);
 }
 
 /// The sabotage row `dead_owner_pid_reused` on the source `kind`.
 fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(kind: SourceType) {
+    let _state = needs_source::<PostgresState>(kind);
     let engine = sql(kind);
     owner_pid_reused(engine);
 }

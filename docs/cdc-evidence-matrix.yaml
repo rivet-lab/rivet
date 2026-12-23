@@ -129,7 +129,7 @@ shapes:
     postgres:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
@@ -147,7 +147,7 @@ shapes:
     mssql:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
@@ -155,12 +155,12 @@ shapes:
     mongo:
       na: >-
         na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`,
-        src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
+        crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in any engine adapter: no engine can reach a different
         fold, so it is proven once on the fixture that drives it rather than four times. This
         is the shared-seam/gap distinction the runner-coverage matrix draws — a feature applied
         by construction is `na`, a feature each engine must re-apply is a `gap`. The threshold
         rule itself is engine-agnostic for the same reason. Graded on mysql; see that cell.
-    oracle: { na: "na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`, src/pipeline/cdc/sink.rs), not in the Oracle adapter: no engine can reach a different fold, so it is proven once on the fixture that drives it rather than once per engine" }
+    oracle: { na: "na — the manifest fold lives in the SHARED sink (`build_manifest` over `s.parts`, crates/rivet-pipeline/src/pipeline/cdc/sink.rs), not in the Oracle adapter: no engine can reach a different fold, so it is proven once on the fixture that drives it rather than once per engine" }
 
   - id: runs_the_engine_default_configuration
     what: >
@@ -176,7 +176,7 @@ shapes:
       sound: >-
         MySQL's own default is binlog_row_metadata=MINIMAL, and rivet refuses it rather than
         map values by position. The :3307 stand pins FULL; the MINIMAL default is exercised on
-        the isolated :3306 server under quiet_window_guard with a restore guard (`RowMetadata`,
+        the :3306 server, held alone (`Alone<Mysql>`), with a restore guard (`RowMetadata`,
         live_cdc.rs): mysql_cdc_refuses_minimal_row_metadata_at_open (refused, no anchor
         pinned, no part, ledger failed) and
         mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full (refused

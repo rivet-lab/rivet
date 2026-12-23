@@ -52,6 +52,7 @@ failure mode we can now see:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shlex
@@ -64,6 +65,7 @@ from typing import Callable, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shell  # noqa: E402
+import stand_lock  # noqa: E402
 from shell import Fail, ROOT, bad, log, ok, run, warn  # noqa: E402
 
 TAG = "gifs"
@@ -147,6 +149,13 @@ def mysql(*args: str, root: bool = False, sql: str | None = None) -> shell.Proc:
         "exec", "-T", "mysql", "mysql", f"-u{user}", "-privet", "rivet", *args, *extra,
         file=COMPOSE_FILE, timeout=None,
     )
+
+
+def mysql_alone() -> contextlib.AbstractContextManager[None]:
+    """The exclusive stand lock of the compose MySQL, for a scenario that changes a server global."""
+    ps = shell.compose("ps", "--format", "{{.Name}}", "mysql", file=COMPOSE_FILE, timeout=None)
+    ps.check("find the compose MySQL")
+    return stand_lock.hold(ps.stdout.strip(), alone=True)
 
 
 # ── prerequisites ──────────────────────────────────────────────────────────────
@@ -1084,6 +1093,7 @@ class Scenario:
     setup: Callable[[Path], None]
     teardown: Callable[[Path], None]
     opt_in: bool = False
+    alone: bool = False
     note: str = ""
 
 
@@ -1104,9 +1114,9 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("error-missing-table", fixture_error_missing_table, _noop),
     Scenario("error-config-typo", fixture_error_config_typo, _noop),
     Scenario("error-connection", fixture_error_connection, _noop),
-    Scenario("cdc", fixture_cdc, fixture_cdc_teardown),
+    Scenario("cdc", fixture_cdc, fixture_cdc_teardown, alone=True),
     Scenario("error-cdc-access", fixture_error_cdc_access, fixture_error_cdc_access_teardown),
-    Scenario("cdc-parallel", fixture_cdc_parallel, fixture_cdc_teardown),
+    Scenario("cdc-parallel", fixture_cdc_parallel, fixture_cdc_teardown, alone=True),
     # Opt-in: extra infrastructure the default run must not require.
     Scenario("pool-detect", fixture_pool_detect, _noop, opt_in=True,
              note="needs `docker compose --profile pool up -d pgbouncer proxysql`"),
@@ -1215,7 +1225,8 @@ def render(names: list[str] | None = None, *, keep: bool = False) -> int:
     scenarios = resolve(names)
     ensure_prereqs()
     for scenario in scenarios:
-        render_one(scenario, keep=keep)
+        with mysql_alone() if scenario.alone else contextlib.nullcontext():
+            render_one(scenario, keep=keep)
     log("done", tag=TAG)
     ok(f"rendered {len(scenarios)} scenario(s) into {HERE}")
     return 0

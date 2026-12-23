@@ -40,7 +40,7 @@
 //! gate lands, so it is the regression fence that stops the V3/V4 fix from
 //! breaking the loopback (docker) workflow.
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::*;
 use crate::common::*;
 
 /// Minimal Postgres export rig with NO `tls:` block, pointed at `url`.
@@ -105,6 +105,7 @@ fn names_tls_required_policy(stderr_lower: &str) -> bool {
 #[test]
 #[ignore = "live: none (drives the rivet binary; no DB required — refusal must precede any connect)"]
 fn sec_remote_plaintext_pg_is_loud() {
+    needs::<()>();
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
     std::fs::create_dir_all(&out).unwrap();

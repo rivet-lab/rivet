@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rivet::cli_for_tests::Leaf;
 use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::load::LoadMode;
@@ -125,11 +126,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 10 -> 0 (2026-10-08): the Oracle arm of the chunking stand (Eng::Or) and the Oracle keyset incremental cells.
     ("docs/chunking-matrix.yaml", 0),
     // Export-STRATEGY flag × engine, verified on GOLDEN fixtures + a distilled
-    // GARBAGE profile (anonymized shape of a 200+-table field DB). Two layers:
-    // the offline scaffold_strategy oracle (all shapes) + the live chunking_stand
-    // (representative subset). Engine-specific garbage failure modes (unsigned
-    // cursor = MySQL, regclass-throw = PG, STRING_AGG cap = MSSQL) are one test
-    // + justified n/a. 0 gaps — every cell is a test or a justified n/a.
+    // Generated from the scenario registry: an offline replay of the distilled GARBAGE catalog and the live chunking_stand cells; an engine without a cell is refused by its row's `needs:`, or the row runs once.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 8 (2026-09-26): Oracle wide-table introspection + time_window proven live.
     // Lowered 8 -> 0 (2026-10-08): the Oracle stand cells, the distilled-catalog init cell and the CURRENT_SCHEMA cell.
@@ -190,12 +187,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 2 (2026-11-06): the MySQL and SQL Server cells of ca_file_is_the_only_trust_anchor, open defect #789, closed by a driver patch.
     // Lowered 2 -> 0 (2026-11-06): both cells now run, the MySQL and SQL Server drivers are patched to a sole anchor.
     ("docs/fail-loud-matrix.yaml", 0),
-    // Load-mode write contracts — keyed on the 3 LoadMode variants (full /
-    // incremental / cdc), not source engines. Codifies the 4 data bugs found in
-    // the load layer (incremental+cleanup loss, full duplicate snapshots, full
-    // ledger-skip defeating self-heal, failed-load ledger loss). 0 gaps: the last
-    // one (no committed live incremental cell) is filled by incremental_dedup_mysql
-    // — a live run_incremental harness cell (no-loss + cursor dedup + staging wiped).
+    // Generated from the scenario registry; columns are the load modes.
     ("docs/load-mode-matrix.yaml", 0),
     // Fuzz coverage — the untrusted-input PARSE surface Rivet owns, per engine.
     // `test:` cells name a cargo-fuzz target (`rivet::fuzz` entry fn in src/fuzz.rs,
@@ -206,11 +198,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 3 -> 1 (2026-09-29): Oracle checkpoint + spill cells are structurally `na`.
     // Raised 1 -> 2 (2026-11-04): the MySQL binlog TIME decoder is the patched mysql_common fork, with no fuzz target yet; closes with the fork decoder driven by the fuzz crate.
     ("docs/fuzz-matrix.yaml", 2),
-    // URL & credential safety — the userinfo encode/decode/redact class that
-    // regressed THREE times (round-1 MSSQL round-trip, round-3 redact_pg_url, and
-    // the general log redactor), each invisible to point tests. `test:` cells are
-    // round-trip + data-driven redaction sweeps; `na:` cells are driver-owned
-    // parses or state-URL seams that don't exist per engine. 0 gaps.
+    // Generated from the scenario registry: redaction sweeps, parser round trips and end-to-end sinks.
     // Raised 0 -> 3 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 3 -> 0 (2026-10-08): oracle:// in the redaction sweep and a fields -> URL -> parse round-trip.
     ("docs/url-safety-matrix.yaml", 0),
@@ -225,11 +213,7 @@ const MATRICES: &[(&str, usize)] = &[
     // scenario asserts the combo is rejected at CONFIG-LOAD (check == run) AND a
     // legit form is not false-rejected. 0 gaps.
     ("docs/config-validation-matrix.yaml", 0),
-    // CLI-surface — CROSS-COMMAND contracts keyed on the state-inspect COMMAND
-    // (not engine/target). The 0.21.2 dogfood found the "wired into only some
-    // commands" class (typo'd -e accepted silently on files/chunks/progression
-    // while metrics/journal/reset rejected it). Makes each contract × command a
-    // cell so a NEW inspect command that skips it goes red, not silent. 0 gaps.
+    // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
     // CSV writer-fidelity — the TEXT-writer class round-7 opened: the CSV writer has
     // its own value rendering AND escaping that Parquet's binary path never exercises,
@@ -1106,6 +1090,11 @@ fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
                 .map(|m| m.ledger_str().to_string())
                 .collect(),
         ),
+        (
+            "Leaf",
+            None,
+            Leaf::ALL.iter().map(|l| l.path().to_string()).collect(),
+        ),
     ]
 }
 
@@ -1118,10 +1107,6 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     (
         DURABILITY_MATRIX,
         "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
-    ),
-    (
-        "docs/cli-surface-matrix.yaml",
-        "columns are the state-inspect report commands, a subset of the Role::Report leaves in src/cli/roles.rs, not one enum (2026-12-13)",
     ),
     (
         "docs/config-validation-matrix.yaml",
@@ -1406,7 +1391,7 @@ const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
 const CDC_DRAIN: &str = "].record_part(";
-const CDC_ROOT: &str = "src/pipeline/cdc";
+const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
 const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
@@ -1424,7 +1409,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
      and finalize_manifest",
 )];
 
-/// Every top-level fn under `src/pipeline` whose body calls `needle`, mapped to
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` whose body calls `needle`, mapped to
 /// the first call site (`rel:line`) so a failure can name its witness.
 ///
 /// Three things this deliberately does NOT count, each of them a way a text
@@ -1446,7 +1431,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
 ///   twice, and counting them would make the seam look re-applied.
 /// * the DECLARATION line: `fn finalize_export(` is not a call to itself.
 fn top_level_callers_of(needle: &str) -> BTreeMap<String, String> {
-    top_level_callers_in("src/pipeline", needle)
+    top_level_callers_in("crates/rivet-pipeline/src/pipeline", needle)
 }
 
 /// [`top_level_callers_of`] over any source directory.
@@ -1455,7 +1440,7 @@ fn top_level_callers_in(dir: &str, needle: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src/pipeline") {
+        for entry in std::fs::read_dir(&dir).expect("read crates/rivet-pipeline/src/pipeline") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
@@ -1561,7 +1546,7 @@ fn runner_columns() -> Vec<String> {
         .collect()
 }
 
-/// Every top-level fn under `src/pipeline` that commits units: the loops a tail-seam caller could be.
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` that commits units: the loops a tail-seam caller could be.
 fn commit_loops() -> BTreeMap<String, String> {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
@@ -1576,8 +1561,8 @@ fn commit_loops() -> BTreeMap<String, String> {
 #[test]
 fn runner_matrix_columns_are_derived_from_the_batch_runners() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
-        "src/pipeline/cdc/sink.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/cdc/sink.rs"),
+        "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
         "If the CDC sink's commit call moved, re-point CDC_DRAIN: the cdc column is witnessed by it.",
@@ -1635,8 +1620,8 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 #[test]
 fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/finalize.rs"),
-        "src/pipeline/finalize.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/finalize.rs"),
+        "crates/rivet-pipeline/src/pipeline/finalize.rs",
         &format!("fn {TAIL_SEAM}"),
         1,
         "The ADR-0028 tail seam was renamed or moved — re-point TAIL_SEAM at it. Grading a \
@@ -1682,7 +1667,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_enumerated(
         loops.len(),
         6,
-        "commit loops (top-level fns that drain units) found under src/pipeline",
+        "commit loops (top-level fns that drain units) found under crates/rivet-pipeline/src/pipeline",
         "The runners moved, or the scan lost its subject.",
     );
     for (caller, site) in &callers {

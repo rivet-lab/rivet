@@ -39,7 +39,7 @@ WHAT THE BASH GOT WRONG (each marked `DEVIATION:` at its site)
    exactly that for MySQL. Replaced by the PG doctrine: a TCP connect to the
    address rivet dials, plus a real `mysqladmin ping` at that address when the
    client is on `$PATH`.
-3. **`grep -q "MATCH"` also matches "MISMATCH".** `src/pipeline/summary.rs:695`
+3. **`grep -q "MATCH"` also matches "MISMATCH".** `crates/rivet-pipeline/src/pipeline/summary.rs:695`
    prints `MATCH (n/m)` or `MISMATCH (exported X vs source Y)`, so the three
    `reconcile … MATCH` cells passed on a genuine reconcile MISMATCH — the exact
    failure they exist to catch. Now `(?<!MIS)MATCH`.
@@ -70,7 +70,7 @@ WHAT THE BASH GOT WRONG (each marked `DEVIATION:` at its site)
    `finally`, which is what bash's heredoc was standing in for; the four cells now
    run the invocation form the assertions assume.
 8. **`sleep 1` between the two `recovery_full` runs** was there so the two runs'
-   parts got distinct filenames — but `src/pipeline/single.rs:386` stamps parts
+   parts got distinct filenames — but `crates/rivet-pipeline/src/pipeline/single.rs:386` stamps parts
    `%Y%m%d_%H%M%S_%3f`, i.e. milliseconds, so the sleep only guaranteed the cell
    can no longer catch a regression back to second granularity (the inverted-sleep
    class in the process rules, which cost this repo 3-of-6 lost incremental deltas). Gone.
@@ -866,7 +866,7 @@ def phase_10_params(ctx: Ctx) -> None:
 
 # DEVIATION (docstring #3): `grep -q "MATCH"` matches "MISMATCH" as a substring,
 # so the cell that exists to catch a reconcile mismatch passed on one.
-# src/pipeline/summary.rs:695 prints exactly `MATCH (n/m)` / `MISMATCH (…)`.
+# crates/rivet-pipeline/src/pipeline/summary.rs:695 prints exactly `MATCH (n/m)` / `MISMATCH (…)`.
 _MATCH = re.compile(r"(?<!MIS)MATCH")
 
 
@@ -891,7 +891,7 @@ def phase_11_reconcile(ctx: Ctx) -> None:
             t.ok(label)
         else:
             t.bad(label)
-            _why(p)  # a genuine MISMATCH exits 3 (src/pipeline/job.rs:458)
+            _why(p)  # a genuine MISMATCH exits 3 (crates/rivet-pipeline/src/pipeline/job.rs:458)
 
     # Incremental should skip reconciliation (no MATCH/MISMATCH in output).
     #
@@ -917,7 +917,7 @@ def phase_12_recovery(ctx: Ctx) -> None:
              "--reconcile")
     count1 = len(matches(f"{OUT}/recovery_full_*.parquet"))
     # DEVIATION (docstring #8): the bash slept 1s here so the two runs' parts got
-    # distinct names. src/pipeline/single.rs:386 stamps `%Y%m%d_%H%M%S_%3f`, so the
+    # distinct names. crates/rivet-pipeline/src/pipeline/single.rs:386 stamps `%Y%m%d_%H%M%S_%3f`, so the
     # sleep bought nothing except immunity to a regression back to second
     # granularity — the shape that already cost this repo 3-of-6 deltas.
     ctx.cell("recovery full run2", "run", "--config", cfg, "--export", "recovery_full",
@@ -973,7 +973,7 @@ def phase_12_recovery(ctx: Ctx) -> None:
     # one waits on ANOTHER PROCESS's durability, not on a filename stamp.)
     time.sleep(0.5)
     p = ctx.run("metrics", "--config", cfg, "--export", "recovery_full", "--last", "10")
-    # An empty history prints "No metrics recorded yet." (src/pipeline/cli.rs:343),
+    # An empty history prints "No metrics recorded yet." (crates/rivet-pipeline/src/pipeline/cli.rs:343),
     # which does not contain the export name — so the needle really is a data row.
     # Exit status added: a `metrics` that errored out proves nothing either way.
     if p.ok and "recovery_full" in p.out:

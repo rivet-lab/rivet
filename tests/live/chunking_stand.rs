@@ -6,7 +6,7 @@
 //! per-engine URL/Rig constructor — everything else is shared. This closes the
 //! coverage gap the `docs/chunking-matrix.yaml` ledger records: several guards
 //! (sparse bail/warn, NULL-keyed bail) had ZERO engine-level tests, only
-//! unit coverage inside `src/pipeline/chunked/detect.rs`.
+//! unit coverage inside `crates/rivet-pipeline/src/pipeline/chunked/detect.rs`.
 //!
 //! First scenario: the sparse-key guard — the exact footgun that shipped. A key
 //! whose SPAN vastly exceeds its row count makes range chunking explode into
@@ -1083,20 +1083,13 @@ fn create_dated(eng: Eng) -> (String, StandCleanup) {
 
 /// Seed a table keyed by a DATE column `d` spanning `days` distinct days
 /// (id BIGINT PK, d DATE NOT NULL), for `chunk_by_days` date-window chunking.
-fn seed_dated(eng: Eng, rows: i64, days: i64, recent: bool) -> (String, StandCleanup) {
+fn seed_dated(eng: Eng, rows: i64, days: i64) -> (String, StandCleanup) {
     let (table, guard) = create_dated(eng);
-    // Row `i`'s date, per engine. `recent` → the last `days` days from today
-    // (time_window anchors on today, so 2023 dates fall outside its window); else a
-    // fixed 2023 span (chunk_by_days only cares about the span width).
-    let d = |i: &str| match (eng, recent) {
-        (Eng::Pg, true) => format!("CURRENT_DATE - (({i} % {days}) || ' days')::interval"),
-        (Eng::Pg, false) => format!("DATE '2023-01-01' + (({i} % {days}) || ' days')::interval"),
-        (Eng::My, true) => format!("DATE_SUB(CURDATE(), INTERVAL ({i} % {days}) DAY)"),
-        (Eng::My, false) => format!("DATE_ADD('2023-01-01', INTERVAL ({i} % {days}) DAY)"),
-        (Eng::Ms, true) => format!("DATEADD(day, -({i} % {days}), CAST(GETDATE() AS DATE))"),
-        (Eng::Ms, false) => format!("DATEADD(day, {i} % {days}, CAST('2023-01-01' AS DATE))"),
-        (Eng::Or, true) => format!("TRUNC(SYSDATE) - MOD({i}, {days})"),
-        (Eng::Or, false) => format!("DATE '2023-01-01' + MOD({i}, {days})"),
+    let d = |i: &str| match eng {
+        Eng::Pg => format!("DATE '2023-01-01' + (({i} % {days}) || ' days')::interval"),
+        Eng::My => format!("DATE_ADD('2023-01-01', INTERVAL ({i} % {days}) DAY)"),
+        Eng::Ms => format!("DATEADD(day, {i} % {days}, CAST('2023-01-01' AS DATE))"),
+        Eng::Or => format!("DATE '2023-01-01' + MOD({i}, {days})"),
     };
     match eng {
         Eng::Pg => {
@@ -1147,7 +1140,7 @@ fn seed_dated(eng: Eng, rows: i64, days: i64, recent: bool) -> (String, StandCle
 fn run_chunk_by_days(eng: Eng) {
     eng.require_with::<DuckDb>();
     const ROWS: i64 = 350;
-    let (table, _guard) = seed_dated(eng, ROWS, 35, false);
+    let (table, _guard) = seed_dated(eng, ROWS, 35);
     let rig = eng
         .rig(&table)
         .duckdb_oracle()
@@ -1311,35 +1304,6 @@ fn stand_empty_table_under_chunk_by_days_mysql() {
 #[ignore = "live: requires docker compose up -d mssql"]
 fn stand_empty_table_under_chunk_by_days_mssql() {
     run_empty_table_under_chunk_by_days(Eng::Ms);
-}
-
-/// `mode: time_window` — a bounded date scan (`time_column` + `days_window`)
-/// anchored on today. A 40-day window over rows dated in the last 30 days
-/// captures every one. Also re-exercises the MSSQL DATE-scalar min/max path (the
-/// fix in this branch). Asserts the run succeeds and every row lands.
-fn run_time_window(eng: Eng) {
-    eng.require();
-    let (table, _guard) = seed_dated(eng, 300, 30, true);
-    let rig = eng
-        .rig(&table)
-        .mode("time_window")
-        .export_line("time_column: d")
-        .export_line("days_window: 40");
-    let cfg = rig.config_path();
-    let out = run_rivet_env(
-        &["run", "--config", cfg.to_str().unwrap()],
-        &[("RUST_LOG", "warn")],
-    );
-    assert!(
-        out.status.success(),
-        "time_window run must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        count_parquet_rows(&rig.out_dir()),
-        300,
-        "a 40-day window over rows dated in the last 30 days must export every row"
-    );
 }
 
 /// The stand body: seed sparse, run a range plan (`chunk_column: id`,
@@ -1691,18 +1655,6 @@ fn stand_wide_table_introspection_mssql() {
         5,
         "all 5 rows must export once the plan builds"
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_time_window_mysql() {
-    run_time_window(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_time_window_mssql() {
-    run_time_window(Eng::Ms);
 }
 
 // ── cross-config scenarios (docs/cross-config-matrix.yaml) ──────────────────
@@ -3155,6 +3107,26 @@ mod oracle_cells {
     }
 }
 
+/// `mode: time_window` over rows dated today, 30 and 60 days ago: a 40-day window exports the first two dates and none of the third.
+fn a_time_window_exports_only_the_rows_inside_it(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!("id {} PRIMARY KEY, d DATE NOT NULL", e.range_int());
+    let (table, _guard) = e.create("stand_window", &columns);
+    e.insert_rows(&table, "id, d", 1..=90, |i| {
+        let days = (i - 1) / 30 * 30;
+        format!("({i}, {})", e.ago(days * 24 * 60))
+    });
+    let lines = ["time_column: d", "days_window: 40"];
+    let rig = e.staged(e.rig(&table), "time_window", &lines);
+    rig.run_ok();
+    assert_eq!(
+        read_ids(&rig.out_dir()),
+        (1..=60).collect::<Vec<i64>>(),
+        "a 40-day window over rows 0, 30 and 60 days old"
+    );
+}
+
 /// `chunk_by_key` on a column with no unique index is refused as no usable keyset key.
 fn keyset_key_with_no_unique_index_bails(kind: SourceType) {
     let e = sql(kind);
@@ -3265,6 +3237,35 @@ fn guard_keyset_non_usable_key_bail_mssql() {
 fn guard_keyset_non_usable_key_bail_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     keyset_key_with_no_unique_index_bails(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_time_window_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_time_window_exports_only_the_rows_inside_it(SourceType::Oracle)
 }
 
 // @generated end

@@ -8,13 +8,13 @@
 //! (its `.ok()?` swallows the auth error) and the export completes with every
 //! row — never a failed or hung run because the harm probe was refused.
 
-use crate::common::need::{MongoAuth, needs};
+use crate::common::need::{DuckDb, MongoAuth, needs};
 use crate::common::*;
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_readonly_login_exports_despite_denied_harm_probe() {
-    let _mongo = needs::<MongoAuth>();
+    let (_mongo, _duckdb) = needs::<(MongoAuth, DuckDb)>();
 
     // The `reader` login has `read` on harmdb but NOT `clusterMonitor`, so the
     // Tier-2 source-harm probe (serverStatus) is Unauthorized. The export must

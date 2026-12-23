@@ -94,7 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mutants_exclusions import _plain as strip_ansi  # noqa: E402
 
-# The vocabulary this script's callers publish. `.github/workflows/ci.yml` must
+# The vocabulary this script's callers publish. `.github/workflows/mutants.yml` must
 # handle every one of them; `tests/offline/mutation_gate_priority_guard.rs`
 # DERIVES the list from here rather than re-typing it, so a new state cannot be
 # added without the workflow learning it.
@@ -246,6 +246,16 @@ def source_read_files(src: Path) -> set[str]:
     return read
 
 
+def first_tests(diff: str) -> str:
+    """A nextest tool config that starts the unit tests of the modules `diff` changes first; it selects nothing."""
+    files = re.findall(r"^\+\+\+ b/(?:\S*/)?src/([\w/]+)\.rs$", diff, re.M)
+    modules = sorted({f.removesuffix("/mod").replace("/", "::") for f in files} - {"lib", "main", "mod"})
+    if not modules:
+        return ""
+    names = " or ".join(f"test(/^{m}::/)" for m in modules)
+    return f"[[profile.default.overrides]]\nfilter = '{names}'\npriority = 100\n"
+
+
 def exclusion_regexes(mutants: list[str]) -> list[str]:
     """`--exclude-re` patterns that remove EXACTLY these mutants and no others.
 
@@ -289,7 +299,7 @@ def decide_graded(
     diff: list[str], p1: list[str], p2: list[str], drop_p2: list[str], budget: int
 ) -> tuple[str, list[str], list[str]]:
     """`(state, graded set, exclusions the shards apply)`, decided in one place."""
-    if p2 and len(p1) + len(p2) <= budget:
+    if len(p1) + len(p2) <= budget:
         return "whole", list(diff), []
     return "p1", list(p1), list(drop_p2) if p2 else []
 
@@ -453,7 +463,7 @@ def self_test() -> int:
         # inside a function measured at ZERO executions -> report-only
         "src/lib.rs:21:9: replace Gov::never_called -> usize with 0",
         # a file the export never mentions -> graded (the gate does not know)
-        "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())",
+        "crates/rivet-pipeline/src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())",
         # a line no extent covers -> graded, same reason
         "src/lib.rs:999:1: replace parsed_but_uncovered -> usize with 0",
         # an unparseable name -> graded
@@ -463,7 +473,7 @@ def self_test() -> int:
     assert p2 == ["src/lib.rs:21:9: replace Gov::never_called -> usize with 0"], p2
     assert len(p1) == 5, p1
     assert "src/lib.rs:12:9: replace < with <= in Gov::observe" in p1, p1
-    assert "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())" in p1, p1
+    assert "crates/rivet-pipeline/src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())" in p1, p1
 
     # No coverage at all: everything is graded, exactly as before this script.
     p1, p2 = partition(mutants, None)
@@ -582,8 +592,9 @@ def self_test() -> int:
     for name, args, want in (
         ("fits the budget", (mut, mut[:2], mut[2:], pats, 4), ("whole", mut, [])),
         ("over the budget", (mut, mut[:2], mut[2:], pats, 3), ("p1", mut[:2], pats)),
-        ("P2 discarded", (mut, mut, [], pats, 4), ("p1", mut, [])),
-        ("nothing deprioritised", (mut, mut, [], [], 4), ("p1", mut, [])),
+        ("P2 discarded", (mut, mut, [], pats, 4), ("whole", mut, [])),
+        ("nothing deprioritised", (mut, mut, [], [], 4), ("whole", mut, [])),
+        ("P2 discarded over the budget", (mut, mut, [], pats, 3), ("p1", mut, [])),
     ):
         got = decide_graded(*args)
         assert got == want, (name, got, want)
@@ -591,12 +602,21 @@ def self_test() -> int:
         survivors = [m for m in graded if not any(re.search(r, m) for r in drop)]
         assert survivors == graded, (name, "an exclusion un-grades a graded mutant", graded, drop)
 
+    diff = "".join(
+        f"+++ {f}\n"
+        for f in ("b/src/a/b.rs", "b/crates/x/src/c/mod.rs", "b/src/lib.rs", "b/tests/d.rs", "b/docs/e.md", "/dev/null")
+    )
+    assert first_tests(diff) == (
+        "[[profile.default.overrides]]\nfilter = 'test(/^a::b::/) or test(/^c::/)'\npriority = 100\n"
+    ), first_tests(diff)
+    assert first_tests("+++ b/docs/e.md\n") == "", "a diff with no module gives no override"
+
     print(
         "self-test ok: include_str!- and CARGO_MANIFEST_DIR-read files, executed / zero-coverage / unmeasured-file / uncovered-line / "
         "unparseable classification, the no-coverage fallback, exact exclusions, "
         "both verify directions, six rejected report shapes, and the P2 audit scoped "
         "to the P2 class over PR #265's leaked StructField kills, and the graded set "
-        "decided with the exclusions the shards apply"
+        "decided with the exclusions the shards apply, and the tests the shards start first"
     )
     return 0
 
@@ -616,6 +636,10 @@ def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[1] == "--states":
         for state in REACH_STATES + P2_AUDIT_STATES:
             print(state)
+        return 0
+
+    if len(argv) == 3 and argv[1] == "first":
+        print(first_tests(Path(argv[2]).read_text(errors="replace")), end="")
         return 0
 
     if len(argv) >= 2 and argv[1] == "reach":

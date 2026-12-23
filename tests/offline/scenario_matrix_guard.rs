@@ -5,6 +5,7 @@ use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario, codes_without_a_row,
     matrix_columns,
@@ -48,14 +49,45 @@ fn registry() -> serde_json::Value {
                         })
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
-                    serde_json::json!({ "id": d.id, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
+                    let (id, kind) = id_and_kind(*matrix, &d);
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open(), "cells": cells })
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "rows": rows })
         })
         .collect();
-    serde_json::json!({ "matrices": matrices })
+    serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+}
+
+/// The scenario-artifact matrix as the generator reads it: the classes and every scenario with the engines it is refused on, whether it streams, and its expectations.
+fn artifacts() -> serde_json::Value {
+    let classes: Vec<serde_json::Value> = ArtifactClass::ALL
+        .iter()
+        .map(|c| serde_json::json!({ "id": c.id(), "what": c.what() }))
+        .collect();
+    let rows: Vec<serde_json::Value> = SCENARIOS
+        .iter()
+        .map(|s| {
+            let refused: Vec<(&str, String)> = SourceType::ALL
+                .iter()
+                .filter_map(|&e| s.refused(e).map(|n| (e.label(), cell(e, n).capability)))
+                .collect();
+            let expect: Vec<(&str, String)> = s.expect.iter().map(|(c, n)| (c.id(), n.spelling())).collect();
+            serde_json::json!({ "id": s.id, "what": s.what, "refused": refused, "streams": s.streams(), "expect": expect })
+        })
+        .collect();
+    let engines: Vec<&str> = SourceType::ALL.iter().map(|e| e.label()).collect();
+    serde_json::json!({ "header": HEADER, "engines": engines, "classes": classes, "rows": rows })
+}
+
+/// A row's id in `matrix` and its kind there: the flag matrix keys a row that grades a flag by the flag.
+fn id_and_kind(matrix: Matrix, d: &Decl) -> (&'static str, Option<&'static str>) {
+    match (matrix == Matrix::CliFlag, d.flag) {
+        (true, Some(flag)) => (flag, Some("flag")),
+        (true, None) => (d.id, Some("behaviour")),
+        (false, _) => (d.id, None),
+    }
 }
 
 /// The `needs:` spelling of each capability a row needs, as the seam's cells spell it.
@@ -234,6 +266,11 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
                 d.id
             );
         }
+        assert!(
+            d.flag.is_none() || d.listed_in(Matrix::CliFlag),
+            "{}: `flag:` on a row the flag matrix does not list",
+            d.id
+        );
         let cells = d.cells();
         assert_eq!(
             cells.is_empty(),
@@ -259,6 +296,7 @@ fn per_source_row(needs: &'static [Capability]) -> Decl {
         matrix: Matrix::PoolSplit,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs,
@@ -446,6 +484,7 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
         matrix: Matrix::Destination,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],
@@ -487,6 +526,7 @@ fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
         matrix: Matrix::FailLoud,
         also: &[],
         id: "fixture",
+        flag: None,
         what: "a fixture",
         codes: &[],
         needs: &[],

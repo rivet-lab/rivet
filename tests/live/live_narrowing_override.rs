@@ -1,6 +1,6 @@
 //! A `columns:` time override that keeps fewer fraction digits than a result column holds is reported lossy on batch and on CDC, decided per result column of the query; delivered rows are read back with arrow.
 
-use crate::common::need::{Mssql, needs};
+use crate::common::need::*;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -255,9 +255,9 @@ fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
 
 /// A SQL Server CDC override is graded as the batch one: `datetime2(7)` and `datetimeoffset(7)` under a microsecond type are lossy, under their nanosecond type and over `datetime2(3)` exact; the change row holds what the verdict says.
 #[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
+#[ignore = "live: requires docker compose stand"]
 fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let cases: &[(&str, &str, Verdict, &str, &str)] = &[
         (
             "nso_cdc_ms7",

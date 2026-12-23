@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import ROOT, self_skipped  # type: ignore
 
 #: The source expression a lib test reads the state URL through.
-READER = re.compile(r'var\(\s*"RIVET_TEST_STATE_URL"\s*\)|\bpostgres_for_test\(')
+READER = re.compile(r'var\(\s*"RIVET_TEST_STATE_URL"\s*\)|\bEnvVar::TestStateUrl\b|\bpostgres_for_test\(')
 
 
 def src_roots(root: Path = ROOT) -> list[Path]:

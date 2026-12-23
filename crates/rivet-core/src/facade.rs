@@ -123,11 +123,6 @@ pub mod gcp_auth {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
-pub mod host_env {
-    pub use super::super::host_env::var;
-    #[cfg(any(test, feature = "testkit"))]
-    pub use super::super::host_env::{remove, set};
-}
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
     pub use crate::object_name::unique_name;
@@ -143,6 +138,9 @@ pub mod redact {
 }
 pub mod resource {
     pub use crate::resource::{RssPeakSampler, Semaphore, check_memory, get_rss_mb};
+}
+pub mod runner {
+    pub use crate::runner::{BatchRunner, UnitPhase};
 }
 pub mod scalar {
     pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};

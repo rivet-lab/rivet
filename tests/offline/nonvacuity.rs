@@ -12,7 +12,7 @@
 //! passing over ZERO delete sites; it survives only because it asserts "parsed
 //! only {} fn bodies from dispatch.rs — this guard is reading it wrong" before
 //! grading anything. `runner_frame_gate` was satisfiable by a doc-COMMENT
-//! mention of the call it demanded. An inline census in `src/pipeline/run.rs`
+//! mention of the call it demanded. An inline census in `crates/rivet-pipeline/src/pipeline/run.rs`
 //! stopped pinning what it claimed to. Five multi-agent bughunts over the
 //! 2026-08 refactors found ZERO defects in the refactored code and SEVEN in the
 //! guards those refactors had to touch — text-matching guards are fragile in
@@ -125,9 +125,20 @@ pub fn require_needle(text: &str, subject: &str, needle: &str, floor: usize, hin
 /// The step lists nothing by hand: `gate_self_tests.py --list` is the set CI runs. A script that
 /// stopped handling `--self-test`, or moved out of the scanned directories, drops off that list,
 /// and the job would stay green without it.
-pub fn require_gate_self_test(gate_shell: &str, script: &str) {
+pub fn require_gate_self_test(script: &str) {
+    let ci: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&subject_text(".github/workflows/ci.yml")).expect("parse ci.yml");
+    let gate_shell = ci["jobs"]["gate-scripts"]["steps"]
+        .as_sequence()
+        .expect("ci.yml has a `gate-scripts` job with steps")
+        .iter()
+        .filter_map(|s| s.get("run").and_then(|r| r.as_str()))
+        .flat_map(str::lines)
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
     require_needle(
-        gate_shell,
+        &gate_shell,
         "ci.yml's `gate-scripts` shell",
         "gate_self_tests.py",
         1,
