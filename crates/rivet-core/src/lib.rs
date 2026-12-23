@@ -8,6 +8,7 @@ mod seeded;
 
 pub mod facade;
 
+mod change_order;
 mod engine;
 #[macro_use]
 mod error;

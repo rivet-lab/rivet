@@ -72,6 +72,8 @@ The persisted key bytes are pinned before any move off `Debug`. A golden test ho
 
 Amendment 2026-12-10 (step 2 follow-up): `CdcEngine` and `types::override_table::Engine` are exact one-to-one copies of `SourceType`, so they are deleted rather than derived: CDC code and the override table take `SourceType` itself, and the CDC-only methods are an `impl SourceType` block inside `src/source/cdc/mod.rs`. `SourceType` and its pure methods live in `src/engine.rs`, a leaf module below `types` in the layer guard, so the `types` layer can name it. `load::cdc::SourceEngine` stays: it is a real subset (no Oracle), its `TryFrom<SourceType>` is exhaustive, and the Oracle refusal is the coded error raised in that one conversion.
 
+Amendment 2026-12-22: `load::cdc::SourceEngine` is deleted. `CompactOrder::Cdc` holds a `SourceType`; `load::cdc::loadable_engine` raises the `CdcLoad` refusal (Oracle); the position order an engine's log has is `SourceType::change_order()`, a row of `rivet-core` `change_order` (moved from `source/cdc/order.rs`, so the target crates read it without `rivet-source`). A compaction reads its partitions from the buffer alone where `SourceType::partition_move_without_old_value()` refuses, the answer `rivet run` gives.
+
 ### D4 - Capabilities are an exhaustive answer
 
 Each capability (for example CDC, chunked mode, grants, replication slots, a trait method the engine refuses) is answered by a `match` over `SourceType` with no `_` arm, returning `Supported` or `Refused(code, remedy)`. Check and run read the same answer. A new engine fails to compile until every capability is answered for it.

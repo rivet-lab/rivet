@@ -768,7 +768,7 @@ fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
             cleanup: None,
             ownership: Ownership::Own,
         },
-        cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .unwrap();
@@ -1070,7 +1070,7 @@ fn appends_over(
             cleanup: None,
             ownership,
         },
-        cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     );
     vec![("incremental", inc, inc_out), ("cdc", cdc, cdc_out)]
@@ -1449,7 +1449,7 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
                         cleanup: Some((s, c)),
                         ownership: Ownership::Own,
                     },
-                    cdc::SourceEngine::MySql,
+                    crate::config::SourceType::Mysql,
                     false,
                 )
                 .unwrap();
@@ -1720,7 +1720,7 @@ fn cdc_delta_mismatch_bails_without_view() {
             cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
         },
-        cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .unwrap_err();
@@ -1844,7 +1844,7 @@ fn cdc_match_builds_view_then_cleans() {
             cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
             ownership: Ownership::Own,
         },
-        cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .unwrap();
@@ -1934,7 +1934,7 @@ fn cdc_empty_pk_bails() {
                 cleanup: None,
                 ownership: Ownership::Own
             },
-            cdc::SourceEngine::MySql,
+            crate::config::SourceType::Mysql,
             false
         )
         .is_err()
@@ -1983,7 +1983,7 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
                     cleanup: None,
                     ownership: Ownership::Own
                 },
-                cdc::SourceEngine::MySql,
+                crate::config::SourceType::Mysql,
                 false
             )
             .is_err(),
@@ -2171,7 +2171,7 @@ fn each_append_stop_carries_its_code() {
                 cleanup: None,
                 ownership: Ownership::Own,
             },
-            cdc::SourceEngine::Postgres,
+            crate::config::SourceType::Postgres,
             false,
         )
     };

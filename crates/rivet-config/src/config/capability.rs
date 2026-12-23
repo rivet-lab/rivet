@@ -5,6 +5,8 @@ use super::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
 use crate::runner::{BatchRunner, UnitPhase};
+use rivet_core::facade::change_order;
+use rivet_core::facade::sql::dialect::quote_for_source;
 
 /// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
 macro_rules! standalone_capabilities {
@@ -285,6 +287,18 @@ pub trait EngineCapabilities {
     /// Whether an UPDATE that carries no previous partition value may pass as an ordinary update.
     fn partition_move_without_old_value(self) -> Answer;
 
+    /// How this engine's change positions order.
+    fn change_order(self) -> &'static change_order::Row;
+
+    /// The statement that renames `file` to `latin` on the source, or the alias for a query export; `cdc_recovery` closes the text of an engine whose capture must be re-enabled.
+    fn rename_column_remedy(
+        self,
+        table: Option<&str>,
+        file: &str,
+        latin: &str,
+        cdc_recovery: &str,
+    ) -> String;
+
     /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
     fn from_url_scheme(url: &str) -> Option<Self>
     where
@@ -528,6 +542,53 @@ impl EngineCapabilities for SourceType {
                 "The server needs `binlog_row_image = FULL` \
                  (`SET PERSIST binlog_row_image = FULL;`).",
             )),
+        }
+    }
+
+    fn change_order(self) -> &'static change_order::Row {
+        match self {
+            SourceType::Postgres => &change_order::POSTGRES,
+            SourceType::Mysql => &change_order::MYSQL,
+            SourceType::Mssql => &change_order::SQL_SERVER,
+            SourceType::Oracle => &change_order::ORACLE,
+            SourceType::Mongo => &change_order::MONGO,
+        }
+    }
+
+    fn rename_column_remedy(
+        self,
+        table: Option<&str>,
+        file: &str,
+        latin: &str,
+        cdc_recovery: &str,
+    ) -> String {
+        let marks = quote_for_source(self, "");
+        let (open, close) = marks.split_at(1);
+        let quote = |id: &str| format!("{open}{id}{close}");
+        let Some(table) = table else {
+            return format!("alias it in the export's query: {} AS {latin}", quote(file));
+        };
+        let qualified = table.split('.').map(quote).collect::<Vec<_>>().join(".");
+        match self {
+            SourceType::Postgres | SourceType::Oracle => format!(
+                "ALTER TABLE {qualified} RENAME COLUMN {} TO {};",
+                quote(file),
+                quote(latin)
+            ),
+            SourceType::Mysql => format!(
+                "ALTER TABLE {qualified} RENAME COLUMN {f} TO {l}; (MySQL 8.0.3+; on 5.7: ALTER \
+                 TABLE {qualified} CHANGE {f} {l} <its full column definition>;)",
+                f = quote(file),
+                l = quote(latin)
+            ),
+            SourceType::Mssql => format!(
+                "EXEC sp_rename N'{table}.{file}', N'{latin}', N'COLUMN'; (on a table enabled for \
+                 change data capture: let `rivet run` drain the stream first — disabling the \
+                 capture instance drops its change table — then rename and re-enable. {cdc_recovery})"
+            ),
+            SourceType::Mongo => {
+                format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
+            }
         }
     }
 
@@ -855,6 +916,69 @@ mod tests {
                 .flat_map(|e| cdc_resources(e, cdc))
                 .collect();
             assert_eq!(held, want, "{cdc:?}");
+        }
+    }
+
+    /// Every engine orders its own change log, under the name the CDC load's progress line prints.
+    #[test]
+    fn every_engine_orders_its_own_change_log() {
+        let names: Vec<_> = SourceType::ALL
+            .into_iter()
+            .map(|e| (e, e.change_order().name))
+            .collect();
+        let want = [
+            (SourceType::Postgres, "Postgres"),
+            (SourceType::Mysql, "MySql"),
+            (SourceType::Mssql, "SqlServer"),
+            (SourceType::Mongo, "Mongo"),
+            (SourceType::Oracle, "Oracle"),
+        ];
+        assert_eq!(names.len(), want.len());
+        for pair in want {
+            assert!(names.contains(&pair), "{pair:?} not in {names:?}");
+        }
+    }
+
+    /// Each engine's rename reads in its own SQL, a dotted table is quoted per part and no name is escaped.
+    #[test]
+    fn a_rename_remedy_is_the_statement_each_engine_runs() {
+        let act = |e: SourceType, table| e.rename_column_remedy(table, "\u{441}]\"`d", "cd", "GO");
+        for (engine, want, alias) in [
+            (
+                SourceType::Postgres,
+                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
+                "\"\u{441}]\"`d\"",
+            ),
+            (
+                SourceType::Oracle,
+                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
+                "\"\u{441}]\"`d\"",
+            ),
+            (
+                SourceType::Mysql,
+                "ALTER TABLE `s`.`t` RENAME COLUMN `\u{441}]\"`d` TO `cd`; (MySQL 8.0.3+; on 5.7: \
+                 ALTER TABLE `s`.`t` CHANGE `\u{441}]\"`d` `cd` <its full column definition>;)",
+                "`\u{441}]\"`d`",
+            ),
+            (
+                SourceType::Mssql,
+                "EXEC sp_rename N's.t.\u{441}]\"`d', N'cd', N'COLUMN'; (on a table enabled for \
+                 change data capture: let `rivet run` drain the stream first — disabling the \
+                 capture instance drops its change table — then rename and re-enable. GO)",
+                "[\u{441}]\"`d]",
+            ),
+            (
+                SourceType::Mongo,
+                "db.s.t.updateMany({}, {$rename: {\"\u{441}]\"`d\": \"cd\"}})",
+                "\"\u{441}]\"`d\"",
+            ),
+        ] {
+            assert_eq!(act(engine, Some("s.t")), want, "{engine:?}");
+            assert_eq!(
+                act(engine, None),
+                format!("alias it in the export's query: {alias} AS cd"),
+                "{engine:?}"
+            );
         }
     }
 
