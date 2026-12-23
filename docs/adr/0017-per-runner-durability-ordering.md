@@ -104,7 +104,7 @@ resumable parallel engine. Each chunk's success / failure flips a
 `chunk_task` row, and a crash mid-run drops back into a "resume from
 chunk_task state" code path.
 
-Live test `live_chunked_recovery.rs::parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates`
+Live test `live_chunked_recovery.rs::parallel_range_crash_resume_checkpoint_postgres`
 (C3) panics the parent process after the worker has marked its
 `chunk_task` row as `completed`. The resume code must rebuild the
 manifest from the per-chunk durable `file_log` rows — there is no
@@ -238,7 +238,7 @@ the chunked runners already had), and its fault hook is the shared `sink_part_wr
   post-scope drain.
 - `src/pipeline/chunked/parallel_checkpoint.rs` — split-write runner
   with worker-sync file_log + post-scope drain for the rest.
-- `tests/live_chunked_recovery.rs::parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates`
+- `tests/live_chunked_recovery.rs::parallel_range_crash_resume_checkpoint_postgres`
   (C3) — the test that pins per-chunk file_log durability for the
   resumable engine.
 - ADR-0001 — state invariants I1-I8; this ADR specializes the I2 → I3

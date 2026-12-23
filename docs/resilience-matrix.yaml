@@ -1,40 +1,27 @@
-# Resilience / crash-recovery coverage matrix — BATCH + cross-cutting fault surface
-# (CDC-side resilience lives in docs/cdc-matrix.yaml + tests/cdc_conformance_gate.rs;
-# this matrix complements them for the batch/chunked/clobber/destination paths, which
-# have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
-# guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
-# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in crates/rivet-core/src/runner.rs).
-# A runner the capability seam refuses on its engine (RunnerCapabilities::needs, crates/rivet-config/src/config/capability.rs) has no cell: the cell is derived, and the live cell asserts the run is refused.
+# Resilience matrix: what a crash, an outage or a repeated run may leave and lose, over the batch exports and the faults every export shares, mapped to the test that grades it.
+# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
+# (dev/pytools/scenario_matrix.py over `UnitPhase::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
-# The fault-injection engine is crates/rivet-core/src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
-# a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
-# The batch at-least-once contract is the 4-boundary sweep
-# after_source_read → after_file_write → after_manifest_update → after_cursor_commit:
-# a crash before a boundary must leave recoverable state, never lose or double.
-#
-# BUG this matrix caught + FIXED: the batch full/incremental part-name stamp in
-# crates/rivet-pipeline/src/pipeline/single.rs was SECOND-granularity (%Y%m%d_%H%M%S, no run id) while keyset /
-# mongo_parallel / cdc all used millisecond precision. Two sub-second runs into the same
-# prefix collided → silent overwrite (LocalDestination idempotent_overwrite); an
-# incremental delta's rows were lost. Proven live (roast_rapid_incremental_runs_... lost
-# 3 of 6 deltas RED), fixed by aligning single.rs with keyset.rs (%3f). The full-mode
-# clobber tests no longer need their 1100ms sleep workaround.
+# Columns = `SourceType::ALL`. A `batch_crash_*` row is a phase of `UnitPhase::ALL` (tests/scenarios/src/crash.rs): `holds:` lists the guarantees its body declares and each cell cites the one
+# the phase stands for. An engine column is that engine's default runner, `runners:` holds the others with crash cells, named `<engine>_<runner>`; a runner the capability seam refuses
+# on its engine, or whose run never reaches the phase, has no cell. The live cells are tests/live/resilience_batch_crash.rs.
+# Every other row is a scenario. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`; a `gap:` cell names a test that is still missing.
+# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.
+# The CDC side is docs/cdc-matrix.yaml. The faults are injected by crates/rivet-core/src/test_hook.rs.
 
 axis: SourceType
-engines: [postgres, mysql, mssql, mongo, oracle]
+engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
-  # ── batch at-least-once: the 4 crash boundaries (one shared body each, tests/scenarios) ──
   - id: batch_crash_after_source_read
-    what: "crash after reading the source, before any write → state stays completely clean"
+    what: "crash after reading the source, before any write: state stays completely clean"
     holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination]
     postgres: { guarantee: NoIncompleteFileAtTheDestination }
-    mysql:    { guarantee: NoIncompleteFileAtTheDestination }
-    mssql:    { guarantee: NoIncompleteFileAtTheDestination }
-    mongo:    { guarantee: NoIncompleteFileAtTheDestination }
-    oracle:   { guarantee: NoIncompleteFileAtTheDestination }
+    mysql: { guarantee: NoIncompleteFileAtTheDestination }
+    mssql: { guarantee: NoIncompleteFileAtTheDestination }
+    oracle: { guarantee: NoIncompleteFileAtTheDestination }
+    mongo: { guarantee: NoIncompleteFileAtTheDestination }
     runners:
-      mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
       postgres_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
       postgres_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
       mysql_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
@@ -43,17 +30,17 @@ scenarios:
       mssql_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
       oracle_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
       oracle_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
 
   - id: batch_crash_after_file_write
-    what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
+    what: "crash after the part file, before the manifest: file present, no manifest or cursor, recoverable"
     holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination, AtLeastOnceAtTheDestination, CursorAndManifestStayBehindACrashAfterTheWrite, ManifestDrivenRecovery]
     postgres: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
-    mysql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
-    mssql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
-    mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
-    oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mysql: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mssql: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    oracle: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mongo: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
     runners:
-      mongo_single: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
       postgres_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
       postgres_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
       mysql_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
@@ -62,17 +49,17 @@ scenarios:
       mssql_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
       oracle_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
       oracle_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mongo_single: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
   - id: batch_crash_after_manifest_update
-    what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
+    what: "crash after the manifest, before the cursor: file and manifest present, no cursor, recoverable"
     holds: [NoRowSilentlySkipped, AtLeastOnceAtTheDestination, ManifestDurableBeforeStateAdvance]
     postgres: { guarantee: ManifestDurableBeforeStateAdvance }
-    mysql:    { guarantee: ManifestDurableBeforeStateAdvance }
-    mssql:    { guarantee: ManifestDurableBeforeStateAdvance }
-    mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
-    oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
+    mysql: { guarantee: ManifestDurableBeforeStateAdvance }
+    mssql: { guarantee: ManifestDurableBeforeStateAdvance }
+    oracle: { guarantee: ManifestDurableBeforeStateAdvance }
+    mongo: { guarantee: ManifestDurableBeforeStateAdvance }
     runners:
-      mongo_single: { guarantee: ManifestDurableBeforeStateAdvance }
       postgres_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
       postgres_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
       mysql_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
@@ -81,95 +68,108 @@ scenarios:
       mssql_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
       oracle_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
       oracle_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mongo_single: { guarantee: ManifestDurableBeforeStateAdvance }
 
   - id: batch_crash_after_cursor_commit
-    what: "crash after the cursor commit → fully recoverable with complete state"
+    what: "crash after the cursor commit: fully recoverable with complete state"
     holds: [NoRowSilentlySkipped, ManifestDrivenRecovery, ManifestDurableBeforeStateAdvance]
     postgres: { guarantee: ManifestDrivenRecovery }
-    mysql:    { guarantee: ManifestDrivenRecovery }
-    mssql:    { guarantee: ManifestDrivenRecovery }
-    mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
-    oracle:   { guarantee: ManifestDrivenRecovery }
+    mysql: { guarantee: ManifestDrivenRecovery }
+    mssql: { guarantee: ManifestDrivenRecovery }
+    oracle: { guarantee: ManifestDrivenRecovery }
+    mongo: { guarantee: ManifestDrivenRecovery }
 
-  # ── chunked (checkpoint) at-least-once ────────────────────────────────────
-  - id: chunked_crash_after_chunk_complete
-    what: "crash after a chunk completes → resume finishes the export, no gap"
-    needs: [mode_chunked]
-    postgres: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    mysql:    { test: mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    mssql:    { test: mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
+  - id: keyset_resume_two_run
+    what: "`keyset_incremental` with a checkpoint, over a text key and an integer key: an unchanged re-run adds no row and the run after an insert adds only the new keys, each once; the manifest copies sum to the source. On MongoDB the same for `page_size` with `resume: true` over an integer `_id`."
+    postgres: { test: keyset_resume_two_run_postgres }
+    mysql: { test: keyset_resume_two_run_mysql }
+    mssql: { test: keyset_resume_two_run_mssql }
+    oracle: { test: keyset_resume_two_run_oracle }
+    mongo: { test: keyset_resume_two_run_mongo }
 
-  - id: chunked_crash_after_chunk_file_atleastonce
-    what: "crash after a chunk file, before its commit → resume re-runs the chunk (at-least-once, no loss)"
+  - id: range_crash_resume_checkpoint
+    what: "`chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume`: the chunk runs again (at-least-once), the manifest declares the surplus and every id survives, on both state backends."
     needs: [mode_chunked]
     postgres: { test: range_crash_resume_checkpoint_postgres }
-    mysql:    { test: range_crash_resume_checkpoint_mysql }
-    mssql:    { test: range_crash_resume_checkpoint_mssql }
-    oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
+    mysql: { test: range_crash_resume_checkpoint_mysql }
+    mssql: { test: range_crash_resume_checkpoint_mssql }
+    oracle: { test: range_crash_resume_checkpoint_oracle }
+
+  - id: range_crash_resume_checkpoint__oracle_every_hook
+    what: "Oracle: every range-chunked runner (plain and checkpointed, sequential and parallel) faulted at its hooks and recovered loses no row, and a transient chunk write is retried."
+    varies: none
+    cell: { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
+
+  - id: snapshot_full
+    what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs."
+    needs: [mode_full]
+    postgres: { test: snapshot_full_postgres }
+    mysql: { test: snapshot_full_mysql }
+    mssql: { test: snapshot_full_mssql }
+    oracle: { test: snapshot_full_oracle }
+    mongo: { test: snapshot_full_mongo }
+
+  - id: chunked_crash_after_chunk_complete
+    what: "`chunk_checkpoint`, a crash after a chunk's task commits, then `--resume`: the finished chunk does not run again and every row is delivered once, on both state backends."
+    needs: [mode_chunked]
+    postgres: { test: range_crash_after_commit_resume_checkpoint_postgres }
+    mysql: { test: range_crash_after_commit_resume_checkpoint_mysql }
+    mssql: { test: range_crash_after_commit_resume_checkpoint_mssql }
+    oracle: { test: range_crash_after_commit_resume_checkpoint_oracle }
 
   - id: parallel_chunked_crash_recovery
-    what: "crash mid parallel-chunked run → resume finishes with no duplicates"
+    what: "`chunk_checkpoint` with `parallel: 4`, a worker panic after a chunk's task commits, then `--resume`: the run is finished, no chunk is recorded twice and every row is delivered once, on both state backends."
     needs: [mode_chunked]
-    postgres: { test: parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mysql:    { test: mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mssql:    { test: mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
+    postgres: { test: parallel_range_crash_resume_checkpoint_postgres }
+    mysql: { test: parallel_range_crash_resume_checkpoint_mysql }
+    mssql: { test: parallel_range_crash_resume_checkpoint_mssql }
+    oracle: { test: parallel_range_crash_resume_checkpoint_oracle }
 
   - id: parallel_keyset_crash_recovery
-    what: "crash after ONE range of a parallel KEYSET run commits (per-range atomic checkpoint: file_log + keyset_range done=1) → resume rehydrates the done range + re-runs the rest, destination manifest declares every row (no orphan, no dup). A DISTINCT recovery unit from parallel-chunked (per-RANGE, not per-chunk)."
+    what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice."
+    needs: [mode_chunked]
     postgres: { test: parallel_keyset_crash_recovery_postgres }
-    mysql:    { test: parallel_keyset_crash_recovery_mysql }
-    mssql:    { test: parallel_keyset_crash_recovery_mssql }
-    mongo:    { na: "Mongo `parallel: N` is the separate `_id`-range reader (mongo_parallel), covered by live_mongo_crash_recovery.rs — not the SQL keyset per-range path" }
-    oracle:   { test: every_parallel_keyset_runner_hook_loses_nothing_on_oracle }
+    mysql: { test: parallel_keyset_crash_recovery_mysql }
+    mssql: { test: parallel_keyset_crash_recovery_mssql }
+    oracle: { test: parallel_keyset_crash_recovery_oracle }
 
-  # ── run-uniqueness: consecutive runs into the same prefix must not clobber ─
+  - id: parallel_keyset_crash_recovery__oracle_every_hook
+    what: "Oracle: the parallel keyset runner faulted at a range's start, mid-range and after a range commits, then recovered, loses no row."
+    varies: none
+    cell: { test: every_parallel_keyset_runner_hook_loses_nothing_on_oracle }
+
+  - id: mongo_resume_crash_after_a_page_commits
+    what: "MongoDB: `page_size` with `resume: true`, a crash after the first page's position commits, then a re-run: the manifests declare every document once, that page included."
+    varies: none
+    cell: { test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
+
   - id: part_name_no_clobber_batch
-    what: "rapid consecutive runs into the same prefix don't clobber — millisecond part stamp (single.rs), proven under sub-second incremental deltas"
-    postgres: { test: roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
-    mysql:    { test: mysql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
-    mssql:    { test: mssql_roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts }
-    mongo:    { test: snapshot_full_mongo }
-    oracle:   { test: rapid_incremental_runs_into_one_prefix_keep_every_part_oracle }
+    what: "six incremental runs back to back into one prefix, one new row each: no run overwrites another's part or manifest copy."
+    needs: [mode_incremental]
+    postgres: { test: rapid_incremental_runs_keep_every_part_postgres }
+    mysql: { test: rapid_incremental_runs_keep_every_part_mysql }
+    mssql: { test: rapid_incremental_runs_keep_every_part_mssql }
+    oracle: { test: rapid_incremental_runs_keep_every_part_oracle }
 
-  - id: part_name_no_clobber_keyset_checkpoint
-    what: "keyset/chunk-checkpoint resume: second run captures only new keys, prior parts survive (ms-stamped, run-unique)"
-    postgres: { test: keyset_resume_two_run_postgres }
-    mysql:    { test: keyset_resume_two_run_mysql }
-    mssql:    { test: keyset_resume_two_run_mssql }
-    mongo:    { test: mongo_batch_resume_reads_only_new_since_last_run }
-    oracle:   { test: keyset_resume_two_run_oracle }
-
-  # ── real-signal faults (not panic hooks) ──────────────────────────────────
   - id: sigkill_commit_window
-    what: "real SIGKILL in the commit window → temp+rename leaves no half-committed file"
-    postgres: { test: sigkill_in_commit_window_leaves_no_committed_file }
-    mysql:    { na: "the commit seam (temp file + atomic rename, crates/rivet-delivery/src/destination/local.rs + pipeline/commit.rs) is engine-agnostic — pinned once on PostgreSQL" }
-    mssql:    { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }
-    mongo:    { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }
-    oracle:   { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }
+    what: "a real SIGKILL between the staged write and the rename leaves no half-committed file. One cell on PostgreSQL: the commit seam (crates/rivet-delivery/src/destination/local.rs, src/pipeline/commit.rs) reads no engine."
+    varies: none
+    cell: { test: sigkill_in_commit_window_leaves_no_committed_file }
 
   - id: destination_outage_loud
-    what: "destination outage (bucket down / transient) → fails loud, then recovers on retry without loss"
-    postgres: { test: s3_export_recovers_when_destination_comes_back_after_transient_outage }
-    mysql:    { na: "the destination write seam (destination::create_destination / commit::write_part_file) is engine-agnostic — pinned once on PostgreSQL" }
-    mssql:    { na: "same engine-agnostic destination seam; pinned once on PostgreSQL" }
-    mongo:    { na: "same engine-agnostic destination seam; pinned once on PostgreSQL" }
-    oracle:   { na: "same engine-agnostic destination seam; pinned once on PostgreSQL" }
+    what: "an S3 endpoint that cannot be reached fails the run, and an export of the same table to one that can be reached succeeds; the test itself reads only the two exit codes. One cell on PostgreSQL: the destination write seam (destination::create_destination, commit::write_part_file) reads no engine."
+    varies: none
+    cell: { test: s3_export_recovers_when_destination_comes_back_after_transient_outage }
 
   - id: source_connection_cut_mid_row_retried
     what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once"
     postgres: { test: postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
-    mysql:    { test: mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
-    mssql:    { gap: "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06" }
-    mongo:    { gap: "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06" }
-    oracle:   { gap: "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06" }
+    mysql: { test: mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
+    mssql: { gap: "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source-mssql/src/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06" }
+    oracle: { gap: "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06" }
+    mongo: { gap: "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06" }
 
   - id: state_store_write_fail_loud
-    what: "an unwritable state store (SQLite rivet_state.db) fails the run LOUD, never a silent success that skips persisting the cursor"
-    postgres: { test: incremental_export_with_unwritable_state_db_fails_loud_not_silent }
-    mysql:    { na: "the state store is engine-agnostic SQLite (crates/rivet-state/src/state) — pinned once on PostgreSQL" }
-    mssql:    { na: "same engine-agnostic SQLite state store; pinned once on PostgreSQL" }
-    mongo:    { na: "same engine-agnostic SQLite state store; pinned once on PostgreSQL" }
-    oracle:   { na: "same engine-agnostic state store; pinned once on PostgreSQL" }
+    what: "a state store that cannot be written (SQLite rivet_state.db) fails the run loudly, never a success that skips the cursor. One cell on PostgreSQL: the state store (crates/rivet-state/src/state) reads no engine."
+    varies: none
+    cell: { test: incremental_export_with_unwritable_state_db_fails_loud_not_silent }

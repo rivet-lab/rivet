@@ -10,6 +10,8 @@ use rivet_scenarios::attr::{
     Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario, codes_without_a_row,
     matrix_columns,
 };
+use rivet_scenarios::leftover::column_runner;
+use rivet_scenarios::{UnitPhase, crash, guarantees};
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -60,10 +62,30 @@ fn registry() -> serde_json::Value {
                 })
                 .collect();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
-            serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "rows": rows })
+            serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "crashes": crashes(*matrix), "rows": rows })
         })
         .collect();
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+}
+
+/// The derived crash rows of the resilience matrix as the generator reads them; none for another matrix.
+fn crashes(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Resilience {
+        return Vec::new();
+    }
+    UnitPhase::ALL
+        .iter()
+        .map(|&phase| {
+            let (columns, runners): (Vec<_>, Vec<_>) = crash::cells(phase)
+                .into_iter()
+                .partition(|&(kind, runner)| runner == column_runner(kind));
+            let names = |cells: Vec<(SourceType, _)>| -> Vec<String> {
+                cells.into_iter().map(|(k, r)| crash::cell_name(k, r)).collect()
+            };
+            let holds: Vec<String> = guarantees(phase).iter().map(|g| format!("{g:?}")).collect();
+            serde_json::json!({ "id": crash::row_id(phase), "what": crash::what(phase), "holds": holds, "guarantee": format!("{:?}", crash::headline(phase)), "columns": names(columns), "runners": names(runners) })
+        })
+        .collect()
 }
 
 /// The scenario-artifact matrix as the generator reads it: the classes and every scenario with the engines it is refused on, whether it streams, and its expectations.
