@@ -463,6 +463,22 @@ exports:
         assert!(super::is_stream(&config.exports[1]));
     }
 
+    /// An incremental export with a load reads the source for its load keys, so an unreachable source refuses it.
+    #[test]
+    fn the_load_key_check_of_an_incremental_load_reads_the_source() {
+        let config = cfg_from(
+            "source:\n  type: postgres\n  url: \"postgresql://u:p@127.0.0.1:1/db\"\n  tuning: { max_retries: 0 }\nexports:\n  - name: orders\n    table: orders\n    mode: incremental\n    cursor_column: id\n    format: parquet\n    destination: { type: gcs, bucket: b, prefix: p/ }\nload: { target: bigquery, project: p, dataset: d }\n",
+        );
+        let got = refuse_inexact_load_keys(
+            &config,
+            &config.exports[0],
+            &ColumnOverrides::new(),
+            std::path::Path::new("."),
+            None,
+        );
+        assert!(got.is_err(), "an unreachable source admits no load key");
+    }
+
     /// A report whose source cannot be reached is the error of the connect, never an empty report.
     #[test]
     fn a_report_of_an_unreachable_source_is_refused_not_empty() {
