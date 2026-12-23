@@ -677,11 +677,35 @@ impl SqlEngine {
             name,
             table: table.to_string(),
             url,
+            held: None,
         };
         if !self.folds_upper() {
             reader.grant();
         }
         reader
+    }
+
+    /// A login other than the stand's own under which the bare name `table` reads the same rows; its password can be rotated. Oracle: a user of its own with a view of that name over the stand user's table.
+    pub fn login(self, table: &str) -> Reader {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                self.drove();
+                let user = super::OracleLogonUser::create("sab_login", table, "NULL;");
+                let name = user.name().to_string();
+                super::ora_system_exec(&format!(
+                    "CREATE VIEW {name}.{table} AS SELECT * FROM RIVET.{table}"
+                ));
+                Reader {
+                    engine: self,
+                    name,
+                    table: table.to_string(),
+                    url: user.url(),
+                    held: Some(Box::new(user)),
+                }
+            }
+            _ => self.reader(table),
+        }
     }
 
     /// A batch rig for this engine.
@@ -718,6 +742,7 @@ pub struct Reader {
     name: String,
     table: String,
     url: String,
+    held: Option<Box<dyn std::any::Any>>,
 }
 
 impl Reader {
@@ -834,6 +859,36 @@ impl Reader {
             panic!("{why}");
         }
         killed
+    }
+
+    /// Give this login another password, as the engine's administrator, and return the source URL that carries it.
+    pub fn rotate_password(&mut self) -> &str {
+        let n = &self.name;
+        let (head, tail) = self.url.split_once('@').expect("a URL with userinfo");
+        let (user, old) = head.rsplit_once(':').expect("a URL with a password");
+        let new = format!("{old}2");
+        let url = format!("{user}:{new}@{tail}");
+        match self.engine {
+            SqlEngine::Pg => self
+                .engine
+                .exec(&format!("ALTER ROLE {n} PASSWORD '{new}'")),
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("ALTER USER '{n}'@'%' IDENTIFIED BY '{new}'"))
+                .expect("mysql alter user as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER LOGIN {n} WITH PASSWORD = '{new}'")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                assert!(
+                    self.held.is_some(),
+                    "the stand's own user keeps its password"
+                );
+                super::ora_system_exec(&format!("ALTER USER {n} IDENTIFIED BY \"{new}\""));
+            }
+        }
+        self.url = url;
+        &self.url
     }
 
     /// Take this reader's SELECT on its table away.

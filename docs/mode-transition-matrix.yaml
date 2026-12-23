@@ -140,6 +140,22 @@ scenarios:
     oracle: { test: source_url_without_its_default_port_continues_oracle }
     mongo: { test: source_url_without_its_default_port_continues_mongo }
 
+  - id: incremental_source_credentials_changed
+    what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused by the server and writes nothing. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`"
+    needs: [mode_incremental]
+    postgres: { test: incremental_source_credentials_changed_postgres }
+    mysql: { test: incremental_source_credentials_changed_mysql }
+    mssql: { test: incremental_source_credentials_changed_mssql }
+    oracle: { test: incremental_source_credentials_changed_oracle }
+
+  - id: incremental_source_url_moved_between_slots
+    what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows"
+    needs: [mode_incremental]
+    postgres: { test: incremental_source_url_moved_between_slots_postgres }
+    mysql: { test: incremental_source_url_moved_between_slots_mysql }
+    mssql: { test: incremental_source_url_moved_between_slots_mssql }
+    oracle: { test: incremental_source_url_moved_between_slots_oracle }
+
   - id: incremental_query_filter_edited
     what: "MT8 — an edited `query:` filter under the same FROM is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the filter restored continues, `state reset` delivers the new filter's rows in full, `state accept` keeps the cursor (the new filter's rows above it only, journaled, and the run after it continues), another destination is refused again"
     needs: [mode_incremental]

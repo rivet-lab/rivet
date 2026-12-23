@@ -173,6 +173,11 @@ impl OracleLogonUser {
         user
     }
 
+    /// The user's name as the catalog holds it.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
     pub fn url(&self) -> String {
         format!(
             "oracle://{}:{}@127.0.0.1:1521/FREEPDB1",
