@@ -1,17 +1,22 @@
 //! What SQL Server knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
-use crate::types::override_table::{Kind, is_opaque_text_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::override_table::{Kind, declares_text, is_opaque_text_native, kind_of};
+use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
 
 use super::MssqlEngine;
 
 const STAMPS: &[Kind] = &[Kind::Naive, Kind::Utc];
 const STAMPS_NS: &[Kind] = &[Kind::Naive, Kind::Utc, Kind::NaiveNs, Kind::UtcNs];
+/// The wire types finer than a microsecond, each with the type that holds its full range.
+const FINE_STAMPS: &[(&str, &str)] = &[
+    ("datetime2", "timestamp"),
+    ("datetimeoffsetn", "timestamp_tz"),
+];
 
 impl EngineTypes for MssqlEngine {
-    fn source_type(&self) -> SourceType {
-        SourceType::Mssql
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &SourceType::Mssql
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
@@ -61,6 +66,32 @@ impl EngineTypes for MssqlEngine {
             "datetime4" => "smalldatetime",
             other => other,
         }
+    }
+
+    fn cdc_text(&self, _native: &str, src: &RivetType) -> CdcText {
+        let kind = kind_of(src);
+        if matches!(kind, Kind::Naive | Kind::Utc | Kind::NaiveNs | Kind::UtcNs) {
+            CdcText::Refused
+        } else if matches!(kind, Kind::Date | Kind::Uuid) {
+            CdcText::RefusedIfUnread
+        } else {
+            CdcText::Alike
+        }
+    }
+
+    fn guards_cdc_baseline_text(&self, overrides: &ColumnOverrides) -> bool {
+        declares_text(overrides) && seeded!("cdc-leg-mssql-datetime-text", false, true)
+    }
+
+    fn full_range_declaration(&self, native: &str) -> Option<&'static str> {
+        FINE_STAMPS
+            .iter()
+            .find(|(wire, _)| *wire == native)
+            .map(|(_, microseconds)| *microseconds)
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
     }
 }
 
@@ -211,10 +242,7 @@ mod tests {
     #[test]
     fn sql_server_states_its_column_facts() {
         let types = MssqlEngine;
-        assert_eq!(
-            EngineTypes::source_type(&types),
-            crate::config::SourceType::Mssql
-        );
+        assert_eq!(format!("{:?}", types.engine_name()), "Mssql");
         assert!(types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
         assert_eq!(types.decimal_ceiling(), Some(38));
@@ -224,5 +252,42 @@ mod tests {
             types.own_refusal("time", &RivetType::Date, &RivetType::Json),
             None
         );
+    }
+
+    /// A date-time declared text is refused on both CDC legs, a date or uniqueidentifier by the stream where the table does not read it, and only the fine types name a full-range declaration.
+    #[test]
+    fn sql_server_states_how_its_change_stream_writes_a_declared_text() {
+        let stamp = |unit| RivetType::Timestamp {
+            unit,
+            timezone: None,
+        };
+        let text = |src: &RivetType| MssqlEngine.cdc_text("x", src);
+        for unit in [TimeUnit::Microsecond, TimeUnit::Nanosecond] {
+            assert_eq!(text(&stamp(unit)), CdcText::Refused);
+        }
+        let zoned = RivetType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            timezone: Some("UTC".into()),
+        };
+        assert_eq!(text(&zoned), CdcText::Refused);
+        for src in [RivetType::Date, RivetType::Uuid] {
+            assert_eq!(text(&src), CdcText::RefusedIfUnread, "{src:?}");
+        }
+        for src in [RivetType::Int32, RivetType::String, RivetType::Float64] {
+            assert_eq!(text(&src), CdcText::Alike, "{src:?}");
+        }
+        let declared = |t| ColumnOverrides::from([("c".to_string(), t)]);
+        assert!(MssqlEngine.guards_cdc_baseline_text(&declared(RivetType::Text)));
+        assert!(!MssqlEngine.guards_cdc_baseline_text(&declared(RivetType::Int64)));
+        assert!(!MssqlEngine.guards_cdc_baseline_text(&ColumnOverrides::new()));
+        assert!(MssqlEngine.unordered_text_cursor().is_none());
+        for (native, us) in [
+            ("datetime2", Some("timestamp")),
+            ("datetimeoffsetn", Some("timestamp_tz")),
+            ("datetimen", None),
+            ("datetime4", None),
+        ] {
+            assert_eq!(MssqlEngine.full_range_declaration(native), us, "{native}");
+        }
     }
 }

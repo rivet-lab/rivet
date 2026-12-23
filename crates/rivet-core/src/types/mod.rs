@@ -15,7 +15,7 @@ mod mapping;
 pub(crate) mod narrowing;
 mod outcome;
 pub(crate) mod override_table;
-pub use engine_types::{EngineTypes, UnreadTypes};
+pub use engine_types::{CdcText, EngineTypes, UnreadTypes};
 mod override_type;
 pub(crate) mod policy;
 mod rivet_type;
