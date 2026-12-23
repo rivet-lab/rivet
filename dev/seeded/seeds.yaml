@@ -1053,6 +1053,23 @@ seeds:
           - "lib:a_stale_buffer_over_rivets_own_base_is_journaled_as_a_refusal_on_every_cycle"
           - "lib:a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign"
           - "lib:a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign"
+  - name: empty-staging-empties-the-table
+    class: "a full load that finds no staged run goes on to its replace with no files, so a cleaned bucket empties the target table"
+    history: "2026-12-22 - never seen in the product; planted because only a lib cell graded the empty selection and no cell loaded over an emptied bucket"
+    scope: source
+    switch: empty-staging-empties-the-table
+    engines:
+      postgres:
+        cells: [a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was]
+      mysql:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      mssql:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      mongo:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+      oracle:
+        na: "the load driver never reads the source engine: one code path, graded by the postgres cell"
+
   - name: empty-baseline-builds-no-base
     class: a base-and-buffer load consumes an empty baseline leg as "nothing to load" and creates no base, so the table's first change can never be compacted
     history: "field 2026-10-06 - tables empty at their CDC baseline had no BigQuery table; from their first change on `rivet compact` failed on each of them every cycle and the command exited non-zero (0.27 to 0.31)"
@@ -1495,6 +1512,23 @@ seeds:
       lib:
         switch: position-below-log-start-moved-up
         cells: ["lib:a_position_below_the_low_watermark_always_reaches_the_refusal"]
+
+  - name: bucket-cleanup-retakes-the-baseline
+    class: "a CDC table's baseline counts as done only while its `_SUCCESS` object exists, so a cleaned bucket makes the next run read the whole table again"
+    history: "2026-12-22 - never seen in the product; planted because only SQL Server had a live cell that emptied the staging of an `initial: snapshot` stream; the release gate does it for the `backfill` recipes of MySQL and PostgreSQL (`stream_cell` in dev/release_oracle/field_state.py)"
+    scope: source
+    switch: bucket-cleanup-retakes-the-baseline
+    engines:
+      postgres:
+        cells: [cdc_into_clickhouse_three_cycles_postgres, cdc_into_duckdb_three_cycles_postgres]
+      mysql:
+        cells: [cdc_into_clickhouse_three_cycles_mysql, cdc_into_duckdb_three_cycles_mysql]
+      mssql:
+        cells: [cdc_into_clickhouse_three_cycles_mssql, cdc_into_duckdb_three_cycles_mssql]
+      mongo:
+        cells: [cdc_into_clickhouse_three_cycles_mongo, cdc_into_duckdb_three_cycles_mongo]
+      oracle:
+        cells: [cdc_into_duckdb_three_cycles_oracle]
 
   - name: baseline-mark-outlives-capture
     class: a CDC table's baseline mark outlives the capture it describes, so a table put back into the stream (or another table pointed at its destination) is continued with no baseline
