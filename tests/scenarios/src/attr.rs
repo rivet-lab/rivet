@@ -2918,7 +2918,7 @@ define_scenarios! {
         id: "incremental_cursor",
         what: "`mode: incremental` on a timestamp cursor: an unchanged second run adds nothing and the run after an insert delivers exactly the new rows in one more file.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Incremental)],
+        needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_resume.rs",
             body: "incremental_third_run_delivers_only_the_new_rows",
@@ -4077,7 +4077,7 @@ define_scenarios! {
         id: "init_mode_forced_incremental",
         what: "The config `rivet init --mode incremental` writes runs as written.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Incremental)],
+        needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
             body: "the_config_init_writes_runs_incremental",
@@ -6540,7 +6540,7 @@ define_scenarios! {
     TransitionIncrementalOtherSchemaSameTableRefusal => {
         matrix: ModeTransition,
         id: "incremental_other_schema_same_table_refusal",
-        what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the row is `incremental_login_picks_another_schema`",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_mode_transition.rs",
@@ -6550,12 +6550,20 @@ define_scenarios! {
     TransitionIncrementalOtherSchemaSameTable => {
         matrix: ModeTransition,
         id: "incremental_other_schema_same_table",
-        what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here",
+        what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the row is `incremental_login_picks_another_schema`",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_mode_transition.rs",
             test: "same_table_in_another_schema_is_another_stream_postgres",
         }),
+    };
+    TransitionIncrementalLoginPicksAnotherSchema => {
+        matrix: ModeTransition,
+        id: "incremental_login_picks_another_schema",
+        what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::OpenSource("no cell changes the login yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
