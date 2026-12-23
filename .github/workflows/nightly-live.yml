@@ -264,7 +264,7 @@ jobs:
       - name: Run Mongo live tests
         # Every live_suite test whose path names mongo, by the same `mongo` substring
         # the e2e and live-full jobs SKIP on — the live_mongo* / live_cdc_mongo modules,
-        # the chunking_stand `stand_*_mongo` cells and the mongo cases of the
+        # the live_cross_config `*_mongo` cells and the mongo cases of the
         # engine-agnostic modules (full cycle, compact, init, shape drift, soak).
         # An explicit name list here once left 14 of them with no CI runner at all.
         # `and not`: the one mongo test that also needs mssql-cdc, which this slim

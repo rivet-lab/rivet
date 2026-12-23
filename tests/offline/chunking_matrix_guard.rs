@@ -140,10 +140,6 @@ const MATRICES: &[(&str, usize)] = &[
     // `azure_parquet_total_rows` the multipart test uses rather than a second
     // per-backend definition of delivered.
     ("docs/destination-matrix.yaml", 0),
-    // Raised 0 -> 2 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 2 -> 1 (2026-09-26): Oracle time_window proven live.
-    // Lowered 1 -> 0 (2026-10-08): settle on Oracle through SqlEngine::Oracle.
-    ("docs/behaviour-matrix.yaml", 0),
     // Raised 0 -> 1 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 1 -> 0 (2026-10-08): the Oracle collection column is refused, na.
     ("docs/type-fidelity-matrix.yaml", 0),

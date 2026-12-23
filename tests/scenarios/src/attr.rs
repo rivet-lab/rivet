@@ -66,7 +66,7 @@ define_matrix! {
     };
     Destination => {
         slug: "destination",
-        header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n\n"
+        header: "# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.\n# That an export lands whole in GCS and in S3 is graded per source engine by docs/cross-config-matrix.yaml (dest_gcs, dest_s3).\n\n"
     };
     UrlSafety => {
         slug: "url-safety",
@@ -87,6 +87,10 @@ define_matrix! {
     Sabotage => {
         slug: "sabotage",
         header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner as kill rows is ADR-0042's target and still owed.\n\n"
+    };
+    CrossConfig => {
+        slug: "cross-config",
+        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A row per leaf field of the config schema is ADR-0042's target and still owed.\n\n"
     };
 }
 
@@ -189,7 +193,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::OperatorContract
         | Matrix::ModeTransition
         | Matrix::Resilience
-        | Matrix::Sabotage => ("SourceType", Axis::Source.columns()),
+        | Matrix::Sabotage
+        | Matrix::CrossConfig => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -1903,26 +1908,6 @@ define_scenarios! {
             test: "run_validate_gate_gives_the_exit_rivet_validate_gives",
         }),
     };
-    FullExportRoundTripsGcsMysql => {
-        matrix: Destination,
-        id: "full_export_round_trips_and_reads_back_gcs_mysql",
-        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the GCS emulator over mysql, read back via the store's own list/get, an independent oracle.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_dest_gcs_mysql",
-        }),
-    };
-    FullExportRoundTripsS3Mysql => {
-        matrix: Destination,
-        id: "full_export_round_trips_and_reads_back_s3_mysql",
-        what: "an export LANDS at the destination and reads back COMPLETE (content, not just object presence) on the S3 emulator over mysql, read back via the store's own list/get, an independent oracle.",
-        codes: &[],
-        body: Body::External(External {
-            file: "tests/live/chunking_stand.rs",
-            test: "stand_dest_s3_mysql",
-        }),
-    };
     FullExportRoundTripsAzureMysql => {
         matrix: Destination,
         id: "full_export_round_trips_and_reads_back_azure_mysql",
@@ -2316,6 +2301,7 @@ define_scenarios! {
     };
     ChunkingKeysetParallelFanout => {
         matrix: Chunking,
+        also: &[Matrix::CrossConfig],
         id: "keyset_parallel_fanout",
         what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers.",
         codes: &[],
@@ -2906,7 +2892,7 @@ define_scenarios! {
     };
     ChunkingSnapshotFull => {
         matrix: Chunking,
-        also: &[Matrix::Resilience],
+        also: &[Matrix::CrossConfig, Matrix::Resilience],
         id: "snapshot_full",
         what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs.",
         codes: &[],
@@ -8808,5 +8794,262 @@ define_scenarios! {
         what: "the SQLite state and destination of a killed run copied to another working directory, then run there",
         codes: &[],
         body: Body::OpenSource("not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded"),
+    };
+    CrossConfigDestLocalOneFile => {
+        matrix: CrossConfig,
+        id: "dest_local_one_file",
+        what: "`destination: local` over a PostgreSQL query: one Parquet file with every row, counted by rivet's reader and by DuckDB",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_parity.rs",
+            test: "local_destination_produces_one_parquet_with_all_rows",
+        }),
+    };
+    CrossConfigDestGcs => {
+        matrix: CrossConfig,
+        id: "dest_gcs",
+        what: "`destination: gcs` (fake-gcs-server): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_gcs_destination_holds_every_row",
+            stem: "stand_dest_gcs",
+        }),
+    };
+    CrossConfigDestS3 => {
+        matrix: CrossConfig,
+        id: "dest_s3",
+        what: "`destination: s3` (MinIO): the bucket holds every source row, counted by rivet's reader and by DuckDB; a SQL engine writes one part",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "an_s3_destination_holds_every_row",
+            stem: "stand_dest_s3",
+        }),
+    };
+    CrossConfigFormatParquetTypesPg => {
+        matrix: CrossConfig,
+        id: "format_parquet_types_pg",
+        what: "`format: parquet` over the PostgreSQL type matrix: each column has its Arrow type, and the anchor values read back",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "pg_golden_full_type_matrix_schema_coverage",
+        }),
+    };
+    CrossConfigFormatParquetTypesMysql => {
+        matrix: CrossConfig,
+        id: "format_parquet_types_mysql",
+        what: "`format: parquet` over the MySQL type matrix: each column has its Arrow type, and the anchor values read back",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_full_type_matrix_schema_coverage",
+        }),
+    };
+    CrossConfigFormatCsv => {
+        matrix: CrossConfig,
+        id: "format_csv",
+        what: "`format: csv`: the run writes CSV files alone and they hold each key once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "a_csv_export_holds_every_key",
+            stem: "stand_format_csv",
+        }),
+    };
+    CrossConfigFormatCsvDecimalsPostgres => {
+        matrix: CrossConfig,
+        id: "format_csv_decimals_postgres",
+        what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/postgres_csv_roundtrip.rs",
+            test: "postgres_type_matrix_csv_decimal_and_row_count",
+        }),
+    };
+    CrossConfigFormatCsvDecimalsMysql => {
+        matrix: CrossConfig,
+        id: "format_csv_decimals_mysql",
+        what: "`format: csv` over the MySQL type matrix: decimals as text at their scale",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/mysql_csv_roundtrip.rs",
+            test: "mysql_type_matrix_csv_decimal_text_preserved",
+        }),
+    };
+    CrossConfigCompressionCodecs => {
+        matrix: CrossConfig,
+        id: "compression_codecs",
+        what: "`compression:` zstd, snappy, gzip and none: every column chunk is stored under that codec and DuckDB reads each key once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "every_codec_is_written_and_read_back",
+            stem: "stand_compression_codecs",
+        }),
+    };
+    CrossConfigCompressionCodecsValuesPostgres => {
+        matrix: CrossConfig,
+        id: "compression_codecs_values_postgres",
+        what: "each codec over the PostgreSQL type matrix: DuckDB reads the same decimal sums and row count",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/type_roundtrip/compression_matrix.rs",
+            test: "duckdb_validates_postgres_parquet_compression_codecs",
+        }),
+    };
+    CrossConfigMetaColumns => {
+        matrix: CrossConfig,
+        id: "meta_columns",
+        what: "`meta_columns:` adds `_rivet_exported_at` and a `_rivet_row_hash` that differs on every row; a SQL engine exports its type matrix, which holds a timestamp with a time zone",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "meta_columns_land_and_tell_rows_apart",
+            stem: "stand_meta_columns",
+        }),
+    };
+    CrossConfigReconcile => {
+        matrix: CrossConfig,
+        id: "reconcile",
+        what: "`run --reconcile` reports a match and exits 0; on a SQL engine `rivet reconcile` matches every chunk window and its report names what it compared (MongoDB records no windows)",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "reconcile_agrees_with_the_source",
+            stem: "reconcile_agrees_with_the_source",
+        }),
+    };
+    CrossConfigParallelRangePostgres => {
+        matrix: CrossConfig,
+        id: "parallel_range_postgres",
+        what: "`parallel: 4` over a PostgreSQL range export: each id lands exactly once",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_performance_smoke.rs",
+            test: "task_9_2_chunked_parallelism_exports_all_rows_without_duplicates",
+        }),
+    };
+    CrossConfigEnvironmentTuningProfile => {
+        matrix: CrossConfig,
+        id: "environment_tuning_profile",
+        what: "`source.environment: local` with no profile: the run picks `fast` and its summary says the environment chose it",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_config.rs",
+            body: "the_environment_picks_the_profile",
+            stem: "stand_environment_profile",
+        }),
+    };
+    CrossConfigCrossDbParity => {
+        matrix: CrossConfig,
+        id: "cross_db_parity",
+        what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part.",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cross_db_parity.rs",
+            body: "one_seed_exports_alike",
+            stem: "one_seed_exports_alike",
+        }),
+    };
+    CrossConfigPartitionByEveryEntryPoint => {
+        matrix: CrossConfig,
+        id: "partition_by_every_entry_point",
+        what: "`rivet apply <config>`, with `--pool` and with `--parallel-export-processes`, delivers the partition tree `rivet run` delivers",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "every_apply_form_partitions_like_run",
+            stem: "apply_forms_partition_like_run",
+        }),
+    };
+    CrossConfigSealedPlanOfPartitionByRefused => {
+        matrix: CrossConfig,
+        id: "sealed_plan_of_partition_by_refused",
+        what: "`rivet plan --output` of a `partition_by` export is refused and writes no artifact; `rivet apply` of the printed preview is refused before any write and names `rivet apply <config.yaml>`, which delivers the tree",
+        codes: &[],
+        needs: PARTITIONS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works",
+            stem: "a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works",
+        }),
+    };
+    CrossConfigSealedPlanOfPartitionByRefusedOffline => {
+        matrix: CrossConfig,
+        id: "sealed_plan_of_partition_by_refused_offline",
+        what: "a plan that still holds the `{partition}` token is refused before a source or a destination is opened",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/job.rs",
+            test: "a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write",
+        }),
+    };
+    CrossConfigStdoutUnderChildProcesses => {
+        matrix: CrossConfig,
+        id: "stdout_under_child_processes",
+        what: "`destination: stdout` beside a local export with `--parallel-export-processes` delivers what the serial run delivers, in CSV byte for byte and in Parquet id for id, and says why it runs in-process",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_entry_points_run_set.rs",
+            body: "stdout_survives_child_processes",
+            stem: "stdout_survives_child_processes",
+        }),
+    };
+    CrossConfigIncrementalSettle => {
+        matrix: CrossConfig,
+        id: "incremental_settle",
+        what: "`settle:` on another column than the cursor: a settled row above a still-settling key waits for it, so no row is skipped",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_incremental_settle.rs",
+            body: "settle_on_another_column_never_skips_an_out_of_order_row",
+            stem: "settle_on_another_column_never_skips_an_out_of_order_row",
+        }),
+    };
+    CrossConfigQueryTextNonAscii => {
+        matrix: CrossConfig,
+        id: "query_text_non_ascii",
+        what: "`query:` that opens with non-ASCII text does what its ASCII spelling does: a SQL engine delivers the rows and the literal, MongoDB refuses a hand-written query in either spelling",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_non_ascii_query.rs",
+            body: "a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling",
+            stem: "a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling",
+        }),
+    };
+    CrossConfigConfigVarSubstitution => {
+        matrix: CrossConfig,
+        id: "config_var_substitution",
+        what: "`${VAR}` in `query:` is replaced from the parameters",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_inline_with_params_substitutes_vars",
+        }),
+    };
+    CrossConfigConfigVarSubstitutionStrictUnset => {
+        matrix: CrossConfig,
+        id: "config_var_substitution_strict_unset",
+        what: "`${VAR}` in `query:` that neither a parameter nor the environment sets is an error",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_inline_missing_var_returns_error",
+        }),
+    };
+    CrossConfigConfigQueryFromFile => {
+        matrix: CrossConfig,
+        id: "config_query_from_file",
+        what: "`query_file:` is read from beside the config and its `${VAR}` are replaced",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-config/src/config/export.rs",
+            test: "resolve_query_file_with_params_substitutes",
+        }),
     };
 }
