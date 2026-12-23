@@ -14,9 +14,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -27,9 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INDEX = "https://index.crates.io"
 PAUSE_S = 610
 STALLS = 2
-#: Its own target dir: the verify build of a shared one makes later builds report `Fresh` over real edits.
-TARGET = "target/publish-verify"
-CARGO = ["cargo", "publish", "--workspace", "--locked", "--target-dir", TARGET]
+CARGO = ["cargo", "publish", "--workspace", "--locked"]
 
 Crates = dict[str, str]
 
@@ -83,9 +81,10 @@ def publish(crates: Crates, held: Callable[[str, str], bool], cargo: Callable[[l
 
 
 def run_cargo(args: list[str]) -> int:
-    """Run `cargo publish` over the workspace with `args`, without the packages an earlier run left; its exit code."""
-    shutil.rmtree(ROOT / TARGET / "package", ignore_errors=True)
-    return subprocess.run([*CARGO, *args], cwd=ROOT).returncode
+    """Run `cargo publish` over the workspace with `args` in a new target dir, since cargo builds against the packages an earlier run in the same dir unpacked; its exit code."""
+    (ROOT / "target").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="publish-crates-", dir=ROOT / "target") as target:
+        return subprocess.run([*CARGO, "--target-dir", target, *args], cwd=ROOT).returncode
 
 
 def self_test() -> int:
