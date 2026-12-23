@@ -119,7 +119,7 @@ RIVET_TEST_PANIC_AT=after_file_write rivet run --config ... --export ...
 # → process panics between dest.write() and record_file()
 ```
 
-Valid point names are listed in `src/pipeline/single.rs` inline comments;
+Valid point names are listed in `crates/rivet-pipeline/src/pipeline/single.rs` inline comments;
 see also `dev/CRASH_MATRIX.md` and [ADR-0001](../adr/0001-state-update-invariants.md).
 Cost when the env var is unset: one relaxed atomic load per call, roughly
 a nanosecond.

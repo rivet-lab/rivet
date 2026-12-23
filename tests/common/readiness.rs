@@ -97,6 +97,12 @@ pub enum Down {
         container: String,
         status: String,
     },
+    /// The address answers, but no container of this machine publishes it.
+    Elsewhere {
+        service: String,
+        addr: String,
+        why: String,
+    },
 }
 
 impl fmt::Display for Down {
@@ -133,6 +139,10 @@ impl fmt::Display for Down {
                 f,
                 "stand entry `{service}` is DOWN: container {container} is {status}"
             ),
+            Down::Elsewhere { service, addr, why } => write!(
+                f,
+                "stand entry `{service}` is DOWN: {addr} answers, but its stand lock would not reach the server: {why}; run live cells on the machine that runs the stand, not through a tunnel"
+            ),
         }
     }
 }
@@ -151,7 +161,10 @@ impl Readiness {
             Readiness::Up => true,
             Readiness::Down(Down::Closed { .. }) => false,
             Readiness::Down(
-                down @ (Down::Unanswered { .. } | Down::Stranger { .. } | Down::Unhealthy { .. }),
+                down @ (Down::Unanswered { .. }
+                | Down::Stranger { .. }
+                | Down::Unhealthy { .. }
+                | Down::Elsewhere { .. }),
             ) => panic!("{down}"),
         }
     }
@@ -240,6 +253,39 @@ impl Entry {
             Ok(at) => at,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// The container of this machine the entry is reached in, the one its stand lock is named after; a closed port is left to the probe.
+    pub fn publisher(&self) -> Result<String, Down> {
+        match self.published_at() {
+            Some((host, port)) => self.publisher_at(&host, port, docker_listing()),
+            None => Ok(self.container.clone()),
+        }
+    }
+
+    /// The container `listing` says publishes `host:port`; an open address without one is refused, for a file lock does not reach another machine.
+    pub fn publisher_at(
+        &self,
+        host: &str,
+        port: u16,
+        listing: Result<String, String>,
+    ) -> Result<String, Down> {
+        let why = match listing {
+            Ok(text) => match publisher_of(&text, port).filter(|_| is_loopback(host)) {
+                Some(container) => return Ok(container.to_string()),
+                None => "no container of this machine publishes it".to_string(),
+            },
+            Err(e) => e,
+        };
+        let addr = format!("{host}:{port}");
+        if !tcp_open(&addr) {
+            return Ok(self.container.clone());
+        }
+        Err(Down::Elsewhere {
+            service: self.service.clone(),
+            addr,
+            why,
+        })
     }
 
     /// Ready at `host:port`: the port accepts and the server on it answers as this entry.
@@ -441,6 +487,43 @@ fn mongo_version(url: &str) -> Result<String, String> {
             .map(str::to_string)
             .map_err(|e| e.to_string())
     })
+}
+
+/// Whether `host` names this machine.
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The name and published ports of every running container, one tab-separated line each.
+fn docker_listing() -> Result<String, String> {
+    let out = std::process::Command::new("docker")
+        .args(["ps", "--format", "{{.Names}}\t{{.Ports}}"])
+        .output()
+        .map_err(|e| format!("docker is not runnable: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The container that publishes host port `port` in a `docker_listing` text.
+pub fn publisher_of(listing: &str, port: u16) -> Option<&str> {
+    let covers = |published: &str| {
+        let Some((host_side, _)) = published.split_once("->") else {
+            return false;
+        };
+        let ports = host_side.rsplit(':').next().unwrap_or(host_side);
+        let (first, last) = ports.split_once('-').unwrap_or((ports, ports));
+        matches!((first.parse::<u16>(), last.parse::<u16>()), (Ok(a), Ok(b)) if (a..=b).contains(&port))
+    };
+    listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, ports)| ports.split(", ").any(covers))
+        .map(|(name, _)| name)
 }
 
 /// The docker health of `container`, or why docker could not say.

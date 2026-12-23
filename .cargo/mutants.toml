@@ -93,7 +93,7 @@ exclude_re = [
     # oracle-lied`, PR #273).
     #
     # The killer is `tests/offline/chunking_matrix_guard.rs`, which DERIVES the
-    # set of commit loops by scanning the TEXT of `src/pipeline` for
+    # set of commit loops by scanning the TEXT of `crates/rivet-pipeline/src/pipeline` for
     # `commit::record_part(` — deliberately, so a new runner cannot arrive
     # without a matrix column. cargo-mutants rewrites the body ON DISK, the
     # needle vanishes from the file, the derivation loses the name and the guard

@@ -1929,12 +1929,13 @@ fn unproxied(url: &str) -> String {
         })
 }
 
-/// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
+/// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
+    let url = super::forward::behind(url);
     if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
-    unproxied(url).replace(":6432/", ":5432/")
+    unproxied(&url).replace(":6432/", ":5432/")
 }
 
 #[test]

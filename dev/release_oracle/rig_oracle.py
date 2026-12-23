@@ -1724,7 +1724,7 @@ def grade(spec: dict) -> dict:
             src = f"(SELECT * FROM {src} WHERE {range_window(rc, spec['ranges'])})"
         elif spec.get("replay") and not cumulative and dst and key:
             # A sealed plan's ranges were computed when it was planned; the source may have moved since. A `--resume` plans the
-            # keys the source holds now (src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
+            # keys the source holds now (crates/rivet-pipeline/src/pipeline/chunked `replan_resumed_run`, keyset `plan_unread_tail`): a plain run's grade.
             kl = ", ".join(_qi(k) for k in key)
             on = " AND ".join(f"CAST(s.{_qi(k)} AS VARCHAR) = CAST(e.{_qi(k)} AS VARCHAR)" for k in key)
             src = f"(SELECT s.* FROM {src} s SEMI JOIN (SELECT DISTINCT {kl} FROM got) e ON {on})"
