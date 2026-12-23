@@ -35,6 +35,7 @@ const ENGINE_INTERFACE_HOMES: &[&str] = &[
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
 
+const REMEDY_PARTIAL: &str = "inside a home or an engine's own code a question on the engine is one `match` that names every variant: no `==`, `matches!` or catch-all arm";
 const REMEDY_ENGINE: &str = "a decision on the engine belongs behind the engine interface (a trait step, the dialect module or a capability answer), not in shared code";
 
 const REMEDY_EVASION: &str = "an engine enum is named by its own name so the ledger can read it: no alias, rename, re-export, const or qualified path of it";
@@ -1262,7 +1263,7 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
     drift
 }
 
-/// Shared product code branches on no engine, and the reader still finds the branches of the homes.
+/// Shared product code branches on no engine, the homes answer by whole matches, and the reader still finds their branches.
 #[test]
 fn shared_code_branches_on_no_engine() {
     let sources = product_sources();
@@ -1280,6 +1281,14 @@ fn shared_code_branches_on_no_engine() {
         in_homes > 0,
         "the reader finds no branch even in the homes, so it is blind and zero would read as green"
     );
+    let partial: Vec<String> = parse_where(&sources, |f| {
+        ENGINE_INTERFACE_HOMES.contains(&f) || dirs.iter().any(|d| f.starts_with(d))
+    })
+    .iter()
+    .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
+    .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
+    .collect();
+    assert_eq!(partial, Vec::<String>::new(), "{REMEDY_PARTIAL}");
     assert_eq!(
         engine_branch_sites(&shared, &enums),
         Vec::<String>::new(),
