@@ -1,14 +1,14 @@
 //! What PostgreSQL knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
-use crate::types::override_table::{Kind, TEXTS, is_xml_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::override_table::{Kind, TEXTS, declares_text, is_xml_native, kind_of};
+use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
 
 use super::PostgresEngine;
 
 impl EngineTypes for PostgresEngine {
-    fn source_type(&self) -> SourceType {
-        SourceType::Postgres
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &SourceType::Postgres
     }
 
     fn reads(&self, _native: &str, src: Kind, tgt: Kind) -> bool {
@@ -53,6 +53,47 @@ impl EngineTypes for PostgresEngine {
 
     fn native_label<'a>(&self, native: &'a str) -> &'a str {
         native
+    }
+
+    fn cdc_text(&self, _native: &str, src: &RivetType) -> CdcText {
+        if is_server_text(src) {
+            CdcText::Refused
+        } else {
+            CdcText::Alike
+        }
+    }
+
+    fn guards_cdc_baseline_text(&self, overrides: &ColumnOverrides) -> bool {
+        declares_text(overrides) && seeded!("cdc-leg-text-declaration", false, true)
+    }
+
+    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        Some(is_server_text)
+    }
+}
+
+/// Whether the batch reader delivers a `src` column declared text as the server's own text, which a change stream renders in its own form.
+fn is_server_text(src: &RivetType) -> bool {
+    matches!(
+        kind_of(src),
+        Kind::Date | Kind::Time | Kind::Naive | Kind::Utc | Kind::List
+    ) && !is_numeric_list(src)
+}
+
+/// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
+fn is_numeric_list(src: &RivetType) -> bool {
+    let RivetType::List { inner } = src else {
+        return false;
+    };
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match &**inner {
+        RivetType::Decimal { .. } => true,
+        RivetType::Unsupported { native_type, .. } => native_type == "numeric",
+        _ => false,
     }
 }
 
@@ -206,10 +247,7 @@ mod tests {
     #[test]
     fn postgres_states_its_column_facts() {
         let types = PostgresEngine;
-        assert_eq!(
-            EngineTypes::source_type(&types),
-            crate::config::SourceType::Postgres
-        );
+        assert_eq!(format!("{:?}", types.engine_name()), "Postgres");
         assert!(!types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
         assert_eq!(types.decimal_ceiling(), None);
@@ -220,5 +258,69 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
+    }
+
+    fn stamp(unit: crate::types::TimeUnit) -> RivetType {
+        RivetType::Timestamp {
+            unit,
+            timezone: None,
+        }
+    }
+
+    fn list_of(inner: RivetType) -> RivetType {
+        RivetType::List {
+            inner: Box::new(inner),
+        }
+    }
+
+    /// A date, time, timestamp or non-numeric array declared text is refused on the CDC legs and unordered as a cursor, and nothing else is.
+    #[test]
+    fn a_server_rendered_column_is_refused_on_the_cdc_legs_and_as_a_text_cursor() {
+        use crate::types::TimeUnit;
+        let unordered = PostgresEngine.unordered_text_cursor().unwrap();
+        let time = RivetType::Time {
+            unit: TimeUnit::Microsecond,
+        };
+        for src in [
+            RivetType::Date,
+            time,
+            stamp(TimeUnit::Microsecond),
+            list_of(RivetType::Int32),
+        ] {
+            assert_eq!(
+                PostgresEngine.cdc_text("x", &src),
+                CdcText::Refused,
+                "{src:?}"
+            );
+            assert!(unordered(&src), "{src:?}");
+        }
+        let numeric = RivetType::Decimal {
+            precision: 10,
+            scale: 2,
+        };
+        let unmapped_numeric = RivetType::Unsupported {
+            native_type: "numeric".into(),
+            reason: String::new(),
+        };
+        for src in [
+            RivetType::Int32,
+            RivetType::String,
+            RivetType::Uuid,
+            stamp(TimeUnit::Nanosecond),
+            list_of(numeric),
+            list_of(unmapped_numeric),
+        ] {
+            assert_eq!(
+                PostgresEngine.cdc_text("x", &src),
+                CdcText::Alike,
+                "{src:?}"
+            );
+            assert!(!unordered(&src), "{src:?}");
+        }
+        let declared = |t| ColumnOverrides::from([("c".to_string(), t)]);
+        assert!(PostgresEngine.guards_cdc_baseline_text(&declared(RivetType::Text)));
+        assert!(!PostgresEngine.guards_cdc_baseline_text(&declared(RivetType::Int64)));
+        assert!(!PostgresEngine.guards_cdc_baseline_text(&ColumnOverrides::new()));
+        assert_eq!(PostgresEngine.full_range_declaration("timestamp"), None);
     }
 }

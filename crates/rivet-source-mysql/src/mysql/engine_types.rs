@@ -2,13 +2,13 @@
 
 use crate::config::SourceType;
 use crate::types::override_table::{Kind, is_bit_native};
-use crate::types::{EngineTypes, RivetType};
+use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
 
 use super::MysqlEngine;
 
 impl EngineTypes for MysqlEngine {
-    fn source_type(&self) -> SourceType {
-        SourceType::Mysql
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &SourceType::Mysql
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
@@ -60,6 +60,26 @@ impl EngineTypes for MysqlEngine {
 
     fn native_label<'a>(&self, native: &'a str) -> &'a str {
         native
+    }
+
+    fn cdc_text(&self, native: &str, _src: &RivetType) -> CdcText {
+        if is_bit_native(native) {
+            CdcText::Differs
+        } else {
+            CdcText::Alike
+        }
+    }
+
+    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+        false
+    }
+
+    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
     }
 }
 
@@ -260,10 +280,7 @@ mod tests {
     #[test]
     fn mysql_states_its_column_facts() {
         let types = MysqlEngine;
-        assert_eq!(
-            EngineTypes::source_type(&types),
-            crate::config::SourceType::Mysql
-        );
+        assert_eq!(format!("{:?}", types.engine_name()), "Mysql");
         assert!(types.reads_unmapped("year"));
         assert!(!types.reads_unmapped("GEOMETRY"));
         assert!(types.refuses_time_over_time());
@@ -273,5 +290,24 @@ mod tests {
         assert!(!types.is_never_json_bytes("bigint", &RivetType::Int64));
         assert!(!types.is_xml_document("xml"));
         assert_eq!(types.native_label("datetimen"), "datetimen");
+    }
+
+    /// Only a `bit` is spelled otherwise by the MySQL change stream, and no leg refuses a text declaration.
+    #[test]
+    fn only_a_mysql_bit_is_spelled_otherwise_on_the_change_stream() {
+        for native in ["bit", "bit(8)", "BIT(64)"] {
+            assert_eq!(
+                MysqlEngine.cdc_text(native, &RivetType::Int64),
+                CdcText::Differs,
+                "{native}"
+            );
+        }
+        for (native, src) in [("bigint", RivetType::Int64), ("date", RivetType::Date)] {
+            assert_eq!(MysqlEngine.cdc_text(native, &src), CdcText::Alike);
+        }
+        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
+        assert!(!MysqlEngine.guards_cdc_baseline_text(&text));
+        assert_eq!(MysqlEngine.full_range_declaration("datetime"), None);
+        assert!(MysqlEngine.unordered_text_cursor().is_none());
     }
 }

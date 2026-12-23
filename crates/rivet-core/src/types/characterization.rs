@@ -124,7 +124,7 @@ fn marks(case: &str, expect: &str) -> (String, Vec<String>) {
 
 /// The rows whose line or ledger mark differs from the pinned table; empty when the table holds.
 pub fn wrong_rows(types: &dyn EngineTypes, cases: &[Case]) -> Vec<String> {
-    let engine = types.source_type();
+    let engine = types.engine_name();
     assert!(
         !cases.is_empty(),
         "{engine:?}: an empty table grades nothing"

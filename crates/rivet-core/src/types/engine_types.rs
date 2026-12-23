@@ -1,13 +1,13 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
-use super::RivetType;
 use super::override_table::Kind;
+use super::{ColumnOverrides, RivetType};
 use crate::engine::SourceType;
 
 /// What one source engine knows about its own column types.
 pub trait EngineTypes: Sync {
-    /// The engine that answers.
-    fn source_type(&self) -> SourceType;
+    /// The engine's name as a refusal prints it.
+    fn engine_name(&self) -> &dyn std::fmt::Debug;
 
     /// Whether the batch converter turns a column of kind `src`, declared `native`, into kind `tgt`.
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool;
@@ -37,14 +37,39 @@ pub trait EngineTypes: Sync {
 
     /// The name the native type `native` has in a refusal.
     fn native_label<'a>(&self, native: &'a str) -> &'a str;
+
+    /// How the change stream writes a column declared `native`, autodetected `src` and overridden to text.
+    fn cdc_text(&self, native: &str, src: &RivetType) -> CdcText;
+
+    /// Whether a CDC baseline leg declaring `overrides` is checked against the source before it runs.
+    fn guards_cdc_baseline_text(&self, overrides: &ColumnOverrides) -> bool;
+
+    /// The microsecond type to declare where a `native` column holds a value past the nanosecond range; `None` when none applies.
+    fn full_range_declaration(&self, native: &str) -> Option<&'static str>;
+
+    /// The test of a column whose declared text does not sort in its value order; `None` when the engine has no such column.
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool>;
+}
+
+/// How the change stream writes a column declared text, against the text a batch export delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CdcText {
+    /// The two legs write one spelling, or the override table decides the pair.
+    Alike,
+    /// The two spellings differ and a CDC leg admits the declaration.
+    Differs,
+    /// The two spellings differ and the declaration is refused on a baseline leg and on a stream.
+    Refused,
+    /// A stream writes its own form even where the override table refuses the pair, so it raises that refusal itself.
+    RefusedIfUnread,
 }
 
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
 pub struct UnreadTypes(pub SourceType);
 
 impl EngineTypes for UnreadTypes {
-    fn source_type(&self) -> SourceType {
-        self.0
+    fn engine_name(&self) -> &dyn std::fmt::Debug {
+        &self.0
     }
 
     fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
@@ -83,6 +108,22 @@ impl EngineTypes for UnreadTypes {
     fn native_label<'a>(&self, native: &'a str) -> &'a str {
         native
     }
+
+    fn cdc_text(&self, _native: &str, _src: &RivetType) -> CdcText {
+        CdcText::Alike
+    }
+
+    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+        false
+    }
+
+    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -93,7 +134,7 @@ mod tests {
     #[test]
     fn an_unread_engine_reads_nothing_and_claims_nothing() {
         let types = UnreadTypes(SourceType::Oracle);
-        assert_eq!(types.source_type(), SourceType::Oracle);
+        assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
         assert!(!types.reads("number", Kind::I32, Kind::I64));
         assert!(!types.reads_unmapped("x"));
         assert!(!types.refuses_time_over_time());
@@ -105,5 +146,12 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
+        assert_eq!(types.cdc_text("raw", &RivetType::Binary), CdcText::Alike);
+        assert!(!types.guards_cdc_baseline_text(&ColumnOverrides::from([(
+            "c".to_string(),
+            RivetType::Text,
+        )])));
+        assert_eq!(types.full_range_declaration("datetime2"), None);
+        assert!(types.unordered_text_cursor().is_none());
     }
 }
