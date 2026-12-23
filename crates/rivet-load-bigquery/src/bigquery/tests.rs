@@ -1,4 +1,5 @@
 use super::*;
+use crate::bq_rest::RowPolicy;
 use crate::bq_rest::stand::StandApi as _;
 use crate::types::target::TargetStatus;
 
@@ -1080,7 +1081,7 @@ fn bigquery_live_a_full_load_keeps_the_tables_labels_and_descriptions() {
     }
 }
 
-/// Live: a full load keeps the row access policies of the table it replaces, and one through which this credential does not see every row is refused with the table unchanged.
+/// Live: a full load with a renamed column keeps the row access policies of the table it replaces, and one through which this credential does not see every row is refused with the table unchanged.
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
@@ -1088,8 +1089,10 @@ fn bigquery_live_a_full_load_keeps_the_row_access_policies() {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
-    let loader = BigQueryLoader::new(project, dataset.clone());
-    let select = "SELECT id FROM UNNEST([10, 11, 12]) AS id";
+    let mut loader = BigQueryLoader::new(project, dataset.clone());
+    loader.renames = vec![("i_d".to_string(), "id".to_string())];
+    let loader = loader;
+    let select = "SELECT i_d FROM UNNEST([10, 11, 12]) AS i_d";
     let uri = export_fixture(&loader, &bucket, "keeps_policies", select);
     let table = format!("rivet_bq_live_policies_{}_0", std::process::id());
     let fqtn = loader.fqtn(&table);
@@ -2018,11 +2021,10 @@ fn a_full_load_puts_the_row_access_policies_on_the_copy_before_it_replaces_the_t
     assert_eq!(sql.len(), 7, "{sql:#?}");
     assert_eq!(sql[0], format!("DROP TABLE IF EXISTS {copy};"));
     assert_eq!(sql[1], format!("CREATE TABLE {copy} (\n  `id` INT64\n);"));
-    assert_eq!(
-        sql[2],
-        format!(
-            "CREATE ROW ACCESS POLICY `rivet_hold_while_loading` ON {copy}\nFILTER USING (FALSE);"
-        )
+    assert!(
+        sql[2].contains("CREATE ROW ACCESS POLICY `rivet_hold_while_loading` ON `p.d.t__rivet_staging` GRANT TO (%T)"),
+        "{}",
+        sql[2]
     );
     assert!(
         sql[3].starts_with(&format!("LOAD DATA INTO {copy} (")),

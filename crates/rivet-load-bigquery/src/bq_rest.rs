@@ -276,7 +276,7 @@ impl BigQueryApi {
                 }
                 let members =
                     policy_members(&self.read_json(resp, "rowAccessPolicies.getIamPolicy")?);
-                policies.push(crate::bigquery::RowPolicy {
+                policies.push(RowPolicy {
                     id,
                     filter,
                     members,
@@ -1014,10 +1014,18 @@ pub enum Dataset {
     Denied(String),
 }
 
+/// One row access policy: its name, its filter and who sees the rows the filter admits.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RowPolicy {
+    pub(crate) id: String,
+    pub(crate) filter: String,
+    pub(crate) members: Vec<String>,
+}
+
 /// The row access policies of a table: read whole, or refused to this credential with BigQuery's words.
 #[derive(Debug, PartialEq)]
 pub(crate) enum RowPolicies {
-    Read(Vec<crate::bigquery::RowPolicy>),
+    Read(Vec<RowPolicy>),
     Denied(String),
 }
 
@@ -1881,7 +1889,7 @@ mod tests {
             }
         });
         let api = stand.api();
-        let policy = |id: &str, members: &[&str]| crate::bigquery::RowPolicy {
+        let policy = |id: &str, members: &[&str]| RowPolicy {
             id: id.into(),
             filter: "x = 1".into(),
             members: members.iter().map(|m| m.to_string()).collect(),

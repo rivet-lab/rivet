@@ -1,18 +1,10 @@
 //! The row access policies a whole-table load carries over to the table it puts in place of the old one.
 
 use super::*;
-use crate::bq_rest::RowPolicies;
+use crate::bq_rest::{RowPolicies, RowPolicy};
 
-/// The policy without grantees that hides every row of the staged copy until the real policies stand on it.
+/// The policy that hides the staged copy from everyone but the loading credential until the real policies stand on it.
 const HOLD: &str = "rivet_hold_while_loading";
-
-/// One row access policy: its name, its filter and who sees the rows the filter admits.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct RowPolicy {
-    pub(crate) id: String,
-    pub(crate) filter: String,
-    pub(crate) members: Vec<String>,
-}
 
 /// The `CREATE ROW ACCESS POLICY` statement of `policy` on `fqtn`; a deleted principal can be granted nothing and is left out.
 fn create_policy_sql(fqtn: &str, policy: &RowPolicy) -> String {
@@ -37,14 +29,15 @@ pub(super) fn any_policy(policies: &[RowPolicy]) -> bool {
     !policies.is_empty()
 }
 
-/// The statement that hides every row of the staged copy `fqtn`.
+/// The statement that hides every row of the staged copy `fqtn` from everyone but the loading credential, which BigQuery lets rename a column only while it sees every row.
 pub(super) fn build_hold_sql(fqtn: &str) -> String {
-    let hold = RowPolicy {
-        id: HOLD.to_string(),
-        filter: "FALSE".to_string(),
-        members: Vec::new(),
-    };
-    create_policy_sql(fqtn, &hold)
+    format!(
+        "EXECUTE IMMEDIATE FORMAT(\"CREATE ROW ACCESS POLICY `{HOLD}` ON `{fqtn}` \
+         GRANT TO (%T) FILTER USING (TRUE)\", CONCAT(CASE \
+         WHEN STARTS_WITH(SESSION_USER(), 'principal://') THEN '' \
+         WHEN ENDS_WITH(SESSION_USER(), '.gserviceaccount.com') THEN 'serviceAccount:' \
+         ELSE 'user:' END, SESSION_USER()));"
+    )
 }
 
 /// The script that puts `policies` on the staged copy `fqtn`, in place of the hold when it is `held`; `None` when there is nothing to do.

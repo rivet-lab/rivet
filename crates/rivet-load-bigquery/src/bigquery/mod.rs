@@ -18,7 +18,6 @@ mod shape;
 mod tests;
 
 use ddl::*;
-pub(crate) use row_policies::RowPolicy;
 use row_policies::*;
 use shape::*;
 
