@@ -207,8 +207,8 @@ fn conforms(engine: SqlEngine) {
         rivet::engines::connect(way.source_type, engine.url(), None, None).expect("connect");
     let s = source.as_mut();
     assert_eq!(
-        s.types().source_type(),
-        way.source_type,
+        format!("{:?}", s.types().engine_name()),
+        format!("{:?}", way.source_type),
         "the engine it reads"
     );
 
@@ -427,8 +427,8 @@ fn a_source_answers_every_method_mongo() {
     .expect("connect");
     let s = source.as_mut();
     assert_eq!(
-        s.types().source_type(),
-        SourceType::Mongo,
+        format!("{:?}", s.types().engine_name()),
+        "Mongo",
         "the engine it reads"
     );
 
