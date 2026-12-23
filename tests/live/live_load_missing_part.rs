@@ -1,4 +1,4 @@
-//! `rivet load` over a run whose manifest names a part the destination no longer holds: refused twice before any write, then the remedy the refusal prints delivers the source.
+//! `rivet load` over a run whose parts are not the ones its manifest declares: a lost part is refused before any write, a part holding fewer rows fails before the table is replaced, and the remedy delivers the source.
 
 use crate::common::need::*;
 use crate::common::*;
@@ -7,6 +7,7 @@ use std::any::Any;
 use std::ops::RangeInclusive;
 
 const BUCKET: &str = "rivet-qa-load-parts";
+const SHORT: Refused = Refused::by_code("RIVET_LOAD_COUNT_MISMATCH", 3);
 const GONE: Refused = Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5);
 /// Rows each of a cell's two batch runs finds new at the source.
 const ROWS: i64 = 600;
@@ -171,6 +172,21 @@ fn run_past_a_lost_part(rig: &Rig, lost: &str, bytes: &[u8]) {
     lose(rig, lost);
 }
 
+/// Run `rig` and overwrite the part of most rows with the one of fewest; how many rows the run's parts are then short of.
+fn run_and_shorten_a_part(rig: &Rig) -> usize {
+    let rows = |part: &String| fake_gcs_parquet_total_rows(BUCKET, part);
+    let mut parts: Vec<(usize, String)> = run_in_parts(rig)
+        .into_iter()
+        .map(|p| (rows(&p), p))
+        .collect();
+    parts.sort();
+    let ((fewest, short), (most, full)) = (&parts[0], &parts[parts.len() - 1]);
+    assert!(fewest < most, "two parts differ in rows: {parts:?}");
+    fake_gcs_put(BUCKET, full, &fake_gcs_bytes(BUCKET, short));
+    assert_eq!(rows(full), *fewest, "{full} now holds the rows of {short}");
+    most - fewest
+}
+
 /// Point `rig` at a `destination.prefix` nothing was written to.
 fn into_a_new_prefix(rig: &mut Rig) {
     let bucket = rig.fake_gcs_destination().0.to_string();
@@ -319,6 +335,62 @@ fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell)
     );
 }
 state_cells!(fn a_resume_export_that_lost_a_part_is_refused_and_walked_out);
+
+/// Load a whole run, shorten one part of the next: the load fails twice on the warehouse's own count with the table and its identity unchanged and no staged copy left, and `rivet run`, then load delivers the source.
+fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
+    let Some(mut d) = Delivery::of(kind, state, pipeline) else {
+        return;
+    };
+    d.rig
+        .rebuilt(crate::live_clickhouse_load::whose_load_fails_after_a_write);
+    (d.insert)(1..=ROWS);
+    d.rig.run_ok();
+    d.w.load(&d.rig);
+    assert_eq!(d.served(), d.source(ROWS), "the first load is the source");
+
+    let last = 2 * ROWS + 50;
+    (d.insert)(ROWS + 1..=last);
+    let short = run_and_shorten_a_part(&d.rig);
+    let declared = usize::try_from(last).expect("rows");
+    let counted = format!(
+        "counted {} staged rows, expected {declared}",
+        declared - short
+    );
+    let before = objects(&d.table);
+    for attempt in 1..=2 {
+        let out = d.rig.load_args_env(&[], &d.w.load_envs());
+        assert_refused(&out, SHORT);
+        assert_eq!(
+            d.served(),
+            d.source(ROWS),
+            "failed load {attempt} leaves what the last good load served"
+        );
+        assert_eq!(
+            objects(&d.table),
+            before,
+            "failed load {attempt} replaces no table and leaves no staged copy"
+        );
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            said.contains(&counted) && said.contains("the table was not replaced"),
+            "load {attempt} says `{counted}`:\n{said}"
+        );
+    }
+
+    d.rig.run_ok();
+    d.w.load(&d.rig);
+    assert_eq!(d.served(), d.source(last), "a new run delivers the source");
+}
+
+/// A full export, one part of which holds fewer rows than its manifest declares.
+fn a_full_load_over_a_short_part(kind: SourceType, state: &StateCell) {
+    a_short_part_leaves_the_table(kind, state, Pipeline::Full);
+}
+
+/// A range-chunked export, one part of which holds fewer rows than its manifest declares.
+fn a_chunked_load_over_a_short_part(kind: SourceType, state: &StateCell) {
+    a_short_part_leaves_the_table(kind, state, Pipeline::Chunked);
+}
 
 /// A full export.
 fn a_full_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
@@ -486,5 +558,63 @@ fn refusal_load_lost_part_keyset_incremental_oracle(state: &StateCell) {
 }
 #[cfg(feature = "oracle")]
 state_cells!(fn refusal_load_lost_part_keyset_incremental_oracle);
+
+fn refusal_load_short_part_full_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_load_over_a_short_part(SourceType::Postgres, state)
+}
+state_cells!(fn refusal_load_short_part_full_postgres);
+
+fn refusal_load_short_part_full_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_load_over_a_short_part(SourceType::Mysql, state)
+}
+state_cells!(fn refusal_load_short_part_full_mysql);
+
+fn refusal_load_short_part_full_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_load_over_a_short_part(SourceType::Mssql, state)
+}
+state_cells!(fn refusal_load_short_part_full_mssql);
+
+#[cfg(feature = "oracle")]
+fn refusal_load_short_part_full_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_load_over_a_short_part(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn refusal_load_short_part_full_oracle);
+
+fn refusal_load_short_part_full_mongo(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_load_over_a_short_part(SourceType::Mongo, state)
+}
+state_cells!(fn refusal_load_short_part_full_mongo);
+
+fn refusal_load_short_part_chunked_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunked_load_over_a_short_part(SourceType::Postgres, state)
+}
+state_cells!(fn refusal_load_short_part_chunked_postgres);
+
+fn refusal_load_short_part_chunked_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunked_load_over_a_short_part(SourceType::Mysql, state)
+}
+state_cells!(fn refusal_load_short_part_chunked_mysql);
+
+fn refusal_load_short_part_chunked_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunked_load_over_a_short_part(SourceType::Mssql, state)
+}
+state_cells!(fn refusal_load_short_part_chunked_mssql);
+
+#[cfg(feature = "oracle")]
+fn refusal_load_short_part_chunked_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunked_load_over_a_short_part(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn refusal_load_short_part_chunked_oracle);
 
 // @generated end

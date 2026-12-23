@@ -299,7 +299,7 @@ impl TargetLoader for BigQueryLoader {
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        _expected_rows: Option<u64>,
+        expected_rows: Option<u64>,
     ) -> Result<u64> {
         self.check_cluster_by()?;
         let target = self.fqtn(table);
@@ -323,25 +323,7 @@ impl TargetLoader for BigQueryLoader {
             return self.count_rows(table);
         }
         let batches = self.batches(uris, self.partition.as_ref())?;
-        if loads_directly(&self.renames, &batches) {
-            let sql = build_load_data_sql(
-                &target,
-                true,
-                &schema,
-                self.partition_expr(),
-                cluster,
-                options.as_deref(),
-                uris,
-            );
-            self.run_sql(&sql, "load", table)?;
-            if let Some(alter) = options_drift(&target, existing.as_ref(), self.partition.as_ref())
-            {
-                self.run_sql(&alter, "load", table)?;
-                eprintln!("  note: `{target}` partition options changed: {alter}");
-            }
-            return self.count_rows(table);
-        }
-        let staging = format!("{table}__staging");
+        let staging = format!("{table}{}", crate::load::plan::FULL_LOAD_STAGING);
         let staging_fqtn = self.fqtn(&staging);
         eprintln!(
             "  {target}: {} files in {} load jobs (≤ {} partitions each) via `{staging_fqtn}`",
@@ -354,7 +336,11 @@ impl TargetLoader for BigQueryLoader {
             "load",
             table,
         )?;
-        let fresh = creation_options(true, self.partition.as_ref());
+        let unexpiring = self.partition.clone().map(|p| TablePartition {
+            expiration_days: None,
+            ..p
+        });
+        let fresh = creation_options(true, unexpiring.as_ref());
         if let Some((first, rest)) = batches.split_first() {
             let sql = build_load_data_sql(
                 &staging_fqtn,
@@ -375,8 +361,38 @@ impl TargetLoader for BigQueryLoader {
         if let Some(rename) = build_rename_columns_sql(&staging_fqtn, &self.renames) {
             self.run_sql(&rename, "load", table)?;
         }
+        let drop_staging = format!("DROP TABLE IF EXISTS `{staging_fqtn}`;");
+        let staged = self.count_rows(&staging)?;
+        crate::load::check_staged_rows(&target, staged, expected_rows, || {
+            if let Err(e) = self.run_sql(&drop_staging, "load", table) {
+                log::warn!(target: "rivet::load::bigquery", "could not drop the staging table `{staging_fqtn}`: {e:#}; the next load of the table replaces it");
+            }
+        })?;
+        if loads_directly(&self.renames, &batches) {
+            self.run_sql(&drop_staging, "load", table)?;
+            let sql = build_load_data_sql(
+                &target,
+                true,
+                &schema,
+                self.partition_expr(),
+                cluster,
+                options.as_deref(),
+                uris,
+            );
+            self.run_sql(&sql, "load", table)?;
+            if let Some(alter) = options_drift(&target, existing.as_ref(), self.partition.as_ref())
+            {
+                self.run_sql(&alter, "load", table)?;
+                eprintln!("  note: `{target}` partition options changed: {alter}");
+            }
+            return self.count_rows(table);
+        }
         self.run_sql(&build_clone_sql(&target, &staging_fqtn), "load", table)?;
-        self.run_sql(&format!("DROP TABLE `{staging_fqtn}`;"), "load", table)?;
+        self.run_sql(&drop_staging, "load", table)?;
+        let cloned = self.existing_shape(table)?;
+        if let Some(alter) = options_drift(&target, cloned.as_ref(), self.partition.as_ref()) {
+            self.run_sql(&alter, "load", table)?;
+        }
         self.count_rows(table)
     }
 
