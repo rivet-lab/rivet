@@ -63,7 +63,7 @@ pub fn run_repair_command(
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
     if execute {
-        super::finalize::mark_an_unmarked_prefix(&state, export_name, &plan.destination).stop()?;
+        super::finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
     }
     let reconcile_report =
         load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;

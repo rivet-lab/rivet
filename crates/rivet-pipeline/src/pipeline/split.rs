@@ -248,22 +248,6 @@ pub(crate) fn completed_units_tile(
         .all(|w| w[0].hi.is_some() && w[0].hi == w[1].lo)
 }
 
-/// The manifest of the completed unit of `family` that finished last.
-pub(crate) fn a_completed_unit(
-    dest_config: &crate::config::DestinationConfig,
-    family: &str,
-) -> Option<crate::manifest::RunManifest> {
-    let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
-    let census = crate::manifest::census::ManifestCensus::new(&keyed);
-    let units = census
-        .completed_split_units(family)
-        .into_iter()
-        .map(|run| run.manifest);
-    units
-        .max_by(|a, b| a.finished_at.cmp(&b.finished_at))
-        .cloned()
-}
-
 /// The Success unit names under the split prefix — the per-unit resume skip set.
 pub(crate) fn completed_units_in_prefix(
     dest_config: &crate::config::DestinationConfig,
@@ -588,7 +572,6 @@ pub(crate) fn seal<'a>(
     crate::pipeline::finalize::seal_prefix_marker(
         &expanded,
         crate::pipeline::finalize::SPLIT_SEAL_REMEDY,
-        || a_completed_unit(&realized.dest, &realized.family),
     )
 }
 

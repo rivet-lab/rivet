@@ -109,15 +109,20 @@ pub(super) fn run_cdc_export(
         e.destination = crate::destination::placeholder::expand_destination(e.destination, &ctx);
         e
     };
+    let name = &export.name;
+    let marked = super::finalize::mark_unmarked_runs_of(state, name, &export.destination, name);
     let export = &expanded_export;
 
-    if let Err(e) = super::job::ledger_begin_run(
-        state,
-        &export.name,
-        &config.source.state_key(),
-        &export.destination,
-        &run_id,
-    ) {
+    let begun = super::finalize::may_replace_the_manifest(name, &marked).and_then(|()| {
+        super::job::ledger_begin_run(
+            state,
+            name,
+            &config.source.state_key(),
+            &export.destination,
+            &run_id,
+        )
+    });
+    if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
             #[expect(clippy::as_conversions)]
             let summary = cdc_summary(
@@ -535,33 +540,21 @@ pub fn pending_snapshot_legs(
     Ok(legs)
 }
 
-/// Write the `_SUCCESS` that the run of a recorded baseline left missing, under the prefix that run resolved: that of its start, or of the day before when midnight passed since its plan.
+/// Write the run copy and `_SUCCESS` that the runs of a recorded baseline left missing.
 fn mark_an_unmarked_baseline(
     state: &StateStore,
     export: &ExportConfig,
     target: &SnapshotTarget,
 ) -> Result<()> {
-    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
     let key = target.dcfg.state_key();
-    let Some(run) = state.snapshot_run_id(&export.name, &target.label, &key)? else {
-        return Ok(());
+    let leg = match state.snapshot_run_id(&export.name, &target.label, &key)? {
+        Some(run) => state.get_metric_by_run_id(&run)?,
+        None => None,
     };
-    let Some((leg, prefix, started)) = state.where_run_wrote(&run)? else {
-        return Ok(());
-    };
-    let day = chrono::DateTime::parse_from_rfc3339(&started)?
-        .to_utc()
-        .date_naive();
-    let resolved = [Some(day), day.pred_opt()]
-        .into_iter()
-        .flatten()
-        .map(|d| {
-            let ctx = PlaceholderContext::for_date(d, export.family());
-            expand_destination(target.dcfg.clone(), &ctx)
-        })
-        .find(|dest| super::finalize::destination_uri_for_manifest(dest) == prefix);
-    resolved.map_or(Ok(()), |dest| {
-        super::finalize::mark_an_unmarked_prefix(state, &leg, &dest).stop()
+    leg.map_or(Ok(()), |leg| {
+        let family = export.family();
+        super::finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family)
+            .stop()
     })
 }
 

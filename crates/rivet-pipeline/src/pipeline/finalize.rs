@@ -299,7 +299,7 @@ fn write_run_manifest(
     let nothing = run_put_nothing_at_the_destination(summary, landed);
     if nothing && summary.status == "skipped" {
         end.left_alone = true;
-        return mark_an_unmarked_prefix(state, &summary.export_name, &plan.destination);
+        return mark_unmarked_runs(state, plan, export_family);
     }
 
     let status = match summary.status.as_str() {
@@ -561,22 +561,16 @@ pub(super) fn finalize_validate_manifest(
 pub(crate) const SPLIT_SEAL_REMEDY: &str =
     "`rivet apply --pool --split --resume` writes the marker once every unit is complete";
 
-/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8), that of `unit` when no unit could write one; the coded stop with `remedy` when it cannot be written.
+/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8); the coded stop with `remedy` when it cannot be written.
 pub(crate) fn seal_prefix_marker(
     dest_config: &crate::config::DestinationConfig,
     remedy: &str,
-    unit: impl Fn() -> Option<crate::manifest::RunManifest>,
 ) -> Result<()> {
     use crate::pipeline::manifest_writer::{marker_missing_text, seal_manifest_bytes};
     let seal = || -> Result<()> {
         let dest = crate::destination::create_destination(dest_config)?;
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(());
-        }
-        if dest.head(crate::manifest::MANIFEST_FILENAME)?.is_none()
-            && let Some(unit) = unit()
-        {
-            put_canonical(&*dest, &serde_json::to_vec_pretty(&unit)?)?;
         }
         seal_manifest_bytes(&*dest, &dest.read(crate::manifest::MANIFEST_FILENAME)?)
     };
@@ -587,7 +581,7 @@ pub(crate) fn seal_prefix_marker(
     })
 }
 
-/// Record on the run whose manifest `dest` holds that `stop` left it without `_SUCCESS`, if it did, so [`mark_an_unmarked_prefix`] writes it.
+/// Record on the run whose manifest `dest` holds that `stop` left it without `_SUCCESS`, if it did, so [`mark_unmarked_runs_of`] writes it.
 pub(crate) fn note_an_unmarked_prefix(
     state: &StateStore,
     dest: &crate::config::DestinationConfig,
@@ -618,78 +612,119 @@ fn manifest_at(
     Ok(Some((serde_json::from_slice(&bytes)?, bytes)))
 }
 
-/// Make `manifest.json` hold `bytes`.
-fn put_canonical(dest: &dyn crate::destination::Destination, bytes: &[u8]) -> Result<()> {
+/// Make the manifest `name` at `dest` hold `bytes`.
+fn put_manifest(
+    dest: &dyn crate::destination::Destination,
+    name: &str,
+    bytes: &[u8],
+) -> Result<()> {
     let tmp = tempfile::NamedTempFile::new()?;
     std::fs::write(tmp.path(), bytes)?;
-    dest.write(tmp.path(), crate::manifest::MANIFEST_FILENAME)?;
+    dest.write(tmp.path(), name)?;
     Ok(())
 }
 
-/// Give `dest` the `manifest.json` and `_SUCCESS` that the newest of the `unmarked` runs, or the one `manifest.json` names, recorded missing; the run it marked.
+/// Write the run copy, then the `_SUCCESS`, that the run `manifest.json` names left missing at `dest`, when that is `run`.
 fn seal_an_unmarked_run(
-    dest: &dyn crate::destination::Destination,
-    unmarked: &[String],
-) -> Result<Option<String>> {
-    let held = manifest_at(dest, crate::manifest::MANIFEST_FILENAME)?;
-    let named = held.as_ref().map(|(m, _)| &m.run_id);
-    let of_held = unmarked.iter().find(|id| Some(*id) == named);
-    let Some(run) = of_held.or_else(|| unmarked.first()) else {
-        return Ok(None);
+    dest: &crate::config::DestinationConfig,
+    run: &str,
+) -> std::result::Result<(), Delivery> {
+    use crate::pipeline::manifest_writer::{
+        RERUN_REMEDY, marker_missing_text, seal_manifest_bytes,
     };
-    let copy = manifest_at(dest, &crate::manifest::run_unique_manifest_name(run))?;
-    let bytes = match (copy, held) {
-        (Some((c, own)), Some((h, bytes))) if own != bytes => {
-            if h.run_id != c.run_id && h.finished_at >= c.finished_at {
-                return Ok(None);
-            }
-            put_canonical(dest, &own)?;
-            own
-        }
-        (Some((_, own)), None) => {
-            put_canonical(dest, &own)?;
-            own
-        }
-        (_, Some((h, bytes))) if h.run_id == *run => bytes,
-        (_, _) => return Ok(None),
+    let not_kept = |e: anyhow::Error| Delivery::NotDelivered {
+        why: format!(
+            "the prefix holds run {run} only in manifest.json, its own copy could not be written, and a \
+             new run would replace it; nothing was read or written: {e:#}"
+        ),
     };
-    crate::pipeline::manifest_writer::seal_manifest_bytes(dest, &bytes)?;
-    Ok(Some(run.clone()))
+    let dest = crate::destination::create_destination(dest).map_err(not_kept)?;
+    let held = manifest_at(&*dest, crate::manifest::MANIFEST_FILENAME).map_err(not_kept)?;
+    let Some((_, bytes)) = held.filter(|(m, _)| m.run_id == run) else {
+        return Ok(());
+    };
+    let copy = crate::manifest::run_unique_manifest_name(run);
+    let own = manifest_at(&*dest, &copy).map_err(not_kept)?;
+    if own.is_none_or(|(_, own)| own != bytes) {
+        put_manifest(&*dest, &copy, &bytes).map_err(not_kept)?;
+    }
+    seal_manifest_bytes(&*dest, &bytes).map_err(|e| {
+        let lead = "the _SUCCESS an earlier run left missing could not be written";
+        Delivery::Delivered {
+            marker: Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e)),
+        }
+    })
 }
 
-/// Write what the last delivery into `dest` recorded missing of its `manifest.json` and `_SUCCESS`; the delivery stays unmarked when it cannot be written.
-pub(crate) fn mark_an_unmarked_prefix(
+/// The prefix `run` resolved from the destination `written`: that of its start, or of the day before when midnight passed since its plan.
+fn prefix_of_run(
+    state: &StateStore,
+    run: &str,
+    written: &crate::config::DestinationConfig,
+    family: &str,
+) -> Result<Option<crate::config::DestinationConfig>> {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let Some((prefix, started)) = state.where_run_wrote(run)? else {
+        return Ok(None);
+    };
+    let started = chrono::DateTime::parse_from_rfc3339(&started)?.to_utc();
+    let day = started.date_naive();
+    Ok([Some(day), day.pred_opt()]
+        .into_iter()
+        .flatten()
+        .map(|d| expand_destination(written.clone(), &PlaceholderContext::for_date(d, family)))
+        .find(|dest| destination_uri_for_manifest(dest) == prefix))
+}
+
+/// Write what the runs of `export_name` recorded missing of their run copy and `_SUCCESS`, each under the prefix it resolved from `written`; the first that could not be written.
+pub(crate) fn mark_unmarked_runs_of(
     state: &StateStore,
     export_name: &str,
-    dest: &crate::config::DestinationConfig,
+    written: &crate::config::DestinationConfig,
+    family: &str,
 ) -> Delivery {
-    use crate::pipeline::manifest_writer::{RERUN_REMEDY, marker_missing_text, unmarked_record};
-    let unmarked = state
-        .deliveries_with_error(export_name, &unmarked_record(""))
-        .unwrap_or_else(|e| {
-            log::warn!("could not read which runs of '{export_name}' lack _SUCCESS: {e:#}");
-            Vec::new()
-        });
-    if unmarked.is_empty() {
+    let seal = || -> Result<Delivery> {
+        let lead = crate::pipeline::manifest_writer::unmarked_record("");
+        for run in state.deliveries_with_error(export_name, &lead)? {
+            let Some(dest) = prefix_of_run(state, &run, written, family)? else {
+                continue;
+            };
+            if let Err(left) = seal_an_unmarked_run(&dest, &run) {
+                return Ok(left);
+            }
+            state.set_run_error(&run, None)?;
+            log::info!("run {run} left its prefix without _SUCCESS — settled it");
+        }
+        Ok(Delivery::nothing_owed())
+    };
+    seal().unwrap_or_else(|e| {
+        log::warn!("could not read which runs of '{export_name}' lack _SUCCESS: {e:#}");
+        Delivery::nothing_owed()
+    })
+}
+
+/// Whether a new run may replace `manifest.json` after `marked`: a `_SUCCESS` still missing is a warning, a run only `manifest.json` names is the stop.
+pub(crate) fn may_replace_the_manifest(export_name: &str, marked: &Delivery) -> Result<()> {
+    if let Some(why) = marked.marker_missing() {
+        log::warn!("export '{export_name}': {why}");
+        return Ok(());
+    }
+    marked.stop()
+}
+
+/// [`mark_unmarked_runs_of`] the export of `plan`; a split unit owes no marker of its own.
+pub(crate) fn mark_unmarked_runs(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    family: &str,
+) -> Delivery {
+    if plan.is_split_unit {
         return Delivery::nothing_owed();
     }
-    let seal = || -> Result<()> {
-        let dest = crate::destination::create_destination(dest)?;
-        if let Some(run) = seal_an_unmarked_run(&*dest, &unmarked)? {
-            state.set_run_error(&run, None)?;
-            log::info!("run {run} left its prefix without _SUCCESS — wrote it");
-        }
-        Ok(())
-    };
-    match seal() {
-        Ok(()) => Delivery::nothing_owed(),
-        Err(e) => {
-            let lead = "the _SUCCESS an earlier run left missing could not be written";
-            Delivery::Delivered {
-                marker: Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e)),
-            }
-        }
-    }
+    let written = plan
+        .destination
+        .written_as(plan.destination_written.as_deref());
+    mark_unmarked_runs_of(state, &plan.export_name, &written, family)
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -816,9 +851,7 @@ pub(crate) fn repair_missing_split_marker(
         );
         return Ok(());
     }
-    seal_prefix_marker(&expanded, SPLIT_SEAL_REMEDY, || {
-        crate::pipeline::split::a_completed_unit(dest_config, family)
-    })?;
+    seal_prefix_marker(&expanded, SPLIT_SEAL_REMEDY)?;
     log::info!(
         "apply --pool --split: every unit of '{family}' is complete but the prefix \
          _SUCCESS was missing (a crash between the last unit and the marker) — wrote it"
@@ -1571,8 +1604,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = fin_plan(dir.path());
         let summary = fin_summary(&plan, "success");
-        let copy = crate::manifest::run_unique_manifest_name(&summary.run_id);
-        std::fs::create_dir(dir.path().join(copy)).unwrap();
+        std::fs::create_dir(dir.path().join("manifest.json")).unwrap();
         let state = crate::state::StateStore::open_in_memory().unwrap();
 
         let done = finalize_manifest(&plan, "e", &state, &summary, "export");
@@ -2151,111 +2183,85 @@ pub(crate) mod tests {
         );
     }
 
-    /// The `_SUCCESS` a run recorded missing is written once, over that run's own manifest, a failed and a blocked empty run in between or not; a marker nobody recorded missing (a consumer took it) is left alone.
+    /// What the run `r1` recorded missing is written once, under the prefix it wrote and over its own manifest, whatever ran since; a marker nobody recorded missing (a consumer took it) is left alone.
     #[test]
-    fn only_a_marker_a_run_recorded_missing_is_written_later() {
+    fn only_what_a_run_recorded_missing_is_written_later() {
         use crate::pipeline::manifest_writer::unmarked_record;
-        let left = |recorded: Option<String>, manifest_run: &str, blocked: bool| {
+        const DAY: &str = "2026-03-05T09:00:00+00:00";
+        const MIDNIGHT: &str = "2026-03-06T00:00:01+00:00";
+        let copy = crate::manifest::run_unique_manifest_name("r1");
+        let left = |recorded: Option<String>, held: &str, started: &str, blocked: &[&str]| {
             let dir = tempfile::tempdir().unwrap();
             let state = crate::state::StateStore::open_in_memory().unwrap();
-            let row = crate::state::MetricRow {
-                export_name: "orders".into(),
-                run_id: "r1".into(),
-                status: "success".into(),
-                error_message: recorded,
-                ..Default::default()
-            };
-            state.record_metric_full(&row).unwrap();
+            let root = dir.path().display();
+            let written = cfg_local(Some(&format!("{root}/{{export}}/{{date}}")), None);
+            let prefix = dir.path().join("orders/2026-03-05");
+            std::fs::create_dir_all(&prefix).unwrap();
+            let uri = format!("file://{}", prefix.display());
+            state.begin_run("r1", "orders", &uri, started).unwrap();
             for (id, status, why) in [
-                ("r2", "failed", "no such table"),
-                ("r3", "skipped", &*unmarked_record("no route")),
+                ("r1", "success", recorded),
+                ("r2", "failed", Some("no such table".to_string())),
+                ("r3", "skipped", Some(unmarked_record("no route"))),
             ] {
-                let later = crate::state::MetricRow {
+                let row = crate::state::MetricRow {
                     export_name: "orders".into(),
                     run_id: id.into(),
                     status: status.into(),
-                    error_message: Some(why.into()),
+                    error_message: why,
                     ..Default::default()
                 };
-                state.record_metric_full(&later).unwrap();
+                state.record_metric_full(&row).unwrap();
             }
-            let m = split_unit_success(manifest_run, "orders");
+            let m = split_unit_success(held, "orders");
             let bytes = serde_json::to_vec(&m).unwrap();
-            std::fs::write(dir.path().join("manifest.json"), bytes).unwrap();
-            let marker = dir.path().join("_SUCCESS");
-            if blocked {
-                std::fs::create_dir(&marker).unwrap();
+            std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
+            for name in blocked {
+                std::fs::create_dir(prefix.join(name)).unwrap();
             }
-            let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
-            let end = mark_an_unmarked_prefix(&state, "orders", &cfg);
+            let end = mark_unmarked_runs_of(&state, "orders", &written, "orders");
             let after = state.get_metric_by_run_id("r1").unwrap().unwrap();
             (
-                end.marker_missing().is_some(),
-                marker.is_file(),
+                end.stop().err().and_then(|e| crate::error::error_code(&e)),
+                [copy.as_str(), "_SUCCESS"].map(|name| prefix.join(name).is_file()),
                 after.error_message.is_some(),
             )
         };
         let missing = || Some(unmarked_record("no route"));
-        assert_eq!(left(missing(), "r1", false), (false, true, false));
-        assert_eq!(left(missing(), "r1", true), (true, false, true));
-        assert_eq!(left(missing(), "r0", false), (false, false, true));
-        assert_eq!(left(None, "r1", false), (false, false, false));
+        let settled = (None, [true, true], false);
+        assert_eq!(left(missing(), "r1", DAY, &[]), settled);
+        assert_eq!(left(missing(), "r1", MIDNIGHT, &[]), settled);
+        let unmarked = Some("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN");
+        assert_eq!(
+            left(missing(), "r1", DAY, &["_SUCCESS"]),
+            (unmarked, [true, false], true)
+        );
+        assert_eq!(left(missing(), "r0", DAY, &[]), (None, [false; 2], false));
+        assert_eq!(left(None, "r1", DAY, &[]), (None, [false; 2], false));
     }
 
-    /// A delivery `manifest.json` does not hold is written there from its run copy before it is marked, unless a later run took the prefix since.
+    /// A run only `manifest.json` names stops the next run, which would replace it; a `_SUCCESS` alone does not.
     #[test]
-    fn a_delivery_missing_from_manifest_json_is_written_there_from_its_copy() {
-        use crate::manifest::{MANIFEST_FILENAME, RunManifest, run_unique_manifest_name};
-        let healed = |held: Option<(&str, &str, i64)>| {
-            let dir = tempfile::tempdir().unwrap();
-            let state = crate::state::StateStore::open_in_memory().unwrap();
-            let row = crate::state::MetricRow {
-                export_name: "orders".into(),
-                run_id: "r1".into(),
-                status: "success".into(),
-                error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
-                ..Default::default()
-            };
-            state.record_metric_full(&row).unwrap();
-            let put = |name: &str, run: &str, finished: &str, rows: i64| {
-                let mut m = split_unit_success(run, "orders");
-                m.finished_at = finished.into();
-                m.row_count = rows;
-                let bytes = serde_json::to_vec_pretty(&m).unwrap();
-                std::fs::write(dir.path().join(name), bytes).unwrap();
-            };
-            put(
-                &run_unique_manifest_name("r1"),
-                "r1",
-                "2026-03-05T10:00:00Z",
-                7,
-            );
-            if let Some((run, finished, rows)) = held {
-                put(MANIFEST_FILENAME, run, finished, rows);
+    fn a_run_only_manifest_json_names_is_not_replaced() {
+        let marker = Marker::Missing("denied".into());
+        may_replace_the_manifest("orders", &Delivery::Delivered { marker }).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let m = serde_json::to_vec(&split_unit_success("r1", "orders")).unwrap();
+        std::fs::write(dir.path().join("manifest.json"), m).unwrap();
+        let sealed = |run_copy_denied: bool| {
+            let copy = dir
+                .path()
+                .join(crate::manifest::run_unique_manifest_name("r1"));
+            if run_copy_denied {
+                std::fs::create_dir_all(copy.join("x")).unwrap();
             }
             let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
-            assert_eq!(
-                mark_an_unmarked_prefix(&state, "orders", &cfg),
-                Delivery::nothing_owed()
-            );
-            let bytes = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
-            let marker = std::fs::read_to_string(dir.path().join("_SUCCESS")).ok();
-            let body = crate::manifest::success_marker_body(&bytes);
-            let held: RunManifest = serde_json::from_slice(&bytes).unwrap();
-            (held.run_id, held.row_count, marker == Some(body))
+            seal_an_unmarked_run(&cfg, "r1")
         };
-        let marked = ("r1".to_string(), 7, true);
-        assert_eq!(healed(None), marked);
-        assert_eq!(healed(Some(("r0", "2026-03-05T09:00:00Z", 3))), marked);
-        assert_eq!(
-            healed(Some(("r1", "2026-03-05T09:00:00Z", 3))),
-            marked,
-            "a repaired copy"
-        );
-        assert_eq!(
-            healed(Some(("r2", "2026-03-05T11:00:00Z", 3))),
-            ("r2".to_string(), 3, false)
-        );
+        let kept = sealed(true).unwrap_err();
+        let stop = may_replace_the_manifest("orders", &kept).unwrap_err();
+        crate::error::assert_coded(&stop, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
+        assert!(!dir.path().join("_SUCCESS").exists());
     }
 
     /// A repair whose marker cannot be written stops with the coded error rather than a warning.
@@ -2308,7 +2314,6 @@ pub(crate) mod tests {
             .unwrap();
         }
         assert!(!destination_has_success(&cfg), "fixture: marker absent");
-        std::fs::remove_file(dir.path().join("manifest.json")).unwrap();
         repair_missing_split_marker(&cfg, "orders").unwrap();
         assert!(
             destination_has_success(&cfg),
