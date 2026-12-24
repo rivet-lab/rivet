@@ -411,6 +411,18 @@ impl<'a> MetaConn<'a> {
         }
     }
 
+    /// A connection already opened as `src`.
+    #[cfg(test)]
+    pub(super) fn holding(
+        cfg: &'a crate::config::SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> Self {
+        Self {
+            src: Some(Box::new(src)),
+            ..Self::empty(cfg)
+        }
+    }
+
     /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
     pub(super) fn require(
         &mut self,
@@ -1444,6 +1456,20 @@ fn run_batch_runner(
     }
 }
 
+/// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
+fn refused_before_reading(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    strict: bool,
+    asked: super::incarnation::Asked,
+) -> Result<()> {
+    let answered = asked.told_to(summary);
+    warn_then_check_settle(plan, summary.open_mappings.as_deref())
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict))
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and(answered)
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1457,14 +1483,14 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
+    let bound = match super::incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
             return (Err(e), summary);
         }
     };
-    let plan = bound.as_ref().unwrap_or(plan);
+    let plan = bound.plan.as_ref().unwrap_or(plan);
     let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
         Ok(claim) => claim,
         Err(e) => {
@@ -1495,9 +1521,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
+    let gate = refused_before_reading(plan, &mut summary, tail.strict, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -2181,6 +2205,30 @@ mod snapshot_leg_tests {
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
         assert_eq!(summary.export_name, "orders");
+    }
+
+    /// A source that did not say which tables it reads refuses the run before a row is read.
+    #[test]
+    fn a_run_whose_tables_are_not_known_reads_nothing() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let refused = |plan: &ResolvedRunPlan, asked| {
+            refused_before_reading(plan, &mut RunSummary::new(plan), false, asked)
+        };
+        assert!(refused(&plan, Default::default()).is_ok());
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        plan.base_query = "SELECT * FROM orders".into();
+        plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
+        plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: false,
+            parallel: 0,
+            key_rest: Vec::new(),
+        });
+        let mut meta = MetaConn::empty(&plan.source);
+        let bound = super::super::incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        assert!(refused(&plan, bound.unwrap().asked).is_err());
     }
 
     fn cdc_export() -> crate::config::ExportConfig {

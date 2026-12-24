@@ -55,6 +55,95 @@ pub fn population_of(rows: String, incarnation: Option<&str>) -> String {
     }
 }
 
+/// What an incarnation starts with when it is the tables a query reads, each named with the schema it was found in.
+const FOUND: &str = "tables ";
+
+/// What stands before a table whose schema the query itself writes, so no login picked it.
+const WRITTEN: char = '=';
+
+/// How a table of a query found in `schema` is recorded; `written` is the schema the query names it by.
+pub fn found_table(schema: &str, written: Option<&str>, table: &str) -> String {
+    match written.is_some_and(|w| w.eq_ignore_ascii_case(schema)) {
+        true => format!("{WRITTEN}{schema}.{table}"),
+        false => format!("{schema}.{table}"),
+    }
+}
+
+/// The incarnation of `tables`, each spelled as [`found_table`] does and named once; `None` when none is known.
+pub fn incarnation_of_tables(tables: &[String]) -> Option<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for table in tables {
+        if !seen.contains(&table.as_str()) {
+            seen.push(table);
+        }
+    }
+    (!seen.is_empty()).then(|| format!("{FOUND}{}", seen.join(", ")))
+}
+
+/// The incarnation of those of `tables` whose schema the query does not write.
+pub fn picked_by_the_login(tables: &[String]) -> Option<String> {
+    let picked = tables.iter().filter(|t| !t.starts_with(WRITTEN));
+    incarnation_of_tables(&picked.cloned().collect::<Vec<_>>())
+}
+
+/// The schemas a login picked for `table` according to `found`, the text after [`FOUND`]; when it picked none, the ones the query writes, and `true`.
+fn schemas_of<'a>(found: &'a str, table: &str) -> (Vec<&'a str>, bool) {
+    let named = found.split(", ").filter_map(|t| t.rsplit_once('.'));
+    let (written, picked): (Vec<&str>, Vec<&str>) = named
+        .filter(|(_, name)| *name == table)
+        .map(|(schema, _)| schema)
+        .partition(|schema| schema.starts_with(WRITTEN));
+    if !picked.is_empty() {
+        return (picked, false);
+    }
+    let bare = |s: &'a str| s.strip_prefix(WRITTEN).unwrap_or(s);
+    (written.into_iter().map(bare).collect(), true)
+}
+
+/// The schemas the tables two incarnations both name were found in then and are found in now, when those differ and the query did not write both.
+fn schemas_moved(was: &str, now: &str) -> Option<(String, String)> {
+    let (was, now) = (was.strip_prefix(FOUND)?, now.strip_prefix(FOUND)?);
+    let (mut then, mut since) = (Vec::new(), Vec::new());
+    for (_, table) in was.split(", ").filter_map(|t| t.rsplit_once('.')) {
+        let ((old, old_written), (new, new_written)) =
+            (schemas_of(was, table), schemas_of(now, table));
+        if new.is_empty() || old == new || (old_written && new_written) {
+            continue;
+        }
+        for (all, some) in [(&mut then, old), (&mut since, new)] {
+            some.into_iter().for_each(|s| {
+                if !all.contains(&s) {
+                    all.push(s);
+                }
+            });
+        }
+    }
+    (!then.is_empty()).then(|| (then.join(", "), since.join(", ")))
+}
+
+/// Whether two incarnations are of one source: the same collection, or tables none of which moved.
+fn one_incarnation(a: &str, b: &str) -> bool {
+    match a.starts_with(FOUND) && b.starts_with(FOUND) {
+        true => schemas_moved(a, b).is_none(),
+        false => a == b,
+    }
+}
+
+/// `population` as a message quotes it: a collection's incarnation is told, the schemas of a query's tables are not.
+fn quoted(population: &str) -> &str {
+    match rows_and_incarnation(population) {
+        (rows, Some(found)) if found.starts_with(FOUND) => rows,
+        _ => population,
+    }
+}
+
+/// Whether `stored` names the rows of `now` and no incarnation, and `now` names one.
+fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
+    rows_and_incarnation(stored).1.is_none()
+        && rows_and_incarnation(now).1.is_some()
+        && same_rows(stored, now)
+}
+
 /// A population split into its rows and the collection incarnation it names, if any.
 fn rows_and_incarnation(population: &str) -> (&str, Option<&str>) {
     match population.rsplit_once(INCARNATION) {
@@ -67,8 +156,10 @@ fn rows_and_incarnation(population: &str) -> (&str, Option<&str>) {
 fn same_rows(a: &str, b: &str) -> bool {
     let ((a_rows, a_incarnation), (b_rows, b_incarnation)) =
         (rows_and_incarnation(a), rows_and_incarnation(b));
-    let one_incarnation = !matches!((a_incarnation, b_incarnation), (Some(x), Some(y)) if x != y);
-    one_incarnation && (a_rows == b_rows || fills(a_rows, b_rows) || fills(b_rows, a_rows))
+    let another = a_incarnation
+        .zip(b_incarnation)
+        .is_some_and(|(x, y)| !one_incarnation(x, y));
+    !another && (a_rows == b_rows || fills(a_rows, b_rows) || fills(b_rows, a_rows))
 }
 
 /// Whether `text` holds no placeholder and is `template` with each of its placeholders replaced by some text.
@@ -182,7 +273,12 @@ impl StoredStream {
                 return Some((under(stream, schema), under(&key.stream, &key.schema)));
             }
         }
-        let rows = |population: &str| format!("{now} ({population})");
+        let rows = |population: &str| format!("{now} ({})", quoted(population));
+        let moved = |was: &str| {
+            let (was, then) = rows_and_incarnation(was);
+            let (now, since) = rows_and_incarnation(&key.population);
+            schemas_moved(then?, since?).filter(|_| same_rows(was, now))
+        };
         self.population
             .as_ref()
             .filter(|was| {
@@ -192,7 +288,10 @@ impl StoredStream {
                     !key.population.is_empty()
                 ) && !same_rows(was, &key.population)
             })
-            .map(|was| (rows(was), rows(&key.population)))
+            .map(|was| match moved(was) {
+                Some((was, now)) => (key.found_in(&was), key.found_in(&now)),
+                None => (rows(was), rows(&key.population)),
+            })
     }
 }
 
@@ -287,6 +386,14 @@ pub struct ProgressKey {
 }
 
 impl ProgressKey {
+    /// This key's relation as a message names it when the server finds it in `schema`.
+    fn found_in(&self, schema: &str) -> String {
+        match self.stream.as_str() {
+            "" => format!("its query in schema {schema}"),
+            stream => format!("{stream} in schema {schema}"),
+        }
+    }
+
     /// The key of a range-chunk stream with no compared parts, as a fixture outside the crate names one.
     pub fn chunked(export_name: &str, source: &str) -> Self {
         Self {
@@ -715,8 +822,10 @@ impl StateStore {
                  skip rows of `{now}`; nothing was read or written.\n  \
                  Hint: two exports sharing a name in one state database need their own names \
                  (or their own state). A MongoDB collection dropped and created again is another \
-                 stream: its documents are not the ones the progress was written for. If this \
-                 export was edited, restore what it read to \
+                 stream: its documents are not the ones the progress was written for. Another \
+                 login can find a name written without a schema in another schema: name the \
+                 schema in the export (`table: schema.name`) to read one table under every \
+                 login. If this export was edited, restore what it read to \
                  continue from the stored progress, or \
                  `rivet state reset -c <config> --export {export_name}` starts `{now}` over \
                  with a full pass — it discards the progress '{export_name}' holds on this \
@@ -727,6 +836,21 @@ impl StateStore {
         }
         if let Some((cursor, landing)) = landed {
             self.claim_landing(&key, &cursor, landing)?;
+        }
+        let incarnation_unrecorded = stored
+            .population
+            .as_deref()
+            .is_some_and(|was| lacks_the_incarnation(was, &key.population));
+        if incarnation_unrecorded {
+            self.execute(
+                "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
+                 AND (prefix = ?2 OR prefix = '')",
+                &[
+                    export_name.as_str().into(),
+                    scope.as_str().into(),
+                    key.population.as_str().into(),
+                ],
+            )?;
         }
         let unrecorded = [
             ("stream", stored.stream.is_none(), stream),
@@ -1322,6 +1446,35 @@ mod tests {
 
     const OWNER: &str = "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH";
     const UNKNOWN: &str = "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN";
+
+    /// Only the tables whose schema the query leaves to the login name the incarnation.
+    #[test]
+    fn a_table_whose_schema_the_query_writes_is_not_picked_by_the_login() {
+        let written = found_table("s", Some("S"), "u");
+        let (a, b) = (
+            found_table("mta", None, "t"),
+            found_table("x", Some("y"), "v"),
+        );
+        assert_eq!(picked_by_the_login(std::slice::from_ref(&written)), None);
+        assert_eq!(
+            picked_by_the_login(&[a.clone(), written, b.clone()]),
+            incarnation_of_tables(&[a, b])
+        );
+    }
+
+    /// Stored progress takes the incarnation found now only when it names none and reads the same rows.
+    #[test]
+    fn only_progress_of_the_same_rows_without_an_incarnation_lacks_one() {
+        let found = incarnation_of_tables(&[found_table("mta", None, "t")]);
+        let bound = |rows: &str| population_of(rows.into(), found.as_deref());
+        assert!(lacks_the_incarnation("select 1", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 2", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 1", "select 1"));
+        assert!(!lacks_the_incarnation(
+            &bound("select 1"),
+            &bound("select 1")
+        ));
+    }
 
     #[test]
     fn an_interrupted_keyset_run_is_refused_for_another_mode_every_time_until_it_is_abandoned() {
@@ -2701,6 +2854,144 @@ mod tests {
         );
         s.claim(reading("orders", "", rows))
             .expect("a run that names none still continues");
+    }
+
+    /// The rows of `orders` read with `tables` found, each spelled `schema.table`.
+    fn found_in(tables: &[&str]) -> ProgressKey {
+        let tables: Vec<String> = tables.iter().map(|s| s.to_string()).collect();
+        let incarnation = incarnation_of_tables(&tables);
+        let rows = population_of("select * from ?".into(), incarnation.as_deref());
+        reading("orders", "", &rows)
+    }
+
+    /// The tables of a query are named once each in the order read, and none are no incarnation.
+    #[test]
+    fn the_tables_of_a_query_are_one_incarnation() {
+        let named = |tables: &[&str]| found_in(tables).population;
+        assert_eq!(
+            named(&["mta.t", "ref.u", "mta.t"]),
+            "select * from ? ; collection created as tables mta.t, ref.u"
+        );
+        assert_eq!(named(&[]), "select * from ?");
+    }
+
+    /// A table the login finds in another schema is another stream, refused twice by the two schemas' names, until the edit is accepted.
+    #[test]
+    fn a_table_found_in_another_schema_is_refused_until_accepted() {
+        let s = store();
+        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
+        s.claim(found_in(&["mta.t"])).expect("the same schema");
+        for cycle in 1..=2 {
+            let said = refusal(
+                s.claim(found_in(&["mtb.t"])),
+                "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+            );
+            for part in [
+                "was written reading `orders in schema mta`",
+                "this export reads `orders in schema mtb`",
+                "(`table: schema.name`)",
+            ] {
+                assert!(said.contains(part), "cycle {cycle}: {part}: {said}");
+            }
+        }
+        assert!(matches!(
+            s.accept(&found_in(&["mtb.t"])).unwrap(),
+            Accepted::Rebound { .. }
+        ));
+        s.claim(found_in(&["mtb.t"])).expect("accepted");
+        refusal(
+            s.claim(found_in(&["mta.t"])),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+    }
+
+    /// An export of a query is named by its query, and an edited filter in another schema is told by the filter.
+    #[test]
+    fn a_query_in_another_schema_is_named_as_a_query() {
+        let of = |rows: &str, schema: &str| {
+            let incarnation = incarnation_of_tables(&[format!("{schema}.t")]);
+            reading("", "", &population_of(rows.into(), incarnation.as_deref()))
+        };
+        let s = store();
+        s.update_with_column(&of(SPENT_1, "mta"), "10").unwrap();
+        let said = refusal(
+            s.claim(of(SPENT_1, "mtb")),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+        assert!(said.contains("reading `its query in schema mta`"), "{said}");
+        let said = refusal(
+            s.claim(of(SPENT_0, "mtb")),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+        assert!(
+            said.contains(&format!("`its query ({SPENT_0})`"))
+                || said.contains(&format!("({SPENT_0})`")),
+            "{said}"
+        );
+        assert!(!said.contains("tables"), "{said}");
+    }
+
+    /// The first claim over progress written without a schema records the one it reads, so the next login is compared; a claim that names none leaves the row.
+    #[test]
+    fn progress_written_before_schemas_were_recorded_is_bound_by_the_first_claim() {
+        let s = store();
+        s.update_with_column(&found_in(&[]), "10").unwrap();
+        s.claim(found_in(&["mta.t"])).expect("adopted once");
+        let recorded = bound(&s);
+        assert!(recorded[0].contains("tables mta.t"), "{recorded:?}");
+        refusal(
+            s.claim(found_in(&["mtb.t"])),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+        s.claim(found_in(&[])).expect("a run that names none");
+        assert_eq!(bound(&s), recorded);
+    }
+
+    /// A schema is marked as written only when it is the one the query names, whatever its letter case.
+    #[test]
+    fn a_table_is_recorded_with_who_picked_its_schema() {
+        assert_eq!(found_table("mta", None, "t"), "mta.t");
+        assert_eq!(found_table("MTA", Some("mta"), "t"), "=MTA.t");
+        assert_eq!(found_table("ref", Some("mta"), "t"), "ref.t");
+    }
+
+    /// Tables are compared one by one: a table only one of the two queries reads says nothing, the order they are read in says nothing, and only the schemas of the ones that moved are told.
+    #[test]
+    fn only_a_table_both_queries_read_can_have_moved() {
+        let moved = |was: &str, now: &str| {
+            schemas_moved(&format!("{FOUND}{was}"), &format!("{FOUND}{now}"))
+                .map(|(was, now)| format!("{was} > {now}"))
+        };
+        for (was, now, want) in [
+            ("mta.t", "mta.t", None),
+            ("mta.t", "mta.t, ref.u", None),
+            ("ref.u, mta.t", "mta.t", None),
+            ("ref.u, mta.t", "mta.t, ref.u", None),
+            ("mta.t", "mtb.u", None),
+            ("mta.t", "mtb.t", Some("mta > mtb")),
+            (
+                "mta.t, ref.u, mta.v",
+                "mtb.t, ref.u, mtb.v",
+                Some("mta > mtb"),
+            ),
+            ("mta.t, x.u", "mtb.t, y.u", Some("mta, x > mtb, y")),
+            ("db.mta.t", "mta.t", Some("db.mta > mta")),
+            ("=mta.t", "=mtb.t", None),
+            ("=mta.t", "mta.t", None),
+            ("=mta.t", "mtb.t", Some("mta > mtb")),
+            ("mta.t", "=mtb.t", Some("mta > mtb")),
+            ("mta.t, =mta.t", "mta.t, =mtb.t", None),
+            ("mta.t, =mta.t", "mtb.t, =mta.t", Some("mta > mtb")),
+        ] {
+            assert_eq!(moved(was, now).as_deref(), want, "{was} / {now}");
+        }
+        assert_eq!(schemas_moved("aa", "tables mta.t"), None);
+        assert!(!one_incarnation("aa", "tables mta.t"));
+        assert!(one_incarnation("aa", "aa") && !one_incarnation("aa", "bb"));
+        let s = store();
+        s.update_with_column(&found_in(&["mta.t"]), "10").unwrap();
+        s.claim(found_in(&["mta.t", "ref.u"]))
+            .expect("a lookup added to the select list keeps the cursor");
     }
 
     /// The stream parts and the cursor the one `export_state` row holds.

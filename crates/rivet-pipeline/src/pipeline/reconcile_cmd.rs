@@ -37,6 +37,7 @@ pub fn run_reconcile_command(
     let export = &run_set.declared()[0];
 
     let plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;

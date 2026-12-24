@@ -456,7 +456,7 @@ pub fn accept_state(
         &source,
         "accept its edited query",
     )?;
-    let bound = super::incarnation::bound_to_collection(engines, &plan)?;
+    let bound = super::incarnation::bound_to_source(engines, &plan)?;
     let key = bound.as_ref().unwrap_or(&plan).progress_key();
     if let Some(message) =
         super::lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
@@ -2018,7 +2018,7 @@ exports:
     /// A config with one incremental export `orders` whose filter is `filter`, a cdc export and `source`.
     fn write_accept_config(config_path: &str, source: &str, filter: &str) {
         let yaml = format!(
-            "source:\n  type: postgres\n  {source}\nexports:\n  - name: orders\n\
+            "source:\n  type: mysql\n  {source}\nexports:\n  - name: orders\n\
              \x20   query: \"SELECT id FROM orders WHERE {filter}\"\n    mode: incremental\n\
              \x20   cursor_column: ${{cursor}}\n    format: parquet\n\
              \x20   destination: {{ type: local, path: ./out }}\n  - name: changes\n\
@@ -2062,7 +2062,7 @@ exports:
     #[test]
     fn state_accept_keeps_the_cursor_and_journals_the_acceptance() {
         let (dir, config_path) = setup_dir();
-        let url = "url: postgresql://localhost/testdb";
+        let url = "url: mysql://localhost/testdb";
         let by = |column: &str| -> std::collections::HashMap<String, String> {
             [("cursor".to_string(), column.to_string())].into()
         };
@@ -2207,6 +2207,28 @@ exports:
         let literal = std::fs::read_to_string(&config_path).unwrap();
         std::fs::write(&config_path, literal.replace("${cursor}", "id")).unwrap();
         assert!(show_journal(&config_path, "orders", 5, None).is_ok());
+    }
+
+    /// Where the login picks the schema, `state accept` asks the source which one it is keeping the progress for, and changes nothing when it gets no answer.
+    #[test]
+    fn state_accept_changes_nothing_when_the_source_does_not_say_what_it_reads() {
+        let (dir, config_path) = setup_dir();
+        write_accept_config(&config_path, "url: mysql://localhost/testdb", "spent = 1");
+        let postgres = std::fs::read_to_string(&config_path)
+            .unwrap()
+            .replace("mysql", "postgresql")
+            .replace("type: postgresql", "type: postgres");
+        std::fs::write(&config_path, postgres).unwrap();
+        let by_id = [("cursor".to_string(), "id".to_string())].into();
+        let refused = accept_state(
+            crate::pipeline::TEST_ENGINES,
+            &config_path,
+            "orders",
+            Some(&by_id),
+        );
+        let said = format!("{:#}", refused.unwrap_err());
+        assert!(said.contains("the test engine reads nothing"), "{said}");
+        assert_eq!(acceptances(&open_state(&dir)), []);
     }
 
     #[test]
