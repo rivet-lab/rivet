@@ -1297,15 +1297,6 @@ fn slot_advanced_by_another(slot: &str, own: &str, confirmed: Option<&str>) -> O
     })
 }
 
-/// Why a configured table no relation answers to cannot be captured.
-pub(crate) fn absent_table_refusal(configured: &str) -> String {
-    format!(
-        "pg cdc: table `{configured}` does not exist on this server (as this connection's \
-         search_path resolves it), so no change to it could ever be captured; nothing was read \
-         or written. Create the table, or fix `table:` in the export, then re-run."
-    )
-}
-
 /// Why a configured table the schema probe cannot prepare is refused.
 pub(crate) fn table_probe_refusal(
     table: &str,
@@ -1313,11 +1304,11 @@ pub(crate) fn table_probe_refusal(
     said: &str,
 ) -> anyhow::Error {
     if sqlstate == Some("42P01") {
-        return crate::error::CodedError::new(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            absent_table_refusal(table),
-        )
-        .into();
+        return crate::source::cdc::table_absent(
+            "pg",
+            table,
+            "as this connection's search_path resolves it",
+        );
     }
     crate::source::cdc::table_unreadable("pg", table, said)
 }
@@ -3271,17 +3262,6 @@ mod tests {
         );
     }
 
-    /// The absent-table refusal names the configured string and both remedies.
-    #[test]
-    fn an_absent_table_is_named_with_its_remedy() {
-        assert_eq!(
-            absent_table_refusal("public.orders"),
-            "pg cdc: table `public.orders` does not exist on this server (as this connection's \
-             search_path resolves it), so no change to it could ever be captured; nothing was \
-             read or written. Create the table, or fix `table:` in the export, then re-run."
-        );
-    }
-
     /// A position is past the bound only when there is one and it lies strictly beyond it.
     #[test]
     fn a_position_is_past_the_bound_only_strictly_beyond_one() {
@@ -3304,7 +3284,14 @@ mod tests {
             crate::error::error_code(&absent),
             Some("RIVET_SOURCE_CDC_PREREQUISITE")
         );
-        assert_eq!(absent.to_string(), absent_table_refusal("orders"));
+        assert_eq!(
+            absent.to_string(),
+            "pg cdc: table `orders` does not exist on this server (as this connection's \
+             search_path resolves it), so no change to it can be captured. Create the table, or \
+             fix `table:` in the export, then re-run. If the table was captured before and has \
+             been dropped, take it out of the config: the rows it had stay in the destination until \
+             you delete them there."
+        );
         for other in [Some("42501"), None] {
             let denied = table_probe_refusal("orders", other, "permission denied for table orders");
             assert_eq!(

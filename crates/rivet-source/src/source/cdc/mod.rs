@@ -968,6 +968,13 @@ impl<'s> CdcSchemaResolver<'s> {
             .type_mappings(&select, &crate::types::ColumnOverrides::new())
         {
             Ok(m) => m,
+            Err(e) if names_an_absent_table(&e) => {
+                return Err(table_absent(
+                    self.engine.source_type().label(),
+                    table,
+                    "as the account of this connection sees it",
+                ));
+            }
             Err(e) => {
                 let e = schema_read_error(self.denials, readable.is_some(), table, e);
                 return Err(match readable {
@@ -1260,6 +1267,24 @@ pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     )
 }
 
+/// Whether a schema read failed because the table, or the MySQL database it is in, is gone.
+fn names_an_absent_table(err: &anyhow::Error) -> bool {
+    crate::source::names_a_missing_relation(err) || format!("{err:#}").contains("ERROR 1049 (")
+}
+
+/// The refusal of a configured table no relation answers to; `read_as` says how the server resolves a bare name.
+pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "{tag} cdc: table `{table}` does not exist on this server ({read_as}), so no change to \
+             it can be captured. Create the table, or fix `table:` in the export, then re-run. If \
+             the table was captured before and has been dropped, take it out of the config: the \
+             rows it had stay in the destination until you delete them there."
+        ),
+    )
+}
+
 /// Resolve a configured `cdc.checkpoint:` path.
 pub fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> PathBuf {
     let p = std::path::Path::new(raw);
@@ -1469,6 +1494,43 @@ mod mod_decisions {
              `bigint` here, which is a type for a column that does not exist"
         );
         assert_eq!(native_type_for(&[], "id"), None);
+    }
+
+    /// A schema read of a table that is gone, or of a dropped MySQL database, is refused by code; any other failure stays as it came.
+    #[test]
+    fn a_schema_read_of_an_absent_table_is_a_coded_refusal() {
+        let read = |said: &'static str| {
+            let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping_fails(said));
+            CdcSchemaResolver::lent(
+                &crate::source::engine_interface::ReadsNothing(crate::types::UnreadTypes(
+                    SourceType::Mysql,
+                )),
+                &[],
+                &mut src,
+            )
+            .resolve("d.t", &crate::types::ColumnOverrides::new(), None)
+            .unwrap_err()
+        };
+        for gone in [
+            "ERROR 1146 (42S02): Table 'd.t' doesn't exist",
+            "ERROR 1049 (42000): Unknown database 'd'",
+        ] {
+            let e = read(gone);
+            assert_eq!(
+                crate::error::error_code(&e),
+                Some("RIVET_SOURCE_CDC_PREREQUISITE")
+            );
+            assert_eq!(
+                e.to_string(),
+                "mysql cdc: table `d.t` does not exist on this server (as the account of this \
+                 connection sees it), so no change to it can be captured. Create the table, or fix \
+                 `table:` in the export, then re-run. If the table was captured before and has \
+                 been dropped, take it out of the config: the rows it had stay in the destination \
+                 until you delete them there."
+            );
+        }
+        let other = read("ERROR 1054 (42S22): Unknown column 'x'");
+        assert_eq!(crate::error::error_code(&other), None);
     }
 
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {

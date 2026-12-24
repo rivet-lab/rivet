@@ -1556,15 +1556,11 @@ fn server_error_code(e: &mysql::Error) -> Option<u16> {
 /// Why a configured table the schema probe cannot prepare is refused.
 pub(crate) fn table_probe_refusal(table: &str, code: Option<u16>, said: &str) -> anyhow::Error {
     if matches!(code, Some(1146 | 1049)) {
-        return crate::error::CodedError::new(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            format!(
-                "mysql cdc: table `{table}` does not exist on this server (a bare name is read in \
-                 the connection's database), so no change to it could ever be captured; nothing \
-                 was read or written. Create the table, or fix `table:` in the export, then re-run."
-            ),
-        )
-        .into();
+        return crate::source::cdc::table_absent(
+            "mysql",
+            table,
+            "a bare name is read in the connection's database",
+        );
     }
     crate::source::cdc::table_unreadable("mysql", table, said)
 }
@@ -5705,8 +5701,10 @@ mod refusal_text_tests {
             assert_eq!(
                 absent.to_string(),
                 "mysql cdc: table `shop.orders` does not exist on this server (a bare name is read \
-                 in the connection's database), so no change to it could ever be captured; nothing \
-                 was read or written. Create the table, or fix `table:` in the export, then re-run."
+                 in the connection's database), so no change to it can be captured. Create the \
+                 table, or fix `table:` in the export, then re-run. If the table was captured \
+                 before and has been dropped, take it out of the config: the rows it had stay \
+                 in the destination until you delete them there."
             );
         }
         for other in [Some(1142), None] {

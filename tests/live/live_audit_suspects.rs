@@ -125,14 +125,76 @@ fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
 
     c.query_drop(format!("DROP TABLE {tbl}")).unwrap();
     let out = rig.run();
-    // The schema probe meets the missing table before the stream reaches the DROP.
-    let text = said(&out);
+    assert_dropped_table_refused(&out, &tbl);
+}
+
+/// The run refuses a captured table that is gone by code and says what to do with its rows.
+fn assert_dropped_table_refused(out: &std::process::Output, table: &str) {
+    assert_refused(out, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let text = said(out);
     assert!(
-        !out.status.success()
-            && (text.contains(&format!("captured table `rivet.{tbl}` was DROPped"))
-                || text.contains(&format!("Table 'rivet.{tbl}' doesn't exist"))),
-        "the source table is gone while the destination still holds row 1 — the run must \
-         refuse it by name, as it refuses a TRUNCATE:\n{text}"
+        text.contains(&format!("{table}`"))
+            && text.contains("take it out of the config: the rows it had stay in the destination"),
+        "the refusal names the table and what to do with the rows it delivered:\n{text}"
+    );
+}
+
+/// A captured PostgreSQL table dropped between runs is refused by code on every run after the drop.
+#[test]
+#[ignore = "live: requires postgres-cdc"]
+fn pg_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(PostgresCdc, DuckDb)>();
+    let scn = CdcScenario::pg("aud_pgdrop", "id INT PRIMARY KEY, v INT");
+    let table = scn.table.clone();
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
+    scn.rig.run_ok();
+    c.batch_execute(&format!("INSERT INTO {table} VALUES (1, 10)"))
+        .unwrap();
+    scn.rig.run_ok();
+    assert_eq!(
+        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
+        [1].into_iter().collect(),
+        "fixture: the row is delivered before the drop"
+    );
+    c.batch_execute(&format!("DROP TABLE {table}")).unwrap();
+    for _ in 1..=2 {
+        assert_dropped_table_refused(&scn.rig.run(), &table);
+    }
+}
+
+/// A captured SQL Server table dropped between runs is refused by code, and once it is back with CDC enabled the next run asks for the re-baseline.
+#[test]
+#[ignore = "live: requires mssql-cdc"]
+fn mssql_cdc_a_dropped_captured_table_is_refused_by_code() {
+    let _servers = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    let scn = CdcScenario::mssql("aud_msdrop", "id INT PRIMARY KEY, v INT");
+    let table = scn.table.clone();
+    let ci = format!("dbo_{table}");
+    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 10)"));
+    wait_for_capture(&ci, 1);
+    scn.rig.run_ok();
+    assert_eq!(
+        duckdb_declared_dir_id_set(&scn.rig.out_dir()),
+        [1].into_iter().collect(),
+        "fixture: the row is delivered before the drop"
+    );
+    mssql_cdc_exec(&format!("DROP TABLE dbo.{table}"));
+    assert_dropped_table_refused(&scn.rig.run(), &table);
+    let row = format!("SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = '{ci}'");
+    let gone = (0..120).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        mssql_query_i64_on(1434, &row) == 0
+    });
+    assert!(
+        gone,
+        "fixture: the server never removed capture instance {ci}"
+    );
+    assert_dropped_table_refused(&scn.rig.run(), &table);
+    mssql_cdc_exec(&format!("SELECT 2 AS id, 20 AS v INTO dbo.{table}"));
+    enable_cdc(&table, &ci);
+    assert_refused(
+        &scn.rig.run(),
+        Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5),
     );
 }
 

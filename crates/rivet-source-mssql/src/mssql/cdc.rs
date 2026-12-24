@@ -437,6 +437,25 @@ pub(crate) fn capture_instance_reads(
     Ok(tables.iter().map(|t| (t.clone(), read.clone())).collect())
 }
 
+/// The refusal of a stream whose capture instance the database no longer has.
+fn capture_instance_absent(ci: &str, tables: &[String]) -> anyhow::Error {
+    let of = tables
+        .first()
+        .map_or_else(String::new, |t| format!(" of table `{t}`"));
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: capture instance '{ci}'{of} is not in `cdc.change_tables`, so no \
+             change can be read. Enable CDC on the table (`sys.sp_cdc_enable_table`), or fix \
+             `capture_instance:` in the export, then re-run. Dropping a table, or disabling CDC \
+             on it, removes its capture instance with every change it held: if the table was \
+             dropped, take it out of the config: the rows it had stay in the destination until \
+             you delete them there; if it is still there, enable CDC again, and the next run says \
+             how to re-baseline the stream."
+        ),
+    )
+}
+
 /// The refusal of a `table:` that names another relation than its capture instance emits.
 fn capture_instance_mismatch(
     export: &str,
@@ -629,19 +648,25 @@ impl MssqlChangeStream {
         }
         let from_lsn = cfg.from_lsn.clone();
 
-        let meta: Option<(String, String)> = rt.block_on(async {
-            let row = client
+        let row = rt.block_on(async {
+            client
                 .query(
                     "SELECT OBJECT_SCHEMA_NAME(source_object_id), \
                             OBJECT_NAME(source_object_id) \
                      FROM cdc.change_tables WHERE capture_instance = @P1",
                     &[&cfg.capture_instance.as_str()],
                 )
-                .await
-                .ok()?
+                .await?
                 .into_row()
                 .await
-                .ok()??;
+        });
+        if matches!(row, Ok(None)) {
+            return Err(capture_instance_absent(
+                &cfg.capture_instance,
+                configured_tables,
+            ));
+        }
+        let meta: Option<(String, String)> = row.ok().flatten().and_then(|row| {
             let s: Option<&str> = row.get(0);
             let t: Option<&str> = row.get(1);
             Some((s?.to_string(), t?.to_string()))
@@ -1274,6 +1299,27 @@ mod tests {
             assert_eq!(read, want, "{ct:?} {name}");
         }
         assert!(!super::reads_as_text(T::Datetime2, "at", None));
+    }
+
+    #[test]
+    fn an_absent_capture_instance_is_refused_by_code_with_what_to_do() {
+        let err = super::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()]);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        assert_eq!(
+            err.to_string(),
+            "sqlserver cdc: capture instance 'dbo_orders' of table `dbo.orders` is not in \
+             `cdc.change_tables`, so no change can be read. Enable CDC on the table \
+             (`sys.sp_cdc_enable_table`), or fix `capture_instance:` in the export, then re-run. \
+             Dropping a table, or disabling CDC on it, removes its capture instance with every \
+             change it held: if the table was dropped, take it out of the config: the rows it had \
+             stay in the destination until you delete them there; if it is still there, enable CDC \
+             again, and the next run says how to re-baseline the stream."
+        );
+        let bare = super::capture_instance_absent("dbo_orders", &[]).to_string();
+        assert!(
+            bare.starts_with("sqlserver cdc: capture instance 'dbo_orders' is not in"),
+            "{bare}"
+        );
     }
 
     #[test]
