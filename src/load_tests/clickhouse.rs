@@ -22,8 +22,8 @@ fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
     assert!(err.is::<crate::load::Refused>(), "{err:#}");
     assert!(
         format!("{err:#}").contains(
-            "also set `cdc.initial: snapshot` (or a `cdc.backfill:`) and `rivet run` again \
-                 before the load — the stream is already anchored"
+            "also set `cdc.initial: snapshot` (or a `cdc.backfill:`) before that run — the \
+             stream is already anchored"
         ),
         "{err:#}"
     );

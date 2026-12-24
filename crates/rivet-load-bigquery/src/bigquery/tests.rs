@@ -1850,6 +1850,15 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
     assert!(chain.contains("Too many partitions"), "{chain}");
 }
 
+/// A table whose name holds the limit does not turn another partition failure into the quota advice.
+#[test]
+fn a_table_named_after_the_partition_limit_is_not_the_quota() {
+    let said =
+        "Cannot query over table 'p.d.events_4000' without a filter over the partition column";
+    let err = augment_partition_limit(test_anyhow!("{said}"));
+    assert_eq!(err.to_string(), said);
+}
+
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.
 #[test]
 fn a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted() {

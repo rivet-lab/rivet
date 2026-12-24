@@ -1107,7 +1107,7 @@ pub(crate) fn run_keyset_parallel(
 
     let anchor_ceiling: Option<String> = ranges.last().and_then(|(_, _, hi, _)| hi.clone());
     let anchor_floor: Option<String> = ranges.first().and_then(|(_, lo, _, _)| lo.clone());
-
+    summary.from_first_key = Some(reads_from_first_key(incremental, anchor_floor.as_deref()));
     let total_ranges = ranges.len();
     let pending: Vec<(usize, Option<String>, Option<String>)> = ranges
         .into_iter()
@@ -1324,6 +1324,11 @@ pub(crate) fn run_keyset_parallel(
     Ok(())
 }
 
+/// Whether a keyset run that starts after `after` reads the table from its first key.
+pub(super) fn reads_from_first_key(incremental: bool, after: Option<&str>) -> bool {
+    !incremental || after.is_none()
+}
+
 /// Did the sampler collapse a requested parallel fan-out to a single range?
 fn fan_out_collapsed(parallel: usize, total_ranges: usize) -> bool {
     parallel > 1 && total_ranges == 1
@@ -1495,7 +1500,7 @@ pub(crate) fn run_keyset(
         } else {
             None
         };
-    summary.cursor_low = last.clone();
+    summary.keyset_starts_after(kp.incremental, last.clone());
 
     if kp.checkpoint
         && let Some(st) = state
@@ -2031,6 +2036,26 @@ mod tests {
         assert_eq!(highest_range_max(vec![s("lo"), None, s("hi")]), s("hi"));
         assert_eq!(highest_range_max(vec![None, None]), None);
         assert_eq!(highest_range_max(vec![]), None);
+    }
+
+    /// Only an incremental run that starts after a stored key leaves the first keys out.
+    #[test]
+    fn a_keyset_run_past_a_stored_key_is_not_whole() {
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        for (incremental, after, whole) in [
+            (false, None, true),
+            (false, Some("7"), true),
+            (true, None, true),
+            (true, Some("7"), false),
+        ] {
+            summary.keyset_starts_after(incremental, after.map(String::from));
+            assert_eq!(
+                summary.from_first_key,
+                Some(whole),
+                "{incremental} {after:?}"
+            );
+            assert_eq!(summary.cursor_low.as_deref(), after);
+        }
     }
 
     #[test]

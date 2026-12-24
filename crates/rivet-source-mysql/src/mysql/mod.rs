@@ -2,6 +2,7 @@
 
 mod arrow_convert;
 pub(crate) mod cdc;
+mod column_charset;
 mod column_grants;
 mod doctor;
 mod engine_types;

@@ -1,0 +1,245 @@
+//! The stop for a warehouse table that is gone while the runs to load hold only what changed since.
+
+use crate::error::Result;
+use crate::load::orchestrate::{is_baseline_leg, is_first_pass};
+use crate::load::plan::{LoadMode, LoadPlan};
+use crate::load::{ObjectKind, TargetLoader, before_write, refused};
+use crate::state::{DeliveredRun, StateStore};
+
+/// A run manifest under its bucket path.
+type Keyed = (String, crate::manifest::RunManifest);
+
+/// The objects a load of one table writes, as the warehouse holds them now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub table: ObjectKind,
+    pub changes: ObjectKind,
+}
+
+/// Whether `m` read the whole table: an incremental run without a lower bound, or a keyset run from the first key.
+fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
+    let from_first_key = m.source.extraction.as_ref().and_then(|e| e.from_first_key);
+    is_first_pass(m) || from_first_key == Some(true)
+}
+
+/// Whether `runs` deliver the whole table again: an incremental run from the start, or a baseline leg of a stream.
+fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
+    match mode {
+        LoadMode::Full => true,
+        LoadMode::Incremental => runs.iter().any(|(_, m)| is_whole_pass(m)),
+        LoadMode::Cdc => runs.iter().any(|(_, m)| is_baseline_leg(m)),
+    }
+}
+
+/// The delivered runs this load does not read again.
+fn not_read_again(delivered: Vec<DeliveredRun>, runs: &[Keyed]) -> Vec<DeliveredRun> {
+    delivered
+        .into_iter()
+        .filter(|d| !runs.iter().any(|(_, m)| m.run_id == d.run_id))
+        .collect()
+}
+
+/// Whether the warehouse lost the rows `earlier` runs delivered; a base is missed only where an export leg built one.
+pub(crate) fn rows_are_gone(base_and_buffer: bool, held: Held, earlier: &[DeliveredRun]) -> bool {
+    let no_table = match held.table {
+        ObjectKind::Absent => true,
+        ObjectKind::View => !base_and_buffer,
+        ObjectKind::Table | ObjectKind::Other => false,
+    };
+    let had_a_base = base_and_buffer && earlier.iter().any(|r| r.export_leg);
+    let no_other_home = had_a_base || held.changes == ObjectKind::Absent;
+    no_table && no_other_home && earlier.iter().any(|r| r.carried_rows)
+}
+
+/// How an export loaded in `mode` delivers its whole table again.
+fn remedy(mode: LoadMode, export: &str) -> String {
+    match mode {
+        LoadMode::Full | LoadMode::Incremental => format!(
+            "run `rivet state reset -c <config> --export {export}`, then `rivet run`, then \
+             `rivet load`"
+        ),
+        LoadMode::Cdc => "set a new `destination.prefix` for this export, not one inside the old \
+             prefix, then `rivet run`, then `rivet load`: the run takes a new baseline where the \
+             export has `cdc.backfill:` or `cdc.initial: snapshot`; a stream without one delivers \
+             only the changes that run and the later ones read"
+            .to_string(),
+    }
+}
+
+/// The refusal text: the missing name, what this load would have left out, and both ways on.
+pub(crate) fn missing_table_refusal(
+    missing: &str,
+    earlier: usize,
+    mode: LoadMode,
+    export: &str,
+) -> String {
+    format!(
+        "`{missing}` does not exist in the warehouse, although {earlier} run(s) of this export \
+         were loaded before and their files are not read again: this load would leave a table \
+         without the rows they delivered. Nothing was written. If the table was renamed or \
+         `load:` names another database by mistake, put that back and load again. To deliver \
+         the whole table again, {}",
+        remedy(mode, export)
+    )
+}
+
+/// The note for a table that is there and holds no row.
+pub(crate) fn emptied_table_note(fqtn: &str, mode: LoadMode, export: &str) -> String {
+    format!(
+        "`{fqtn}` holds no rows, although earlier runs of this export delivered some: this load \
+         adds only what changed since. If the table was not emptied on purpose, {}",
+        remedy(mode, export)
+    )
+}
+
+/// Whether every table the load serves is there and empty.
+fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held) -> bool {
+    let tables: Vec<&str> = [(table, held.table), (changes, held.changes)]
+        .into_iter()
+        .filter(|(_, kind)| *kind == ObjectKind::Table)
+        .map(|(name, _)| name)
+        .collect();
+    !tables.is_empty()
+        && tables
+            .iter()
+            .all(|name| matches!(loader.row_count(name), Ok(0)))
+}
+
+/// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
+pub fn refuse_missing_table(
+    plan: &LoadPlan,
+    state: Option<&StateStore>,
+    loader: &dyn TargetLoader,
+    runs: &[Keyed],
+) -> Result<Option<String>> {
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    if delivers_the_whole_table(plan.mode, runs) {
+        return Ok(None);
+    }
+    let delivered = before_write(state.delivered_runs(&plan.table, &plan.gcs_prefix))?;
+    let earlier = not_read_again(delivered, runs);
+    if !earlier.iter().any(|r| r.carried_rows) {
+        return Ok(None);
+    }
+    let changes = format!("{}__changes", plan.table);
+    let held = Held {
+        table: before_write(loader.object_kind(&plan.table))?,
+        changes: before_write(loader.object_kind(&changes))?,
+    };
+    if seeded!(
+        "load-into-a-missing-table",
+        false,
+        rows_are_gone(plan.layout.compacts(), held, &earlier)
+    ) {
+        let missing = match held.table {
+            ObjectKind::Absent => &plan.table,
+            ObjectKind::Table | ObjectKind::View | ObjectKind::Other => &changes,
+        };
+        return Err(refused(
+            crate::error::codes::LOAD_TARGET_MISSING,
+            missing_table_refusal(
+                &loader.fqtn(missing),
+                earlier.len(),
+                plan.mode,
+                &plan.export_name,
+            ),
+        ));
+    }
+    let emptied = !runs.is_empty() && is_emptied(loader, &plan.table, &changes, held);
+    Ok(
+        emptied
+            .then(|| emptied_table_note(&loader.fqtn(&plan.table), plan.mode, &plan.export_name)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ObjectKind::{Absent, Other, Table, View};
+
+    fn run(export_leg: bool, carried_rows: bool) -> DeliveredRun {
+        DeliveredRun {
+            run_id: "r".into(),
+            export_leg,
+            carried_rows,
+        }
+    }
+
+    /// Every pair of kinds under both layouts: only a missing table, or a view whose log is missing, has lost its rows.
+    #[test]
+    fn rows_are_gone_only_where_no_object_can_hold_them() {
+        let kinds = [Absent, Table, View, Other];
+        let gone = |base_and_buffer: bool| -> Vec<(ObjectKind, ObjectKind)> {
+            let pairs = kinds
+                .iter()
+                .flat_map(|t| kinds.iter().map(move |c| (*t, *c)));
+            pairs
+                .filter(|(table, changes)| {
+                    let held = Held {
+                        table: *table,
+                        changes: *changes,
+                    };
+                    rows_are_gone(base_and_buffer, held, &[run(true, true)])
+                })
+                .collect()
+        };
+        assert_eq!(gone(false), [(Absent, Absent), (View, Absent)]);
+        assert_eq!(
+            gone(true),
+            [
+                (Absent, Absent),
+                (Absent, Table),
+                (Absent, View),
+                (Absent, Other)
+            ]
+        );
+    }
+
+    /// Runs that carried no row lose nothing, and a base is not missed where only a change stream was ever loaded.
+    #[test]
+    fn a_table_is_not_missed_when_nothing_could_have_been_in_it() {
+        let held = Held {
+            table: Absent,
+            changes: Absent,
+        };
+        for (base_and_buffer, earlier, gone) in [
+            (false, vec![], false),
+            (false, vec![run(true, false)], false),
+            (false, vec![run(false, true)], true),
+            (true, vec![run(true, false)], false),
+            (true, vec![run(false, true)], true),
+            (true, vec![run(true, false), run(false, true)], true),
+        ] {
+            assert_eq!(
+                rows_are_gone(base_and_buffer, held, &earlier),
+                gone,
+                "base_and_buffer={base_and_buffer} {earlier:?}"
+            );
+        }
+    }
+
+    /// The refusal and the note name the object, and the way to deliver the whole table again that fits the mode.
+    #[test]
+    fn the_texts_name_the_object_and_the_remedy_of_the_mode() {
+        let batch = "run `rivet state reset -c <config> --export orders`, then `rivet run`, then \
+                     `rivet load`";
+        let stream = "set a new `destination.prefix` for this export, not one inside the old prefix, then `rivet run`";
+        for (mode, remedy) in [(LoadMode::Incremental, batch), (LoadMode::Cdc, stream)] {
+            let refusal = missing_table_refusal("db.orders", 2, mode, "orders");
+            assert!(
+                refusal
+                    .starts_with("`db.orders` does not exist in the warehouse, although 2 run(s)")
+                    && refusal.contains("Nothing was written")
+                    && refusal.contains(remedy),
+                "{refusal}"
+            );
+            let note = emptied_table_note("db.orders", mode, "orders");
+            assert!(
+                note.starts_with("`db.orders` holds no rows") && note.contains(remedy),
+                "{note}"
+            );
+        }
+    }
+}

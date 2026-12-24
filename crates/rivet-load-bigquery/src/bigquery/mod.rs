@@ -967,7 +967,7 @@ const MAX_LABEL_LEN: usize = 63;
 pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
     let s = e.to_string().to_lowercase();
     if s.contains("partition")
-        && (s.contains("4000") || s.contains("quota") || s.contains("exceed"))
+        && (crate::error::states_code(&s, "4000") || s.contains("quota") || s.contains("exceed"))
     {
         return e.context(
             "BigQuery caps a single load/query job at 4,000 modified partitions — split the \

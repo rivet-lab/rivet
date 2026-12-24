@@ -794,6 +794,7 @@ fn column_cells(
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
+    let grades = cells.grades_text(dt, declared);
     let cut = declared
         && matches!(
             dt,
@@ -802,6 +803,7 @@ fn column_cells(
     if !cut
         && fix.is_none()
         && iso.is_none()
+        && !grades
         && !value::prints_stamp_text(cells, &m.source_native_type, dt)
     {
         return Ok(None);
@@ -818,11 +820,16 @@ fn column_cells(
                         }
                         None => v.clone(),
                     };
-                    Ok(match iso {
+                    let cell = match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
                         None if cut => cut_to_micros(fixed),
                         None => value::stamp_text(cells, dt, fixed),
-                    })
+                    };
+                    if grades {
+                        value::utf8_cell(row, cell)
+                    } else {
+                        Ok(cell)
+                    }
                 })
                 .transpose()
         })
@@ -1120,6 +1127,7 @@ fn build_manifest(
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: None,
+                from_first_key: None,
             }),
             engine: engine.label().to_string(),
             schema: None,

@@ -1,0 +1,720 @@
+//! `rivet load` of an export that delivers only what changed, over a warehouse that no longer holds its table: dropped, looked for in another database, or emptied.
+
+use crate::common::*;
+use crate::live_load_missing_part::{Pipeline, into_a_new_prefix};
+use rivet::config::SourceType;
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+const BUCKET: &str = "rivet-qa-load-tables";
+const MISSING: Refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+/// Rows each round finds new at the source.
+const ROUND: i64 = 20;
+
+/// Where an export reads its rows from, and how it is told to deliver the whole table again.
+enum Feed {
+    Batch(SqlEngine, Rig),
+    Resume(MongoTest, Rig),
+    Stream(CdcScenario),
+}
+
+/// The files the runs of a batch export staged, by object name.
+type Files = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
+
+/// One export into ClickHouse whose later runs carry only what changed.
+struct Served {
+    w: Warehouse,
+    feed: Feed,
+    table: String,
+    last: i64,
+    /// Whether the export reads by key pages, so a run can stop between two of them.
+    paged: bool,
+    /// Whether that stop is walked for this export.
+    stoppable: bool,
+    /// Whether the next run stops after its first page and is run again.
+    stops_once: bool,
+    files: Files,
+    _source: Option<Box<dyn Any>>,
+}
+
+impl Served {
+    /// An `incremental` export of `kind`.
+    fn incremental_export(kind: SourceType) -> Option<Served> {
+        Served::batch_export(kind, |e, rig| Pipeline::Incremental.stage(e, rig))
+    }
+
+    /// A `keyset_incremental` export of `kind` in pages of half a round, read by `parallel` workers.
+    fn keyset_export(kind: SourceType, parallel: &str) -> Option<Served> {
+        let lines = [
+            "chunk_by_key: id",
+            "chunk_size: 10",
+            "chunk_checkpoint: true",
+            "keyset_incremental: true",
+            parallel,
+        ];
+        let mut served = Served::batch_export(kind, |e, rig| e.staged(rig, "chunked", &lines))?;
+        served.paged = true;
+        served.stoppable = parallel == "parallel: 1";
+        Some(served)
+    }
+
+    /// A batch export of `kind` staged by `stage`.
+    fn batch_export(kind: SourceType, stage: impl FnOnce(SqlEngine, Rig) -> Rig) -> Option<Served> {
+        WarehouseKind::ClickHouse.needs_source::<()>(kind);
+        ensure_gcs_bucket(BUCKET);
+        let e = match LiveSource::of(kind) {
+            LiveSource::Sql(e) => e,
+            LiveSource::Mongo => panic!("a MongoDB batch export is fed by `Served::resume_export`"),
+        };
+        let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
+        let (table, source) = e.range_table("gonetab");
+        let rig = w.shape(stage(e, e.rig(&table)), key_of(e));
+        Some(Served::of_feed(w, Feed::Batch(e, rig), table, Some(source)))
+    }
+
+    /// A MongoDB `resume: true` export, which reads only the documents past its last `_id`.
+    fn resume_export() -> Option<Served> {
+        WarehouseKind::ClickHouse.needs_source::<()>(SourceType::Mongo);
+        ensure_gcs_bucket(BUCKET);
+        let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
+        let (db, coll) = (unique_name("gonetab"), unique_name("gonetab"));
+        let url = mongo_url(SourceType::Mongo, &db);
+        let source = MongoCollection {
+            db: MongoTest::connect_url(&url, &db),
+            name: coll.clone(),
+        };
+        let rig = Rig::mongo_batch(&coll)
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true");
+        let rig = w.shape(rig, "_id");
+        let feed = Feed::Resume(MongoTest::connect_url(&url, &db), rig);
+        let mut served = Served::of_feed(w, feed, coll, Some(Box::new(source)));
+        served.paged = true;
+        served.stoppable = true;
+        Some(served)
+    }
+
+    /// A change stream of `kind` with its baseline.
+    fn stream_export(kind: SourceType) -> Option<Served> {
+        WarehouseKind::ClickHouse.needs_stream::<()>(kind);
+        ensure_gcs_bucket(BUCKET);
+        let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
+        let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+        let scn = CdcScenario::seeded(kind, "gonetab", ROUND, &shape);
+        let table = scn.table.clone();
+        let mut served = Served::of_feed(w, Feed::Stream(scn), table, None);
+        served.last = ROUND;
+        Some(served)
+    }
+
+    /// The export of `feed`, staged under a prefix of its own.
+    fn of_feed(w: Warehouse, feed: Feed, table: String, source: Option<Box<dyn Any>>) -> Served {
+        let mut served = Served {
+            w,
+            feed,
+            table,
+            last: 0,
+            paged: false,
+            stoppable: false,
+            stops_once: false,
+            files: Files::default(),
+            _source: source,
+        };
+        served
+            .export_rig_mut()
+            .rebuilt(|r| r.dest_gcs(BUCKET, &unique_name("gonetab"), FAKE_GCS_ENDPOINT));
+        served.load_home();
+        served
+    }
+
+    fn export_rig(&self) -> &Rig {
+        match &self.feed {
+            Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
+            Feed::Stream(scn) => &scn.rig,
+        }
+    }
+
+    fn export_rig_mut(&mut self) -> &mut Rig {
+        match &mut self.feed {
+            Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
+            Feed::Stream(scn) => &mut scn.rig,
+        }
+    }
+
+    /// Add one round of rows at the source and export them; the first round of a paged export is one row, so the table's first key is also where that run ends.
+    fn export_a_round(&mut self) {
+        let rows = match self.paged && self.last == 0 {
+            true => 1,
+            false => ROUND,
+        };
+        let ids = self.last + 1..=self.last + rows;
+        self.last += rows;
+        match &mut self.feed {
+            Feed::Batch(e, _) => e.insert(&self.table, ids, 10, Some(1)),
+            Feed::Resume(m, _) => m.append_objectid(&self.table, rows),
+            Feed::Stream(scn) => {
+                ids.for_each(|id| scn.insert(id));
+                scn.settle();
+            }
+        }
+        match self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => {
+                let stops = std::mem::take(&mut self.stops_once);
+                run_beside(&self.files, self.export_rig(), stops);
+            }
+            Feed::Stream(_) => self.export_rig().run_ok(),
+        }
+    }
+
+    /// The keys the source holds, sorted.
+    fn source_keys(&mut self) -> Vec<String> {
+        match &mut self.feed {
+            Feed::Batch(..) => (1..=self.last).map(|k| k.to_string()).collect(),
+            Feed::Resume(m, _) => m.ids(&self.table),
+            Feed::Stream(scn) => {
+                let pairs = scn.id_v_pairs().into_iter();
+                pairs.map(|(k, _)| k.to_string()).collect()
+            }
+        }
+    }
+
+    /// The key column ClickHouse holds.
+    fn key_column(&self) -> &'static str {
+        match &self.feed {
+            Feed::Batch(e, _) => key_of(*e),
+            Feed::Resume(..) => "_id",
+            Feed::Stream(scn) => scn.pk(),
+        }
+    }
+
+    /// The keys the database `db` serves from the table, sorted, a key served twice standing twice.
+    fn served_by(&self, db: &str) -> Vec<String> {
+        let key = self.key_column();
+        let filter = match &self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => "",
+            Feed::Stream(_) => "WHERE NOT __is_deleted",
+        };
+        clickhouse_run_sql_json(&format!(
+            "SELECT toString({key}) AS k FROM {db}.{} {filter} ORDER BY length(k), k",
+            self.table
+        ))
+        .iter()
+        .map(|r| r["k"].as_str().expect("a key").to_string())
+        .collect()
+    }
+
+    /// Two rounds loaded into the cell's own database, each load removing the files it read.
+    fn two_rounds_loaded(&mut self) {
+        match self.last {
+            0 => self.export_a_round(),
+            _ => self.export_rig().run_ok(),
+        }
+        self.w.load(self.export_rig());
+        self.export_a_round();
+        self.w.load(self.export_rig());
+        let db = self.w.database().to_string();
+        assert_eq!(self.served_by(&db), self.source_keys(), "two loaded rounds");
+        let staged = self.export_rig().fake_gcs_destination_names();
+        let parts = staged.iter().filter(|n| n.ends_with(".parquet")).count();
+        assert_eq!(parts, 0, "`cleanup_source` leaves no part: {staged:?}");
+    }
+
+    /// Point the export's `load:` at the database of `w`.
+    fn load_into(&mut self, w: &Warehouse) {
+        let key = self.key_column();
+        aim(self.export_rig_mut(), w, key);
+    }
+
+    /// Point the export's `load:` back at the cell's own database.
+    fn load_home(&mut self) {
+        let key = self.key_column();
+        let rig = match &mut self.feed {
+            Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
+            Feed::Stream(scn) => &mut scn.rig,
+        };
+        aim(rig, &self.w, key);
+    }
+
+    /// Delete the rows up to key `last` at the source.
+    fn delete_at_the_source(&mut self, last: i64) {
+        match &mut self.feed {
+            Feed::Batch(e, _) => {
+                let key = key_of(*e);
+                e.exec(&format!("DELETE FROM {} WHERE {key} <= {last}", self.table));
+            }
+            Feed::Resume(m, _) => {
+                let ids = m.ids(&self.table);
+                for id in ids.iter().take(usize::try_from(last).expect("a count")) {
+                    let id = mongodb::bson::oid::ObjectId::parse_str(id).expect("an ObjectId");
+                    m.delete_bson_id(&self.table, id.into());
+                }
+            }
+            Feed::Stream(scn) => {
+                (1..=last).for_each(|id| scn.delete(id));
+                scn.settle();
+            }
+        }
+    }
+
+    /// A load into `db`, which lacks the table: refused, and nothing is created.
+    fn a_load_is_refused(&self, db: &str) {
+        let out = self.export_rig().load_args_env(&[], &self.w.load_envs());
+        assert_refused(&out, MISSING);
+        assert_eq!(tables_of(db), Vec::<String>::new(), "a refusal makes none");
+    }
+
+    /// With one more round exported, `db` lacks the table: two loads refuse and create nothing, one more run changes nothing, and the printed way to deliver the whole table again does, for the next round too.
+    fn a_new_round_is_refused_and_walked_out(&mut self, db: &str) {
+        self.export_a_round();
+        let (sentence, resets) = match &self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => ("run `rivet state reset -c <config>", true),
+            Feed::Stream(_) => ("set a new `destination.prefix` for this export", false),
+        };
+        let envs = self.w.load_envs();
+        let files = Rc::clone(&self.files);
+        let (nothing, before) = (Vec::<String>::new(), || tables_of(db));
+        self.export_rig_mut().refuses_twice_and_walks_out(
+            &["load"],
+            &envs,
+            MISSING,
+            vec![
+                Remedy::wrong("runs the export again", Then::Refuses(MISSING), |r| {
+                    assert_eq!(before(), nothing, "two refused loads create no table");
+                    match resets {
+                        true => run_beside(&files, r, false),
+                        false => r.run_ok(),
+                    }
+                }),
+                Remedy::new(sentence, Then::DeliversTheSource, |r| {
+                    assert_eq!(before(), nothing, "no refused load creates a table");
+                    match resets {
+                        true => {
+                            let out = r.cli(&["state", "reset", "--export", r.export_name()]);
+                            assert!(out.status.success(), "state reset: {out:?}");
+                            run_beside(&files, r, false);
+                        }
+                        false => {
+                            into_a_new_prefix(r);
+                            r.run_ok();
+                        }
+                    }
+                })
+                .in_place(),
+            ],
+        );
+        assert_eq!(self.served_by(db), self.source_keys(), "the remedy's load");
+        self.export_a_round();
+        self.w.load(self.export_rig());
+        assert_eq!(self.served_by(db), self.source_keys(), "the round after it");
+        self.w.load(self.export_rig());
+        assert_eq!(
+            self.served_by(db),
+            self.source_keys(),
+            "an idle load after that"
+        );
+    }
+}
+
+/// Run `rig` with every file its earlier runs staged there while the oracle grades it: a cleaned-up file is put back for the run and gone after it. With `stops`, a run stopped after its first page comes before it.
+fn run_beside(files: &Files, rig: &Rig, stops: bool) {
+    let (bucket, prefix) = rig.fake_gcs_destination();
+    let there = fake_gcs_names(bucket, &prefix);
+    let mut files = files.borrow_mut();
+    let gone: Vec<&String> = files.keys().filter(|n| !there.contains(n)).collect();
+    for name in &gone {
+        fake_gcs_put(bucket, name, &files[*name]);
+    }
+    if stops {
+        let out = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:1");
+        assert!(!out.status.success(), "the injected panic stops the run");
+    }
+    rig.run_ok();
+    for name in gone {
+        assert_eq!(fake_gcs_delete_prefix(bucket, name), 1, "{name}");
+    }
+    let mut staged = fake_gcs_names(bucket, &prefix);
+    staged.retain(|n| !n.ends_with("/manifest.json") && !n.ends_with("/_SUCCESS"));
+    files.extend(
+        staged
+            .into_iter()
+            .map(|n| (n.clone(), fake_gcs_bytes(bucket, &n))),
+    );
+}
+
+/// Point `rig`'s `load:` at the database of `w`, with `cleanup_source: true` as `rivet init` writes it.
+fn aim(rig: &mut Rig, w: &Warehouse, key: &str) {
+    let line = w.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), key);
+    rig.replace_top_line("load:", &line.replace(" }", ", cleanup_source: true }"));
+}
+
+/// The key column ClickHouse holds for a batch export of `e`.
+fn key_of(e: SqlEngine) -> &'static str {
+    match e.folds_upper() {
+        true => "ID",
+        false => "id",
+    }
+}
+
+/// Every table and view of the ClickHouse database `db`.
+fn tables_of(db: &str) -> Vec<String> {
+    clickhouse_run_sql_json(&format!(
+        "SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name"
+    ))
+    .iter()
+    .map(|r| r["name"].as_str().expect("a name").to_string())
+    .collect()
+}
+
+/// The export's table and change log are dropped in the warehouse.
+fn a_dropped_table_stops_the_load(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    s.two_rounds_loaded();
+    let db = s.w.database().to_string();
+    for verb in ["DROP", "CREATE"] {
+        clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
+    }
+    s.a_load_is_refused(&db);
+    s.stops_once = s.stoppable;
+    s.a_new_round_is_refused_and_walked_out(&db);
+}
+
+/// `load.database` names another database: the loads there are refused, and with the first one put back the load delivers the source.
+fn another_database_stops_the_load(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    let Some(other) = Warehouse::of(WarehouseKind::ClickHouse, "gonetab") else {
+        return;
+    };
+    let home = s.w.database().to_string();
+    s.two_rounds_loaded();
+    s.load_into(&other);
+    s.a_load_is_refused(other.database());
+
+    s.load_home();
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&home), s.source_keys(), "the database put back");
+
+    s.load_into(&other);
+    s.a_new_round_is_refused_and_walked_out(other.database());
+}
+
+/// The table is there and holds no row, and the source no longer has the earlier rows: the load adds the new round and warns that the earlier rows are not in it.
+fn an_emptied_table_is_loaded_with_a_warning(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    s.two_rounds_loaded();
+    let (db, earlier) = (s.w.database().to_string(), s.last);
+    clickhouse_run_sql_json(&format!("TRUNCATE TABLE {db}.{}__changes", s.table));
+    if matches!(s.feed, Feed::Stream(_)) {
+        s.delete_at_the_source(earlier);
+        s.export_a_round();
+    } else {
+        s.export_a_round();
+        s.delete_at_the_source(earlier);
+    }
+    let warning = "holds no rows, although earlier runs of this export delivered some";
+    let said = s.w.load(s.export_rig());
+    assert!(said.contains(warning), "the load warns:\n{said}");
+    let newer: Vec<String> = match &s.feed {
+        Feed::Resume(m, _) => m.ids(&s.table),
+        Feed::Batch(..) | Feed::Stream(_) => {
+            (earlier + 1..=s.last).map(|k| k.to_string()).collect()
+        }
+    };
+    assert_eq!(i64::try_from(newer.len()), Ok(ROUND), "one round");
+    assert_eq!(s.served_by(&db), newer, "the new round, and only it");
+    let said = s.w.load(s.export_rig());
+    assert!(!said.contains(warning), "a table with rows:\n{said}");
+}
+
+/// An incremental export whose table was dropped.
+fn an_incremental_load_over_a_dropped_table(kind: SourceType) {
+    a_dropped_table_stops_the_load(Served::incremental_export(kind));
+}
+
+/// A `keyset_incremental` export whose table was dropped and whose next run stopped after a page and was resumed.
+fn a_keyset_incremental_load_over_a_dropped_table(kind: SourceType) {
+    a_dropped_table_stops_the_load(Served::keyset_export(kind, "parallel: 1"));
+}
+
+/// A `keyset_incremental` export read by several workers whose table was dropped.
+fn a_parallel_keyset_load_over_a_dropped_table(kind: SourceType) {
+    a_dropped_table_stops_the_load(Served::keyset_export(kind, "parallel: 3"));
+}
+
+/// A change stream whose table was dropped.
+fn a_stream_load_over_a_dropped_table(kind: SourceType) {
+    a_dropped_table_stops_the_load(Served::stream_export(kind));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_over_a_dropped_table() {
+    a_dropped_table_stops_the_load(Served::resume_export());
+}
+
+/// An incremental export loaded into another database.
+fn an_incremental_load_into_another_database(kind: SourceType) {
+    another_database_stops_the_load(Served::incremental_export(kind));
+}
+
+/// A change stream loaded into another database.
+fn a_stream_load_into_another_database(kind: SourceType) {
+    another_database_stops_the_load(Served::stream_export(kind));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_into_another_database() {
+    another_database_stops_the_load(Served::resume_export());
+}
+
+/// An incremental export whose table was emptied.
+fn an_incremental_load_over_an_emptied_table(kind: SourceType) {
+    an_emptied_table_is_loaded_with_a_warning(Served::incremental_export(kind));
+}
+
+/// A change stream whose table was emptied.
+fn a_stream_load_over_an_emptied_table(kind: SourceType) {
+    an_emptied_table_is_loaded_with_a_warning(Served::stream_export(kind));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_over_an_emptied_table() {
+    an_emptied_table_is_loaded_with_a_warning(Served::resume_export());
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_over_a_dropped_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_over_a_dropped_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_over_a_dropped_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_over_a_dropped_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_over_a_dropped_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_incremental_load_over_a_dropped_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_over_a_dropped_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_incremental_load_over_a_dropped_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_over_a_dropped_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_incremental_load_over_a_dropped_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_over_a_dropped_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_incremental_load_over_a_dropped_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_a_dropped_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_parallel_keyset_load_over_a_dropped_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_a_dropped_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_parallel_keyset_load_over_a_dropped_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_a_dropped_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_parallel_keyset_load_over_a_dropped_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_a_dropped_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_parallel_keyset_load_over_a_dropped_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_over_a_dropped_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_over_a_dropped_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_over_a_dropped_table(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_over_a_dropped_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_another_database_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_into_another_database(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_another_database_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_into_another_database(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_another_database_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_into_another_database(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_another_database_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_into_another_database(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_another_database_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_into_another_database(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_another_database_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_into_another_database(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_another_database_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_into_another_database(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_another_database_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_into_another_database(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_emptied_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_over_an_emptied_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_emptied_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_over_an_emptied_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_emptied_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_over_an_emptied_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_emptied_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_over_an_emptied_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_emptied_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_over_an_emptied_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_emptied_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_over_an_emptied_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_emptied_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_over_an_emptied_table(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_emptied_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_over_an_emptied_table(SourceType::Mongo)
+}
+
+// @generated end

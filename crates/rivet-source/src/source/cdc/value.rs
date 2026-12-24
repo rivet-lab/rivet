@@ -1446,6 +1446,8 @@ pub struct CellRules {
     pub reprints: fn(&str) -> bool,
     /// The cell a text column stores for a wire value.
     pub text: fn(RivetValue) -> RivetValue,
+    /// Whether a column declared text refuses bytes that are not UTF-8, as the engine's batch export does.
+    pub text_is_utf8: bool,
 }
 
 impl CellRules {
@@ -1454,7 +1456,32 @@ impl CellRules {
         fix: |_| None,
         reprints: |_| false,
         text: |v| v,
+        text_is_utf8: false,
     };
+
+    /// Whether a cell of a column of `dt` is refused when it is not UTF-8.
+    pub fn grades_text(&self, dt: &DataType, declared: bool) -> bool {
+        self.text_is_utf8
+            && declared
+            && is_text(dt)
+            && seeded!("mysql-cdc-bytes-under-text-delivered", false, true)
+    }
+}
+
+/// `v`, or the refusal of bytes no text column can carry.
+pub fn utf8_cell(row: usize, v: RivetValue) -> Result<RivetValue, CellRefusal> {
+    if let RivetValue::Bytes(b) = &v
+        && std::str::from_utf8(b).is_err()
+    {
+        return Err(CellRefusal::refused(
+            row,
+            &v,
+            FixRefusal::by_value(
+                "is not valid UTF-8, which a text column cannot carry: declare the column `binary` to deliver its bytes",
+            ),
+        ));
+    }
+    Ok(v)
 }
 
 /// Whether a column of `dt` holds text.
@@ -1510,6 +1537,24 @@ fn render_str(v: &RivetValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cell of a column declared text is refused by value when it is not UTF-8, and only on an engine whose batch export refuses it.
+    #[test]
+    fn a_text_cell_that_is_not_utf8_is_refused_by_value() {
+        let strict = CellRules {
+            text_is_utf8: true,
+            ..CellRules::AS_READ
+        };
+        assert!(strict.grades_text(&DataType::Utf8, true));
+        assert!(!strict.grades_text(&DataType::Utf8, false));
+        assert!(!strict.grades_text(&DataType::Binary, true));
+        assert!(!CellRules::AS_READ.grades_text(&DataType::Utf8, true));
+        let good = RivetValue::Bytes("\u{e9}".into());
+        assert_eq!(utf8_cell(0, good.clone()), Ok(good));
+        assert_eq!(utf8_cell(0, RivetValue::Null), Ok(RivetValue::Null));
+        let refused = utf8_cell(3, RivetValue::Bytes(vec![0xE9])).unwrap_err();
+        assert!(refused.by_value && refused.row == 3, "{refused:?}");
+    }
 
     /// A refusal prints the reason it was worded with.
     #[test]
