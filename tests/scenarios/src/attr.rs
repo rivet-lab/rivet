@@ -6313,7 +6313,7 @@ define_scenarios! {
     ContractReplicatedDatabaseFull => {
         matrix: OperatorContract,
         id: "replicated_database__full",
-        what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source",
+        what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source, and a table there that keeps its rows on one server, as an earlier rivet created it, is replaced by the next load",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_full_load_into_a_replicated_database", stem: "a_full_load_into_a_replicated_database" }),

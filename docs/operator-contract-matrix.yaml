@@ -585,7 +585,7 @@ scenarios:
     mongo: { test: a_load_serves_every_row_of_equal_parts_mongo }
 
   - id: replicated_database__full
-    what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source, and a table there that keeps its rows on one server, as an earlier rivet created it, is replaced by the next load"
     needs: [mode_full]
     postgres: { test: a_full_load_into_a_replicated_database_postgres }
     mysql: { test: a_full_load_into_a_replicated_database_mysql }

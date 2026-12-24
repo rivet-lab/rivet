@@ -85,12 +85,11 @@ impl Replicated {
 }
 
 /// Two rounds of an export into a replicated database are served by both replicas.
-fn both_replicas_serve(served: Option<Served>) {
-    let Some(mut r) = Replicated::of(served) else {
-        return;
-    };
+fn both_replicas_serve(served: Option<Served>) -> Option<Replicated> {
+    let mut r = Replicated::of(served)?;
     r.s.two_rounds_loaded();
     r.both_serve_the_source("two rounds");
+    Some(r)
 }
 
 /// A change log that keeps its rows on one replica is refused with nothing written, and the printed remedy delivers the source to both.
@@ -152,9 +151,15 @@ fn full_export(kind: SourceType) -> Option<Served> {
     }
 }
 
-/// A `full` export whose target database has two replicas.
+/// A `full` export whose target database has two replicas; a table that keeps its rows on one of them is replaced by the next load.
 fn a_full_load_into_a_replicated_database(kind: SourceType) {
-    both_replicas_serve(full_export(kind));
+    let Some(mut r) = both_replicas_serve(full_export(kind)) else {
+        return;
+    };
+    r.keep_on_one_replica(&r.s.table);
+    r.s.export_a_round();
+    r.s.w.load(r.s.export_rig());
+    r.both_serve_the_source("the load over a table on one replica");
 }
 
 /// An incremental export whose target database has two replicas.
