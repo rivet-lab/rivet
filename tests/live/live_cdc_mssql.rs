@@ -794,7 +794,7 @@ fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
         (true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
     ] {
         let mut other = CdcScenario::mssql("cdc_switch_o", COLS);
-        let mut s = CdcScenario::mssql("cdc_switch", COLS);
+        let mut s = CdcScenario::mssql_with("cdc_switch", COLS, |r, _| r.duckdb_oracle());
         s.rig.run_ok();
         if into_captured {
             other.insert(50);
@@ -830,6 +830,9 @@ fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
             said.contains(&switch),
             "the refusal quotes `{switch}`:\n{said}"
         );
+        let held = mssql_query_i64_on(1434, &format!("SELECT COUNT(*) FROM dbo.{}", s.table));
+        s.rig
+            .assert_complete("id", held, "the re-baseline after the SWITCH");
     }
 }
 

@@ -784,7 +784,10 @@ fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_says_when_it_may_not_look_for_a_switch() {
     let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
-    let mut s = CdcScenario::mssql("cdc_swdeny", "id INT PRIMARY KEY, v INT");
+    let mut s = CdcScenario::mssql_with("cdc_swdeny", "id INT PRIMARY KEY, v INT", |r, _| {
+        r.duckdb_oracle()
+    });
+    s.rig.run_ok();
     let login = GrantLogin::whole_table(&s.table);
     mssql_cdc_exec(&format!("DENY SELECT ON cdc.ddl_history TO [{}]", login.0));
     s.rig = s.rig.source_url(&login.url());
@@ -800,5 +803,6 @@ fn mssql_cdc_says_when_it_may_not_look_for_a_switch() {
             "{said}"
         );
     }
-    assert_eq!(cdc_id_ops(&s.rig.out_dir()).len(), 2);
+    s.rig
+        .assert_complete("id", 2, "the stream without the SWITCH check");
 }
