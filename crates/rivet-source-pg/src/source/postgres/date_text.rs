@@ -19,3 +19,22 @@ pub(super) fn signed_year(text: &str) -> std::borrow::Cow<'_, str> {
         _ => text.into(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::signed_year;
+
+    /// Only a `BC` year or one of more than four digits is rewritten.
+    #[test]
+    fn a_year_of_four_digits_is_unchanged() {
+        for (text, want) in [
+            ("2024-02-29", "2024-02-29"),
+            ("infinity", "infinity"),
+            ("0001-12-31 BC", "+0000-12-31"),
+            ("0044-03-15 BC", "-0043-03-15"),
+            ("12024-02-29", "+12024-02-29"),
+        ] {
+            assert_eq!(signed_year(text), want, "{text}");
+        }
+    }
+}
