@@ -175,6 +175,7 @@ fn every_apply_form_partitions_like_run(kind: SourceType) {
     assert_apply_partitions(&*rig_of, col, &[]);
     assert_apply_partitions(&*rig_of, col, &["--pool", "2"]);
     assert_apply_partitions(&*rig_of, col, &["--parallel-export-processes"]);
+    a_renamed_partitioned_export_is_refused_until_the_old_name_is_back(kind);
 }
 
 /// The PostgreSQL partition fixture.
@@ -258,14 +259,16 @@ fn oracle_partition_fixture() -> OracleTable {
 }
 
 /// A `partition_by` export that keeps a cursor per partition, renamed: every run is refused with RIVET_STATE_EXPORT_RENAMED before a part is written, and the old name put back delivers no row twice.
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_renamed_partitioned_export_is_refused_until_the_old_name_is_back_postgres() {
-    let _pg = needs::<Postgres>();
-    let (rig_of, col) = partition_fixture(SourceType::Postgres);
+fn a_renamed_partitioned_export_is_refused_until_the_old_name_is_back(kind: SourceType) {
+    let (rig_of, col) = partition_fixture(kind);
     let root = tempfile::tempdir().unwrap();
-    let rig = partitioned(rig_of().mode("incremental"), col, root.path())
-        .export_line("cursor_column: id");
+    let rig = partitioned(rig_of().mode("incremental"), col, root.path()).export_line(
+        if kind == SourceType::Oracle {
+            "cursor_column: ID"
+        } else {
+            "cursor_column: id"
+        },
+    );
     let delivered = || -> usize {
         let dirs = std::fs::read_dir(root.path()).expect("destination root");
         dirs.flatten().map(|d| part_ids(&d.path()).len()).sum()

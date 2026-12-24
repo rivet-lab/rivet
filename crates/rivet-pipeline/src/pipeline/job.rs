@@ -1315,8 +1315,7 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    config: Option<&Config>,
-    force: bool,
+    tail: &TailPolicy<'_>,
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1328,10 +1327,10 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
-    if let Some(config) = config {
+    if let Some(config) = tail.config {
         super::renamed::refuse_renamed_export(config, state, progress.key())?;
     }
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     seeded!(
         "cursor-past-manifest-continued",
         (),
@@ -1431,14 +1430,13 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) =
-        match claim_export_run(state, plan, tail.config, tail.force) {
-            Ok(claim) => claim,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&plan.export_name, &e);
-                return (Err(e), summary);
-            }
-        };
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
+        Ok(claim) => claim,
+        Err(e) => {
+            let summary = synthetic_failed_summary(&plan.export_name, &e);
+            return (Err(e), summary);
+        }
+    };
     let plan = recovered.as_ref().unwrap_or(plan);
     let start = std::time::Instant::now();
     let rss_before = crate::resource::get_rss_mb();
@@ -1960,13 +1958,12 @@ pub fn run_export_job_inner(
         })
         .map(|d| (d.rule.to_string(), d.message.clone()))
         .collect();
-    let family = export.family();
     execute_resolved_plan(
         &plan,
         state,
         TailPolicy {
             kind: "export",
-            family: &family,
+            family: &export.family(),
             config_path,
             config: Some(config),
             runner_config_path: config_path,

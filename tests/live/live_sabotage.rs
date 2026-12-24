@@ -2262,6 +2262,7 @@ fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
     assert_refused(&rig.run(), refused);
     state(&rig, "accept", &renamed);
     rig.run_ok();
+    plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
 }
 
 /// RIVET_STATE_CURSOR_DESTINATION_MISMATCH across stores: an incremental export that delivered to a local directory, then its destination is an S3 bucket; `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket.
@@ -4109,10 +4110,9 @@ fn plan_and_apply_under_another_host_spelling_are_refused_postgres() {
 }
 
 /// The sibling entry points: `rivet plan` and `rivet apply` of a plan sealed before the old name ran are refused with RIVET_STATE_EXPORT_RENAMED under a new export name, write nothing, and a plan sealed after `state accept` applies.
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted_postgres() {
-    let engine = SqlEngine::Pg;
+fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(
+    engine: SqlEngine,
+) {
     let (table, _guard) = seeded(engine, "sab_rename_plan");
     let rig = Shape::Incremental
         .staged(engine, engine.rig(&table))
