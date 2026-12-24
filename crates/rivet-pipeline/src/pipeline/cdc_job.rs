@@ -558,19 +558,18 @@ fn mark_an_unmarked_baseline(
     })
 }
 
-/// Whether the baseline of `target` is recorded or marked; one recorded without its marker gets it written.
+/// Whether the baseline of `target` is recorded or `marked`; one recorded without its marker gets it written.
 fn baseline_taken(
     state: &StateStore,
     export: &ExportConfig,
     target: &SnapshotTarget,
+    marked: bool,
 ) -> Result<bool> {
-    let dest = crate::destination::create_destination(&target.dcfg)?;
     let recorded = seeded!(
         "bucket-cleanup-retakes-the-baseline",
         false,
         state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
     );
-    let marked = dest.head("_SUCCESS")?.is_some();
     if recorded && !marked {
         mark_an_unmarked_baseline(state, export, target)?;
     }
@@ -604,7 +603,9 @@ pub fn initial_snapshot_pending(
     let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
-        done_flags.push(baseline_taken(state, export, target)?);
+        let dest = crate::destination::create_destination(&target.dcfg)?;
+        let marked = dest.head("_SUCCESS")?.is_some();
+        done_flags.push(baseline_taken(state, export, target, marked)?);
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();
@@ -1099,7 +1100,7 @@ mod tests {
             let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
             let bytes = serde_json::to_vec(&m).unwrap();
             std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
-            assert!(super::baseline_taken(&state, &export, &target).unwrap());
+            assert!(super::baseline_taken(&state, &export, &target, false).unwrap());
             std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
             assert_eq!(
                 state
@@ -1125,7 +1126,7 @@ mod tests {
             dcfg,
         };
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        assert!(!super::baseline_taken(&state, &export, &target).unwrap());
+        assert!(!super::baseline_taken(&state, &export, &target, false).unwrap());
         let uri = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
         state
             .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
@@ -1146,7 +1147,7 @@ mod tests {
         let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
         std::fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         std::fs::write(snap.join("_SUCCESS"), "held").unwrap();
-        assert!(super::baseline_taken(&state, &export, &target).unwrap());
+        assert!(super::baseline_taken(&state, &export, &target, true).unwrap());
         assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
     }
 

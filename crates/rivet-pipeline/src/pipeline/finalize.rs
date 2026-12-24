@@ -2295,7 +2295,7 @@ pub(crate) mod tests {
         let bytes = serde_json::to_vec(&split_unit_success("r1", "orders")).unwrap();
         std::fs::write(dir.path().join("manifest.json"), &bytes).unwrap();
 
-        note_an_unmarked_prefix(&state, &cfg, &anyhow::Error::msg("another stop"));
+        note_an_unmarked_prefix(&state, &cfg, &test_anyhow!("another stop"));
         let recorded = || {
             state
                 .get_metric_by_run_id("r1")
