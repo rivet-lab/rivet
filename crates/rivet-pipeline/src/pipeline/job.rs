@@ -1169,8 +1169,10 @@ struct TailPolicy<'a> {
     allow_reconcile: bool,
     /// Run-path notifications; apply sends none.
     notifications: Option<&'a crate::config::NotificationsConfig>,
-    /// Whether the config has a `load:` block.
+    /// Whether the run records what a load needs.
     record_load_spec: bool,
+    /// Whether the config has a `load:` block.
+    loaded: bool,
     /// Plan (rule, message) warnings the run path journals as `PlanWarning` events.
     plan_warnings: Vec<(String, String)>,
     /// `--strict`: a lossy or unsupported column refuses the run; apply warns.
@@ -1313,7 +1315,7 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    force: bool,
+    (loaded, force): (bool, bool),
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1325,6 +1327,7 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
+    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
     seeded!(
         "cursor-past-manifest-continued",
@@ -1425,13 +1428,14 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
-        Ok(claim) => claim,
-        Err(e) => {
-            let summary = synthetic_failed_summary(&plan.export_name, &e);
-            return (Err(e), summary);
-        }
-    };
+    let (progress, run_lease, recovered) =
+        match claim_export_run(state, plan, (tail.loaded, tail.force)) {
+            Ok(claim) => claim,
+            Err(e) => {
+                let summary = synthetic_failed_summary(&plan.export_name, &e);
+                return (Err(e), summary);
+            }
+        };
     let plan = recovered.as_ref().unwrap_or(plan);
     let start = std::time::Instant::now();
     let rss_before = crate::resource::get_rss_mb();
@@ -1967,6 +1971,7 @@ pub fn run_export_job_inner(
             allow_reconcile: true,
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
+            loaded: config.load.is_some(),
             plan_warnings,
             strict: opts.strict,
             force: opts.force,
@@ -2019,6 +2024,7 @@ pub(crate) fn run_export_job_with_chunk_source(
             allow_reconcile: false,
             notifications: None,
             record_load_spec,
+            loaded: record_load_spec,
             plan_warnings: Vec::new(),
             strict: false,
             force: false,
@@ -2089,6 +2095,7 @@ mod snapshot_leg_tests {
                     allow_reconcile: false,
                     notifications: None,
                     record_load_spec: false,
+                    loaded: false,
                     plan_warnings: Vec::new(),
                     strict: false,
                     force: false,
@@ -2135,6 +2142,7 @@ mod snapshot_leg_tests {
                 allow_reconcile: false,
                 notifications: None,
                 record_load_spec: false,
+                loaded: false,
                 plan_warnings: Vec::new(),
                 strict: false,
                 force: false,

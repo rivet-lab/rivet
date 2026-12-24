@@ -1123,6 +1123,19 @@ impl StateStore {
         Ok(names.into_iter().collect())
     }
 
+    /// Whether the state holds a cursor, an interrupted run or a delivered part of `export_name`.
+    pub fn recorded_a_delivery(&self, export_name: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM export_state WHERE export_name = ?1 \
+                 AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
+                 UNION ALL SELECT 1 FROM file_log WHERE export_name = ?1 LIMIT 1",
+                &[export_name.into()],
+                |r| r.i64(0),
+            )?
+            .is_some())
+    }
+
     /// Whether the state holds anything under `export_name`.
     pub fn holds_export(&self, export_name: &str) -> Result<bool> {
         let sql = [
