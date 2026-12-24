@@ -48,10 +48,18 @@ pub(super) fn oracle_type_to_rivet(
     })
 }
 
+/// The precision and scale of a `NUMBER` of each kind a declared one is read as.
+const NUMBERS: [(u8, i8); 3] = [(9, 0), (18, 0), (38, 0)];
+
+/// The common kinds a `NUMBER` column is read as.
+pub(super) fn number_kinds() -> Vec<CommonKind> {
+    NUMBERS.map(|(p, s)| number_kind(p, s)).to_vec()
+}
+
 /// The common kinds the columns the mapper tells apart are read as: every driver kind, the natives read by name and a `NUMBER` of each kind.
 pub(super) fn common_kinds() -> Vec<CommonKind> {
     let by_name = ["timestamp_tz", "interval", "json"].map(|n| (OraKind::Text, n, 0, 0));
-    let numbers = [(9, 0), (18, 0), (38, 0)].map(|(p, s)| (OraKind::Number, "number", p, s));
+    let numbers = NUMBERS.map(|(p, s)| (OraKind::Number, "number", p, s));
     let by_kind = OraKind::ALL.map(|kind| (kind, "", 0, 0));
     let columns = by_name.into_iter().chain(numbers).chain(by_kind);
     CommonKind::each_once(

@@ -15,6 +15,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
+use crate::types::kind::CommonKind;
 
 /// How an Oracle commit group buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
@@ -69,6 +70,7 @@ const MAX_MINED_NAME: usize = 30;
 /// Three select-list entries per column under Oracle's 1000-entry cap.
 const MAX_COLUMNS: usize = 300;
 
+rivet_core::enum_with_all! {
 /// How a mined column's text becomes a value; `None` from [`ColKind::of`] is a refused type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColKind {
@@ -89,6 +91,12 @@ pub(crate) enum ColKind {
     RawText,
     /// A BINARY_FLOAT declared text: the shortest text of the single.
     SingleText,
+}
+}
+
+/// The common kinds the columns the stream captures are read as.
+pub(super) fn common_kinds() -> Vec<CommonKind> {
+    CommonKind::each_once(ColKind::ALL.into_iter().flat_map(ColKind::common_kinds))
 }
 
 impl ColKind {
@@ -126,6 +134,21 @@ impl ColKind {
             | Self::StampTzText
             | Self::RawText
             | Self::SingleText => self,
+        }
+    }
+
+    /// The common kinds the columns of this kind are read as.
+    fn common_kinds(self) -> Vec<CommonKind> {
+        match self {
+            Self::Number => super::arrow_convert::number_kinds(),
+            Self::Float => vec![CommonKind::F64],
+            Self::Single => vec![CommonKind::F32],
+            Self::Date | Self::Timestamp => vec![CommonKind::Naive],
+            Self::TimestampTz => vec![CommonKind::Utc],
+            Self::Text | Self::StampText | Self::StampTzText | Self::RawText | Self::SingleText => {
+                vec![CommonKind::Text]
+            }
+            Self::Raw => vec![CommonKind::Binary],
         }
     }
 }

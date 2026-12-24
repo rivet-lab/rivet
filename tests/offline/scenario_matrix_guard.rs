@@ -101,6 +101,7 @@ type KindCells = fn(CommonKind) -> (String, Vec<serde_json::Value>);
 /// The matrices with a row per common kind, each with what makes its cells.
 const KIND_MATRICES: &[(Matrix, KindCells)] = &[
     (Matrix::TypeFidelity, fidelity_cells),
+    (Matrix::CdcTypeFidelity, cdc_cells),
     (Matrix::CsvFidelity, csv_cells),
 ];
 
@@ -127,6 +128,13 @@ fn fidelity_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
     };
     let cells = kind::engines(k).into_iter().map(cell).collect();
     (kind::what(k).to_string(), cells)
+}
+
+/// What the change stream must deliver of a column of `k`, and the parity test of each engine whose stream captures one.
+fn cdc_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |e: SourceType| serde_json::json!({ "column": e.label(), "test": kind::cdc_test(e), "wrapper": null, "live": null });
+    let cells = kind::cdc_engines(k).into_iter().map(cell).collect();
+    (kind::what_a_stream_delivers(k), cells)
 }
 
 /// What a CSV part must hold of a value of `k`, and the test of each promise that writes one.

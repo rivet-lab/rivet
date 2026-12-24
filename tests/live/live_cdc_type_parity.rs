@@ -10,10 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rivet::config::SourceType;
+use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::target::ExportTarget;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_type_fidelity::delivery_of;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Render {
@@ -150,8 +153,34 @@ fn ledger(engine: &str) -> Ledger {
             .as_sequence()
             .map(|v| v.iter().filter_map(s).collect())
             .unwrap_or_default(),
-        rows,
+        rows: holding_every_kind(engine, rows),
     }
+}
+
+/// Whether a ledger row delivered as `delivery` is a column read as `kind`.
+fn is_of(kind: CommonKind, delivery: &str) -> bool {
+    if kind == CommonKind::Interval {
+        return delivery == "iso8601_duration";
+    }
+    let long_time = kind == CommonKind::Time && delivery == "time_beyond_day";
+    long_time || delivery.starts_with(delivery_of(kind).2)
+}
+
+/// `rows`, once every common kind the change stream of `engine` captures has a row among them.
+fn holding_every_kind(engine: &str, rows: Vec<Row>) -> Vec<Row> {
+    let source = SourceType::ALL.iter().find(|s| s.label() == engine);
+    let kinds = rivet::engines::of(*source.expect("an engine of the ledger"))
+        .types()
+        .cdc_common_kinds();
+    let missing: Vec<CommonKind> = kinds
+        .into_iter()
+        .filter(|&k| !rows.iter().any(|r| is_of(k, &r.delivery)))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "engines.{engine}: the change stream captures {missing:?} and no row delivers it"
+    );
+    rows
 }
 
 /// `render.duck` for a type DuckDB cannot read exactly (Decimal256 reads as DOUBLE, ADR-0038 CP11).
