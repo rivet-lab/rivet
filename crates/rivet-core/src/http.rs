@@ -123,7 +123,7 @@ mod tests {
             );
             return;
         }
-        let url = tls_server(4);
+        let url = tls_server(5);
         let rt = tokio::runtime::Runtime::new().unwrap();
         let extra = blocking_client(vec![Certificate::from_pem(CA).unwrap()]).unwrap();
         assert_eq!(
@@ -135,7 +135,9 @@ mod tests {
             assert_eq!(machine.unwrap().status(), 200, "the control client");
         }
         let plain = blocking_client(Vec::new()).unwrap().build().unwrap();
-        assert!(plain.get(&url).send().unwrap_err().is_connect());
+        for client in [plain, test_client()] {
+            assert!(client.get(&url).send().unwrap_err().is_connect());
+        }
         let shared = rt.block_on(shared_client().unwrap().get(&url).send());
         assert!(shared.unwrap_err().is_connect());
     }
