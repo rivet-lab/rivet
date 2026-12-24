@@ -615,6 +615,14 @@ Notes:
   silently freeze **and the transaction log can't truncate** — disk pressure. A
   production reader should watch for a non-advancing `sys.fn_cdc_get_max_lsn()`,
   not read "no rows" as "no changes".
+- **`ALTER TABLE ... SWITCH` stops the stream.** The server moves the rows of a switched
+  partition (or of a whole table that is not partitioned) with no row in the change table, out of
+  the captured table or into it. rivet reads the statement from `cdc.ddl_history` and refuses with
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) on every run until you
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery). To make the server refuse the
+  `SWITCH` instead, enable a partitioned table with `@allow_partition_switch = 0`; the server
+  ignores that setting on a table that is not partitioned. A login that may not read
+  `cdc.ddl_history` still reads the stream, and every run warns that this check is off.
 - **Edition gate:** CDC is on Enterprise / Standard / Developer — **not Express or
   Web**. On Express, use Change Tracking instead (different, lighter, but only
   tells you *which* rows changed, not the data).

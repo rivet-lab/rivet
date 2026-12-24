@@ -5189,6 +5189,25 @@ seeds:
       lib:
         cells: ["lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
 
+  - name: lost-state-reads-from-the-start
+    class: an incremental export whose state database is gone reads the whole table again beside what its own manifests at the destination say was delivered, exit 0
+    history: "missed-scenario walk K27, 2026-12-23: `.rivet_state.db` deleted, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
+    scope: source
+    switch: lost-state-reads-from-the-start
+    engines:
+      postgres:
+        cells: [an_export_whose_state_was_lost_is_refused_and_walked_out_postgres, "lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+      mysql:
+        cells: [an_export_whose_state_was_lost_is_refused_and_walked_out_mysql, "lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+      mssql:
+        cells: [an_export_whose_state_was_lost_is_refused_and_walked_out_mssql, "lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+      mongo:
+        cells: [an_export_whose_state_was_lost_is_refused_and_walked_out_mongo, "lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+      oracle:
+        cells: [an_export_whose_state_was_lost_is_refused_and_walked_out_oracle, "lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+      lib:
+        cells: ["lib:a_delivery_the_state_has_no_record_of_stops_the_run_and_names_its_newest_cursor"]
+
   - name: reserved-column-checked-on-the-unpinned-plan-only
     class: the refusal of a source column named like one rivet owns in a delta load's tables is raised only on the path that has no recorded run to type the plan from, so the normal load after a run loads the colliding column
     history: "2026-10-29 Snowflake bughunt F1 - `__op` and `__is_deleted` source columns passed a pinned load on Snowflake and BigQuery, exit 0, and a compact deleted live rows"
@@ -6200,7 +6219,7 @@ seeds:
         na: "every insert is an oplog entry of its own"
 
   - name: cdc-partition-data-change-not-refused
-    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on Oracle also a DROP TABLE, a rename away and INCLUDING ROWS) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
+    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on SQL Server an ALTER TABLE ... SWITCH, on Oracle also a DROP TABLE, a rename away and INCLUDING ROWS) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
     history: "owner roast 2026-10-31, handoff issue-no-policy-drop-database-partition; RED on main 2026-11-01 (the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_TRUNCATED (exit 5))"
     scope: source
     engines:
@@ -6210,7 +6229,8 @@ seeds:
       postgres:
         na: "the logical stream carries decoded changes and no statement text the reader lexes (a TRUNCATE is its own message), so this path is never reached"
       mssql:
-        na: "the log is a change table, not statements: this path is never reached"
+        switch: cdc-partition-data-change-not-refused
+        cells: [mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows, "lib:the_first_switch_of_the_history_is_the_stop"]
       oracle:
         switch: cdc-partition-data-change-not-refused
         cells: [oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes]
@@ -6422,6 +6442,21 @@ seeds:
         cells: [chunk_size_past_i64_is_refused_oracle, cdc_rollover_zero_is_refused_on_the_flag_oracle, null_ratio_max_outside_the_unit_interval_is_refused_oracle, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
+
+  - name: closed-stdout-fails-the-command
+    class: "a report on stdout whose reader went away (`rivet load ... | head`) counts as a failure of the command, so work that is finished exits as failed"
+    history: "2026-12-24 - `rivet load ... | head` loaded every row, panicked on the closed pipe and exited 6; 32 of 39 commands exited 101 or 6 with stdout or stderr closed, and `load` with stderr closed loaded nothing; fixed by the print macros of rivet-core's console"
+    scope: target
+    switch: closed-stdout-fails-the-command
+    engines:
+      clickhouse:
+        cells:
+          - a_run_and_a_load_nobody_reads_deliver_every_table
+          - a_reader_that_goes_away_keeps_the_exit_code
+      bigquery:
+        cells: [a_reader_that_goes_away_keeps_the_exit_code]
+      snowflake:
+        cells: [a_reader_that_goes_away_keeps_the_exit_code]
 
   - name: config-size-ceiling-unchecked
     class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"

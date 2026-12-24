@@ -24,7 +24,7 @@ pub fn run_binary() {
     let cli = parse_cli();
     let json_errors = cli.json_errors;
     crate::state::set_lock_wait(cli.lock_wait);
-    if let Err(e) = dispatch(cli) {
+    if let Err(e) = dispatch(cli).and_then(|()| rivet_core::facade::console::finish()) {
         let msg = crate::redact::sanitize_terminal(&crate::redact::redact_error(&e));
         let exit_class = crate::error::classify_exit(&e);
         let code = crate::error::error_code(&e);

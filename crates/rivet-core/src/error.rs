@@ -1176,6 +1176,11 @@ pub(crate) mod codes {
             "RIVET_STATE_CURSOR_INCOMPARABLE",
             "`rivet state reset -c <config> --export <name>` starts the cursor over with a full pass",
         );
+        /// The state database has no record of an export whose manifest at the destination says how far it was delivered: the state was lost, or it is another one.
+        pub const STATE_PROGRESS_LOST: Code = refusal(
+            "RIVET_STATE_PROGRESS_LOST",
+            "put back the state database the export ran with; if it is gone, `rivet state accept -c <config> --export <name>` takes the cursor from the manifest at the destination and the next run continues from it (not for an export with `partition_by`); to start over with a full pass, empty the destination first or give the export a destination of its own",
+        );
         /// The stored cursor is past the `cursor_high` of the destination's last success manifest: the rows between were never delivered there.
         pub const STATE_CURSOR_PAST_MANIFEST: Code = refusal(
             "RIVET_STATE_CURSOR_PAST_MANIFEST",
@@ -1586,11 +1591,11 @@ pub(crate) mod codes {
             "RIVET_CLI_REPORT_INVALID",
             "pass the report `rivet reconcile --format json --output <file>` wrote for this export",
         );
-        /// A plan, report or run artifact file the command writes beside the config could not be written.
+        /// A file the command writes for its caller, or its report on stdout, could not be written.
         pub const CLI_OUTPUT_UNWRITABLE: Code = environment(
             "RIVET_CLI_OUTPUT_UNWRITABLE",
             Retry::ByCause,
-            "check the output path and its directory's write permission",
+            "check the output path, its directory's write permission and the free disk space",
         );
         /// A file passed to the command could not be read.
         pub const CLI_INPUT_UNREADABLE: Code = environment(

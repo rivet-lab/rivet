@@ -916,7 +916,8 @@ fn oracle_class_census_is_pinned() {
 // 129 -> 135 (2026-12-24): the Oracle CDC cells for a no-op UPDATE, unflushed commits, a PDB rewind and a NUMBER infinity read the parts with DuckDB; two Oracle BigQuery load cells read the warehouse with `bq`.
 // 136 -> 137 (2026-12-24): the Oracle cell whose logs are reused under an open stream reads the parts with DuckDB.
 // 137 -> 138 (2026-12-24): the Oracle cell of a DDL that moves rows without row changes counts the delivered row with DuckDB.
-const PIN_INDEPENDENT: usize = 138; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 138 -> 139 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
+const PIN_INDEPENDENT: usize = 139; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
