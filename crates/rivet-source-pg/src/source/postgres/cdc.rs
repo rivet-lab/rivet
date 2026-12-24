@@ -5416,6 +5416,51 @@ mod tests {
         }
     }
 
+    /// A bare name two schemas hold is the table the search path finds, and its number is that table's `oid`; a name the catalog lacks has none.
+    #[test]
+    fn a_table_number_is_the_oid_of_the_table_the_search_path_elects() {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let text = |s: &str| Some(s.as_bytes().to_vec());
+        for held in [true, false] {
+            let found = |schema: &str| vec![text(schema), text("t"), text("r"), Some(vec![1])];
+            let (mut stream, _queries) = scripted_stream(vec![
+                Script {
+                    statement: "AS capturable",
+                    params: vec![Type::TEXT.oid()],
+                    columns: [Type::TEXT, Type::TEXT, Type::TEXT, Type::BOOL]
+                        .map(|t| t.oid())
+                        .to_vec(),
+                    rows: if held {
+                        vec![found("other"), found("public")]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "SELECT n.nspname::pg_catalog.text FROM pg_class",
+                    params: vec![Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: if held {
+                        vec![vec![text("public")]]
+                    } else {
+                        vec![]
+                    },
+                },
+                Script {
+                    statement: "to_regclass(format(",
+                    params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: vec![vec![text("16385")]],
+                },
+            ]);
+            let elected = PgChangeStream::elect_relation(&mut stream.client, "t", false).unwrap();
+            assert_eq!(elected, held.then(|| ("public".into(), "t".into())));
+            let number = table_number(&mut stream.client, "t").unwrap();
+            assert_eq!(number.as_deref(), held.then_some("16385"));
+        }
+    }
+
     /// A column under a domain keeps the domain as its label and the type below it as its base.
     #[test]
     fn a_columns_type_now_holds_its_label_and_its_base() {
