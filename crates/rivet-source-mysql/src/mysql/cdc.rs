@@ -36,9 +36,15 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
         fix: crate::source::cdc::value::mysql_cell_fix,
-        reprints: |_| false,
+        reprints: is_date_type,
         text: batch_text,
     };
+
+/// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
+fn is_date_type(native: &str) -> bool {
+    let n = native.to_ascii_lowercase();
+    n == "date" || n.starts_with("datetime")
+}
 
 /// A date or datetime as the batch export's text of it, every other cell untouched.
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
@@ -2642,7 +2648,25 @@ fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
     }
 }
 
-/// Serialise with MySQL's own JSON text spacing.
+/// A JSON double as MySQL prints it: plain digits up to 15 places either side of the point, else an exponent with no plus sign.
+fn mysql_json_double(v: f64) -> String {
+    let scientific = format!("{v:e}");
+    let point = scientific
+        .split_once('e')
+        .and_then(|(_, exp)| exp.parse::<i32>().ok())
+        .map_or(1, |exp| exp + 1);
+    if !(-14..=15).contains(&point) {
+        return scientific;
+    }
+    let plain = v.to_string();
+    if plain.contains('.') {
+        plain
+    } else {
+        format!("{plain}.0")
+    }
+}
+
+/// Serialise with MySQL's own JSON text: its spacing and its doubles.
 fn mysql_style_json(v: &serde_json::Value) -> String {
     struct MySqlFmt;
     impl serde_json::ser::Formatter for MySqlFmt {
@@ -2671,6 +2695,18 @@ fn mysql_style_json(v: &serde_json::Value) -> String {
             w: &mut W,
         ) -> std::io::Result<()> {
             w.write_all(b": ")
+        }
+        fn write_f64<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            let text = seeded!(
+                "mysql-cdc-json-double-respelled",
+                serde_json::Value::from(value).to_string(),
+                mysql_json_double(value)
+            );
+            w.write_all(text.as_bytes())
         }
     }
     let mut out = Vec::new();
@@ -2771,6 +2807,42 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// Only a DATE or a DATETIME of any precision is a date type.
+    #[test]
+    fn a_date_type_is_a_date_or_a_datetime() {
+        for (native, want) in [
+            ("DATE", true),
+            ("datetime", true),
+            ("datetime(6)", true),
+            ("timestamp", false),
+            ("time", false),
+        ] {
+            assert_eq!(is_date_type(native), want, "{native}");
+        }
+    }
+
+    /// A JSON double prints as MySQL prints it in a query, so the stream and the batch export hold one text.
+    #[test]
+    fn a_json_double_prints_as_mysql_prints_it() {
+        for (value, want) in [
+            (1.5, "1.5"),
+            (1.0, "1.0"),
+            (0.0, "0.0"),
+            (-2.0, "-2.0"),
+            (1e14, "100000000000000.0"),
+            (1e15, "1e15"),
+            (1e-7, "0.0000001"),
+            (1e-15, "0.000000000000001"),
+            (1e-16, "1e-16"),
+            (18446744073709551616.0, "1.8446744073709552e19"),
+        ] {
+            assert_eq!(
+                mysql_style_json(&serde_json::json!([value])),
+                format!("[{want}]")
+            );
+        }
+    }
+
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {

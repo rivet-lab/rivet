@@ -811,47 +811,42 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
     Some(if neg { -total } else { total })
 }
 
-/// Largest integer magnitude a `float8` holds exactly (2^53).
-const F64_EXACT_INT_MAX: i128 = 1 << 53;
-/// Largest integer magnitude a `float4` holds exactly (2^24).
-const F32_EXACT_INT_MAX: i128 = 1 << 24;
-
-/// A MySQL integer under a `float4`/`float8` override as a float, or a coded refusal when the float cannot hold it exactly.
-fn exact_float(v: i128, max: i128, kind: &str, wider: &str, column: &str) -> Result<f64> {
-    if v.abs() > max {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+/// The refusal of a MySQL integer a `float4`/`float8` override cannot hold exactly.
+fn rounded_int(v: i128, max: i128, kind: &str, wider: &str, column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
             "column `{column}` is declared {kind} by a `columns:` override but holds {v}, which a \
              {kind} cannot hold exactly (exact up to {max}) — rivet refuses rather than rounding \
              it. {wider}"
-        );
-    }
-    #[expect(clippy::as_conversions)]
-    Ok(v as f64)
+        ),
+    )
 }
 
-/// [`exact_float`] for `float8`.
+/// A MySQL integer under a `float8` override, or a coded refusal when the float cannot hold it exactly.
 fn exact_f64(v: i128, column: &str) -> Result<f64> {
-    exact_float(
-        v,
-        F64_EXACT_INT_MAX,
-        "float8",
-        "Declare `decimal(20,0)` to keep the integer, or remove the override.",
-        column,
-    )
+    crate::types::decimal::exact_f64_of_int(v).ok_or_else(|| {
+        rounded_int(
+            v,
+            crate::types::decimal::F64_EXACT_INT_MAX,
+            "float8",
+            "Declare `decimal(20,0)` to keep the integer, or remove the override.",
+            column,
+        )
+    })
 }
 
-/// [`exact_float`] for `float4`.
+/// [`exact_f64`] for `float4`.
 fn exact_f32(v: i128, column: &str) -> Result<f32> {
-    #[expect(clippy::as_conversions)]
-    exact_float(
-        v,
-        F32_EXACT_INT_MAX,
-        "float4",
-        "Declare `float8` (exact up to 9007199254740992) or `decimal(20,0)`, or remove the override.",
-        column,
-    )
-    .map(|f| f as f32)
+    crate::types::decimal::exact_f32_of_int(v).ok_or_else(|| {
+        rounded_int(
+            v,
+            crate::types::decimal::F32_EXACT_INT_MAX,
+            "float4",
+            "Declare `float8` (exact up to 9007199254740992) or `decimal(20,0)`, or remove the override.",
+            column,
+        )
+    })
 }
 
 /// A text cell that no parse of `target` accepts: refused by code, never written as NULL.

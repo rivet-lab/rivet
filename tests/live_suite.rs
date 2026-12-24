@@ -85,6 +85,8 @@ mod live_catalog_hints;
 mod live_cdc;
 #[path = "live/live_cdc_backfill.rs"]
 mod live_cdc_backfill;
+#[path = "live/live_cdc_batch_values.rs"]
+mod live_cdc_batch_values;
 #[path = "live/live_cdc_cli_surface.rs"]
 mod live_cdc_cli_surface;
 #[path = "live/live_cdc_column_grants.rs"]
