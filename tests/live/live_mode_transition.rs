@@ -647,16 +647,6 @@ fn incremental_query_param_value_changes_between_runs(e: SqlEngine) {
     }
 }
 
-struct PgSchema(String);
-
-impl Drop for PgSchema {
-    fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(postgres_url(), postgres::NoTls) {
-            let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.0));
-        }
-    }
-}
-
 /// P-18: the same source spelled without its default port keeps its cursor, on MongoDB its `resume` position.
 fn source_url_without_its_default_port_continues(kind: SourceType) {
     match LiveSource::of(kind) {
@@ -1044,11 +1034,11 @@ fn same_table_in_another_schema(walk: bool) {
     e.alive();
     let (table, _guard) = e.table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
-    let schema = PgSchema(unique_name("mt_schema"));
+    let schema = ScratchSchema::new("mt_schema");
     e.exec(&format!(
-        "CREATE SCHEMA {s}; CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
+        "CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
          INSERT INTO {s}.{table} SELECT * FROM public.{table} WHERE id <= 7",
-        s = schema.0
+        s = schema.name
     ));
     let dest = Stages::fresh();
     let (fresh, third) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1057,11 +1047,11 @@ fn same_table_in_another_schema(walk: bool) {
     rig.run_ok();
     assert_eq!(read_ids(dest.added().path()), (1..=10).collect::<Vec<_>>());
 
-    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.0);
+    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.name);
     if !walk {
         let rig = staged_for(e, rig, &INCREMENTAL_ID, fresh.path()).source_url(&elsewhere);
         let stored = format!("`{table} under the server's own search_path`");
-        let now = format!("`{table} under search_path {}`", schema.0);
+        let now = format!("`{table} under search_path {}`", schema.name);
         return refused_twice_for_the_stream(&rig, fresh.path(), &stored, &now, &read_ids);
     }
     let mut rig = rig.source_url(&elsewhere);
@@ -1083,7 +1073,7 @@ fn same_table_in_another_schema(walk: bool) {
                 e.insert(&table, 11..=12, 170, Some(10));
                 e.exec(&format!(
                     "INSERT INTO {}.{table} SELECT * FROM public.{table} WHERE id > 10",
-                    schema.0
+                    schema.name
                 ));
             }),
         ],
@@ -1105,7 +1095,7 @@ fn same_table_in_another_schema(walk: bool) {
     }
     for want in [
         format!("`{table} under the server's own search_path`"),
-        format!("`{table} under search_path {}`", schema.0),
+        format!("`{table} under search_path {}`", schema.name),
     ] {
         assert!(said.contains(&want), "the refusal names {want}:\n{said}");
     }

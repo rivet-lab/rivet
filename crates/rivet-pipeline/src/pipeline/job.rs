@@ -1416,6 +1416,20 @@ fn run_batch_runner(
     }
 }
 
+/// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
+fn refused_before_reading(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    strict: bool,
+    asked: super::incarnation::Asked,
+) -> Result<()> {
+    let answered = asked.told_to(summary);
+    warn_then_check_settle(plan, summary.open_mappings.as_deref())
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict))
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and(answered)
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1429,21 +1443,14 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
+    let bound = match super::incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
             return (Err(e), summary);
         }
     };
-    let plan = bound.as_ref().unwrap_or(plan);
-    let found = super::incarnation::bound_over_the_run(plan, &mut meta, tail.config_path);
-    let retries = found.retries;
-    let (found, not_found) = match found.plan {
-        Ok(found) => (found, Ok(())),
-        Err(e) => (None, Err(e)),
-    };
-    let plan = found.as_ref().unwrap_or(plan);
+    let plan = bound.plan.as_ref().unwrap_or(plan);
     let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
         Ok(claim) => claim,
         Err(e) => {
@@ -1457,11 +1464,6 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    summary.retries = u32::try_from(retries.len()).unwrap_or(u32::MAX);
-    summary.reconnects = summary.retries;
-    for retry in retries {
-        summary.journal.record(retry);
-    }
     if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1479,10 +1481,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
-        .and(not_found);
+    let gate = refused_before_reading(plan, &mut summary, tail.strict, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(

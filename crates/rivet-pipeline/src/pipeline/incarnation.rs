@@ -68,22 +68,56 @@ pub(crate) fn bound_to_source(
     bound_to_schemas(plan, engines.create_source(&plan.source)?.as_mut())
 }
 
-/// What [`bound_over_the_run`] found, and the retries it took.
+/// The plan a run was bound as (`None`: it had nothing to bind or got no answer), and how the asking went.
 pub(super) struct Bound {
-    pub(super) plan: Result<Option<ResolvedRunPlan>>,
-    pub(super) retries: Vec<RunEvent>,
+    pub(super) plan: Option<ResolvedRunPlan>,
+    pub(super) asked: Asked,
+}
+
+/// The retries a binding question took, and the error it ended with when the source did not answer.
+#[derive(Default)]
+pub(super) struct Asked {
+    retries: Vec<RunEvent>,
+    error: Option<anyhow::Error>,
+}
+
+impl Asked {
+    /// Record the retries on `summary`; the error is the caller's to refuse the run with.
+    pub(super) fn told_to(self, summary: &mut super::RunSummary) -> Result<()> {
+        summary.retries = u32::try_from(self.retries.len()).unwrap_or(u32::MAX);
+        summary.reconnects = summary.retries;
+        for retry in self.retries {
+            summary.journal.record(retry);
+        }
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+/// `plan` bound to what its source finds now, for a run that holds `meta`; the error is a MongoDB listing that failed.
+pub(super) fn bound_for_the_run(
+    plan: &ResolvedRunPlan,
+    meta: &mut super::job::MetaConn<'_>,
+    config_path: &str,
+) -> Result<Bound> {
+    match bound_to_collection(meta.engines(), plan)? {
+        None => Ok(bound_over_the_run(plan, meta, config_path)),
+        plan => Ok(Bound {
+            plan,
+            asked: Asked::default(),
+        }),
+    }
 }
 
 /// [`bound_to_schemas`] over the run's connection, dialled again as the run itself would be when it fails.
-pub(super) fn bound_over_the_run(
+fn bound_over_the_run(
     plan: &ResolvedRunPlan,
     meta: &mut super::job::MetaConn<'_>,
     config_path: &str,
 ) -> Bound {
     if tables_to_bind(plan).is_empty() {
         return Bound {
-            plan: Ok(None),
-            retries: Vec::new(),
+            plan: None,
+            asked: Asked::default(),
         };
     }
     asked_until_answered(plan, config_path, |attempt| {
@@ -104,7 +138,7 @@ fn asked_until_answered(
 ) -> Bound {
     let mut retries = Vec::new();
     let mut attempt = 0;
-    let plan = loop {
+    let answer = loop {
         let error = match ask(attempt) {
             Ok(bound) => break Ok(bound),
             Err(e) => e,
@@ -138,7 +172,14 @@ fn asked_until_answered(
         });
         std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
     };
-    Bound { plan, retries }
+    let (plan, error) = match answer {
+        Ok(plan) => (plan, None),
+        Err(e) => (None, Some(e)),
+    };
+    Bound {
+        plan,
+        asked: Asked { retries, error },
+    }
 }
 
 /// The collection a MongoDB plan that continues stored progress reads; `None` when the plan has nothing to bind.
@@ -369,7 +410,7 @@ mod tests {
             asked += 1;
             match answers[usize::try_from(attempt).unwrap()] {
                 None => Ok(Some(plan.clone())),
-                Some(text) => Err(anyhow::Error::msg(text.to_string())),
+                Some(text) => Err(test_anyhow!("{text}")),
             }
         });
         (bound, asked)
@@ -380,25 +421,25 @@ mod tests {
     fn the_question_is_retried_as_the_runs_own_connection_is() {
         let reset = Some("connection reset by peer");
         let (bound, times) = asked(&[reset, reset, None]);
-        assert!(bound.plan.unwrap().is_some());
-        assert_eq!((times, bound.retries.len()), (3, 2));
+        assert!(bound.plan.is_some() && bound.asked.error.is_none());
+        assert_eq!((times, bound.asked.retries.len()), (3, 2));
         assert!(matches!(
-            &bound.retries[1],
+            &bound.asked.retries[1],
             RunEvent::RetryAttempted { attempt: 2, reason, .. } if reason.contains("reset")
         ));
 
         let (bound, times) = asked(&[reset, reset, reset]);
-        assert!(bound.plan.is_err());
-        assert_eq!((times, bound.retries.len()), (3, 2));
+        assert!(bound.asked.error.is_some());
+        assert_eq!((times, bound.asked.retries.len()), (3, 2));
 
         let (bound, times) = asked(&[Some("connection refused")]);
-        let said = format!("{:#}", bound.plan.unwrap_err());
+        let said = format!("{:#}", bound.asked.error.unwrap());
         assert!(said.contains("rivet doctor -c c.yaml"), "{said}");
-        assert_eq!((times, bound.retries.len()), (1, 0));
+        assert_eq!((times, bound.asked.retries.len()), (1, 0));
 
         let (bound, times) = asked(&[Some("permission denied for table t")]);
-        assert!(bound.plan.is_err());
-        assert_eq!((times, bound.retries.len()), (1, 0));
+        assert!(bound.asked.error.is_some());
+        assert_eq!((times, bound.asked.retries.len()), (1, 0));
     }
 
     /// The run's open connection answers with no new one; a run whose open failed dials, and a plan with nothing to bind does neither.
@@ -408,15 +449,48 @@ mod tests {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
-        let bound = bound_over_the_run(&plan, &mut meta, "c.yaml").plan.unwrap();
+        let bound = bound_over_the_run(&plan, &mut meta, "c.yaml").plan;
         assert_eq!(bound.unwrap().found_tables, ["ref.u"]);
         let mut none = MetaConn::empty(&plan.source);
-        assert!(bound_over_the_run(&plan, &mut none, "c.yaml").plan.is_err());
+        let unasked = bound_over_the_run(&plan, &mut none, "c.yaml");
+        assert!(unasked.plan.is_none() && unasked.asked.error.is_some());
         let full = sql_plan(
             crate::config::SourceType::Postgres,
             ExtractionStrategy::Snapshot,
         );
-        let bound = bound_over_the_run(&full, &mut none, "c.yaml").plan.unwrap();
+        let bound = bound_over_the_run(&full, &mut none, "c.yaml").plan;
         assert!(bound.is_none());
+    }
+
+    /// Every retry of the binding question is on the run's record, and its error is what refuses the run.
+    #[test]
+    fn the_retries_of_the_question_are_on_the_runs_record() {
+        let reset = Some("connection reset by peer");
+        let mut summary = crate::pipeline::RunSummary::new(&test_plan());
+        asked(&[reset, None]).0.asked.told_to(&mut summary).unwrap();
+        assert_eq!((summary.retries, summary.reconnects), (1, 1));
+        let recorded = |s: &crate::pipeline::RunSummary| {
+            let entries = s.journal.entries.iter();
+            entries
+                .filter(|e| matches!(e.event, RunEvent::RetryAttempted { .. }))
+                .count()
+        };
+        assert_eq!(recorded(&summary), 1);
+        let mut summary = crate::pipeline::RunSummary::new(&test_plan());
+        let failed = asked(&[reset, reset, reset]).0.asked.told_to(&mut summary);
+        assert!(failed.is_err());
+        assert_eq!((summary.retries, recorded(&summary)), (2, 2));
+    }
+
+    /// A MongoDB plan is bound by its collection alone, and a listing that fails stops the run before its record.
+    #[test]
+    fn a_run_of_a_collection_is_stopped_by_a_failed_listing() {
+        use super::super::job::MetaConn;
+        let mongo = mongo_plan(keyset(true, false));
+        let mut meta = MetaConn::empty(&mongo.source);
+        assert!(bound_for_the_run(&mongo, &mut meta, "c.yaml").is_err());
+        let sql = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
+        let bound = bound_for_the_run(&sql, &mut MetaConn::empty(&sql.source), "c.yaml").unwrap();
+        assert!(bound.asked.error.is_some());
     }
 }

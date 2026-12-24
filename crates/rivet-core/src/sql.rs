@@ -567,7 +567,10 @@ pub fn relations_read(query: &str) -> Vec<Vec<NamePart>> {
                 expected = in_list;
             }
             FromWord::Other => {
-                if std::mem::take(&mut expected) && !rest.starts_with(['(', '@']) {
+                let ends_here = rest.bytes().next().is_none_or(|b| {
+                    ident_byte(b) || quote_closer(b).is_some() || b",);".contains(&b)
+                });
+                if std::mem::take(&mut expected) && ends_here {
                     found.push(name);
                 }
             }
