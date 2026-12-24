@@ -6183,7 +6183,7 @@ seeds:
         na: "the change stream carries no statement text: this path is never reached"
 
   - name: cdc-partition-data-change-not-refused
-    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table is not read by the binlog reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
+    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on SQL Server an ALTER TABLE ... SWITCH) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
     history: "owner roast 2026-10-31, handoff issue-no-policy-drop-database-partition; RED on main 2026-11-01 (the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_TRUNCATED (exit 5))"
     scope: source
     engines:
@@ -6193,7 +6193,8 @@ seeds:
       postgres:
         na: "the logical stream carries decoded changes and no statement text the reader lexes (a TRUNCATE is its own message), so this path is never reached"
       mssql:
-        na: "the log is a change table, not statements: this path is never reached"
+        switch: cdc-partition-data-change-not-refused
+        cells: [mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows, "lib:the_first_switch_of_the_history_is_the_stop"]
       oracle:
         na: "LogMiner rows are decoded changes, not statement text this reader lexes: this path is never reached"
       mongo:

@@ -62,6 +62,12 @@ scenarios:
     varies: none
     cell: { test: oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun }
 
+  - id: cdc_truncate_loud_not_a_silent_divergence__mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows
+    what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, with and without a partition number, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`."
+    code: [RIVET_SOURCE_CDC_TRUNCATED]
+    varies: none
+    cell: { test: mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows }
+
   - id: hostile_numeric_value_loud
     what: "a non-finite value (NaN/Inf) in a lossy fixed-point numeric → loud error, never a silent NULL / truncate-to-zero"
     code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
