@@ -183,6 +183,12 @@ impl FakeLoader {
         self
     }
 
+    /// Hold `rows` rows in `table`.
+    pub(crate) fn holding(self, table: &str, rows: u64) -> Self {
+        self.counts.borrow_mut().insert(table.to_string(), rows);
+        self
+    }
+
     /// Speak `warehouse`'s dialect.
     pub(crate) fn speaking(mut self, warehouse: &'static dyn target::Warehouse) -> Self {
         self.dialect = Some(warehouse);

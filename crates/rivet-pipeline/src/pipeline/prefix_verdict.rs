@@ -542,6 +542,7 @@ mod tests {
             cursor_low: Some("100".into()),
             cursor_high: Some("200".into()),
             source_row_count: None,
+            from_first_key: None,
         });
         ev.manifest = Read::Done(Some(m));
         ev.part_ranges.insert(
@@ -603,6 +604,7 @@ mod tests {
                 cursor_low: lo.map(Into::into),
                 cursor_high: hi.map(Into::into),
                 source_row_count: None,
+                from_first_key: None,
             });
             ev.manifest = Read::Done(Some(m));
             let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {

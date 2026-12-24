@@ -9851,3 +9851,30 @@ seeds:
       clickhouse:
         cells:
           - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+
+  - name: load-into-a-missing-table
+    class: "`rivet load` of an export that delivers only what changed creates its missing warehouse table from the newest runs, or prints up to date over it, so the rows of the runs loaded before are nowhere in the warehouse, exit 0"
+    history: "2026-12-23 - the walk of operator actions between healthy runs: tables dropped or `load.database` changed, then run and load; 3 of 16 rows served by a batch export and 5 of 16 by a change stream, on every source engine, into ClickHouse and BigQuery"
+    scope: source
+    switch: load-into-a-missing-table
+    engines:
+      postgres:
+        cells:
+          - an_incremental_load_over_a_dropped_table_postgres
+          - a_keyset_incremental_load_over_a_dropped_table_postgres
+          - a_stream_load_into_another_database_postgres
+          - "lib:a_missing_table_stops_a_load_of_changes_on_every_cycle"
+      mysql:
+        cells:
+          - an_incremental_load_over_a_dropped_table_mysql
+          - a_stream_load_into_another_database_mysql
+      mssql:
+        cells:
+          - an_incremental_load_over_a_dropped_table_mssql
+          - a_stream_load_into_another_database_mssql
+      mongo:
+        cells:
+          - a_resume_load_over_a_dropped_table
+          - a_stream_load_into_another_database_mongo
+      oracle:
+        cells: [an_incremental_load_over_a_dropped_table_oracle]
