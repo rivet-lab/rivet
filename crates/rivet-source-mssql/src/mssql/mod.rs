@@ -7,6 +7,7 @@ mod doctor;
 mod engine_types;
 mod init;
 mod interface;
+mod partition_switch;
 mod preflight;
 pub use interface::MssqlEngine;
 mod proxy;

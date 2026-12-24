@@ -779,6 +779,66 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     );
 }
 
+/// Rows moved by `ALTER TABLE ... SWITCH`, out of or into a captured table, stop the stream on every run, and the printed re-baseline delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
+    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const COLS: &str = "id INT NOT NULL PRIMARY KEY, v INT";
+    const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+    for (into_captured, switch) in [
+        (
+            false,
+            "alter table [dbo].[{t}] /* out */ switch partition 1 to dbo.{o}",
+        ),
+        (true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
+    ] {
+        let mut other = CdcScenario::mssql("cdc_switch_o", COLS);
+        let mut s = CdcScenario::mssql("cdc_switch", COLS);
+        s.rig.run_ok();
+        if into_captured {
+            other.insert(50);
+        } else {
+            s.insert(1);
+            s.settle();
+            s.rig.run_ok();
+        }
+        let switch = switch.replace("{t}", &s.table).replace("{o}", &other.table);
+        mssql_cdc_exec(&switch);
+        s.insert(2);
+        s.settle();
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            TRUNCATED,
+            vec![
+                Remedy::wrong(
+                    "moves the destination's files out and nothing else",
+                    Then::Refuses(TRUNCATED),
+                    |r| {
+                        let out = r.out_dir();
+                        let _ = std::fs::rename(&out, out.with_extension("aside"));
+                        std::fs::create_dir_all(&out).expect("recreate the destination");
+                    },
+                ),
+                Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
+                    apply_rebaseline_remedy(r, false)
+                }),
+            ],
+        );
+        assert!(
+            said.contains(&switch),
+            "the refusal quotes `{switch}`:\n{said}"
+        );
+        let held = if into_captured { vec![2, 50] } else { vec![2] };
+        assert_eq!(
+            duckdb_dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
+            held.into_iter().collect(),
+            "the re-baseline after the SWITCH holds the source's rows"
+        );
+    }
+}
+
 /// A quiet table's checkpoint must move to the drained open-time bound.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -852,12 +912,13 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);
     let out4 = run("out4");
-    assert_eq!(duckdb_dir_scalar(&out4, "count(*)", None), 1);
-    assert_eq!(
-        duckdb_dir_scalar(&out4, "count(*)", Some("id = 2 AND __op = 'insert'")),
-        1,
-        "run 4 must deliver exactly the new insert"
-    );
+    for only in [None, Some("id = 2 AND __op = 'insert'")] {
+        assert_eq!(
+            duckdb_dir_scalar(&out4, "count(*)", only),
+            1,
+            "run 4 must deliver exactly the new insert"
+        );
+    }
 }
 
 #[test]

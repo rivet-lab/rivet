@@ -841,6 +841,16 @@ define_scenarios! {
             test: "oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun",
         }),
     };
+    CdcTruncateLoudNotASilentDivergenceMssqlCdcRefusesASwitchThatMovesRowsWithoutChangeRows => {
+        matrix: FailLoud,
+        id: "cdc_truncate_loud_not_a_silent_divergence__mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows",
+        what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, with and without a partition number, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`.",
+        codes: &[codes::SOURCE_CDC_TRUNCATED],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows",
+        }),
+    };
     HostileNumericValueLoud => {
         matrix: FailLoud,
         id: "hostile_numeric_value_loud",
