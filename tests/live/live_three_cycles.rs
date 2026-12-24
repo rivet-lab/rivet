@@ -331,7 +331,7 @@ fn three_mongo_resume_base_cycles(kind: WarehouseKind) {
     let rig = w.shape_base_buffer(rig, "_id");
     base_takes_every_delta(&w, &rig, &coll, ("_id", "_id"), |ids| {
         let docs = ids
-            .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
+            .map(|i| mongodb::bson::doc! { "_id": format!("{i:04}"), "v": format!("row{i}") })
             .collect();
         m.insert_many(&coll, docs);
     });
@@ -342,6 +342,43 @@ fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
     warehouse.needs_stream::<()>(kind);
     three_cdc_cycles(kind, warehouse);
+    if warehouse == WarehouseKind::BigQuery {
+        changes_wait_for_a_baseline(kind, warehouse);
+    }
+}
+
+/// A `base_buffer` stream with no baseline is refused with nothing written, and loads once it is given one; Snowflake refuses such a config when it is read.
+fn changes_wait_for_a_baseline(kind: SourceType, warehouse: WarehouseKind) {
+    let Some(mut w) = Warehouse::of(warehouse, "cyc_nosnap") else {
+        return;
+    };
+    let shape = |rig: Rig, pk: &str| w.shape_base_buffer(rig, pk);
+    let mut scn = CdcScenario::seeded(kind, "cyc_nosnap", FIRST, &shape);
+    let (table, key) = (scn.table.clone(), scn.pk());
+    w.adopt(&table);
+    scn.settle();
+    scn.rig.run_ok();
+    scn.insert(FIRST + 1);
+    scn.settle();
+    scn.rig.run_ok();
+    let before = w.fingerprint(&scn.rig, &table);
+    let refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+    for _ in 0..2 {
+        assert_refused(&scn.rig.load_args_env(&[], &w.load_envs()), refused);
+        assert_eq!(w.fingerprint(&scn.rig, &table), before, "it wrote");
+    }
+
+    scn.rig.amend_cdc_line("initial: snapshot");
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    let served = w.loaded_pairs(&table, key, key, true);
+    let source = scn.id_v_pairs();
+    assert_eq!(
+        served.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        "the base must hold the source after the printed remedy"
+    );
 }
 
 /// A CDC stream of `kind`, three cycles into `warehouse`.

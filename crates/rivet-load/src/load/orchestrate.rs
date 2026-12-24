@@ -1297,6 +1297,9 @@ pub fn load_one_cdc_base(
                 baseline_leg = Some(r);
             }
             if let Some(uris) = stream_uris {
+                if baseline_leg.is_none() {
+                    refuse_changes_without_a_base(plan, loader)?;
+                }
                 let manifests: Vec<_> = stream.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -2033,9 +2036,6 @@ pub fn load_incremental_job(
         |loader, store, inputs, legs| {
             let base_and_buffer = plan.layout.log_is_disposable();
             let mut split = split_runs(&inputs.runs, plan.layout);
-            if base_and_buffer && split.first_pass.is_none() {
-                refuse_changes_without_a_base(plan, loader)?;
-            }
             if let Some((_, first)) = split.first_pass.as_ref() {
                 let kind = load::before_write(loader.object_kind(&plan.table))?;
                 let changes =
@@ -2115,6 +2115,9 @@ pub fn load_incremental_job(
                 report = Some(IncrementalReport::Table(r));
             }
             if let Some(uris) = delta_uris {
+                if base_and_buffer && !landed_table {
+                    refuse_changes_without_a_base(plan, loader)?;
+                }
                 let manifests: Vec<_> = split.deltas.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;

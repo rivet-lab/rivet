@@ -2217,6 +2217,46 @@ mod load_ledger_tests {
         }
     }
 
+    /// A stream's changes without a base are refused before a write, with both ways on named; with the base there, or with a baseline beside them, they load.
+    #[test]
+    fn a_stream_without_a_base_is_refused_before_a_write() {
+        use load::ObjectKind::{Absent, Table};
+        let missing = Some((5, Some("RIVET_LOAD_TARGET_MISSING")));
+        for (baseline, base, exit, writes) in [
+            (false, Absent, missing, vec![]),
+            (false, Table, None, vec!["append nosnap"]),
+            (
+                true,
+                Absent,
+                None,
+                vec!["materialize nosnap", "append nosnap"],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = base_plan(&dir, "nosnap");
+            if baseline {
+                stage_run(&dir, "r-base", "full");
+            }
+            stage_run(&dir, "r-stream", "cdc");
+            loaded_before(&state, "db.nosnap");
+            let fake = crate::load_tests::fake_loader(1).with_kind("nosnap", base);
+            let seen = cdc_base_cycle(&dir, &state, &plan, "L1", fake);
+            assert_eq!(
+                (seen.exit, &seen.writes),
+                (exit, &writes.iter().map(|w| w.to_string()).collect()),
+                "baseline={baseline} {base:?}: {seen:?}"
+            );
+            if exit == missing {
+                assert!(
+                    seen.stopped_saying("`cdc.initial: snapshot`")
+                        && seen.stopped_saying("`load.layout: log_view`"),
+                    "{seen:?}"
+                );
+            }
+        }
+    }
+
     /// The whole-table pass of an incremental base-and-buffer load stops on a stale buffer as a refusal, on every cycle.
     #[test]
     fn an_incremental_pass_over_a_stale_buffer_is_journaled_as_a_refusal_on_every_cycle() {

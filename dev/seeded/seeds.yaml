@@ -10082,15 +10082,19 @@ seeds:
         na: "ClickHouse has no base: `layout: base_buffer` is refused when the config is read"
 
   - name: changes-buffered-without-a-base
-    class: "an incremental load that brings no whole pass fills the buffer of a base that does not exist, exit 0, and no `rivet compact` can deliver the rows"
-    history: "2026-12-24 - found beside keyset-pass-builds-no-base: a keyset run staged by rivet 0.34 or older does not say where it began"
+    class: "a load that brings no whole pass and no baseline fills the buffer of a base that does not exist, exit 0, and no `rivet compact` can deliver the rows"
+    history: "2026-12-24 - found beside keyset-pass-builds-no-base: a keyset run staged by rivet 0.34 or older does not say where it began; a CDC stream with neither `backfill:` nor `initial: snapshot`, run by hand into BigQuery"
     scope: target
     switch: changes-buffered-without-a-base
     engines:
       bigquery:
-        cells: ["lib:changes_without_a_base_are_refused_before_a_write"]
+        cells:
+          - "lib:changes_without_a_base_are_refused_before_a_write"
+          - "lib:a_stream_without_a_base_is_refused_before_a_write"
       snowflake:
-        cells: ["lib:changes_without_a_base_are_refused_before_a_write"]
+        cells:
+          - "lib:changes_without_a_base_are_refused_before_a_write"
+          - "lib:a_stream_without_a_base_is_refused_before_a_write"
       clickhouse:
         na: "ClickHouse has no base: `layout: base_buffer` is refused when the config is read"
 

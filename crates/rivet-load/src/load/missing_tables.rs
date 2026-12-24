@@ -83,7 +83,28 @@ pub(crate) fn missing_table_refusal(
     )
 }
 
-/// Refuse an incremental load of changes alone where no base exists for `rivet compact` to merge them into.
+/// The refusal of changes that have no base: the missing name, and how the export gets one.
+pub(crate) fn changes_without_a_base_refusal(base: &str, mode: LoadMode, export: &str) -> String {
+    let way_on = match mode {
+        LoadMode::Full | LoadMode::Incremental => {
+            format!("To deliver the whole table, {}", remedy(mode, export))
+        }
+        LoadMode::Cdc => format!(
+            "If a baseline of this stream is still being exported, load again once it is done. A \
+             stream without one needs `cdc.backfill:` or `cdc.initial: snapshot` to build the \
+             base: add it, then {}. To keep only the changes, write `load.layout: log_view` and \
+             load again",
+            remedy(mode, export)
+        ),
+    };
+    format!(
+        "`{base}` does not exist in the warehouse, and none of the runs to load is known to have \
+         read the whole table: their rows would stay in the buffer with no base for `rivet \
+         compact` to merge them into. Nothing was written. {way_on}"
+    )
+}
+
+/// Refuse a load of changes alone where no base exists for `rivet compact` to merge them into.
 pub(crate) fn refuse_changes_without_a_base(
     plan: &LoadPlan,
     loader: &dyn TargetLoader,
@@ -96,14 +117,7 @@ pub(crate) fn refuse_changes_without_a_base(
     ) {
         return Err(refused(
             crate::error::codes::LOAD_TARGET_MISSING,
-            format!(
-                "`{}` does not exist in the warehouse, and none of the runs to load is known to \
-                 have read the whole table: their rows would stay in the buffer with no base for \
-                 `rivet compact` to merge them into. Nothing was written. To deliver the whole \
-                 table, {}",
-                loader.fqtn(&plan.table),
-                remedy(plan.mode, &plan.export_name)
-            ),
+            changes_without_a_base_refusal(&loader.fqtn(&plan.table), plan.mode, &plan.export_name),
         ));
     }
     Ok(())
