@@ -5039,7 +5039,7 @@ mod tests {
             );
             assert_eq!(
                 refusal(false, fold, b"RENAME TABLE shop.kinds TO shop.z"),
-                None
+                Some(QueryRefusal::TableReplaced(at("kinds")))
             );
         }
     }
