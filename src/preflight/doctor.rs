@@ -524,11 +524,41 @@ pub(super) fn trim_probe_error(err: &anyhow::Error) -> String {
     out
 }
 
+/// The lower-cased text of `err` without the words that hold a `/`: they are the operator's own paths and URLs.
+fn words_of_the_store(err: &anyhow::Error) -> String {
+    let said = format!("{err:#}").to_lowercase();
+    let kept: Vec<&str> = said
+        .split_whitespace()
+        .filter(|w| !w.contains('/'))
+        .collect();
+    kept.join(" ")
+}
+
+/// The category of a missing place of `dest`.
+fn absent_category(dest: &crate::config::DestinationConfig) -> &'static str {
+    match dest.destination_type {
+        DestinationType::S3 | DestinationType::Gcs => "bucket not found",
+        DestinationType::Azure => "container not found",
+        DestinationType::Local | DestinationType::Stdout => "path not found",
+    }
+}
+
+/// The category of a failed destination probe, read from the store's typed answer and then from its words.
 pub(super) fn categorize_dest_error(
     err: &anyhow::Error,
     dest: &crate::config::DestinationConfig,
 ) -> &'static str {
-    let msg = format!("{err:#}").to_lowercase();
+    use crate::error::retry::{StoreVerdict, store_verdict};
+    use crate::error::{codes, error_code, states_code};
+    if error_code(err) == Some(codes::DEST_CONTAINER_NOT_FOUND.id) {
+        return absent_category(dest);
+    }
+    match store_verdict(err) {
+        Some(StoreVerdict::Denied) => return "auth error",
+        Some(StoreVerdict::NotFound) => return absent_category(dest),
+        None => {}
+    }
+    let msg = words_of_the_store(err);
     if msg.contains("already expired") && msg.contains("sas") {
         return "sas expired";
     }
@@ -550,16 +580,12 @@ pub(super) fn categorize_dest_error(
         || msg.contains("invalid_grant")
         || msg.contains("token")
         || msg.contains("invalidaccesskeyid")
-        || msg.contains("403")
+        || states_code(&msg, "403")
     {
         "auth error"
-    } else if msg.contains("not found") || msg.contains("nosuchbucket") || msg.contains("404") {
-        match dest.destination_type {
-            DestinationType::S3 => "bucket not found",
-            DestinationType::Gcs => "bucket not found",
-            DestinationType::Azure => "container not found",
-            DestinationType::Local | DestinationType::Stdout => "path not found",
-        }
+    } else if msg.contains("not found") || msg.contains("nosuchbucket") || states_code(&msg, "404")
+    {
+        absent_category(dest)
     } else if msg.contains("connect")
         || msg.contains("refused")
         || msg.contains("timed out")
@@ -1003,6 +1029,62 @@ exports:
         let dest = dest_of(DestinationType::S3);
         let err = test_anyhow!("NoSuchBucket, status: 404");
         assert_eq!(categorize_dest_error(&err, &dest), "bucket not found");
+    }
+
+    /// The verdict on a store nothing answers for is the same whatever the operator called the prefix.
+    #[test]
+    fn a_prefix_never_decides_the_category_of_an_unreachable_store() {
+        const KEY: &str = "RIVET_TEST_DOCTOR_UNREACHABLE_AZURE_KEY";
+        crate::host_env::set(KEY, "a2V5");
+        for t in [
+            DestinationType::S3,
+            DestinationType::Gcs,
+            DestinationType::Azure,
+        ] {
+            let azure = t == DestinationType::Azure;
+            for prefix in [
+                "plain/",
+                "403/",
+                "day403/",
+                "n404/",
+                "token_events/",
+                "credentials/",
+                "not found/",
+            ] {
+                let dest = crate::config::DestinationConfig {
+                    bucket: Some("b".into()),
+                    prefix: Some(prefix.into()),
+                    endpoint: Some("http://127.0.0.1:1".into()),
+                    region: Some("us-east-1".into()),
+                    account_name: azure.then(|| "acct".to_string()),
+                    account_key_env: azure.then(|| KEY.to_string()),
+                    allow_anonymous: !azure,
+                    ..dest_of(t)
+                };
+                let err = check_destination_auth(&dest).expect_err("nothing listens on port 1");
+                assert_eq!(
+                    categorize_dest_error(&err, &dest),
+                    "connectivity error",
+                    "{t:?} under '{prefix}': {err:#}"
+                );
+            }
+        }
+    }
+
+    /// An absent bucket is reported by its code, whatever its name holds.
+    #[test]
+    fn an_absent_bucket_named_after_a_credential_is_not_an_auth_error() {
+        for (t, want) in [
+            (DestinationType::S3, "bucket not found"),
+            (DestinationType::Gcs, "bucket not found"),
+            (DestinationType::Azure, "container not found"),
+        ] {
+            let err = crate::error::coded(
+                crate::error::codes::DEST_CONTAINER_NOT_FOUND,
+                "token credentials: the bucket or container does not exist",
+            );
+            assert_eq!(categorize_dest_error(&err, &dest_of(t)), want);
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
         Some("deadlock")
     } else if m.contains("lock wait timeout") || m.contains("could not obtain lock") {
         Some("lock_timeout")
-    } else if m.contains("3024")
+    } else if crate::error::states_code(&m, "3024")
         || m.contains("maximum statement execution time")
         || m.contains("statement timeout")
     {
@@ -4097,6 +4097,15 @@ mod tests {
         assert_eq!(
             classify_error_message("No space left on device"),
             Some("disk_full")
+        );
+        assert_eq!(
+            classify_error_message("ERROR 3024 (HY000): Query execution was interrupted"),
+            Some("statement_timeout")
+        );
+        assert_eq!(
+            classify_error_message("Table 'rivet.orders_3024' doesn't exist"),
+            Some("relation_not_found"),
+            "a table named after a code is not that code"
         );
         assert_eq!(
             classify_error_message("some entirely novel failure with no known signature"),
