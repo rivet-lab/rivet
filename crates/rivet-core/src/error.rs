@@ -1763,7 +1763,7 @@ pub(crate) mod codes {
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
             "RIVET_RUN_RECONCILE_UNVERIFIED",
             Retry::ByCause,
-            "run again to obtain the reconcile assurance, or drop `--reconcile`; the export completed",
+            "run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them",
         );
         /// A run invariant did not hold.
         pub const INTERNAL_RUN_INVARIANT: Code = internal(

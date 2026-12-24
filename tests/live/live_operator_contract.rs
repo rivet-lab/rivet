@@ -172,12 +172,17 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
-/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
-fn delivered_run_may_stay(rig: Rig) -> Rig {
+/// `rig` whose failing `--validate` or `--reconcile` run may leave `left`: the flag judges an export that wrote every part, so what the export wrote stays.
+fn a_judged_run_may_leave(rig: Rig, left: &[Leftover]) -> Rig {
     rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+        left,
+        "`run --validate` and `run --reconcile` judge an export that wrote every part: what it wrote stays",
     )
+}
+
+/// [`a_judged_run_may_leave`] for a `run --validate` export, whose parts, manifest and success row stay.
+fn delivered_run_may_stay(rig: Rig) -> Rig {
+    a_judged_run_may_leave(rig, &[Leftover::DeliveredRun])
 }
 
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
@@ -413,7 +418,7 @@ fn lose_the_failed_validate_snapshot(rig: &Rig, snap: &std::path::Path) -> Strin
     text(&failed)
 }
 
-/// Sorted values of column `key` in every part anywhere under `out`, as text.
+/// Sorted values of column `key` in every part anywhere under `out`, as text; a baseline part has no `__op`.
 fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
     use arrow::array::{Array, StringArray};
     let mut keys = Vec::new();
@@ -422,7 +427,10 @@ fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
         .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
         .collect();
     for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
-        let col = b.column_by_name(key).expect("the key column");
+        let Some(col) = b.column_by_name(key) else {
+            assert_eq!(key, "__op", "every part holds the key column");
+            continue;
+        };
         let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
         let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");
         keys.extend((0..col.len()).map(|i| col.value(i).to_string()));
@@ -2628,14 +2636,17 @@ fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(kind: Sour
     }
 }
 
-/// [`Rig::run`] with a directory standing where `prefix` takes its `_SUCCESS`; whether the run named the missing marker.
+/// [`Rig::run`] with a directory standing where `prefix` takes its `_SUCCESS`; whether the run named the missing marker and its summary document counts it failed.
 fn run_without_its_marker(rig: &Rig, prefix: &std::path::Path) -> bool {
     let blocker = prefix.join("_SUCCESS");
     std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `_SUCCESS`");
-    let out = rig.run();
+    let doc = rig.config_path().with_file_name("unmarked.json");
+    let out = rig.run_args(&["--summary-output", doc.to_str().expect("utf-8")]);
     std::fs::remove_dir(&blocker).expect("unblock the destination");
     assert!(!out.status.success(), "fixture: the marker write fails");
-    text(&out).contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]")
+    let doc = std::fs::read_to_string(&doc).expect("a summary document");
+    let doc: serde_json::Value = serde_json::from_str(&doc).expect("JSON");
+    text(&out).contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]") && doc["failed_count"] == 1
 }
 
 /// Sorted integer keys of every part directly under `dir`.
@@ -2653,7 +2664,7 @@ fn integer_keys(dir: &std::path::Path, key: &str) -> Vec<i64> {
     keys
 }
 
-/// A run whose `_SUCCESS` cannot be written delivered its window: it exits by the marker's code, and the next run takes no row again and marks the prefix.
+/// A run whose `_SUCCESS` cannot be written delivered its window: it exits by the marker's code and records the load spec, and the next run takes no row again and marks the prefix, `skip_empty` included.
 fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
     let (rig, key, _held): (Rig, &str, Box<dyn std::any::Any>) = match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
@@ -2671,18 +2682,22 @@ fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
             (rig, "_id", Box::new(guard))
         }
     };
+    let rig = rig.export_line("skip_empty: true");
     let out = rig.out_dir();
     let coded = run_without_its_marker(&rig, &out);
+    let specs =
+        rig.state_count("SELECT COUNT(*) FROM export_load_spec_run WHERE export_name = '{export}'");
     let next = rig.run();
     assert_eq!(
         (
             coded,
+            specs,
             next.status.code(),
             integer_keys(&out, key),
             out.join("_SUCCESS").is_file()
         ),
-        (true, Some(0), (1..=ROWS).collect(), true),
-        "(coded, next exit, delivered keys, _SUCCESS)\n{}",
+        (true, 1, Some(0), (1..=ROWS).collect(), true),
+        "(coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
         text(&next)
     );
 }
@@ -2727,6 +2742,244 @@ fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
             run_validate_flag_on(Rig::mongo_batch("t").source_url(&url));
         }
     }
+}
+
+/// The operator-contract row `run_reconcile_failure_is_a_failed_run` on the source `kind`.
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_source::<()>(kind);
+    let Some(w) = Warehouse::of(WarehouseKind::ClickHouse, "oc_recon") else {
+        return;
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_recon", ROWS);
+            let id = engine.col("id");
+            let rig = engine.staged(engine.rig(&table), "full", &[LOGS_ITS_FIRST_BATCH]);
+            let delete = || engine.exec(&format!("DELETE FROM {table} WHERE {id} = 1"));
+            let restore = || insert_ids(engine, &table, 1..=1);
+            failed_reconcile_is_not_loaded(
+                &w,
+                rig.slowed(1000),
+                [&table, &id],
+                None,
+                [&delete, &restore],
+            );
+        }
+        LiveSource::Mongo => {
+            let (_, m, guard) = mongo_db("oc_recon", ROWS);
+            let hold = WireHold::holding(MONGO_PORT, a_later_keyset_page);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&MongoTest::url(hold.port(), &guard.db))
+                .mongo("page_size: 10");
+            let delete = || m.delete_one("t", 1);
+            let restore = || m.append_int_id("t", 1, 1);
+            failed_reconcile_is_not_loaded(&w, rig, ["t", "_id"], Some(&hold), [&delete, &restore]);
+        }
+    }
+}
+
+/// `repair --execute` that brings a chunked export to the count its failed `run --reconcile` took makes that run a success: `_SUCCESS` is back and the parts list every source row once.
+fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair", 40);
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .slowed(400)
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    let rig = a_judged_run_may_leave(
+        rig,
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::ChunkCheckpoint,
+            Leftover::ResumePoint,
+            Leftover::ObservedSchema,
+        ],
+    );
+    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
+    insert_ids(e, &table, 5..=5);
+    let failed = run.wait_with_output().expect("reap the --reconcile run");
+    let recorded = || {
+        let out = rig.out_dir();
+        let text = std::fs::read_to_string(out.join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_str(&text).expect("a JSON manifest");
+        let status = manifest["status"].as_str().expect("a status").to_string();
+        (status, out.join("_SUCCESS").exists())
+    };
+    assert_eq!(
+        (failed.status.code(), recorded()),
+        (Some(3), ("failed".to_string(), false)),
+        "the run that missed row 5:\n{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        !text(&failed).contains("--resume"),
+        "every chunk is done, so nothing is left to resume:\n{}",
+        text(&failed)
+    );
+    let repair = rig.cli(&["repair", "--export", rig.export_name(), "--execute"]);
+    assert_eq!(
+        (repair.status.code(), recorded()),
+        (Some(0), ("success".to_string(), true)),
+        "the repair:\n{}",
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=40).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
+/// The export line that makes a run log its first batch at debug level.
+const LOGS_ITS_FIRST_BATCH: &str = "parquet: {row_group_strategy: auto}";
+
+/// Run `--reconcile`, doing `act` once the first rows are read (or `hold` holds a command) and before the source can be counted.
+fn reconcile_run_beside(
+    rig: &Rig,
+    hold: Option<&WireHold>,
+    act: impl FnOnce(),
+) -> std::process::Output {
+    if let Some(h) = hold {
+        h.arm();
+    }
+    let mut run = rig.spawn_args_env(&["--validate", "--reconcile"], &[("RUST_LOG", "debug")]);
+    let t0 = std::time::Instant::now();
+    while !hold.map_or_else(
+        || run.stderr_so_far().contains("parquet row_group_rows="),
+        |h| h.holds(1),
+    ) {
+        assert!(
+            run.try_wait().expect("try_wait").is_none() && t0.elapsed().as_secs() < 120,
+            "fixture: the run never reached the point between its read and its count\n{}",
+            run.stderr_so_far()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    act();
+    if let Some(h) = hold {
+        h.release();
+    }
+    run.wait_with_output().expect("reap the --reconcile run")
+}
+
+/// `run --reconcile` does not count a CDC baseline: a row deleted while the first run reads the table fails neither that run nor the next, and its delete is delivered.
+fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_basecnt");
+    (1..=ROWS).for_each(|id| s.insert(id));
+    s.settle();
+    let (hold, spare, key) = match LiveSource::of(kind) {
+        LiveSource::Mongo => {
+            let port = mongo_rs_port();
+            let hold = WireHold::holding(port, the_count_or_a_resumed_stream);
+            let url = s.rig.cdc_source_url();
+            let through = url.replace(&format!(":{port}/"), &format!(":{}/", hold.port()));
+            s.rig = s.rig.source_url(&through);
+            (Some(hold), Rig::mongo_cdc("unused"), "_id")
+        }
+        LiveSource::Sql(engine) => {
+            s.rig = s.rig.slowed(1000).export_line(LOGS_ITS_FIRST_BATCH);
+            (
+                None,
+                engine.rig("unused"),
+                if engine.folds_upper() { "ID" } else { "id" },
+            )
+        }
+    };
+    let rig = std::mem::replace(&mut s.rig, spare);
+    let first = reconcile_run_beside(&rig, hold.as_ref(), || s.delete(1));
+    s.rig = rig;
+    assert_eq!(
+        (
+            first.status.code(),
+            text(&first).contains("reconcile MISMATCH")
+        ),
+        (Some(0), false),
+        "the first run\n{}",
+        text(&first)
+    );
+    s.insert(100);
+    s.settle();
+    s.rig.run_ok();
+    let out = s.rig.out_dir();
+    let mut got: Vec<i64> = delivered_keys(&out, key)
+        .iter()
+        .map(|k| k.parse().expect("an integer key"))
+        .collect();
+    got.sort_unstable();
+    got.dedup();
+    let want: Vec<i64> = (1..=ROWS).chain([100]).collect();
+    let deletes = delivered_keys(&out, "__op")
+        .iter()
+        .filter(|op| *op == "delete")
+        .count();
+    assert_eq!(
+        (got, deletes),
+        (want, 1),
+        "every row, and the delete of row 1"
+    );
+}
+
+/// A `--reconcile` run whose first row `delete` takes away once it is read ends failed, with no `_SUCCESS`; a load after it leaves the table of the good run, and the next run and load deliver the source.
+fn failed_reconcile_is_not_loaded(
+    w: &Warehouse,
+    rig: Rig,
+    [table, key]: [&str; 2],
+    hold: Option<&WireHold>,
+    [delete, restore]: [&dyn Fn(); 2],
+) {
+    let rig = w.shape(rig, key);
+    let rig = a_judged_run_may_leave(rig, &[Leftover::OrphanPart, Leftover::FileLog]);
+    let served = || -> Vec<i64> {
+        let rows = w.pairs(&rig, table, key, key, false, false);
+        rows.into_iter().map(|(k, _)| k).collect()
+    };
+    let named = |end: &str| {
+        let mut names = rig.fake_gcs_destination_names();
+        names.retain(|n| n.ends_with(end));
+        names.len()
+    };
+    let all: Vec<i64> = (1..=ROWS).collect();
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(served(), all, "fixture: the good run is loaded");
+
+    let failed = reconcile_run_beside(&rig, hold, delete);
+    let (runs, _) = run_statuses_and_cursor(&rig.config_path(), rig.export_name());
+    assert_eq!(
+        (
+            failed.status.code(),
+            text(&failed).contains("reconcile MISMATCH for"),
+            text(&failed).contains("validated: pass"),
+            runs,
+            named("_SUCCESS"),
+        ),
+        (
+            Some(3),
+            true,
+            true,
+            vec!["success".to_string(), "failed".to_string()],
+            0
+        ),
+        "(exit, by --reconcile, intact parts pass --validate, recorded runs, _SUCCESS objects)\n{}",
+        text(&failed)
+    );
+    restore();
+    w.load(&rig);
+    assert_eq!(served(), all, "the failed run is not loaded");
+    delete();
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        served(),
+        all[1..],
+        "the next run and load deliver the source"
+    );
 }
 
 /// The operator-contract row `run_validate_holds_the_incremental_cursor` on the source `kind`.
@@ -6625,6 +6878,107 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery_oracle() {
 fn a_cdc_run_without_its_success_marker_is_a_delivery_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    repair_settles_a_failed_run_reconcile(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    repair_settles_a_failed_run_reconcile(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    repair_settles_a_failed_run_reconcile(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    repair_settles_a_failed_run_reconcile(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mongo)
 }
 
 #[test]

@@ -5323,6 +5323,42 @@ define_scenarios! {
             stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
         }),
     };
+    ContractRunReconcileFailure => {
+        matrix: OperatorContract,
+        id: "run_reconcile_failure_is_a_failed_run",
+        what: "`run --reconcile` whose count does not match exits 3 and is recorded failed with no `_SUCCESS`: `rivet load` keeps the last good run, and the next run and load deliver the source",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded",
+            stem: "a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded",
+        }),
+    };
+    ContractRepairSettlesARunReconcile => {
+        matrix: OperatorContract,
+        id: "repair_settles_a_failed_run_reconcile",
+        what: "`repair --execute` that brings a chunked export to the count its failed `run --reconcile` took makes that run a success with `_SUCCESS`; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "repair_settles_a_failed_run_reconcile",
+            stem: "repair_settles_a_failed_run_reconcile",
+        }),
+    };
+    ContractCdcBaselineUnderReconcile => {
+        matrix: OperatorContract,
+        id: "cdc_baseline_under_reconcile",
+        what: "`run --reconcile` on a CDC stream does not count the baseline: a row deleted while the first run reads the table fails neither that run nor the next, and the stream delivers the delete",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_baseline_under_reconcile_is_not_counted",
+            stem: "a_cdc_baseline_under_reconcile_is_not_counted",
+        }),
+    };
     ContractUnmeetableContentVerify => {
         matrix: OperatorContract,
         id: "unmeetable_content_verify",

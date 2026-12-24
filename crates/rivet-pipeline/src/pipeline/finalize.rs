@@ -299,7 +299,12 @@ fn write_run_manifest(
     let nothing = run_put_nothing_at_the_destination(summary, landed);
     if nothing && summary.status == "skipped" {
         end.left_alone = true;
-        return Delivery::nothing_owed();
+        return mark_the_last_run(
+            state,
+            &summary.export_name,
+            &summary.run_id,
+            &plan.destination,
+        );
     }
 
     let status = match summary.status.as_str() {
@@ -519,6 +524,9 @@ pub(super) fn finalize_validate_manifest(
     match verify_at_destination(&*dest, "", ValidateDepth::Full) {
         Ok(mut v) => {
             v.enforce_content_policy(plan.verify.requires_content());
+            if summary.failed_by_reconcile {
+                v.disregard_the_run_status();
+            }
             if should_downgrade_validated(&v, summary.validated) {
                 summary.validated = Some(false);
             }
@@ -576,6 +584,80 @@ pub(crate) fn seal_prefix_marker(
         let missing = Marker::Missing(marker_missing_text(lead, remedy, &e));
         Delivery::Delivered { marker: missing }.stop()
     })
+}
+
+/// Record on the export's last run that `stop` left its prefix without `_SUCCESS`, if it did, so [`mark_the_last_run`] writes it.
+pub(crate) fn note_the_last_run_unmarked(
+    state: &StateStore,
+    export_name: &str,
+    stop: &anyhow::Error,
+) {
+    if !crate::pipeline::manifest_writer::is_unmarked_stop(stop) {
+        return;
+    }
+    let noted = state.get_metrics(Some(export_name), 1).and_then(|last| {
+        let run = last.into_iter().next().and_then(|m| m.run_id);
+        let note = crate::pipeline::manifest_writer::unmarked_record(&format!("{stop:#}"));
+        run.map_or(Ok(()), |id| state.set_run_error(&id, Some(&note)))
+    });
+    if let Err(e) = noted {
+        log::warn!("could not record that '{export_name}' lacks its _SUCCESS: {e:#}");
+    }
+}
+
+/// Write the `_SUCCESS` that the export's last run but `current` recorded missing from `dest`, if it did.
+pub(crate) fn mark_the_last_run(
+    state: &StateStore,
+    export_name: &str,
+    current: &str,
+    dest: &crate::config::DestinationConfig,
+) -> Delivery {
+    let last = state.get_metrics(Some(export_name), 2).unwrap_or_default();
+    let earlier = last
+        .iter()
+        .filter_map(|m| m.run_id.as_deref())
+        .find(|id| *id != current);
+    earlier.map_or_else(Delivery::nothing_owed, |id| {
+        mark_an_unmarked_run(state, id, dest)
+    })
+}
+
+/// Write the `_SUCCESS` that `run_id` recorded missing, while `dest` still holds that run's manifest; the delivery stays unmarked when it cannot be written.
+pub(crate) fn mark_an_unmarked_run(
+    state: &StateStore,
+    run_id: &str,
+    dest: &crate::config::DestinationConfig,
+) -> Delivery {
+    use crate::pipeline::manifest_writer::{
+        RERUN_REMEDY, is_unmarked_record, marker_missing_text, seal_manifest_bytes,
+    };
+    let recorded = state.get_metric_by_run_id(run_id).ok().flatten();
+    if !is_unmarked_record(recorded.and_then(|m| m.error_message).as_deref()) {
+        return Delivery::nothing_owed();
+    }
+    let seal = || -> Result<()> {
+        let dest = crate::destination::create_destination(dest)?;
+        if dest.head(crate::manifest::MANIFEST_FILENAME)?.is_none() {
+            return Ok(());
+        }
+        let bytes = dest.read(crate::manifest::MANIFEST_FILENAME)?;
+        let manifest: crate::manifest::RunManifest = serde_json::from_slice(&bytes)?;
+        if manifest.run_id == run_id {
+            seal_manifest_bytes(&*dest, &bytes)?;
+            state.set_run_error(run_id, None)?;
+            log::info!("run {run_id} left its prefix without _SUCCESS — wrote it");
+        }
+        Ok(())
+    };
+    match seal() {
+        Ok(()) => Delivery::nothing_owed(),
+        Err(e) => {
+            let lead = "the _SUCCESS an earlier run left missing could not be written";
+            Delivery::Delivered {
+                marker: Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e)),
+            }
+        }
+    }
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -1822,6 +1904,35 @@ pub(crate) mod tests {
         );
     }
 
+    /// `--validate` of a run that only `--reconcile` failed grades its parts: an intact one passes, a missing one is named.
+    #[test]
+    fn a_failed_reconcile_neither_fails_nor_hides_the_manifest_pass() {
+        let graded = |by_reconcile: bool, part: Option<&[u8]>| {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = fin_plan(dir.path());
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut summary = fin_summary(&plan, "failed");
+            summary.failed_by_reconcile = by_reconcile;
+            summary.validated = Some(true);
+            if let Some(bytes) = part {
+                std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
+            }
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            finalize_validate_manifest(&plan, &mut summary, "export");
+            let verdict = summary.manifest_verification.expect("a verdict");
+            let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
+            (summary.validated, fatal)
+        };
+        let whole: &[u8] = b"7 bytes";
+        assert_eq!(graded(true, Some(whole)), (Some(true), 0));
+        assert_eq!(graded(true, None), (Some(false), 1));
+        assert_eq!(
+            graded(false, Some(whole)),
+            (Some(false), 1),
+            "another failed run stays failed"
+        );
+    }
+
     /// A run into a prefix that already holds a completed run is warned before it writes; an empty prefix is silent.
     #[test]
     fn a_run_into_a_prefix_holding_a_completed_run_is_warned_and_an_empty_prefix_is_not() {
@@ -2004,6 +2115,44 @@ pub(crate) mod tests {
         );
     }
 
+    /// The `_SUCCESS` a run recorded missing is written once, over that run's own manifest; a marker nobody recorded missing (a consumer took it) is left alone.
+    #[test]
+    fn only_a_marker_the_last_run_recorded_missing_is_written_later() {
+        use crate::pipeline::manifest_writer::unmarked_record;
+        let left = |recorded: Option<String>, manifest_run: &str, blocked: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let row = crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: "r1".into(),
+                status: "success".into(),
+                error_message: recorded,
+                ..Default::default()
+            };
+            state.record_metric_full(&row).unwrap();
+            let m = split_unit_success(manifest_run, "orders");
+            let bytes = serde_json::to_vec(&m).unwrap();
+            std::fs::write(dir.path().join("manifest.json"), bytes).unwrap();
+            let marker = dir.path().join("_SUCCESS");
+            if blocked {
+                std::fs::create_dir(&marker).unwrap();
+            }
+            let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
+            let end = mark_the_last_run(&state, "orders", "r2", &cfg);
+            let after = state.get_metric_by_run_id("r1").unwrap().unwrap();
+            (
+                end.marker_missing().is_some(),
+                marker.is_file(),
+                after.error_message.is_some(),
+            )
+        };
+        let missing = || Some(unmarked_record("no route"));
+        assert_eq!(left(missing(), "r1", false), (false, true, false));
+        assert_eq!(left(missing(), "r1", true), (true, false, true));
+        assert_eq!(left(missing(), "r0", false), (false, false, true));
+        assert_eq!(left(None, "r1", false), (false, false, false));
+    }
+
     /// A repair whose marker cannot be written stops with the coded error rather than a warning.
     #[test]
     fn a_split_marker_repair_that_cannot_write_is_the_coded_stop() {
@@ -2095,7 +2244,7 @@ pub(crate) mod tests {
     }
 
     /// A minimal Success split-unit manifest for the repair fixtures.
-    fn split_unit_success(run: &str, name: &str) -> crate::manifest::RunManifest {
+    pub(crate) fn split_unit_success(run: &str, name: &str) -> crate::manifest::RunManifest {
         use crate::manifest::*;
         RunManifest {
             manifest_version: MANIFEST_VERSION,

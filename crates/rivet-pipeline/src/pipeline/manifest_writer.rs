@@ -570,9 +570,8 @@ fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -
     Ok(())
 }
 
-/// What a rerun does about a missing `_SUCCESS` after a run that took what is new.
-const RERUN_REMEDY: &str =
-    "A rerun is safe: it takes what is new since this run and writes the marker";
+/// What an operator does about a missing `_SUCCESS`.
+pub(crate) const RERUN_REMEDY: &str = "A rerun into this prefix is safe and writes the marker";
 
 /// What the prefix holds when only `_SUCCESS` failed: `lead` says what failed, `remedy` what the operator does.
 pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -> String {
@@ -580,6 +579,18 @@ pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -
         "{lead}; the data is delivered: manifest.json names its durable parts and `rivet load` reads them. \
          {remedy}: {e:#}"
     )
+}
+
+/// The line a run records when its delivery is whole but for `_SUCCESS`; [`is_unmarked_record`] reads it back.
+pub(crate) fn unmarked_record(why: &str) -> String {
+    let code = crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id;
+    format!("[{code}] {}", crate::redact::redact_secrets(why))
+}
+
+/// Whether the recorded `error` is an [`unmarked_record`].
+pub(crate) fn is_unmarked_record(error: Option<&str>) -> bool {
+    let code = crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id;
+    error.is_some_and(|e| e.starts_with(&format!("[{code}]")))
 }
 
 /// Whether `stop` is the coded stop of a delivery whose only missing piece is `_SUCCESS`.

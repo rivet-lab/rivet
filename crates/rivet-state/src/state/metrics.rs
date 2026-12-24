@@ -322,6 +322,15 @@ impl StateStore {
         }
     }
 
+    /// Replace what the row of `run_id` says went wrong.
+    pub fn set_run_error(&self, run_id: &str, error: Option<&str>) -> Result<()> {
+        self.execute(
+            "UPDATE export_metrics SET error_message = ?2 WHERE run_id = ?1",
+            &[run_id.into(), error.into()],
+        )?;
+        Ok(())
+    }
+
     /// The newest `export_metrics` row of one run, by its run id.
     pub fn get_metric_by_run_id(&self, run_id: &str) -> Result<Option<ExportMetric>> {
         Ok(self

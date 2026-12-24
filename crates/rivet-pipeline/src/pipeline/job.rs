@@ -759,12 +759,47 @@ fn reconcile_run_gate(
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
             crate::error::codes::RUN_RECONCILE_UNVERIFIED,
-            "reconcile could not be verified for '{}': {reason}. The export completed and is \
-             durable; re-run to obtain the reconcile assurance, or drop `--reconcile`.",
+            "reconcile could not be verified for '{}': {reason}. The parts are at the destination, \
+             but the run is recorded failed, so `rivet load` does not read them; run the export \
+             again, or drop `--reconcile`.",
             summary.export_name
         );
     }
     Ok(())
+}
+
+/// Whether `--reconcile` counts the source of this run: not for a stream's snapshot leg, whose table is written while it is read.
+fn reconcile_counts(export: &ExportConfig) -> bool {
+    seeded!(
+        "cdc-baseline-graded-by-a-later-count",
+        true,
+        export.snapshot_parent.is_none()
+    )
+}
+
+/// Count the source for `--reconcile`, journal the verdict and record a run that did not pass it as failed.
+fn judge_reconcile(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+    kind: &str,
+) -> crate::error::Result<()> {
+    let could_not_verify = reconcile_source_count(plan, summary, meta);
+    if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
+        summary.journal.record(RunEvent::ReconciliationResult {
+            source_count,
+            exported_rows: summary.total_rows,
+            matched,
+        });
+    }
+    let gate = reconcile_run_gate(summary, could_not_verify.as_deref());
+    if let Err(e) = &gate
+        && seeded!("failed-reconcile-recorded-as-success", false, true)
+    {
+        mark_failed(summary, kind, e);
+        summary.failed_by_reconcile = true;
+    }
+    gate
 }
 
 /// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary; a source with no SQL dialect is counted in the Postgres spelling its `query_scalar` reads.
@@ -904,6 +939,8 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
+        failed_by_reconcile: false,
+        delivered_unmarked: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1011,13 +1048,18 @@ fn settle_incremental_cursor(
     Ok(())
 }
 
-/// Store the schema baselines a run held, only when it ended Ok as a success or a skip.
+/// Store the schema baselines a run held, only when it ended Ok as a success or a skip, or delivered with its `_SUCCESS` missing.
 fn commit_baselines_of_a_clean_run(
     state: &StateStore,
     summary: &mut RunSummary,
     result: &crate::error::Result<()>,
 ) {
-    if result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped") {
+    let clean = result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped");
+    if clean
+        || result
+            .as_ref()
+            .is_err_and(super::manifest_writer::is_unmarked_stop)
+    {
         summary.pending_baselines.commit(state);
     }
 }
@@ -1173,7 +1215,7 @@ struct TailPolicy<'a> {
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// The reconcile leg exists only on the run path; apply folds `Ok(())`.
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
     allow_reconcile: bool,
     /// Run-path notifications; apply sends none.
     notifications: Option<&'a crate::config::NotificationsConfig>,
@@ -1245,6 +1287,14 @@ fn promotes_to_success(current_status: &str) -> bool {
 fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.status = "failed".into();
     summary.error_message = Some(crate::redact::redact_secrets(why));
+}
+
+/// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
+pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
+    if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
+        summary.status = "failed".into();
+        summary.delivered_unmarked = true;
+    }
 }
 
 /// Mark the run failed by `e`, logging the error with its credentials masked.
@@ -1521,18 +1571,11 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let mut reconcile_gate: crate::error::Result<()> = Ok(());
-    if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
-        let could_not_verify = reconcile_source_count(plan, &mut summary, &mut meta);
-        if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
-            summary.journal.record(RunEvent::ReconciliationResult {
-                source_count,
-                exported_rows: summary.total_rows,
-                matched,
-            });
-        }
-        reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
-    }
+    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+        judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
+    } else {
+        Ok(())
+    };
 
     let published = if lease_lost {
         Ok(super::finalize::Finalized::nothing_written())
@@ -1563,6 +1606,9 @@ fn execute_resolved_plan(
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     if let Some(why) = early_gap {
         fail_for_manifest_gap(&mut summary, why);
+    }
+    if let Some(why) = delivery.marker_missing() {
+        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
     }
 
     summary.journal.record(RunEvent::RunCompleted {
@@ -1604,6 +1650,7 @@ fn execute_resolved_plan(
             e
         );
     }
+    report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
     crate::notify::maybe_send(tail.notifications, &summary);
 
@@ -1624,7 +1671,7 @@ fn execute_resolved_plan(
     (final_result, summary)
 }
 
-/// Run one export and, when it succeeds, record the load spec `rivet load` plans from.
+/// Run one export and, when it delivers, record the load spec `rivet load` plans from.
 pub(super) fn run_export_job(
     config_path: &str,
     config: &Config,
@@ -1650,7 +1697,12 @@ pub(super) fn run_export_job(
     }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
-    if result.is_ok() {
+    let delivered = seeded!(
+        "unmarked-delivery-keeps-the-old-load-spec",
+        result.is_ok(),
+        super::manifest_writer::landed(&result)
+    );
+    if delivered {
         super::load_spec::record_after_run(
             opts.engines,
             config,
@@ -1669,7 +1721,7 @@ fn snapshot_legs_fan_out(allowed: bool, legs: usize) -> bool {
     allowed && legs > 1
 }
 
-/// A CDC export's outcome under its own name: a failed leg stops it, else the stream runs.
+/// A CDC export's outcome under its own name: a failed leg stops it (one that did not deliver before one that only lacks `_SUCCESS`), else the stream runs.
 fn cdc_outcome_with_legs(
     export_name: &str,
     legs: Vec<(Result<()>, RunSummary)>,
@@ -1681,7 +1733,8 @@ fn cdc_outcome_with_legs(
         .collect();
     let failed_leg = legs
         .into_iter()
-        .find_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)));
+        .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)))
+        .min_by_key(|(e, _)| super::manifest_writer::is_unmarked_stop(e));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
@@ -1690,6 +1743,7 @@ fn cdc_outcome_with_legs(
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;
+            failed.delivered_unmarked = super::manifest_writer::is_unmarked_stop(&e);
             (Err(e), failed)
         }
         None => stream(),
@@ -1981,7 +2035,7 @@ pub fn run_export_job_inner(
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: true,
+            allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
             plan_warnings,
@@ -2267,6 +2321,20 @@ mod snapshot_leg_tests {
         );
     }
 
+    /// A leg that did not deliver names the export's stop before a leg that only lacks its `_SUCCESS`.
+    #[test]
+    fn an_undelivered_leg_outranks_an_unmarked_one() {
+        let unmarked = Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        };
+        let first = (unmarked.stop(), wrote("a", "failed", 10, 1).1);
+        let legs = vec![first, wrote("b", "failed", 0, 0)];
+        let (result, summary) =
+            cdc_outcome_with_legs("pg_cdc", legs, || panic!("the stream must not run"));
+        assert_eq!(result.unwrap_err().to_string(), "b broke");
+        assert!(!summary.delivered_unmarked);
+    }
+
     /// Without legs the stream's outcome is the export's, unchanged.
     #[test]
     fn a_cdc_run_without_legs_is_its_stream() {
@@ -2458,6 +2526,13 @@ mod tests {
             &outcome(false, &marker_missing()),
             false
         ));
+        report_an_unmarked_delivery_failed(&mut summary, false);
+        assert_eq!(summary.status, "success");
+        report_an_unmarked_delivery_failed(&mut summary, true);
+        assert_eq!(
+            (summary.status.as_str(), summary.delivered_unmarked),
+            ("failed", true)
+        );
         let pass = || [Ok(()), Ok(()), Ok(())];
         let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());
         assert!(baseline_landed(&unmarked) && baseline_landed(&Ok(())));
@@ -4574,6 +4649,40 @@ mod tests {
             "a count that failed on the held connection is asked again on a fresh one: {why:?}"
         );
         assert_eq!((counted, verdict), (None, None));
+    }
+
+    /// A count that differs, or could not be taken, records the run failed and writes no `_SUCCESS`; a matching one leaves it a success.
+    #[test]
+    fn a_run_that_does_not_pass_reconcile_is_recorded_failed() {
+        let judged = |count: std::result::Result<Option<&str>, &str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = chunked_plan_with_quality(None);
+            plan.destination.path = Some(dir.path().display().to_string());
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::new(&plan);
+            summary.status = "success".into();
+            summary.total_rows = 5;
+            let source = unreachable_source();
+            let held = scripted(
+                count.map(|v| v.map(str::to_string)).map_err(str::to_string),
+                Vec::new(),
+            );
+            let mut meta = meta_holding(&source, held);
+            let gate = judge_reconcile(&plan, &mut summary, &mut meta, "export");
+            summary.total_rows = 0;
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            (
+                gate.is_ok(),
+                summary.status,
+                summary.error_message.is_some(),
+                dir.path().join("_SUCCESS").exists(),
+            )
+        };
+        let failed = (false, "failed".to_string(), true, false);
+        assert_eq!(judged(Ok(Some("5"))), (true, "success".into(), false, true));
+        assert_eq!(judged(Ok(Some("4"))), failed);
+        assert_eq!(judged(Ok(None)), failed);
+        assert_eq!(judged(Err("connection reset")), failed);
     }
 
     #[test]
