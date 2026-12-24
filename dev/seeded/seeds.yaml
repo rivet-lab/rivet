@@ -1028,6 +1028,36 @@ seeds:
       clickhouse:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
 
+  - name: load-replaces-before-the-count
+    class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
+    history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"
+    scope: target
+    switch: load-replaces-before-the-count
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted"
+      snowflake:
+        cells:
+          - "lib:a_full_load_swaps_in_only_a_counted_copy_and_drops_its_staging_table"
+      clickhouse:
+        cells:
+          - "lib:a_full_load_swaps_in_only_a_table_the_server_counted_right"
+
+  - name: load-drops-the-row-policies
+    class: a whole-table load replaces a BigQuery table and its row access policies are gone, so every reader of the table sees every row
+    history: "2026-12-23 - measured on the real project: LOAD DATA OVERWRITE, CREATE OR REPLACE TABLE AS SELECT and a CLONE of a copy without policies all remove the target's policies, exit 0; every BigQuery full load did"
+    scope: target
+    switch: load-drops-the-row-policies
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_full_load_puts_the_row_access_policies_on_the_copy_before_it_replaces_the_table"
+      snowflake:
+        na: "the load swaps rows into the table it keeps; rivet reads no row access policy there"
+      clickhouse:
+        na: "a row policy belongs to the table's name and stays through EXCHANGE TABLES"
+
   - name: load-append-writes-before-asking
     class: a load writes a warehouse name before asking whether the ledger has a record of it, or journals a stop before the write in a way the next load reads as ownership
     history: "2026-10-06 triage P-03, P-08, P-10 - an incremental or CDC load replaced a foreign view and appended to a foreign `__changes`, exit 0; the stale-buffer stop was journaled `failed` and the `writing` row preceded the ownership check, so the next load overwrote a table it had refused"
@@ -1623,6 +1653,42 @@ seeds:
         cells: [mongo_cdc_first_snapshot_that_failed_validate_is_taken_again]
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
+
+  - name: failed-reconcile-recorded-as-success
+    class: "`run --reconcile` fails and the run is still recorded a success: `_SUCCESS` is written, and `rivet load` takes the run and refuses every later load over it"
+    history: "see #1346 - a row deleted between the read and the count: exit 3 beside a success manifest, `_SUCCESS` and a success row; `rivet load` then refused RIVET_LOAD_SOURCE_FILE_MISMATCH"
+    scope: source
+    switch: failed-reconcile-recorded-as-success
+    engines:
+      lib:
+        cells: ["lib:a_run_that_does_not_pass_reconcile_is_recorded_failed"]
+      postgres:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres]
+      mysql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql]
+      mssql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql]
+      mongo:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo]
+      oracle:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle]
+
+  - name: cdc-baseline-graded-by-a-later-count
+    class: "`run --reconcile` compares a CDC baseline with a count taken after it was read, so a table that is being written fails its first run and the next run is refused"
+    history: "see #1346 - a row deleted during the first snapshot: exit 3, the anchor released beside `_SUCCESS`, then exit 5 on every run (RIVET_SOURCE_CDC_LOG_GAP or RIVET_SOURCE_CDC_CHECKPOINT_INVALID) on five engines"
+    scope: source
+    switch: cdc-baseline-graded-by-a-later-count
+    engines:
+      postgres:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_postgres]
+      mysql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mysql]
+      mssql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mssql]
+      mongo:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mongo]
+      oracle:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_oracle]
 
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
@@ -2688,6 +2754,25 @@ seeds:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
       oracle:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
+
+  - name: re-read-message-lowers-the-release-target
+    class: a PostgreSQL re-peek reads a logical message again and moves the release target back to it, so the slot and the checkpoint stop short of a transaction the run already read
+    history: "hosted gate 2026-12-24 (run 51552295968) red twice on `an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres`: a change, the barrier message of another run, then a transaction with no row; on main and on v0.34.0. No row lost or repeated, WAL retained until the next run"
+    scope: source
+    engines:
+      postgres:
+        switch: re-read-message-lowers-the-release-target
+        cells:
+          - an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres
+          - "lib:a_message_read_again_never_lowers_the_release_target"
+      mysql:
+        na: "one forward read of the binlog, never read twice in a run; the position saved is the last commit the sink flushed, so nothing can move it back"
+      mssql:
+        na: "the drained position is the open-time bound, taken only when it is past the cursor (drained_frontier); a run reads forward once"
+      mongo:
+        na: "one forward read of the change stream; the token saved is that of the last event the sink flushed"
+      oracle:
+        na: "the drained position is the frontier pinned at the open, taken only when it is past the cursor (frontier_is_due); nothing read later replaces it"
 
   - name: bounded-standby-refused-after-the-baseline
     class: the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline
@@ -6112,6 +6197,23 @@ seeds:
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
 
+  - name: config-size-ceiling-unchecked
+    class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"
+    history: "2026-12-24 - found by counting the unchecked arithmetic: eight settings overflowed, a panic in debug and a silent wrong number in release; fixed by Knob::megabytes, Knob::seconds and Knob::workers"
+    scope: source
+    switch: config-size-ceiling-unchecked
+    engines:
+      postgres:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mysql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mssql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      oracle:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mongo:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+
   - name: key-span-read-in-i64
     class: "the span of a key range and the window over it are computed in 64-bit signed arithmetic, so a `chunk_count` (or a `chunk_size` near i64::MAX) over a key range as wide as bigint overflows: a panic in debug, a refusal that blames a knob already set in release"
     history: "2026-11-03 - found by the seam packaging (HCF-8): rivet plan and run panicked at detect.rs and preflight/analysis.rs on a table holding i64::MIN and i64::MAX; fixed by Knob::key_span and the 128-bit windows"
@@ -7065,6 +7167,108 @@ seeds:
         na: "a MongoDB change stream carries no column types to resolve"
       oracle:
         na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: cdc-boolean-text-defaults-to-false
+    class: "the PostgreSQL CDC reader decodes a boolean cell whose text is neither the decoder's true or false nor the server's t or f as false, which delivers wrong data at exit 0, where it refuses the cell as unrepresentable"
+    history: "found 2026-12-09 on #1406: a date written under a label that a domain of another type later shadowed arrived as false"
+    scope: source
+    switch: cdc-boolean-text-defaults-to-false
+    engines:
+      postgres:
+        cells: ["lib:a_boolean_cell_is_the_servers_boolean_text_and_no_other_text_is_false", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one"]
+      mysql:
+        na: "a MySQL binlog row carries a typed value, never a boolean spelled as text"
+      mssql:
+        na: "a SQL Server CDC row carries a typed bit, never a boolean spelled as text"
+      mongo:
+        na: "a MongoDB change stream carries typed BSON, never a boolean spelled as text"
+      oracle:
+        na: "an Oracle mining row has no boolean column type and no text-to-boolean decode"
+
+  - name: cdc-label-shift-stop-prints-the-generic-text
+    class: "the PostgreSQL CDC stop for a boolean or bytea cell that is not that type's text prints the generic undecodable remedy (map the value in the source), which the slot keeps refusing, where it prints the re-baseline order that delivers the source"
+    history: "found 2026-12-10 on #1474: the verifier mapped the value in the source as the stop said and the next run refused again; only the slot drop re-baseline delivered"
+    scope: source
+    switch: cdc-label-shift-stop-prints-the-generic-text
+    engines:
+      postgres:
+        cells: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+      mysql:
+        na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it"
+      mssql:
+        na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: cdc-bytea-non-hex-delivered-as-text
+    class: "the PostgreSQL CDC reader delivers a bytea cell that is not the server's hex text as the bytes of that text, which is wrong data at exit 0, where it refuses the cell as unrepresentable"
+    history: "found 2026-12-09 on #1406: the sibling of the boolean arm, a bytea label shadowed by a domain of another type delivered the text's own bytes"
+    scope: source
+    switch: cdc-bytea-non-hex-delivered-as-text
+    engines:
+      postgres:
+        cells: ["lib:a_bytea_cell_is_the_servers_hex_text_and_no_other_text_is_its_bytes", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one"]
+      mysql:
+        na: "a MySQL binlog row carries typed bytes, not the server's hex text"
+      mssql:
+        na: "a SQL Server CDC row carries typed bytes, not the server's hex text"
+      mongo:
+        na: "a MongoDB change stream carries typed BSON, not the server's hex text"
+      oracle:
+        na: "an Oracle mining row decodes RAW through its own reader, not the PostgreSQL hex text"
+
+  - name: pg-cdc-taken-domain-name-decoded-by-name
+    class: "the PostgreSQL CDC reader decodes a value by the domain that bears its type name now though the column holds another type, so a name another domain took after the write delivers the text 007 as 7 and bytes as the bytes of their hex spelling, exit 0"
+    history: "found 2026-12-22 on #1406: the boolean and bytea spelling checks leave every pair whose text is valid under both types, RED on main with an int, a text and a dropped bytea domain"
+    scope: source
+    switch: pg-cdc-taken-domain-name-decoded-by-name
+    engines:
+      postgres:
+        cells: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+      mysql:
+        na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it"
+      mssql:
+        na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
+
+  - name: pg-cdc-name-in-doubt-asked-per-row
+    class: "the PostgreSQL CDC reader asks the server again about a type name in doubt it has already asked about in the batch, so the catalog reads of a drain grow with its rows"
+    history: "found 2026-12-22 on #1406 while the proof of a name was written: an unproven name was asked again for each row"
+    scope: source
+    switch: pg-cdc-name-in-doubt-asked-per-row
+    engines:
+      postgres:
+        cells: ["lib:live_the_catalog_reads_of_a_drain_do_not_grow_with_its_rows"]
+      mysql:
+        na: "a MySQL binlog row carries no type labels, so no type name is asked of the catalog"
+      mssql:
+        na: "a SQL Server CDC row carries no type labels, so no type name is asked of the catalog"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no type name is asked of the catalog"
+
+  - name: pg-cdc-user-types-kept-across-batches
+    class: "an unbounded PostgreSQL CDC drain keeps what it learned of a type name for the whole run, so a value written after another type took the name is read by the old one and delivered wrong, exit 0"
+    history: "found 2026-12-22 on #1406: a bytea domain replaced by a text one while the drain ran delivered the bytes a text spells, RED on main"
+    scope: source
+    switch: pg-cdc-user-types-kept-across-batches
+    engines:
+      postgres:
+        cells: ["lib:live_a_type_that_changes_while_an_unbounded_drain_runs_is_read_as_it_is_now"]
+      mysql:
+        na: "a MySQL binlog row carries no type labels, so no type name is asked of the catalog"
+      mssql:
+        na: "a SQL Server CDC row carries no type labels, so no type name is asked of the catalog"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no type name is asked of the catalog"
 
   - name: pg-cdc-left-array-label-decoded-by-label
     class: "the PostgreSQL CDC reader decodes a value written under an array label the column has since left by the label, so a column retyped to another array type is delivered as the server's text literal where the list it holds now is the value"
@@ -9380,3 +9584,35 @@ seeds:
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
         na: "the seed edits the PostgreSQL state backend's connect (crates/rivet-state/src/state/mod.rs connect_pg); a SQLite state file names no host"
+
+  - name: load-loads-the-parts-it-finds
+    class: "`rivet load` refuses a run only when none of the parts its manifest names is under the prefix, so a run that lost one part loads the rest, the warehouse holds a partial table and the count gate refuses after the write (exit 3) instead of the load refusing before it (exit 5)"
+    history: "2026-12-10 - owner report on release-into-main 4cbfdcd9: PostgreSQL export of 3000000 rows, one part deleted, `rivet load` printed expected_rows=3000000, loaded 2820000 into ClickHouse and exited 3"
+    scope: target
+    switch: load-loads-the-parts-it-finds
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-takes-the-prefix-listing
+    class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
+    history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"
+    scope: target
+    switch: load-takes-the-prefix-listing
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
