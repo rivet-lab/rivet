@@ -1515,8 +1515,9 @@ fn coded_read_failure(
     )
 }
 
-/// Refuse a run that read no row because its source holds none at or past the stored cursor.
+/// Refuse a run that read no row because its source holds none at or past the stored cursor; the run leaves nothing to resume.
 fn refuse_an_empty_read_of_a_refilled_source(
+    state: &StateStore,
     plan: &ResolvedRunPlan,
     progress: &ProgressClaim<'_>,
     summary: &mut RunSummary,
@@ -1537,7 +1538,12 @@ fn refuse_an_empty_read_of_a_refilled_source(
         Some(Ok(answer)) => answer,
         _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
     };
-    super::refilled::refuse_when_behind(plan, behind).inspect_err(|_| summary.cursor_high = None)
+    let refused = super::refilled::refuse_when_behind(plan, behind);
+    if refused.is_err() {
+        summary.cursor_high = None;
+        state.forget_run_shape(&summary.run_id)?;
+    }
+    refused
 }
 
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
@@ -1620,7 +1626,7 @@ fn execute_resolved_plan(
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
     let result = settled.into_result().and_then(|()| {
-        refuse_an_empty_read_of_a_refilled_source(plan, &progress, &mut summary, &mut meta)
+        refuse_an_empty_read_of_a_refilled_source(state, plan, &progress, &mut summary, &mut meta)
     });
     let data_complete = result.is_ok();
     let result = match result {

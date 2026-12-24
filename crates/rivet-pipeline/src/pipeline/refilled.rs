@@ -51,12 +51,13 @@ struct Place {
 
 /// The cursor a plan that continues from a stored one walks.
 fn cursor_plan(plan: &ResolvedRunPlan) -> Option<IncrementalCursorPlan> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match &plan.strategy {
-        ExtractionStrategy::Incremental(p) => Some(p.clone()),
-        ExtractionStrategy::Keyset(kp) if kp.incremental => Some(super::keyset::key_plan_of(kp)),
-        _ => None,
+    if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
+        return kp.incremental.then(|| super::keyset::key_plan_of(kp));
     }
+    if let ExtractionStrategy::Incremental(p) = &plan.strategy {
+        return Some(p.clone());
+    }
+    None
 }
 
 /// The one table a filtered `query:` reads, asked for its cursor columns alone; `None` when it reads more than one.
@@ -308,7 +309,7 @@ mod tests {
     fn source(own: &'static [i64], whole: Option<&'static [i64]>) -> ScriptedSource {
         ScriptedSource::default().export_with(move |request, sink| {
             let ids = if request.query.starts_with("SELECT \"id\" FROM") {
-                whole.ok_or_else(|| anyhow::anyhow!("no such column"))?
+                whole.ok_or_else(|| test_anyhow!("no such column"))?
             } else {
                 own
             };

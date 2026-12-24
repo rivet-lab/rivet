@@ -2323,22 +2323,10 @@ fn rows_delivered(rig: &Rig) -> usize {
     parts.iter().map(|batch| batch.num_rows()).sum()
 }
 
-/// `rig` whose refused runs keep the shape row a keyset run records as it opens.
-fn keeps_its_shape(rig: Rig) -> Rig {
-    rig.a_failed_run_may_leave(
-            &[Leftover::ChunkCheckpoint],
-            "a keyset run records its shape as it opens, and the refusal comes after it read to the end of the key; the row names no work to resume",
-        )
-}
-
 /// RIVET_STATE_CURSOR_PAST_SOURCE: an export that ran twice, the second time over an unchanged source, then its three newest rows deleted: refused, and `state accept` moves the cursor back so that rows added after the newest one left are delivered; with every row gone `state accept` is refused too. The same on a SQL engine for `keyset_incremental`.
 fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceType) {
     let source = continuing(kind, "sab_refill");
-    let mut rig = if kind == SourceType::Mongo {
-        keeps_its_shape(source.rig)
-    } else {
-        source.rig
-    };
+    let mut rig = source.rig;
     rig.run_ok();
     rig.run_ok();
     (source.cut)(N - 2..=N);
@@ -2349,7 +2337,7 @@ fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceTyp
     }
     let engine = sql(kind);
     let (table, _guard) = seeded(engine, "sab_refill_ks");
-    let rig = keeps_its_shape(engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL));
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
     rig.run_ok();
     rig.run_ok();
     cut(engine, &table, N - 2..=N);
