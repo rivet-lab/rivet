@@ -1595,7 +1595,7 @@ pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<Stri
         return Ok(None);
     };
     let row = client.query_one(
-        "SELECT to_regclass(format('%I.%I', $1::text, $2::text))::oid::pg_catalog.text",
+        "SELECT to_regclass(format('%I.%I', $1::pg_catalog.text, $2::pg_catalog.text))::pg_catalog.oid::pg_catalog.text",
         &[&schema, &table],
     )?;
     Ok(row.get(0))
