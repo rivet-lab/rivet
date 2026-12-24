@@ -5189,6 +5189,25 @@ seeds:
       lib:
         cells: ["lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
 
+  - name: renamed-export-read-from-the-start
+    class: an export whose name was edited finds no progress under the new name and reads the whole table again beside what the old name delivered, exit 0
+    history: "missed-scenario walk K07, 2026-12-23: only `name:` edited, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
+    scope: source
+    switch: renamed-export-read-from-the-start
+    engines:
+      postgres:
+        cells: [a_renamed_export_is_refused_and_walked_out_postgres, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mysql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mysql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mssql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mssql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mongo:
+        cells: [a_renamed_export_is_refused_and_walked_out_mongo, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      oracle:
+        cells: [a_renamed_export_is_refused_and_walked_out_oracle, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      lib:
+        cells: ["lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+
   - name: lost-state-reads-from-the-start
     class: an incremental export whose state database is gone reads the whole table again beside what its own manifests at the destination say was delivered, exit 0
     history: "missed-scenario walk K27, 2026-12-23: `.rivet_state.db` deleted, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
@@ -6096,6 +6115,20 @@ seeds:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
 
+  - name: clickhouse-drops-an-equal-part
+    class: "ClickHouse Cloud and replicated tables drop an insert equal to an earlier one of the same table, so of several equal parts one lands and the load reports the full count, exit 0"
+    history: "found 2026-12-24 on two replicas: 12 equal one-row parts, `LOAD OK 12 row(s)`, 1 row served (main 746411b9); the staged count of #1770 made it exit 3 on every load"
+    scope: target
+    switch: clickhouse-drops-an-equal-part
+    engines:
+      bigquery:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery load job reads every file it names"
+      snowflake:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; Snowflake loads through its own loader (crates/rivet-load-snowflake/src/snowflake.rs)"
+      clickhouse:
+        cells:
+          - a_load_serves_every_row_of_equal_parts_postgres
+
   - name: clickhouse-null-array-loads-as-empty
     class: "a ClickHouse Array cannot be NULL, so a NULL array column value loads as [] and is the same value as an empty array, exit 0"
     history: "owner decision 2026-11-22 (DEFECT_PG_NULL_LIST_EMPTY_CH): every PostgreSQL array type loaded a NULL as []; the load now refuses a part holding a NULL list before any write"
@@ -6424,6 +6457,21 @@ seeds:
         cells: [chunk_size_past_i64_is_refused_oracle, cdc_rollover_zero_is_refused_on_the_flag_oracle, null_ratio_max_outside_the_unit_interval_is_refused_oracle, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
+
+  - name: closed-stdout-fails-the-command
+    class: "a report on stdout whose reader went away (`rivet load ... | head`) counts as a failure of the command, so work that is finished exits as failed"
+    history: "2026-12-24 - `rivet load ... | head` loaded every row, panicked on the closed pipe and exited 6; 32 of 39 commands exited 101 or 6 with stdout or stderr closed, and `load` with stderr closed loaded nothing; fixed by the print macros of rivet-core's console"
+    scope: target
+    switch: closed-stdout-fails-the-command
+    engines:
+      clickhouse:
+        cells:
+          - a_run_and_a_load_nobody_reads_deliver_every_table
+          - a_reader_that_goes_away_keeps_the_exit_code
+      bigquery:
+        cells: [a_reader_that_goes_away_keeps_the_exit_code]
+      snowflake:
+        cells: [a_reader_that_goes_away_keeps_the_exit_code]
 
   - name: config-size-ceiling-unchecked
     class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"

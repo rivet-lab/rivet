@@ -49,8 +49,10 @@ use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::load::LoadMode;
 use rivet::pipeline::BatchRunner;
+use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::RivetType;
 use rivet_core::facade::types::target::ExportTarget;
+use rivet_scenarios::csv::CsvPromise;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -140,8 +142,7 @@ const MATRICES: &[(&str, usize)] = &[
     // `azure_parquet_total_rows` the multipart test uses rather than a second
     // per-backend definition of delivered.
     ("docs/destination-matrix.yaml", 0),
-    // Raised 0 -> 1 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 1 -> 0 (2026-10-08): the Oracle collection column is refused, na.
+    // Generated from `CommonKind::ALL` and the scenario registry: an engine with no native type of a kind has no cell.
     ("docs/type-fidelity-matrix.yaml", 0),
     // Cross config × db: 15 honest holes on the non-PG engines (cloud dests, codec
     // parity, csv, tuning profile) — visible + un-growable; fill by writing the test.
@@ -211,12 +212,7 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/config-validation-matrix.yaml", 0),
     // Generated from the scenario registry; columns are the clap leaves.
     ("docs/cli-surface-matrix.yaml", 0),
-    // CSV writer-fidelity — the TEXT-writer class round-7 opened: the CSV writer has
-    // its own value rendering AND escaping that Parquet's binary path never exercises,
-    // and two silent losses lived there (pre-1970 timestamp → empty cell; un-escaped
-    // header split off the data). Columns split silent-value-loss vs escape-corruption;
-    // the value cells assert against an INDEPENDENT oracle (hard-coded string / DuckDB
-    // re-read), not the writer's own rendering (the self-oracle that hid the bug). 0 gaps.
+    // Generated from `CommonKind::ALL` and the scenario registry; columns are the CSV promises.
     ("docs/csv-fidelity-matrix.yaml", 0),
     // Source conformance — every `Source` method called directly on a live source, one
     // test body for the SQL engines. A mutation sweep left 101 whole-body stubs of
@@ -444,6 +440,9 @@ struct Scenario {
     /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
     #[serde(default)]
     needs: Vec<String>,
+    /// The common kind a derived `type_*` row grades; an engine that reads no column as it is absent.
+    #[serde(default)]
+    reads: Option<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -513,14 +512,25 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
     // never the shared-decode *_matches_batch self-oracle. Ceiling 0: any new
     // differential CDC-type cell fails CI.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
-    // Batch type fidelity — 24 independent value cells (golden hard-coded + DuckDB/
-    // pyarrow foreign readers); the last 6 schema-only cells were repointed to the
-    // per-column null-profile source-vs-dest oracle. Ceiling 0.
+    // Batch type fidelity: a cell per kind and engine graded by the DuckDB oracle, and the hand value tests. Ceiling 0.
     ("docs/type-fidelity-matrix.yaml", 0),
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives.
+    /// Whether the row grades a kind that no column of `engine` is read as.
+    fn unread_on(&self, engine: &str) -> bool {
+        self.reads.as_deref().is_some_and(|label| {
+            let kind = CommonKind::ALL
+                .into_iter()
+                .find(|k| k.label() == label)
+                .unwrap_or_else(|| panic!("scenario '{}' reads no common kind `{label}`", self.id));
+            !rivet_scenarios::kind::engines(kind)
+                .iter()
+                .any(|e| e.label() == engine)
+        })
+    }
+
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives, or `reads:` a kind the engine or warehouse does not hold.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         if self.varies == Some(RowAxis::None) {
             let columns: BTreeSet<&String> = self.cells.keys().collect();
@@ -546,7 +556,7 @@ impl Scenario {
             .iter()
             .filter_map(|eng| match self.cells.get(eng) {
                 Some(cell) => Some((eng.as_str(), cell)),
-                None if !self.needs.is_empty() => None,
+                None if !self.needs.is_empty() || self.unread_on(eng) => None,
                 None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
@@ -1045,6 +1055,11 @@ fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
             None,
             Leaf::ALL.iter().map(|l| l.path().to_string()).collect(),
         ),
+        (
+            "CsvPromise",
+            None,
+            CsvPromise::ALL.map(|p| p.label().to_string()).into(),
+        ),
     ]
 }
 
@@ -1061,10 +1076,6 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     (
         "docs/config-validation-matrix.yaml",
         "columns are the two properties of a ConfigRule row, not an enum",
-    ),
-    (
-        "docs/csv-fidelity-matrix.yaml",
-        "columns are the two CSV properties, not an enum",
     ),
 ];
 

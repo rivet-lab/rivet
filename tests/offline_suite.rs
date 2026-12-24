@@ -27,6 +27,8 @@ mod cargo_manifest_chef;
 mod cdc_axis_matrix_guard;
 #[path = "offline/ci_gate_steps_guard.rs"]
 mod ci_gate_steps_guard;
+#[path = "offline/closed_output.rs"]
+mod closed_output;
 #[path = "offline/connect_error_hints.rs"]
 mod connect_error_hints;
 #[path = "offline/contract_cells_guard.rs"]

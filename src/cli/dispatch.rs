@@ -304,7 +304,12 @@ fn dispatch_load(
 }
 
 fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
-    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    clap_complete::generate(
+        shell,
+        &mut Cli::command(),
+        "rivet",
+        &mut rivet_core::facade::console::stdout(),
+    );
     Ok(())
 }
 

@@ -186,7 +186,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | cli-surface | hand | hand (the `state` subcommands) | 10 / 0 / 4 / 0 | semi-generated | columns can be read from clap |
 | config-validation | hand | hand (`rejected_wrong_mode`, `valid_form_accepted`) | 53 / 0 / 5 / 0 | semi-generated | the two columns are fixed outcomes; rows need a type |
 | cross-config | hand | `SourceType`, text | 61 / 0 / 9 / 0 | semi-generated | rows are config knobs |
-| csv-fidelity | hand | hand (`no_silent_loss`, `no_corruption_on_escape`) | 17 / 0 / 19 / 0 | semi-generated | rows need a type |
+| csv-fidelity | hand | hand (`no_silent_loss`, `no_corruption_on_escape`) | 17 / 0 / 19 / 0 | semi-generated | value rows are `CommonKind`, columns `CsvPromise` (delivered 2026-12-24) |
 | cycle | `ExportMode` x `ExportTarget`, text | `SourceType`, text | 72 / 0 / 28 / 0 | fully generated | every axis is an enum already; test names follow `<mode>_into_<target>_three_cycles_<engine>` |
 | destination | hand | `DestinationType`, text | 15 / 0 / 15 / 0 | semi-generated | rows are destination properties |
 | durability-ordering | hand | `BatchRunner::ALL` plus `cdc` | 44 / 0 / 134 / 2 | semi-generated | most `na` say a runner has no such step |
@@ -206,7 +206,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `ArtifactClass::ALL` |
 | source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
-| type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows become `CommonKind` |
+| type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows are `CommonKind` (delivered 2026-12-24) |
 | url-safety | hand | `SourceType`, text | 57 / 0 / 33 / 0 | semi-generated | `na` say the driver owns the parse, not a capability |
 | warehouse-load | hand (type families) | `ExportTarget`, text | 64 / 0 / 0 / 0 | semi-generated | rows can become `CommonKind` |
 | bench/matrix.yaml | none (benchmark set-up and results) | none | no cells | stays hand | no guard reads it; ADR-0043 H11 adds one |
@@ -231,7 +231,7 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - attestation: a published-claim type (the fields rivet writes about its own work).
 - guarantee: a guarantee enum for all stated guarantees; only the phase guarantees are typed.
 - config-validation: a config-rule enum for its rows.
-- csv-fidelity: a CSV value-form enum for its rows, and a typed property pair for its columns.
+- csv-fidelity: delivered 2026-12-24 with `CommonKind::ALL` for its value rows and `CsvPromise` (`tests/scenarios/src/csv.rs`) for its columns.
 - fail-loud: a failure-class enum for its rows.
 - operator-contract: a contract-clause enum for its rows.
 - behaviour: a behaviour enum for its rows.
@@ -304,7 +304,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
 | cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source). 2026-12-23: the hand rows moved first, as scenario rows; the derivation from the leaf fields is still owed | `SourceType::ALL` | capability answer of the field's capability | none |
-| csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
+| csv-fidelity | A | `CommonKind::ALL` for value rows, both columns graded by `crates/rivet-delivery/src/format/csv_kinds.rs`, a leading `=` included; the hand tests as scenario rows | `CsvPromise::ALL`, a harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
 | durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`crates/rivet-core/src/runner.rs`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
@@ -324,7 +324,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
 | type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
-| type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
+| type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand value tests and the MongoDB document tests as scenario rows | `SourceType::ALL` | no native type of that kind on the engine: `EngineTypes::common_kinds` does not list it | none |
 | url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
 | warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
 | bench | R | `dev/bench/smoke.py` results | none | none | none |
@@ -333,7 +333,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 
 | Type | Crate (ADR-0044) | Replaces | Matrices |
 |---|---|---|---|
-| `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`) | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
+| `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`), done 2026-12-24, with `EngineTypes::common_kinds`, each engine's own answer read off its type mapping | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
 | per-engine native type table: one const list per engine of its native types, read by that engine's type mapping | `rivet-source`, `source/<engine>/`; moves to the engine crate at step 3 | the hand native-type rows of type-capability | type-capability, cdc-type-fidelity |
 | `PartitionKind` (data-free view of `PartitionForm`) with `ALL`, and `Granularity::ALL` | `rivet-config` | the hand load-spec rows | load-spec |
 | `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
@@ -408,7 +408,7 @@ Facts at `origin/main` 944b680c. Line numbers are that commit's unless marked.
 
 1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is declared with the enum by `engine::enum_with_all!`, as `SourceType::ALL` and `ExportMode::ALL` are since step 7: the list is the declaration, so a variant cannot be missing from it (a hand array beside an exhaustive `slot` match did not catch an unlisted variant). The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
    - `SqlEngine::all()` (`src/sql/dialect.rs:43`) is a hand-written `[SqlEngine; 4]` today. It becomes compiler-checked.
-   - `CommonKind`'s `ALL` (`src/types/kind_doc.rs:9`) is a hand-written `[CommonKind; 16]` today. It becomes compiler-checked.
+   - `CommonKind`'s `ALL` (`src/types/kind_doc.rs:9`) is a hand-written `[CommonKind; 16]` today. It becomes compiler-checked. Delivered 2026-12-24 with the type-fidelity matrix.
    - `tests/offline/chunking_matrix_guard.rs` stops parsing enum bodies as text (`enum_variants`, `:892`). It stops checking a one-way superset (`:955` onward). It compares the matrix columns for set equality with the `ALL` it reads from the code, as the `load_targets` branch already does at `:991-997`.
    - Each enum's `ALL` lands with the step that reads its axis. `ExportMode`, `ExportTarget`, `DestinationType` and `RivetType` have no step yet, so they get one harness step after step 4.
    - Delivered 2026-12-13 (PR #1515): `ExportTarget`, `DestinationType`, `LoadTargetKind`, `SqlEngine`, `LoadMode` (the axis of `docs/load-mode-matrix.yaml`) and `TextForm` are declared through `enum_with_all!`; `RivetType` carries data, so `enum_with_variant_names!` gives it `VARIANT_NAMES`. The hand `SqlEngine::all()` is deleted; `CommonKind` keeps its test-local hand `ALL` (`src/types/kind_doc.rs`) because no product code iterates it and `enum_with_all!` would leave an `ALL` only tests read (dead code, and no `allow` or `expect` may be added), the guard's text parsers are deleted, and `matrix_columns_equal_the_axis_enum_they_are_keyed_on`, `matrix_cycle_rows_cover_every_mode_and_target` and `matrix_cdc_type_rows_cover_every_rivet_type` compare for set equality with the `ALL` read from code. No matrix failed the stricter check.

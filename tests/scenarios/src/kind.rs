@@ -1,0 +1,63 @@
+//! The `type_*` rows of the type matrices, derived: a row per `CommonKind`, a cell per engine that reads a column as the kind.
+
+use rivet::config::SourceType;
+use rivet::types::kind::CommonKind;
+
+/// The file of the one body every derived cell runs.
+pub const FILE: &str = "tests/live/live_type_fidelity.rs";
+
+/// The one body every derived cell runs, over the engine and the kind.
+pub const BODY: &str = "every_column_of_a_kind_is_delivered_as_the_kind";
+
+/// The row of `kind`: `CommonKind::Uuid` is `type_uuid`.
+pub fn row_id(kind: CommonKind) -> String {
+    format!("type_{}", kind.label())
+}
+
+/// What a column of `kind` must keep, in the row's words.
+pub const fn what(kind: CommonKind) -> &'static str {
+    match kind {
+        CommonKind::Bool => "a boolean is a Parquet BOOLEAN, true, false and NULL told apart",
+        CommonKind::I16 => "a 16-bit integer keeps its width and its extremes",
+        CommonKind::I32 => "a 32-bit integer keeps its width and its extremes",
+        CommonKind::I64 => "a 64-bit integer keeps its extremes and is never read as a double",
+        CommonKind::F32 => "a 32-bit float keeps its width and every digit",
+        CommonKind::F64 => "a 64-bit float keeps every digit",
+        CommonKind::Dec => "a decimal keeps its precision and scale and is never floated",
+        CommonKind::Date => "a date is a Parquet DATE",
+        CommonKind::Naive => "a timestamp without a zone keeps its wall clock and gains no zone",
+        CommonKind::Utc => "a timestamp with a zone is delivered as its UTC instant",
+        CommonKind::Text => {
+            "text of every width keeps its characters, empty and blank values included"
+        }
+        CommonKind::Binary => "binary stays bytes and is never read as text",
+        CommonKind::Json => "a JSON document is delivered as JSON text of the same document",
+        CommonKind::Time => {
+            "a time of day keeps its microseconds; a MySQL TIME, which runs past a day, is text"
+        }
+        CommonKind::Uuid => "a uuid is a Parquet UUID of the same value",
+        CommonKind::Interval => "an interval is an ISO 8601 duration of the same length",
+    }
+}
+
+/// The engines that read some column as `kind`, asked of each engine's own type table.
+pub fn engines(kind: CommonKind) -> Vec<SourceType> {
+    SourceType::ALL
+        .iter()
+        .copied()
+        .filter(|&e| rivet::engines::of(e).types().common_kinds().contains(&kind))
+        .collect()
+}
+
+/// The generated test of the cell of `kind` on `engine`.
+pub fn test(kind: CommonKind, engine: SourceType) -> String {
+    format!("{}_{}", row_id(kind), engine.label())
+}
+
+/// What the CSV text of a value of `kind` must be, in the row's words.
+pub fn what_a_csv_cell_holds(kind: CommonKind) -> String {
+    let kind = kind.label();
+    format!(
+        "a value read as `{kind}` is its exact text in its own field, and a NULL is the bare empty field"
+    )
+}

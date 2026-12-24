@@ -429,6 +429,7 @@ mod tests {
     use super::super::engine_types::UnreadTypes;
     use super::*;
     use crate::engine::SourceType;
+    use crate::types::kind::CommonKind;
 
     /// Only the columns whose target is text are named.
     #[test]
@@ -537,6 +538,10 @@ mod tests {
             self
         }
 
+        fn common_kinds(&self) -> Vec<CommonKind> {
+            Vec::new()
+        }
+
         fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
             true
         }
@@ -590,6 +595,10 @@ mod tests {
     impl EngineTypes for RefusesDates {
         fn engine_name(&self) -> &dyn std::fmt::Debug {
             self
+        }
+
+        fn common_kinds(&self) -> Vec<CommonKind> {
+            Vec::new()
         }
 
         fn reads(&self, native: &str, _src: Kind, _tgt: Kind) -> bool {
