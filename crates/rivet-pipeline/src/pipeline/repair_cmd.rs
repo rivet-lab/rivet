@@ -66,6 +66,9 @@ pub fn run_repair_command(
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
+    if execute {
+        super::finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
+    }
     let reconcile_report =
         load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
     let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
@@ -272,7 +275,8 @@ pub fn execute_repair(
             run_id.as_deref(),
             &summary.ledger.integrity.column_checksums,
             summary.ledger.integrity.checksum_key_column.as_deref(),
-        )?;
+        )
+        .inspect_err(|e| super::finalize::note_an_unmarked_prefix(state, &plan.destination, e))?;
     }
 
     Ok(RepairReport::new(
@@ -297,7 +301,10 @@ fn finish_repair_manifest(
         repair_checksums,
         repair_key,
     )
-    .map_err(|e| manifest_update_failure(e, repaired.len()))
+    .map_err(|e| match super::manifest_writer::is_unmarked_stop(&e) {
+        true => e,
+        false => manifest_update_failure(e, repaired.len()),
+    })
 }
 
 /// The coded error for a failed manifest update: a non-retryable inner code is kept, any other failure becomes DEST_MANIFEST_NOT_WRITTEN, so it never exits 2.
@@ -384,7 +391,7 @@ fn record_repair_parts_in_manifest(
     );
 
     clear_a_settled_reconcile_failure(&mut manifest);
-    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?;
+    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?.stop()?;
     Ok(())
 }
 
@@ -1071,6 +1078,7 @@ mod tests {
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: count,
+                from_first_key: None,
             });
             clear_a_settled_reconcile_failure(&mut m);
             m.status

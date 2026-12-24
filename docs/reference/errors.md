@@ -75,6 +75,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_BACKUP_FAILED` | environment | 2 if its cause is transient, else 1 | free disk space or make the state writable for the copy (SQLite: the directory beside the state file; PostgreSQL: CREATE on the database) and run again; the state was not migrated, and the previous rivet release still opens it |
 | `RIVET_STATE_CURSOR_OWNER_MISMATCH` | refusal | 5 | `rivet state reset -c <config> --export <name>` to start the new cursor with a full pass, or restore the previous cursor column |
 | `RIVET_STATE_CURSOR_INCOMPARABLE` | refusal | 5 | `rivet state reset -c <config> --export <name>` starts the cursor over with a full pass |
+| `RIVET_STATE_PROGRESS_LOST` | refusal | 5 | put back the state database the export ran with; if it is gone, `rivet state accept -c <config> --export <name>` takes the cursor from the manifest at the destination and the next run continues from it (not for an export with `partition_by`); to start over with a full pass, empty the destination first or give the export a destination of its own |
 | `RIVET_STATE_CURSOR_PAST_MANIFEST` | refusal | 5 | `rivet state reset -c <config> --export <name>` starts the cursor over with a full pass |
 | `RIVET_STATE_CURSOR_STREAM_MISMATCH` | refusal | 5 | give each export that shares this state database its own name; if this export was edited (another table, another schema, another `query:` filter), restore what it read, or `rivet state reset -c <config> --export <name>` starts what it reads now with a full pass (it discards the progress that name holds on this source), or `rivet state accept -c <config> --export <name>` keeps the stored progress and records it as belonging to what the export reads now (rows of it below that progress are not delivered) |
 | `RIVET_STATE_CURSOR_DESTINATION_MISMATCH` | refusal | 5 | restore the `destination` and `format` the export had to continue from the stored progress, or `rivet state reset -c <config> --export <name>` starts over with a full pass delivered where the config points now (the parts already delivered stay where they are: empty that location first if the full pass lands in it too) |
@@ -125,10 +126,11 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
 | `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
-| `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes |
+| `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes |
 | `RIVET_LOAD_CHANGELOG_PARTITION_CHANGED` | refusal | 5 | keep the change log's partitioning in the config, or rebuild it as the message names (`rivet load --rebuild-changelog`, or by hand where policies must be kept) |
 | `RIVET_LOAD_BUFFER_NOT_COMPACTED` | refusal | 5 | run `rivet compact` first if the buffer belongs to the current base, or drop the buffer, then re-run the load |
 | `RIVET_LOAD_REBASELINE_OVER_CHANGES` | refusal | 5 | TRUNCATE the change log the message names, then re-run the same `rivet load` |
+| `RIVET_LOAD_TARGET_MISSING` | refusal | 5 | put the table or the `load:` database back, or deliver the whole table again as the message names, then load |
 | `RIVET_LOAD_CDC_POSITION_UNORDERABLE` | refusal | 5 | re-baseline the stream as the message names (it starts with deleting the checkpoint), then run and load again; nothing was written |
 | `RIVET_LOAD_TABLE_BUSY` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again |
 | `RIVET_LOAD_MANIFEST_INCONSISTENT` | integrity | 3 | investigate the run's manifest and parts before loading; re-run the export to replace them |
@@ -180,6 +182,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_RUN_UNFINISHED` | refusal | 5 | `rivet run … --resume` continues the unfinished chunk run; `rivet state reset-chunks` abandons it |
 | `RIVET_DEST_MANIFEST_MISSING` | usage | 1 | finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair` |
 | `RIVET_DEST_MANIFEST_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there |
+| `RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again: the data is delivered and a manifest names it, so a rerun is safe and writes `_SUCCESS` |
 | `RIVET_DEST_OBJECT_NOT_FOUND` | environment | 2 | run again: the object vanished between rivet's two reads of it; if it repeats, check what else writes to the prefix |
 | `RIVET_DEST_UPLOAD_CORRUPTED` | environment | 2 | run again: the part is uploaded afresh; if it repeats, check the network path and any proxy in front of the destination |
 | `RIVET_DEST_PREFIX_UNLISTABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination prefix and retry the resume |

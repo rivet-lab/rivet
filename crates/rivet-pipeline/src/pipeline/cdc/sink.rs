@@ -17,7 +17,9 @@ use crate::manifest::{
     PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
-use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
+use crate::pipeline::manifest_writer::{
+    Commit, is_unmarked_stop, write_manifest, write_manifest_as,
+};
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
@@ -69,6 +71,8 @@ pub(crate) struct SinkConfig<'a> {
     pub read_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// A captured table's columns as the source holds them NOW, judged by `on_schema_drift`.
     pub reschema: Option<Reschema<'a>>,
+    /// Whether the outputs' columns were read after the last change this run reads was written (a bounded run).
+    pub columns_settled: bool,
 }
 
 /// Re-resolve one captured table's columns (and gate them by `on_schema_drift`) mid-run.
@@ -114,6 +118,97 @@ fn place_lacking(
     }
 }
 
+/// The column of `ev`'s image the table no longer has and the table's column that stands in its place and the image lacks: a rename and a drop plus an add leave this same pair.
+fn replaced_column<'a>(
+    columns: &'a [TypeMapping],
+    gone: &std::collections::HashSet<String>,
+    ev: &'a ChangeEvent,
+) -> Option<(&'a str, &'a str)> {
+    let names = ev.image_names.as_deref()?;
+    if !names.iter().any(|n| gone.contains(n)) {
+        return None;
+    }
+    let has = |n: &str| columns.iter().any(|c| c.column_name == n);
+    let (mut after, mut left) = (None, std::collections::HashMap::new());
+    for n in names {
+        if has(n) {
+            after = Some(n.as_str());
+        } else {
+            left.entry(after).or_insert(n.as_str());
+        }
+    }
+    let mut after = None;
+    for c in columns {
+        let name = c.column_name.as_str();
+        if names.iter().any(|n| n == name) {
+            after = Some(name);
+        } else if let Some(old) = left.get(&after) {
+            return Some((old, name));
+        }
+    }
+    None
+}
+
+/// The stop for a change whose column `old` may be the table's column `new` renamed, or one dropped before `new` was added.
+fn replaced_refusal(table: &str, old: &str, new: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_UNDECODABLE,
+        format!(
+            "cdc: table `{table}`: a change carries column `{old}`, which the table no longer has, \
+             and the table has `{new}` in its place, which the change does not carry. The log is \
+             the same after a rename and after a DROP and an ADD, so rivet cannot tell whether \
+             the value belongs to `{new}`, and writes it under neither. The change is not \
+             acknowledged. To deliver every change, each value under the name it was written \
+             by: add `{old}` back to the table with the type it had, run this export until it has \
+             caught up, then drop `{old}` again (after a rename its older values are then in \
+             `{old}` and the newer ones in `{new}`). Or, to take the rows as they are now without \
+             the changes between: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
+}
+
+/// The types a table's columns were last seen written under.
+#[derive(Default)]
+struct WrittenTypes {
+    names: Arc<[String]>,
+    types: Arc<[String]>,
+    by_column: std::collections::HashMap<String, String>,
+}
+
+impl WrittenTypes {
+    /// Whether `ev` carries a cell of a type its column was not seen under before, the first sight of a column counting only when the run's columns were read before its changes (`settled` false).
+    fn moved_by(&mut self, ev: &ChangeEvent, settled: bool) -> bool {
+        let (Some(names), Some(types)) = (&ev.image_names, &ev.image_types) else {
+            return false;
+        };
+        if self.names == *names && self.types == *types {
+            return false;
+        }
+        (self.names, self.types) = (Arc::clone(names), Arc::clone(types));
+        let mut moved = false;
+        for (name, ty) in names.iter().zip(types.iter()) {
+            match self.by_column.insert(name.clone(), ty.clone()) {
+                Some(before) => moved |= before != *ty,
+                None => moved |= !settled,
+            }
+        }
+        moved
+    }
+}
+
+/// The columns both lists hold whose type in the source differs.
+fn retyped_columns(had: &[TypeMapping], fresh: &[TypeMapping]) -> Vec<String> {
+    had.iter()
+        .filter(|h| {
+            fresh.iter().any(|f| {
+                f.column_name == h.column_name && f.source_native_type != h.source_native_type
+            })
+        })
+        .map(|h| h.column_name.clone())
+        .collect()
+}
+
 /// When to roll a part: at a transaction boundary, once the buffer reaches the row count OR the memory budget.
 struct RolloverPolicy {
     rollover_rows: usize,
@@ -148,6 +243,8 @@ struct TableSink<'a> {
     moved: partition_guard::MovedIn,
     /// Names a change carried that the table's catalog no longer has (renamed or dropped).
     gone: std::collections::HashSet<String>,
+    /// The types its columns were last seen written under.
+    written: WrittenTypes,
 }
 
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
@@ -178,11 +275,96 @@ impl<'a> TableSink<'a> {
             marked: false,
             moved: Default::default(),
             gone: Default::default(),
+            written: WrittenTypes::default(),
         }
     }
 }
 
 impl TableSink<'_> {
+    /// The table's columns as the catalog has them now and what moved, when `ev` was written under others than this sink holds: columns `lacking` here, or a column of another type.
+    fn columns_moved(
+        &mut self,
+        ev: &ChangeEvent,
+        lacking: &[String],
+        reschema: &mut Option<Reschema<'_>>,
+        settled: bool,
+    ) -> Result<Option<(Vec<TypeMapping>, String)>> {
+        let table = self.out.table.clone();
+        if !lacking.is_empty() {
+            let fresh = match reschema.as_mut() {
+                Some(re) => Some(re(&table)?),
+                None => None,
+            };
+            let image_arity = ev.image_names.as_ref().map_or(0, |n| n.len());
+            let Ok((added, gone)) = place_lacking(
+                lacking,
+                fresh.as_deref(),
+                self.out.columns.len(),
+                image_arity,
+            ) else {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                    "cdc: table `{table}` gained column(s) {} while the run was open, and \
+                     its catalog could not be read again, so their values cannot be typed",
+                    lacking.join(", ")
+                );
+            };
+            if !gone.is_empty() {
+                log::warn!(
+                    "cdc: table `{table}`: change(s) carry column(s) {} the table no \
+                     longer has (renamed or dropped while the run read them)",
+                    gone.join(", ")
+                );
+                self.gone.extend(gone);
+            }
+            if let (false, Some(fresh)) = (added.is_empty(), fresh) {
+                self.written.moved_by(ev, settled);
+                let moved = format!(
+                    "cdc: table `{table}` gained column(s) {} while the run was open: \
+                     its earlier changes are in a part without them, the rest continue \
+                     in a new part with them",
+                    added.join(", ")
+                );
+                return Ok(Some((fresh, moved)));
+            }
+        }
+        if seeded!("cdc-retype-under-an-open-run-unseen", true, false)
+            || !self.written.moved_by(ev, settled)
+        {
+            return Ok(None);
+        }
+        let Some(re) = reschema.as_mut() else {
+            return Ok(None);
+        };
+        let fresh = re(&table)?;
+        let retyped = retyped_columns(&self.out.columns, &fresh);
+        let moved = format!(
+            "cdc: table `{table}` changed the type of column(s) {} while the run was open: \
+             its earlier changes are in a part under the old type, the rest continue in a \
+             new part under the new one",
+            retyped.join(", ")
+        );
+        Ok((!retyped.is_empty()).then_some((fresh, moved)))
+    }
+
+    /// Reads the rest of the stream under `columns`.
+    fn continue_under(&mut self, columns: Vec<TypeMapping>) {
+        self.out.columns = columns;
+        self.schema = None;
+        self.gone.clear();
+    }
+
+    /// Stops at a change whose column the table no longer has while a new one stands in its place.
+    fn refuse_a_replaced_column(&self, ev: &ChangeEvent) -> Result<()> {
+        if seeded!("cdc-dropped-column-lands-in-the-added-one", true, false) {
+            return Ok(());
+        }
+        match replaced_column(&self.out.columns, &self.gone, ev) {
+            Some((old, new)) => Err(replaced_refusal(&self.out.table, old, new)),
+            None => Ok(()),
+        }
+    }
+
     /// This table's `running` marker: its manifest before any part exists, under the run's own key.
     fn running_marker(&self, run: &SinkRun<'_>) -> RunManifest {
         RunManifest {
@@ -483,49 +665,19 @@ pub(crate) fn run_to_files(
                         Vec::<String>::new(),
                         columns_the_schema_lacks(&sinks[at].out.columns, &sinks[at].gone, &ev)
                     );
-                    if !lacking.is_empty() {
-                        let table = sinks[at].out.table.clone();
-                        let fresh = match reschema.as_mut() {
-                            Some(re) => Some(re(&table)?),
-                            None => None,
-                        };
-                        let image_arity = ev.image_names.as_ref().map_or(0, |n| n.len());
-                        let Ok((added, gone)) = place_lacking(
-                            &lacking,
-                            fresh.as_deref(),
-                            sinks[at].out.columns.len(),
-                            image_arity,
-                        ) else {
-                            crate::rivet_bail!(
-                                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                                "cdc: table `{table}` gained column(s) {} while the run was open, and \
-                                 its catalog could not be read again, so their values cannot be typed",
-                                lacking.join(", ")
-                            );
-                        };
-                        if !gone.is_empty() {
-                            log::warn!(
-                                "cdc: table `{table}`: change(s) carry column(s) {} the table no \
-                                 longer has (renamed or dropped while the run read them)",
-                                gone.join(", ")
-                            );
-                            sinks[at].gone.extend(gone);
-                        }
-                        if let (false, Some(fresh)) = (added.is_empty(), fresh) {
-                            roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
-                            total_rows = 0;
-                            total_bytes.reset();
-                            log::warn!(
-                                "cdc: table `{table}` gained column(s) {} while the run was open: \
-                                 its earlier changes are in a part without them, the rest continue \
-                                 in a new part with them",
-                                added.join(", ")
-                            );
-                            sinks[at].out.columns = fresh;
-                            sinks[at].schema = None;
-                            sinks[at].gone.clear();
-                        }
+                    if let Some((fresh, moved)) = sinks[at].columns_moved(
+                        &ev,
+                        &lacking,
+                        &mut reschema,
+                        cfg.columns_settled,
+                    )? {
+                        roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
+                        total_rows = 0;
+                        total_bytes.reset();
+                        log::warn!("{moved}");
+                        sinks[at].continue_under(fresh);
                     }
+                    sinks[at].refuse_a_replaced_column(&ev)?;
                     let sink = &mut sinks[at];
                     #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
@@ -624,11 +776,11 @@ fn close_run(
             .map(|(s, m)| (s.out.dest, m))
             .collect();
         crate::workers::run_each(&jobs, |(dest, manifest)| {
-            write_manifest(*dest, manifest).map(|_| ())
+            write_manifest(*dest, manifest).and_then(|d| d.stop())
         })
         .into_iter()
-        .collect::<Result<()>>()
-        .err()
+        .filter_map(Result::err)
+        .min_by_key(is_unmarked_stop)
     } else {
         for s in sinks.iter().filter(|s| s.marked && s.manifested_parts == 0) {
             if let Err(e) = s.close_marker(run) {
@@ -719,9 +871,7 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
 /// One cell of a row image, resolved by NAME (`flush` refuses a nameless image first).
 pub(crate) fn image_cell<'e>(
     e: &'e ChangeEvent,
-    i: usize,
     col: &str,
-    schema: &[&str],
     memo: Option<(&std::sync::Arc<[String]>, Option<usize>)>,
 ) -> Option<&'e RivetValue> {
     let vals = if e.op.values_live_in_before() {
@@ -730,21 +880,10 @@ pub(crate) fn image_cell<'e>(
         e.after.as_ref()?
     };
     let names = e.image_names.as_ref()?;
-    match memo
-        .filter(|(m, _)| std::sync::Arc::ptr_eq(m, names))
+    memo.filter(|(m, _)| std::sync::Arc::ptr_eq(m, names))
         .map(|(_, j)| j)
         .unwrap_or_else(|| names.iter().position(|n| n == col))
-    {
-        Some(j) => vals.get(j),
-        None if vals.len() == schema.len()
-            && names
-                .get(i)
-                .is_some_and(|old| !schema.contains(&old.as_str())) =>
-        {
-            vals.get(i)
-        }
-        None => None,
-    }
+        .and_then(|j| vals.get(j))
 }
 
 /// Must this drain pass ROLL — flush, checkpoint and ack?
@@ -776,6 +915,38 @@ fn wire_labels<'a>(e: &'a ChangeEvent, column: &str) -> Option<&'a value::WireLa
 
 type NameMemo<'a> = Option<(&'a Arc<[String]>, Option<usize>)>;
 
+/// The fix of `m`'s cells and the row each starts at: one entry per run of rows written under one table map.
+fn fixes_of(
+    events: &[ChangeEvent],
+    m: &TypeMapping,
+    rules: &value::CellRules,
+    dt: &DataType,
+) -> Vec<(usize, Option<value::MysqlCellFix>)> {
+    let same = |a: &ChangeEvent, b: &ChangeEvent| match (&a.image_types, &b.image_types) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    let mut fixes: Vec<(usize, Option<value::MysqlCellFix>)> = Vec::new();
+    let mut last: Option<&ChangeEvent> = None;
+    for (row, e) in events.iter().enumerate() {
+        if last.is_none_or(|l| !same(l, e)) {
+            fixes.push((row, rules.column_fix(e, m, dt)));
+        }
+        last = Some(e);
+    }
+    fixes
+}
+
+/// The fix `fixes` holds for `row`.
+fn fix_of_row(
+    fixes: &[(usize, Option<value::MysqlCellFix>)],
+    row: usize,
+) -> Option<&value::MysqlCellFix> {
+    let after = fixes.partition_point(|(from, _)| *from <= row);
+    fixes.get(after.checked_sub(1)?)?.1.as_ref()
+}
+
 /// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
 fn cut_to_micros(v: RivetValue) -> RivetValue {
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -788,20 +959,22 @@ fn cut_to_micros(v: RivetValue) -> RivetValue {
 /// The cells of one column after the engine fix and the batch text form, or `None` when neither applies.
 fn column_cells(
     events: &[ChangeEvent],
-    (i, m): (usize, &TypeMapping),
+    m: &TypeMapping,
     (cells, dt, declared): (&value::CellRules, &DataType, bool),
-    fix: Option<&value::MysqlCellFix>,
-    (schema_names, memo): (&[&str], NameMemo),
+    fixes: &[(usize, Option<value::MysqlCellFix>)],
+    memo: NameMemo,
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
+    let grades = cells.grades_text(dt, declared);
     let cut = declared
         && matches!(
             dt,
             DataType::Time64(arrow::datatypes::TimeUnit::Microsecond)
         );
     if !cut
-        && fix.is_none()
+        && fixes.iter().all(|(_, fix)| fix.is_none())
         && iso.is_none()
+        && !grades
         && !value::prints_stamp_text(cells, &m.source_native_type, dt)
     {
         return Ok(None);
@@ -810,19 +983,24 @@ fn column_cells(
         .iter()
         .enumerate()
         .map(|(row, e)| {
-            image_cell(e, i, &m.column_name, schema_names, memo)
+            image_cell(e, &m.column_name, memo)
                 .map(|v| {
-                    let fixed = match fix {
+                    let fixed = match fix_of_row(fixes, row) {
                         Some(fix) => {
                             fix.apply_cell(row, v, wire_labels(e, &m.column_name), &e.table)?
                         }
                         None => v.clone(),
                     };
-                    Ok(match iso {
+                    let cell = match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
                         None if cut => cut_to_micros(fixed),
                         None => value::stamp_text(cells, dt, fixed),
-                    })
+                    };
+                    if grades {
+                        value::utf8_cell(row, cell)
+                    } else {
+                        Ok(cell)
+                    }
                 })
                 .transpose()
         })
@@ -872,30 +1050,34 @@ fn flush(
     }
 
     let mut arrays: Vec<ArrayRef> = vec![ops, poss, seqs];
-    let schema_names: Vec<&str> = columns.iter().map(|m| m.column_name.as_str()).collect();
     let mut nulled_cells: Vec<(String, u64)> = Vec::new();
-    for (i, m) in columns.iter().enumerate() {
+    for m in columns {
         let dt = schema.field(arrays.len()).data_type();
-        let fix = (rules.fix)(&m.source_native_type).and_then(|f| f.for_column(dt, &m.delivery));
+        let fixes = fixes_of(events, m, rules, dt);
         let memo = image_name_memo(events, &m.column_name);
         let refuse = |r: value::CellRefusal| {
             r.into_error(&m.column_name, dt, overridden.contains(&m.column_name))
         };
         let owned = column_cells(
             events,
-            (i, m),
+            m,
             (rules, dt, overridden.contains(&m.column_name)),
-            fix.as_ref(),
-            (&schema_names, memo),
+            &fixes,
+            memo,
         )
         .map_err(refuse)?;
-        if let (Some(o), Some(fix)) = (&owned, &fix) {
+        if let Some(o) = &owned {
             let nulled = events
                 .iter()
+                .enumerate()
                 .zip(o)
-                .filter(|(e, out)| {
-                    match (out, image_cell(e, i, &m.column_name, &schema_names, memo)) {
-                        (Some(out), Some(input)) => fix.nulled_a_date(input, out),
+                .filter(|((row, e), out)| {
+                    match (
+                        out,
+                        image_cell(e, &m.column_name, memo),
+                        fix_of_row(&fixes, *row),
+                    ) {
+                        (Some(out), Some(input), Some(fix)) => fix.nulled_a_date(input, out),
                         _ => false,
                     }
                 })
@@ -916,7 +1098,7 @@ fn flush(
             Some(o) => o.iter().map(|c| c.as_ref()).collect(),
             None => events
                 .iter()
-                .map(|e| image_cell(e, i, &m.column_name, &schema_names, memo))
+                .map(|e| image_cell(e, &m.column_name, memo))
                 .collect(),
         };
         let arr = value::build_column(dt, &cells).map_err(refuse)?;
@@ -1120,6 +1302,7 @@ fn build_manifest(
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: None,
+                from_first_key: None,
             }),
             engine: engine.label().to_string(),
             schema: None,
@@ -1787,6 +1970,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -1840,10 +2024,10 @@ mod tests {
             }];
             let cells = column_cells(
                 &events,
-                (0, &col(native)),
+                &col(native),
                 (&value::CellRules::AS_READ, &DataType::Utf8, false),
+                &[],
                 None,
-                (&["v"], None),
             )
             .expect("no refusal");
             assert_eq!(
@@ -1879,10 +2063,10 @@ mod tests {
         let cells = |dt: arrow::datatypes::TimeUnit, declared| {
             column_cells(
                 &events,
-                (0, &col),
+                &col,
                 (&value::CellRules::AS_READ, &DataType::Time64(dt), declared),
+                &[],
                 None,
-                (&["v"], None),
             )
             .expect("no refusal")
         };
@@ -1925,14 +2109,7 @@ mod tests {
             refusal: None,
         };
         let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
-            column_cells(
-                &events,
-                (0, &col(native)),
-                (rules, dt, false),
-                None,
-                (&["v"], None),
-            )
-            .expect("no refusal")
+            column_cells(&events, &col(native), (rules, dt, false), &[], None).expect("no refusal")
         };
         assert_eq!(
             cells(&STAMPS, "TIMESTAMP(9)", &DataType::Utf8),
@@ -1962,7 +2139,7 @@ mod tests {
 
     /// Every decision `image_cell` makes, one case each.
     #[test]
-    fn image_cell_resolves_by_name_and_falls_back_only_at_matching_arity() {
+    fn image_cell_resolves_by_name_and_never_by_position() {
         use std::sync::Arc;
         let names: Arc<[String]> = Arc::from(vec!["a".to_string(), "b".to_string()]);
         let ev = |vals: Vec<RivetValue>, names: Option<Arc<[String]>>| ChangeEvent {
@@ -1976,15 +2153,12 @@ mod tests {
             Some(names.clone()),
         );
         assert_eq!(
-            image_cell(&e, 0, "b", &["a", "b"], None),
+            image_cell(&e, "b", None),
             Some(&RivetValue::Int(20)),
             "a named image resolves by NAME; matching the first column that is NOT \
              the one asked for hands every cell its neighbour's value"
         );
-        assert_eq!(
-            image_cell(&e, 1, "a", &["a", "b"], None),
-            Some(&RivetValue::Int(10))
-        );
+        assert_eq!(image_cell(&e, "a", None), Some(&RivetValue::Int(10)));
 
         let batch = [e.clone()];
         let memo = image_name_memo(&batch, "b");
@@ -2013,23 +2187,19 @@ mod tests {
             .is_none(),
             "no event carries names ⇒ no memo"
         );
-        assert_eq!(
-            image_cell(&e, 0, "b", &["a", "b"], memo),
-            Some(&RivetValue::Int(20))
-        );
+        assert_eq!(image_cell(&e, "b", memo), Some(&RivetValue::Int(20)));
         let other: Arc<[String]> = Arc::from(vec!["b".to_string(), "a".to_string()]);
         assert_eq!(
-            image_cell(&e, 9, "b", &["a", "b"], Some((&other, Some(0)))),
+            image_cell(&e, "b", Some((&other, Some(0)))),
             Some(&RivetValue::Int(20)),
             "the memo is keyed by Arc identity; a stale one must fall back to the \
              search rather than index another table's layout"
         );
 
         assert_eq!(
-            image_cell(&e, 1, "renamed", &["a", "renamed"], None),
-            Some(&RivetValue::Int(20)),
-            "a renamed column keeps its value at the same position while the arity \
-             agrees — returning None here is a column that silently becomes NULL"
+            image_cell(&e, "renamed", None),
+            None,
+            "a column the image does not name has no value, whatever stands at its position"
         );
 
         let abc = ev(
@@ -2041,13 +2211,13 @@ mod tests {
             ])),
         );
         assert_eq!(
-            image_cell(&abc, 2, "c", &["id", "b", "c"], None),
+            image_cell(&abc, "c", None),
             None,
             "after DROP a + ADD c the image's position 2 is `b`, a live column — \
              reading it by position writes b's value into c"
         );
         assert_eq!(
-            image_cell(&abc, 1, "b", &["id", "b", "c"], None),
+            image_cell(&abc, "b", None),
             Some(&RivetValue::Int(20)),
             "`b` itself still resolves by name"
         );
@@ -2059,15 +2229,12 @@ mod tests {
             Some(three.clone()),
         );
         assert_eq!(
-            image_cell(&short, 0, "absent", &["absent", "b", "c"], None),
+            image_cell(&short, "absent", None),
             None,
             "a short image has no value for a column it does not name; reading it by \
              position returns the FIRST column's value under another column's name"
         );
-        assert_eq!(
-            image_cell(&short, 2, "absent", &["a", "b", "absent"], None),
-            None
-        );
+        assert_eq!(image_cell(&short, "absent", None), None);
 
         let del = ChangeEvent {
             op: ChangeOp::Delete,
@@ -2076,17 +2243,84 @@ mod tests {
             image_names: Some(names.clone()),
             ..insert(0)
         };
-        assert_eq!(
-            image_cell(&del, 0, "b", &["a", "b"], None),
-            Some(&RivetValue::Int(8))
-        );
-        assert_eq!(
-            image_cell(&del, 0, "a", &["a", "b"], None),
-            Some(&RivetValue::Int(7))
-        );
+        assert_eq!(image_cell(&del, "b", None), Some(&RivetValue::Int(8)));
+        assert_eq!(image_cell(&del, "a", None), Some(&RivetValue::Int(7)));
 
         let anon = ev(vec![RivetValue::Int(10), RivetValue::Int(20)], None);
-        assert_eq!(image_cell(&anon, 1, "b", &["a", "b"], None), None);
+        assert_eq!(image_cell(&anon, "b", None), None);
+    }
+
+    /// A column of the image the table lost and a column the table gained are taken for one pair only where no column of both stands between them.
+    #[test]
+    fn a_gone_column_is_paired_with_the_new_column_that_stands_in_its_place() {
+        let table = |names: &[&str]| -> Vec<TypeMapping> {
+            names
+                .iter()
+                .map(|n| TypeMapping {
+                    column_name: n.to_string(),
+                    ..int_col().remove(0)
+                })
+                .collect()
+        };
+        let image = |names: &[&str]| ChangeEvent {
+            image_names: Some(names.iter().map(|n| n.to_string()).collect()),
+            ..insert(0)
+        };
+        let gone: std::collections::HashSet<String> = ["w".to_string()].into();
+        for (had, now, want) in [
+            (vec!["id", "v", "w"], vec!["id", "v", "z"], Some(("w", "z"))),
+            (vec!["id", "w", "v"], vec!["id", "z", "v"], Some(("w", "z"))),
+            (vec!["w", "id"], vec!["z", "id"], Some(("w", "z"))),
+            (
+                vec!["id", "v", "w"],
+                vec!["id", "v", "z", "y"],
+                Some(("w", "z")),
+            ),
+            (vec!["id", "w", "v"], vec!["id", "v", "z"], None),
+            (vec!["id", "v", "w"], vec!["id", "v"], None),
+            (vec!["id", "v", "w"], vec!["id", "v", "w", "z"], None),
+            (vec!["id", "v"], vec!["id", "v", "z"], None),
+        ] {
+            assert_eq!(
+                replaced_column(&table(&now), &gone, &image(&had)),
+                want,
+                "{had:?} written, {now:?} now"
+            );
+        }
+        let refusal = replaced_refusal("t", "w", "z").to_string();
+        assert!(
+            refusal.contains("add `w` back to the table") && refusal.contains("`z`"),
+            "{refusal}"
+        );
+    }
+
+    /// The type of a column is asked again at each change of it, and at its first sight only when the run's columns were read before its changes.
+    #[test]
+    fn a_type_the_run_has_not_seen_for_a_column_moves_it() {
+        let ev = |types: Option<&[&str]>| ChangeEvent {
+            image_names: Some(Arc::from(vec!["a".to_string(), "b".to_string()])),
+            image_types: types.map(|t| t.iter().map(|t| t.to_string()).collect()),
+            ..insert(0)
+        };
+        for (settled, want) in [
+            (false, [true, false, true, false, true]),
+            (true, [false, false, true, false, true]),
+        ] {
+            let mut seen = WrittenTypes::default();
+            let got = [
+                ["int", "text"],
+                ["int", "text"],
+                ["int", "int"],
+                ["int", "int"],
+                ["int", "text"],
+            ]
+            .map(|t| seen.moved_by(&ev(Some(&t)), settled));
+            assert_eq!(got, want, "settled {settled}");
+            assert!(
+                !seen.moved_by(&ev(None), settled),
+                "a stream that names no types"
+            );
+        }
     }
 
     /// The drain loop's two decisions, every combination.
@@ -2529,6 +2763,7 @@ mod tests {
             after: Some(vec![RivetValue::Int(idx)]),
             image_names: Some(std::sync::Arc::from(vec!["e".to_string()])),
             image_labels: labels.map(Into::into),
+            image_types: None,
             ..insert(0)
         }
     }
@@ -2830,6 +3065,7 @@ mod tests {
                     .and_hms_opt(0, 0, 0)
                     .unwrap(),
             )]);
+            e.image_names = Some(std::sync::Arc::from(vec!["d".to_string()]));
             e.committed = n == 5;
             e
         };
@@ -3363,6 +3599,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut cols = vec![
             decimal_col("placeholder", 38, 0),
@@ -3415,6 +3652,7 @@ mod tests {
             state: None,
             read_bytes: Default::default(),
             reschema: None,
+            columns_settled: true,
         }
     }
 
@@ -4218,6 +4456,7 @@ mod tests {
                     .and_hms_opt(0, 0, 0)
                     .unwrap(),
             )]);
+            e.image_names = Some(std::sync::Arc::from(vec!["d".to_string()]));
             e.committed = n == days;
             e
         };
@@ -4741,6 +4980,7 @@ mod tests {
             state: None,
             read_bytes: Default::default(),
             reschema: None,
+            columns_settled: true,
         }
     }
 
@@ -5179,6 +5419,126 @@ mod tests {
         assert_eq!(acked.last().map(String::as_str), Some("00000003"));
     }
 
+    /// One run over `events` whose catalog reads `fresh`: its part count, its result and how often the catalog was asked.
+    fn run_under_a_moved_catalog(
+        events: Vec<ChangeEvent>,
+        fresh: Vec<TypeMapping>,
+        settled: bool,
+    ) -> (u32, Result<()>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&dir), int_col());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = std::rc::Rc::clone(&asked);
+        let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, 100);
+        config.columns_settled = settled;
+        config.reschema = Some(Box::new(move |_: &str| {
+            counter.set(counter.get() + 1);
+            Ok(fresh.clone())
+        }));
+        let mut stream = FakeStream {
+            events: events.into(),
+            acked: Vec::new(),
+        };
+        let (manifests, r) = run_to_files(&mut stream, config);
+        (manifests[0].part_count, r, asked.get())
+    }
+
+    /// A type the open run has not seen asks the catalog once; the parts split only when the catalog's type moved too.
+    #[test]
+    fn a_column_retyped_under_an_open_run_continues_in_a_new_part() {
+        let typed = |id: i64, ty: &str| ChangeEvent {
+            image_types: Some(vec![ty.to_string()].into()),
+            ..insert(id)
+        };
+        let mut text = int_col();
+        text[0].source_native_type = "text".into();
+        text[0].rivet_type = crate::types::RivetType::String;
+        text[0].arrow_type = Some(DataType::Utf8);
+        let events = || vec![typed(1, "bigint"), typed(2, "text"), typed(3, "text")];
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), text, true);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (2, 1),
+            "the old type's part, then the new one's"
+        );
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), int_col(), true);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (1, 1),
+            "the catalog holds the type the run has"
+        );
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), int_col(), false);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (1, 2),
+            "the first sight of a column asks too"
+        );
+        let (_, r, asked) = run_under_a_moved_catalog(vec![insert(1)], int_col(), false);
+        r.unwrap();
+        assert_eq!(asked, 0, "a stream that names no types never asks");
+    }
+
+    /// A column first seen under the types already known is still a first sight.
+    #[test]
+    fn a_new_name_under_the_same_types_moves_unless_the_columns_are_settled() {
+        let named = |n: &str| ChangeEvent {
+            image_names: Some(vec![n.to_string()].into()),
+            image_types: Some(vec!["int".to_string()].into()),
+            ..insert(1)
+        };
+        for settled in [true, false] {
+            let mut written = WrittenTypes::default();
+            assert_eq!(written.moved_by(&named("v"), settled), !settled);
+            assert!(!written.moved_by(&named("v"), settled));
+            assert_eq!(written.moved_by(&named("w"), settled), !settled);
+        }
+    }
+
+    /// A change whose column was replaced stops the run by code; one whose column is only gone goes on.
+    #[test]
+    fn a_change_with_a_replaced_column_stops_the_run() {
+        let mut now = int_col();
+        now.push(TypeMapping {
+            column_name: "z".into(),
+            ..int_col().remove(0)
+        });
+        let (_, r, _) = run_under_a_moved_catalog(vec![insert_with_c(1, true)], now.clone(), true);
+        r.expect("the run's own columns hold no `z` yet: `c` is only gone");
+        let mut with_z = insert_with_c(2, true);
+        with_z.image_names = Some(Arc::from(vec!["v".to_string(), "z".to_string()]));
+        let (_, r, _) = run_under_a_moved_catalog(vec![with_z, insert_with_c(3, true)], now, true);
+        let err = r.expect_err("`c` stands where the table has `z`");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_UNDECODABLE", 5);
+    }
+
+    /// Each run of rows under one table map has its own fix, found for every row of it.
+    #[test]
+    fn a_fix_holds_from_the_row_its_type_starts_at() {
+        let rules = value::CellRules {
+            fix: |native| (native == "bit(8)").then_some(value::MysqlCellFix::BitUint),
+            reprints: |_| false,
+            text: |v| v,
+            text_is_utf8: false,
+        };
+        let int: Arc<[String]> = vec!["int".to_string()].into();
+        let bit: Arc<[String]> = vec!["bit(8)".to_string()].into();
+        let at = |t: &Arc<[String]>| ChangeEvent {
+            image_types: Some(Arc::clone(t)),
+            ..insert(0)
+        };
+        let events = [at(&int), at(&int), at(&bit), at(&bit), insert(0)];
+        let fixes = fixes_of(&events, &int_col().remove(0), &rules, &DataType::Int64);
+        assert_eq!(
+            fixes.iter().map(|(from, _)| *from).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
+        let fixed: Vec<bool> = (0..5).map(|r| fix_of_row(&fixes, r).is_some()).collect();
+        assert_eq!(fixed, [false, false, true, true, false]);
+    }
+
     #[test]
     fn a_name_the_catalog_holds_is_a_new_column_and_one_it_lacks_is_gone() {
         let mut fresh = int_col();
@@ -5196,7 +5556,7 @@ mod tests {
         assert_eq!(
             place_lacking(&lacking, None, 2, 2),
             Ok((Vec::new(), lacking.clone())),
-            "no catalog, the same arity: names only, left to the positional map"
+            "no catalog, the same arity: names only"
         );
         assert_eq!(place_lacking(&lacking, None, 1, 2), Err(()));
     }

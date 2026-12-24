@@ -36,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         fix: |_| None,
         reprints: |native| native.eq_ignore_ascii_case("uuid"),
         text: server_text,
+        text_is_utf8: false,
     };
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
@@ -81,6 +82,8 @@ pub struct Domains {
     non_domains: std::collections::HashSet<String>,
     proven: HashMap<String, String>,
     slot: String,
+    /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
+    says_types: bool,
     declared_text: crate::source::cdc::DeclaredText,
 }
 
@@ -89,10 +92,11 @@ impl Domains {
         Self::default()
     }
 
-    /// The same knowledge, whose refusals name `slot`.
-    fn on_slot(self, slot: &str) -> Self {
+    /// The same knowledge for a run over `slot`: its refusals name the slot, and an unbounded run's changes name their types.
+    fn on_slot(self, slot: &str, mode: DrainMode) -> Self {
         Self {
             slot: slot.to_string(),
+            says_types: !mode.is_bounded(),
             ..self
         }
     }
@@ -837,7 +841,7 @@ impl PgChangeStream {
         } = load_domains(&mut client, configured_tables, &bare_schema)?;
         Ok(Self {
             client,
-            domains: domains.on_slot(slot),
+            domains: domains.on_slot(slot, mode),
             known_labels,
             written_names: None,
             asked_names: std::collections::HashSet::new(),
@@ -986,7 +990,7 @@ impl PgChangeStream {
         if kept {
             return;
         }
-        self.domains = Domains::default().on_slot(&self.slot);
+        self.domains = Domains::default().on_slot(&self.slot, DrainMode::Continuous);
         self.known_labels.clear();
         self.decided_oids.clear();
     }
@@ -1802,6 +1806,12 @@ fn decode_line<'a>(
         td_line::LineOp::Delete => ChangeOp::Delete,
     };
     let current = domains.current(&schema, &table);
+    let written: Vec<(String, String)> = if domains.says_types {
+        let of = |c: &td_line::RawColumn| (c.name.clone(), c.typ.clone());
+        line.new.iter().map(of).collect()
+    } else {
+        Vec::new()
+    };
     let (new, old) = match domains.declared_text.columns(&table) {
         Some(text) => (
             as_declared_text(line.new, domains, current, text),
@@ -1860,6 +1870,13 @@ fn decode_line<'a>(
     });
 
     let names: std::sync::Arc<[String]> = named.iter().map(|c| c.name.clone()).collect();
+    let image_types = domains.says_types.then(|| {
+        written
+            .into_iter()
+            .filter(|(n, _)| names.contains(n))
+            .map(|(_, t)| t)
+            .collect()
+    });
     let cols: Vec<RivetValue> = named.into_iter().map(|c| c.value).collect();
     let old: Option<(Vec<RivetValue>, std::sync::Arc<[String]>)> = old_named.map(|o| {
         let kept: Vec<ParsedColumn> = o.into_iter().filter(|c| !c.toast_unchanged).collect();
@@ -1918,6 +1935,7 @@ fn decode_line<'a>(
         before_names,
         before_poison,
         image_labels: None,
+        image_types,
     }))
 }
 
@@ -4577,6 +4595,28 @@ mod tests {
         );
     }
 
+    /// A change names the type of each cell it keeps, only where the run asks for it.
+    #[test]
+    fn a_change_names_the_types_of_its_cells_when_the_run_asks() {
+        let line = "table public.t: INSERT: id[integer]:1 v[text]:'007'";
+        let types = |says_types, keep: Keep<'_, '_>| {
+            let domains = Domains {
+                says_types,
+                ..Domains::default()
+            };
+            parse_test_decoding_keeping("0/1", line, &domains, keep)
+                .unwrap()
+                .unwrap()
+                .image_types
+                .map(|t| t.to_vec())
+        };
+        assert_eq!(
+            types(true, None),
+            Some(vec!["integer".to_string(), "text".to_string()])
+        );
+        assert_eq!(types(false, None), None);
+    }
+
     fn left_domains(now: Option<ColumnNow>) -> Domains {
         let mut d: Domains = [
             ("d_bin[]".to_string(), "text".to_string()),
@@ -5405,7 +5445,7 @@ mod tests {
     fn an_unbounded_drain_forgets_user_types_after_its_first_batch() {
         use crate::connect::postgres::wire_recorder::recording_server;
         let taught = |how: &str| {
-            let mut d = Domains::default().on_slot("s");
+            let mut d = Domains::default().on_slot("s", DrainMode::Continuous);
             match how {
                 "domain" => d.insert("d".into(), "date".into()),
                 "enum" => drop(d.non_domains.insert("d".into())),
@@ -5414,6 +5454,11 @@ mod tests {
             }
             d
         };
+        assert!(
+            !Domains::default()
+                .on_slot("s", DrainMode::BoundedAtOpen)
+                .says_types
+        );
         for (how, bound, frontier, forgotten) in [
             ("domain", None, 9, true),
             ("enum", None, 9, true),
@@ -5441,6 +5486,7 @@ mod tests {
                 "{at}"
             );
             assert_eq!(stream.domains.slot, "s", "{at}");
+            assert!(stream.domains.says_types, "{at}");
         }
     }
 

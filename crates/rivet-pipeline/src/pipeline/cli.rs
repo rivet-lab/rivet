@@ -454,7 +454,13 @@ pub fn accept_state(
         "accept its edited query",
     )?;
     let bound = super::incarnation::bound_to_source(engines, &plan)?;
-    let kept = match state.accept(&bound.as_ref().unwrap_or(&plan).progress_key())? {
+    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    if let Some(message) =
+        super::lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
+    {
+        return journal_acceptance(&state, export_name, message);
+    }
+    let kept = match state.accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
                 "Export '{export_name}' holds no stored progress on this source that a run would continue from; nothing to accept."
@@ -475,7 +481,7 @@ pub fn accept_state(
         )),
     };
     match kept {
-        Some(message) => record_acceptance(&state, export_name, message),
+        Some(message) => journal_acceptance(&state, export_name, message),
         None => Ok(()),
     }
 }
@@ -494,7 +500,7 @@ fn accept_captured_tables(
     let (was, tables) =
         super::cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
     match tables.accept(&was, config, export, &state, config_path)? {
-        Some(message) => record_acceptance(&state, &export.name, message),
+        Some(message) => journal_acceptance(&state, &export.name, message),
         None => {
             println!(
                 "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
@@ -505,8 +511,8 @@ fn accept_captured_tables(
     }
 }
 
-/// Record that `message` was accepted for `export_name`, in the journal and on stdout.
-fn record_acceptance(state: &StateStore, export_name: &str, message: String) -> Result<()> {
+/// Journal what `rivet state accept` kept for `export_name` and print it.
+fn journal_acceptance(state: &StateStore, export_name: &str, message: String) -> Result<()> {
     let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
     let mut journal =
         crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);

@@ -23,6 +23,7 @@ pub(crate) mod job;
 mod key_space;
 mod keyset;
 mod load_spec;
+mod lost_state;
 mod manifest_reconcile;
 pub(crate) mod manifest_writer;
 mod mongo_parallel;

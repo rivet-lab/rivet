@@ -57,7 +57,7 @@ macro_rules! test_ensure {
 pub(crate) mod retry;
 mod source_verdict;
 
-pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint};
+pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint, states_code};
 
 /// Machine-actionable exit-code taxonomy.
 ///
@@ -786,9 +786,12 @@ pub fn representative_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
     (0..failures.len()).max_by_key(|&i| failure_rank(&failures[i]))
 }
 
-/// The [`ExitClass::stop_rank`] of the class `err` exits by.
-fn failure_rank(err: &anyhow::Error) -> u8 {
-    ExitClass::from_code(classify_exit(err)).map_or(0, ExitClass::stop_rank)
+/// The [`ExitClass::stop_rank`] of the class `err` exits by; of equals, a delivery that lacks only `_SUCCESS` ranks below what was not delivered.
+fn failure_rank(err: &anyhow::Error) -> (u8, bool) {
+    (
+        ExitClass::from_code(classify_exit(err)).map_or(0, ExitClass::stop_rank),
+        error_code(err) != Some(codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id),
+    )
 }
 
 /// Index of the most stop-worthy failure that carries a code or a typed class (the last of equals), `None` when none does.
@@ -1173,6 +1176,11 @@ pub(crate) mod codes {
             "RIVET_STATE_CURSOR_INCOMPARABLE",
             "`rivet state reset -c <config> --export <name>` starts the cursor over with a full pass",
         );
+        /// The state database has no record of an export whose manifest at the destination says how far it was delivered: the state was lost, or it is another one.
+        pub const STATE_PROGRESS_LOST: Code = refusal(
+            "RIVET_STATE_PROGRESS_LOST",
+            "put back the state database the export ran with; if it is gone, `rivet state accept -c <config> --export <name>` takes the cursor from the manifest at the destination and the next run continues from it (not for an export with `partition_by`); to start over with a full pass, empty the destination first or give the export a destination of its own",
+        );
         /// The stored cursor is past the `cursor_high` of the destination's last success manifest: the rows between were never delivered there.
         pub const STATE_CURSOR_PAST_MANIFEST: Code = refusal(
             "RIVET_STATE_CURSOR_PAST_MANIFEST",
@@ -1427,7 +1435,7 @@ pub(crate) mod codes {
         /// `rivet compact` met a buffer whose base table does not exist.
         pub const LOAD_COMPACT_BASE_MISSING: Code = refusal(
             "RIVET_LOAD_COMPACT_BASE_MISSING",
-            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes",
+            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes",
         );
         /// A change log whose partitioning differs from the one the load declares.
         pub const LOAD_CHANGELOG_PARTITION_CHANGED: Code = refusal(
@@ -1439,10 +1447,15 @@ pub(crate) mod codes {
             "RIVET_LOAD_BUFFER_NOT_COMPACTED",
             "run `rivet compact` first if the buffer belongs to the current base, or drop the buffer, then re-run the load",
         );
-        /// A CDC re-baseline snapshot over a change log that already holds changes.
+        /// A CDC re-baseline snapshot over a change log that already holds rows of earlier loads.
         pub const LOAD_REBASELINE_OVER_CHANGES: Code = refusal(
             "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             "TRUNCATE the change log the message names, then re-run the same `rivet load`",
+        );
+        /// A warehouse table that is gone while the runs to load carry only what changed since.
+        pub const LOAD_TARGET_MISSING: Code = refusal(
+            "RIVET_LOAD_TARGET_MISSING",
+            "put the table or the `load:` database back, or deliver the whole table again as the message names, then load",
         );
         /// A staged CDC part whose positions an older rivet wrote without the order the warehouse versions rows by.
         pub const LOAD_CDC_POSITION_UNORDERABLE: Code = refusal(
@@ -1707,6 +1720,12 @@ pub(crate) mod codes {
             "RIVET_DEST_MANIFEST_NOT_WRITTEN",
             Retry::ByCause,
             "restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there",
+        );
+        /// The run delivered: its parts and a manifest that names them are at the destination, and the manifest's second copy or `_SUCCESS` could not be written.
+        pub const DEST_SUCCESS_MARKER_NOT_WRITTEN: Code = environment(
+            "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
+            Retry::ByCause,
+            "restore write access to the destination prefix and run again: the data is delivered and a manifest names it, so a rerun is safe and writes `_SUCCESS`",
         );
         /// A control artifact the destination listed a moment earlier is gone.
         pub const DEST_OBJECT_NOT_FOUND: Code = environment(
@@ -2574,6 +2593,18 @@ mod representative_failure_tests {
         ];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::SchemaDrift.code());
+    }
+
+    /// A delivery without its `_SUCCESS` never stands for a batch that also holds an undelivered export of its class.
+    #[test]
+    fn an_undelivered_export_outranks_a_delivery_without_its_marker() {
+        let unmarked = crate::error::coded(
+            crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN,
+            "denied",
+        );
+        let failures = vec![test_anyhow!("no such table"), unmarked];
+        assert_eq!(classify_exit(&failures[0]), classify_exit(&failures[1]));
+        assert_eq!(representative_failure_idx(&failures), Some(0));
     }
 
     #[test]

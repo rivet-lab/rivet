@@ -230,6 +230,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_CURSOR_STREAM_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CURSOR_SOURCE_RESPELLED", Inj::Stand),
+    ("RIVET_STATE_PROGRESS_LOST", Inj::Stand),
     ("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH", Inj::Stand),
     ("RIVET_STATE_CDC_TABLE_REJOINED", Inj::Stand),
     ("RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN", Inj::Stand),
@@ -283,6 +284,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_LOAD_CHANGELOG_PARTITION_CHANGED", Inj::Stand),
     ("RIVET_LOAD_BUFFER_NOT_COMPACTED", Inj::Stand),
     ("RIVET_LOAD_REBASELINE_OVER_CHANGES", Inj::Stand),
+    ("RIVET_LOAD_TARGET_MISSING", Inj::Stand),
     ("RIVET_LOAD_CDC_POSITION_UNORDERABLE", Inj::Stand),
     ("RIVET_LOAD_TABLE_BUSY", Inj::Stand),
     ("RIVET_LOAD_MANIFEST_INCONSISTENT", Inj::Stand),
@@ -337,6 +339,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_STATE_CHUNK_RUN_UNFINISHED", Inj::Stand),
     ("RIVET_DEST_MANIFEST_MISSING", Inj::Stand),
     ("RIVET_DEST_MANIFEST_NOT_WRITTEN", Inj::Stand),
+    ("RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", Inj::Stand),
     ("RIVET_DEST_OBJECT_NOT_FOUND", Inj::Stand),
     ("RIVET_DEST_UPLOAD_CORRUPTED", Inj::Stand),
     ("RIVET_DEST_PREFIX_UNLISTABLE", Inj::Stand),
@@ -1944,9 +1947,9 @@ const CLASSIFIERS: &[(&str, &str)] = &[
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 
-/// Every `contains("…")` needle in the body of each classifier.
+/// Every `contains("…")` and `states_code(…, "…")` needle in the body of each classifier.
 fn needles() -> BTreeSet<String> {
-    let lit = regex::Regex::new(r#"contains\("([^"]+)"\)"#).expect("re");
+    let lit = regex::Regex::new(r#"(?:contains\(|states_code\(&\w+, )"([^"]+)"\)"#).expect("re");
     let mut out = BTreeSet::new();
     for (file, name) in CLASSIFIERS {
         let text = std::fs::read_to_string(root().join(file)).expect("classifier source");
@@ -2460,7 +2463,14 @@ fn the_literal_scan_sees_a_message_prefix_and_a_verify_token() {
 #[test]
 fn the_word_axis_reads_every_classifier_needle() {
     let n = needles();
-    for w in ["deadlock", "connection refused", "does not exist", "403"] {
+    for w in [
+        "deadlock",
+        "connection refused",
+        "does not exist",
+        "403",
+        "404",
+        "3024",
+    ] {
         assert!(n.contains(w), "{w}: {n:?}");
     }
     assert!(portable("lock wait timeout") && !portable("metadata.google.internal"));

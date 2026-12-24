@@ -362,6 +362,27 @@ pub fn opendal_error<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a
     })
 }
 
+/// What an object store's typed answer says about the operator's setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreVerdict {
+    /// The store refused the credential or its rights.
+    Denied,
+    /// The store does not hold what was asked for.
+    NotFound,
+}
+
+/// The setup verdict of the first object-store error in the chain that carries one; `None` leaves the question to the text.
+pub fn store_verdict(err: &anyhow::Error) -> Option<StoreVerdict> {
+    let e = err.chain().find_map(opendal_error)?;
+    if e.kind() == opendal::ErrorKind::PermissionDenied {
+        Some(StoreVerdict::Denied)
+    } else if e.kind() == opendal::ErrorKind::NotFound {
+        Some(StoreVerdict::NotFound)
+    } else {
+        None
+    }
+}
+
 /// Whether a coded stop from the credential loader sits in an opendal error's source chain.
 fn carries_coded_stop(e: &opendal::Error) -> bool {
     let mut cur = std::error::Error::source(e);
@@ -615,6 +636,21 @@ pub(crate) async fn wait_before_async(attempt: u32) {
 
 #[cfg(test)]
 mod tests {
+    /// The store's typed answer is read through the context layers; any other kind leaves the question open.
+    #[test]
+    fn a_store_verdict_is_the_kind_of_the_store_error() {
+        use super::{StoreVerdict, store_verdict};
+        use opendal::ErrorKind;
+        let of = |kind| {
+            let e = opendal::Error::new(kind, "status: 403 not found");
+            store_verdict(&anyhow::Error::new(e).context("probe"))
+        };
+        assert_eq!(of(ErrorKind::PermissionDenied), Some(StoreVerdict::Denied));
+        assert_eq!(of(ErrorKind::NotFound), Some(StoreVerdict::NotFound));
+        assert_eq!(of(ErrorKind::Unexpected), None);
+        assert_eq!(store_verdict(&crate::test_anyhow!("not found")), None);
+    }
+
     /// The production HTTP retry schedule, listed: the waits before attempts 0..=6, the retry count, the floor and ceiling; a unit test waits a millisecond.
     #[test]
     fn the_production_http_retry_schedule_is_these_delays() {

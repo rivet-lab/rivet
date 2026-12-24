@@ -31,6 +31,13 @@ pub fn is_run_unique_manifest_name(name: &str) -> bool {
     name.starts_with("manifest-") && name.ends_with(".json")
 }
 
+/// The keys at the root of `dest` that hold a run's manifest: the pointer and the per-run copies.
+pub fn manifest_keys(dest: &dyn crate::destination::Destination) -> anyhow::Result<Vec<String>> {
+    let mut keys: Vec<String> = dest.list_prefix("")?.into_iter().map(|o| o.key).collect();
+    keys.retain(|key| key == MANIFEST_FILENAME || is_run_unique_manifest_name(key));
+    Ok(keys)
+}
+
 /// Infix of the export name of the CDC `initial: snapshot` leg: `{parent}__snapshot_{table}`.
 pub const SNAPSHOT_LEG_INFIX: &str = "__snapshot_";
 
@@ -204,6 +211,9 @@ pub struct ExtractionMetadata {
     /// Source-side row count at extraction time, distinct from the extracted `row_count`; `None` when not probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_row_count: Option<i64>,
+    /// Whether a keyset run read the table from its first key rather than past a stored cursor, a resume included; `None` for the other strategies and in manifests of rivet 0.34 and older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_first_key: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -739,6 +749,7 @@ mod mode_guard_tests {
             cursor_low: Some("1000".into()),
             cursor_high: Some("2000".into()),
             source_row_count: None,
+            from_first_key: None,
         };
         let j = serde_json::to_string(&ex).unwrap();
         assert!(!j.contains("cursor_type"), "None fields omitted: {j}");
