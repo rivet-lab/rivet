@@ -471,6 +471,7 @@ mod tests {
     use super::*;
     use crate::engine::SourceType;
     use crate::types::engine_types::CdcText;
+    use crate::types::kind::CommonKind;
 
     /// `declares_text` is true only for an override whose target is text.
     #[test]
@@ -580,6 +581,10 @@ mod tests {
             self
         }
 
+        fn common_kinds(&self) -> Vec<CommonKind> {
+            Vec::new()
+        }
+
         fn reads(&self, _native: &str, _src: Kind, _tgt: Kind) -> bool {
             true
         }
@@ -641,6 +646,10 @@ mod tests {
     impl EngineTypes for Respells {
         fn engine_name(&self) -> &dyn std::fmt::Debug {
             self
+        }
+
+        fn common_kinds(&self) -> Vec<CommonKind> {
+            Vec::new()
         }
 
         fn reads(&self, native: &str, _src: Kind, _tgt: Kind) -> bool {
