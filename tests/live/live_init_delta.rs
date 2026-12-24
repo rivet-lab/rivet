@@ -2057,13 +2057,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "{said}");
     let generated = std::fs::read_to_string(dir.path().join("rivet.yaml")).unwrap();
+    let flat = generated.replace("\n  # ", " ");
     for (t, why) in [
         (&blob, "BODY BLOB"),
         (&long, "over 30 bytes"),
         (&wide, "301 columns"),
     ] {
         assert!(
-            generated.contains(&format!("# SKIPPED {}", t.name())) && generated.contains(why),
+            generated.contains(&format!("# SKIPPED {}", t.name())) && flat.contains(why),
             "{} is left out for `{why}`:\n{generated}",
             t.name()
         );

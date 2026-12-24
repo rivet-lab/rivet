@@ -3386,7 +3386,18 @@ fn nested_cdc_prefix_cell(
         &format!("{prefix}/{table}/cdc/"),
         FAKE_GCS_ENDPOINT,
     );
+    let [batch_table, cdc_view] = [&batch_db, &cdc_db].map(|db| format!("{}.{table}", db.0));
+    nested_cdc_runs_stay_apart(&batch, &cdc, [&batch_table, &cdc_view], source, change);
+}
 
+/// The two loads of [`nested_cdc_prefix_cell`] over staged rigs, each read back from its relation of `landed`, the batch one first.
+fn nested_cdc_runs_stay_apart(
+    batch: &Rig,
+    cdc: &Rig,
+    landed: [&str; 2],
+    source: &dyn Fn() -> Vec<(i64, i64)>,
+    change: &dyn Fn(),
+) {
     cdc.run_ok();
     change();
     batch.run_ok();
@@ -3398,8 +3409,8 @@ fn nested_cdc_prefix_cell(
     assert!(out.status.success(), "batch load: {stderr}");
     assert_eq!(
         clickhouse_rows(&format!(
-            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
-            batch_db.0
+            "SELECT id, v FROM {} ORDER BY id FORMAT TSV",
+            landed[0]
         )),
         snapshot,
         "the batch table holds the batch run, not the CDC stream"
@@ -3408,8 +3419,8 @@ fn nested_cdc_prefix_cell(
         stderr.contains("skipped the CDC runs under") && stderr.contains("/cdc/"),
         "the batch load names the CDC runs it skipped: {stderr}"
     );
-    load(&cdc);
-    clickhouse_rows_match_source(&format!("{}.{table}", cdc_db.0), source(), "2");
+    load(cdc);
+    clickhouse_rows_match_source(landed[1], source(), "2");
 }
 
 /// A SQL Server table on the CDC stand, CDC-enabled, holding ids `1..=5`.
@@ -3537,6 +3548,44 @@ fn an_incremental_load_under_a_nested_cdc_prefix_takes_only_its_own_manifests_po
             .export_line("cursor_column: id"),
         Rig::pg_cdc(&tbl, &slot),
         &source,
+        &change,
+    );
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_batch_load_leaves_an_oracle_stream_nested_in_its_prefix_alone() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    ensure_gcs_bucket(BUCKET);
+    let [batch_db, cdc_db] = [(); 2].map(|()| Db::new("rivet_chtest"));
+    let prefix = unique_name("chnest");
+    let keyed =
+        |db: &Db| load_line(CLICKHOUSE_HTTP_URL.get(), db, "").replace("pk: [id]", "pk: [ID]");
+    let cols = "id NUMBER(18) PRIMARY KEY, v NUMBER(18)";
+    let mut s = CdcScenario::oracle_cols_with("ch_ora_nest", cols, |rig, t| {
+        staged_at(rig, &format!("{prefix}/{t}/cdc/")).top_line(&keyed(&cdc_db))
+    });
+    (1..=5).for_each(|id| s.insert(id));
+    let t = s.table.clone();
+    let batch = Rig::oracle_batch(&t)
+        .mode("incremental")
+        .export_line("cursor_column: ID")
+        .export_line("columns: { ID: int64, V: int64 }")
+        .dest_gcs(BUCKET, &format!("{prefix}/"), FAKE_GCS_ENDPOINT)
+        .top_line(&keyed(&batch_db));
+    let batch_table = format!("(SELECT ID AS id, V AS v FROM {}.{t})", batch_db.0);
+    let change = || {
+        oracle_tx(&[
+            format!("DELETE FROM {t} WHERE id = 2"),
+            format!("INSERT INTO {t} VALUES (6, 6)"),
+        ]);
+    };
+    nested_cdc_runs_stay_apart(
+        &batch,
+        &s.rig,
+        [&batch_table, &oracle_relation(&cdc_db, &t)],
+        &|| oracle_rows(&t),
         &change,
     );
 }

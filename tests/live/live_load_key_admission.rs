@@ -237,8 +237,13 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         "INSERT INTO dbo.{table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.1234561', 1)"
     ));
     scn.settle();
+    check_agrees_with_load(&w, &scn, declared);
+}
+
+/// One run of `scn`, then `check` and `load` both refuse its key as landing inexactly when `inexact`, and both admit it otherwise.
+fn check_agrees_with_load(w: &Warehouse, scn: &CdcScenario, inexact: bool) {
     scn.rig.run_ok();
-    if declared {
+    if inexact {
         assert_refused(&scn.rig.cli_env(&["load"], &w.load_envs()), INEXACT);
         assert_refused(&scn.rig.cli(&["check"]), INEXACT);
         return;
@@ -249,6 +254,42 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
     );
     let load = scn.rig.cli_env(&["load"], &w.load_envs());
     assert!(load.status.success(), "the load: {load:?}");
+}
+
+/// Row `seq` of the Oracle table `table`, its key `nanos` nanoseconds past a microsecond.
+#[cfg(feature = "oracle")]
+fn insert_fine_key(table: &str, nanos: u32, seq: i64) {
+    SqlEngine::Oracle.exec(&format!(
+        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456{nanos}', {seq})"
+    ));
+}
+
+/// An Oracle CDC export keyed on a `TIMESTAMP(9)` column: declared as microsecond `timestamp` it is refused by `check` and by `load`, declared as `timestamp_ns` both admit it.
+#[cfg(feature = "oracle")]
+fn oracle_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind) {
+    for (declared, inexact) in [("timestamp", true), ("timestamp_ns", false)] {
+        let Some(mut w) = Warehouse::of(kind, "kadmc") else {
+            return;
+        };
+        let scn = CdcScenario::oracle_cols_with(
+            "kadmc",
+            "dev NUMBER(10) NOT NULL, ts TIMESTAMP(9) NOT NULL, seq NUMBER(10) NOT NULL, PRIMARY KEY (dev, ts)",
+            |rig, _| {
+                let rig = w
+                    .shape(rig.cdc("initial: snapshot"), "DEV, TS")
+                    .export_line(&format!("columns: {{ TS: {declared} }}"));
+                match inexact {
+                    true => rig.no_oracle(
+                        "the declared microsecond landing differs from the TIMESTAMP(9) source below a microsecond, which the oracle reads the source at",
+                    ),
+                    false => rig,
+                }
+            },
+        );
+        w.adopt(&scn.landed());
+        insert_fine_key(&scn.table, 100, 1);
+        check_agrees_with_load(&w, &scn, inexact);
+    }
 }
 
 /// An Oracle `TIMESTAMP(9)` primary-key column declared as microsecond `timestamp`: the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows that differ below a microsecond.
@@ -264,9 +305,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
         "dev NUMBER(10) NOT NULL, ts TIMESTAMP(9) NOT NULL, seq NUMBER(10) NOT NULL",
     );
     w.adopt(&table);
-    e.exec(&format!(
-        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456100', 1)"
-    ));
+    insert_fine_key(&table, 100, 1);
     let source = if via_query {
         e.rig(&table)
             .query(&format!("SELECT dev, ts, seq FROM {table}"))
@@ -286,9 +325,7 @@ fn oracle_sub_microsecond_key_is_refused(kind: WarehouseKind, via_query: bool) {
             "the TIMESTAMP(9) rows differ below a microsecond, which the oracle reads the delivered column at; the view is read back by the second client",
         );
     rig.run_ok();
-    e.exec(&format!(
-        "INSERT INTO {table} (dev, ts, seq) VALUES (1, TIMESTAMP '2024-01-01 00:00:00.123456900', 2)"
-    ));
+    insert_fine_key(&table, 900, 2);
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);
 
@@ -498,6 +535,14 @@ fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_in
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
     let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
     mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_oracle_stream_keyed_finer_than_a_microsecond_is_refused_by_check_as_by_load() {
+    let (_oracle, _clickhouse, _gcs) = needs::<(InTurn<Oracle>, ClickHouse, FakeGcs)>();
+    oracle_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse);
 }
 
 #[test]

@@ -345,7 +345,43 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
             &w, &mut scn,
         );
+    } else if w.loads() {
+        a_second_baseline_waits_for_a_truncate(&w, &mut scn);
     }
+}
+
+/// A row the source deleted between two baselines, with only the first in the log: the second is refused twice with nothing written, then served after a TRUNCATE.
+fn a_second_baseline_waits_for_a_truncate(w: &Warehouse, scn: &mut CdcScenario) {
+    let (table, key) = (scn.landed(), scn.pk());
+    let serves_the_source = |scn: &mut CdcScenario, when: &str| {
+        let live = w.pairs(&scn.rig, &table, key, key, true, false);
+        let source = scn.id_v_pairs();
+        assert_eq!(
+            live.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            source.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            "{when}: the live keys must be the source's"
+        );
+    };
+    w.empty_log(&table);
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    serves_the_source(scn, "a baseline into the emptied log");
+
+    scn.delete(1);
+    scn.settle();
+    scn.rig.run_ok();
+    w.restage(&mut scn.rig);
+    scn.rig.run_ok();
+    let before = w.fingerprint(&scn.rig, &table);
+    let refused = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
+    for _ in 0..2 {
+        assert_refused(&scn.rig.load_args_env(&[], &w.load_envs()), refused);
+        assert_eq!(w.fingerprint(&scn.rig, &table), before, "it wrote");
+    }
+    w.empty_log(&table);
+    w.load(&scn.rig);
+    serves_the_source(scn, "the second baseline after a TRUNCATE");
 }
 
 /// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.
