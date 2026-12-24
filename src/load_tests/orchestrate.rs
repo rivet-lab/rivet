@@ -1885,6 +1885,7 @@ mod load_ledger_tests {
                                 expected_delta: None,
                                 cleanup: None,
                                 ownership: inputs.ownership,
+                                outranks_held: false,
                             },
                             "id",
                             false,
@@ -1902,6 +1903,7 @@ mod load_ledger_tests {
                                 expected_delta: None,
                                 cleanup: None,
                                 ownership: inputs.ownership,
+                                outranks_held: false,
                             },
                             crate::config::SourceType::Mysql,
                             false,
@@ -3514,6 +3516,85 @@ mod live_only_decisions {
         );
         assert!(split.deltas.is_empty());
         assert_eq!(split.superseded, ["f1", "d2"]);
+    }
+
+    #[test]
+    fn a_run_that_may_reread_rows_starts_an_append_of_its_own() {
+        let day = |d: u8| format!("2026-09-0{d}T00:00:00Z");
+        let mut unsaid = incremental_manifest("k3", &day(3), Some("5"));
+        let read = unsaid.1.source.extraction.as_mut().expect("an extraction");
+        read.cursor_column = None;
+        let keyset = |id: &str, d: u8, from_first_key: bool| {
+            let mut run = unsaid.clone();
+            run.1 = incremental_manifest(id, &day(d), Some("5")).1;
+            let read = run.1.source.extraction.as_mut().expect("an extraction");
+            read.cursor_column = None;
+            read.from_first_key = Some(from_first_key);
+            run
+        };
+        let (past, first) = (keyset("k6", 6, false), keyset("k7", 7, true));
+        let runs = [
+            incremental_manifest("d1", &day(1), Some("1")),
+            incremental_manifest("d2", &day(2), Some("3")),
+            unsaid,
+            incremental_manifest("d4", &day(4), Some("7")),
+            incremental_manifest("w5", &day(5), None),
+            past,
+            first,
+        ];
+        let cuts: Vec<_> = runs_by_pass(&runs).map(ids).collect();
+        assert_eq!(
+            cuts,
+            [
+                vec!["d1", "d2"],
+                vec!["k3", "d4"],
+                vec!["w5", "k6"],
+                vec!["k7"]
+            ]
+        );
+    }
+
+    #[test]
+    fn passes_land_in_order_and_each_reread_outranks_what_landed_before() {
+        let fake = crate::load_tests::fake_loader(3);
+        let pass = |uri: &str, rereads: bool| LogPass {
+            uris: vec![uri.to_string()],
+            rows: 3,
+            rereads,
+        };
+        let passes = [pass("a", false), pass("b", true), pass("c", true)];
+        let (specs, pk) = (Vec::new(), ["id".to_string()]);
+        let whole = load::Append {
+            loader: &fake,
+            table: "t",
+            specs: &specs,
+            uris: &[],
+            pk: &pk,
+            expected_delta: None,
+            cleanup: None,
+            ownership: load::Ownership::Own,
+            outranks_held: false,
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let landed = append_passes(whole, &passes, |a| {
+            let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta);
+            seen.borrow_mut().push(asked);
+            Ok(load::CdcLoadReport {
+                rows_appended: 3,
+                changes_table: "t__changes".into(),
+                target: "t".into(),
+                target_kind: load::ChangelogTarget::View,
+                source_cleaned: false,
+                baseline: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(landed.rows_appended, 9);
+        let want = [("a", false), ("b", true), ("c", true)];
+        assert_eq!(
+            seen.into_inner(),
+            want.map(|(uri, outranks)| (uri.to_string(), outranks, Some(3)))
+        );
     }
 
     #[test]
