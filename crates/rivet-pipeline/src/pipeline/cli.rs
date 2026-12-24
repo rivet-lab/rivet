@@ -461,7 +461,13 @@ pub fn accept_state(
         "accept its edited query",
     )?;
     let bound = super::incarnation::bound_to_source(engines, &plan)?;
-    let kept = match state.accept(&bound.as_ref().unwrap_or(&plan).progress_key())? {
+    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    if let Some(message) =
+        super::lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
+    {
+        return journal_acceptance(&state, export_name, message);
+    }
+    let kept = match state.accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
                 "Export '{export_name}' holds no stored progress on this source that a run would continue from; nothing to accept."
@@ -481,24 +487,30 @@ pub fn accept_state(
             "stored progress ({held}) held on source `{from}` is moved onto source `{source}` by `rivet state accept`"
         )),
     };
-    if let Some(message) = kept {
-        let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
-        let mut journal =
-            crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
-        journal.record(RunEvent::Warning {
-            context: ACCEPTED.into(),
-            message: message.clone(),
-        });
-        journal.record(RunEvent::RunCompleted {
-            status: ACCEPTED.into(),
-            error_message: None,
-            duration_ms: 0,
-        });
-        state.store_journal(&journal)?;
-        println!(
-            "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
-        );
+    match kept {
+        Some(message) => journal_acceptance(&state, export_name, message),
+        None => Ok(()),
     }
+}
+
+/// Journal what `rivet state accept` kept for `export_name` and print it.
+fn journal_acceptance(state: &StateStore, export_name: &str, message: String) -> Result<()> {
+    let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
+    let mut journal =
+        crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
+    journal.record(RunEvent::Warning {
+        context: ACCEPTED.into(),
+        message: message.clone(),
+    });
+    journal.record(RunEvent::RunCompleted {
+        status: ACCEPTED.into(),
+        error_message: None,
+        duration_ms: 0,
+    });
+    state.store_journal(&journal)?;
+    println!(
+        "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
+    );
     Ok(())
 }
 

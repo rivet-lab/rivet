@@ -841,6 +841,16 @@ define_scenarios! {
             test: "oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun",
         }),
     };
+    CdcTruncateLoudNotASilentDivergenceMssqlCdcRefusesASwitchThatMovesRowsWithoutChangeRows => {
+        matrix: FailLoud,
+        id: "cdc_truncate_loud_not_a_silent_divergence__mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows",
+        what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, with and without a partition number, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`.",
+        codes: &[codes::SOURCE_CDC_TRUNCATED],
+        body: Body::External(External {
+            file: "tests/live/live_cdc_mssql.rs",
+            test: "mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows",
+        }),
+    };
     HostileNumericValueLoud => {
         matrix: FailLoud,
         id: "hostile_numeric_value_loud",
@@ -8553,6 +8563,14 @@ define_scenarios! {
         what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
         codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateProgressLost => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_progress_lost",
+        what: "RIVET_STATE_PROGRESS_LOST: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran twice, then its state database deleted and three new source rows; the state put back continues, `state accept` continues from the cursor of the manifest, an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_PROGRESS_LOST],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_export_whose_state_was_lost_is_refused_and_walked_out", stem: "an_export_whose_state_was_lost_is_refused_and_walked_out" }),
     };
     SabotageRefusalPlanArtifactStale => {
         matrix: Sabotage,

@@ -217,15 +217,14 @@ pub fn run_apply_command(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
     let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
-    let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
         engines,
         &plan,
         &state,
         chunk_source,
         plan_file,
+        config.as_ref(),
         Some(apply_context),
-        record_load_spec,
     );
     if result.is_ok()
         && let Some(warning) = record_applied_plan(&state, &artifact, &summary.run_id)
