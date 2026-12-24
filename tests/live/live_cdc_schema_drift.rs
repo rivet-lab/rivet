@@ -1294,13 +1294,13 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                 ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
                 ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
                 (
-                    "ENUM('a','\u{e9}') CHARACTER SET latin1",
-                    "ENUM('\u{e9}','a') CHARACTER SET latin1",
+                    "ENUM('a','\u{e9}') CHARACTER SET latin2",
+                    "ENUM('\u{e9}','a') CHARACTER SET latin2",
                     "'\u{e9}'",
                     "\u{e9}",
                 ),
                 (
-                    "SET('a','\u{e9}') CHARACTER SET latin1",
+                    "SET('a','\u{e9}') CHARACTER SET latin2",
                     "VARCHAR(16)",
                     "'a,\u{e9}'",
                     "a,\u{e9}",
