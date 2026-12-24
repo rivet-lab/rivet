@@ -4722,6 +4722,13 @@ mod harm_bracket_tests {
             NOTHING.drop_cdc_slot(url, slot, tls)
         }
 
+        fn move_cdc_slot(
+            &self,
+            at: &crate::source::engine_interface::CdcAnchor<'_>,
+        ) -> crate::error::Result<crate::source::engine_interface::SlotMove> {
+            NOTHING.move_cdc_slot(at)
+        }
+
         fn cdc_keyed_tables(
             &self,
             config: &crate::config::Config,

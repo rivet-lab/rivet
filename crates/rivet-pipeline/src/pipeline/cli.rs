@@ -55,7 +55,11 @@ fn belongs_to(config: &Config, name: &str, export: &str) -> bool {
 }
 
 /// Bail if `export_name` is neither declared in `config` nor a partition child of a declared export, listing the known names.
-fn require_known_export(config: &Config, config_path: &str, export_name: &str) -> Result<()> {
+pub(super) fn require_known_export(
+    config: &Config,
+    config_path: &str,
+    export_name: &str,
+) -> Result<()> {
     if owner_of(config, export_name).is_some() {
         return Ok(());
     }

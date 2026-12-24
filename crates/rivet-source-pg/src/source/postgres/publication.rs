@@ -426,21 +426,32 @@ fn refuse_shortfall(name: &str, short: &Shortfall) -> Result<()> {
 /// How long the open waits for transactions older than the publication's last change.
 const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// The query for the transactions (`x`) that made the publication named `$1` and each of its members.
+pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
+    let member = |table: &str, of: &str| {
+        format!(
+            " UNION ALL SELECT m.xmin FROM {table} m JOIN pg_publication p ON p.oid = m.{of} WHERE p.pubname = $1"
+        )
+    };
+    let mut sql = "SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1".to_string();
+    sql.push_str(&member("pg_publication_rel", "prpubid"));
+    if server_version_num(client)? >= 150_000 {
+        sql.push_str(&member("pg_publication_namespace", "pnpubid"));
+    }
+    Ok(sql)
+}
+
 /// Wait until every transaction that was open when the publication last changed has ended: its rows are sent to nobody and a baseline read now would miss them.
-fn wait_for_older_writers(client: &mut Client, name: &str) -> Result<()> {
+pub(crate) fn wait_for_older_writers(client: &mut Client, name: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT coalesce(bool_and(age(m.x) > age(pg_snapshot_xmin(pg_current_snapshot())::pg_catalog.xid)), true) \
+           FROM ({}) m",
+        changed_by(client)?
+    );
     let since = std::time::Instant::now();
     let mut said = false;
     loop {
-        let settled: bool = client
-            .query_one(
-                "SELECT coalesce(bool_and(age(m.x) > age(pg_snapshot_xmin(pg_current_snapshot())::pg_catalog.xid)), true) \
-                   FROM (SELECT p.xmin AS x FROM pg_publication p WHERE p.pubname = $1 \
-                         UNION ALL \
-                         SELECT r.xmin FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid \
-                          WHERE p.pubname = $1) m",
-                &[&name],
-            )?
-            .get(0);
+        let settled: bool = client.query_one(&sql, &[&name])?.get(0);
         if settled {
             return Ok(());
         }

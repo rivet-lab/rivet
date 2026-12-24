@@ -295,7 +295,10 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
         bq.gcs_objects().len() > parts_before,
         "fixture: the refused run flushed the change before the truncate as a part"
     );
-    let past = lsn_past_the_truncate(&mut c, &slot, &table);
+    let past: String = c
+        .query_one(&past_the_truncate_sql(&slot, &table), &[])
+        .unwrap()
+        .get(0);
     c.execute(
         &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
         &[],
@@ -477,9 +480,11 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
     }
 }
 
-/// The way back: a checkpoint this binary wrote (marked `confirmed_first`) is read by the
-/// released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it into the
-/// same destination: the rig oracle grades that destination against the source.
+/// The way back: on a `test_decoding` slot, a checkpoint this binary wrote (marked `confirmed_first`) is
+/// read by the released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it
+/// into the same destination: the rig oracle grades that destination against the source. Then
+/// `rivet state move-slot` moves the slot to `pgoutput`: held back while a change older than the
+/// publication is unread, and the stream continues with every change delivered once.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc + RIVET_PREV_RELEASE_BIN"]
 fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
@@ -493,6 +498,7 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     ))
     .expect("table");
     let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    text_slot(&mut c, &slot);
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let out = tempfile::tempdir().unwrap();
@@ -516,8 +522,11 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     else {
         return;
     };
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (2, 2)"))
-        .unwrap();
+    let write = |c: &mut postgres::Client, id: i64| {
+        c.batch_execute(&format!("INSERT INTO {tbl} VALUES ({id}, {id})"))
+            .unwrap();
+    };
+    write(&mut c, 2);
     let ran = old.run_args(&[]);
     assert!(
         ran.status.success(),
@@ -542,4 +551,23 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
         Some(slot_at.as_str()),
         "and acked it"
     );
+    write(&mut c, 3);
+    let move_slot = || rig.cli(&["state", "move-slot", "--export", rig.export_name()]);
+    let early = move_slot();
+    assert_refused(&early, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let mut last = 3;
+    let moved = (0..40).any(|_| {
+        c.batch_execute("CHECKPOINT").unwrap();
+        rig.run_ok();
+        last += 1;
+        write(&mut c, last);
+        move_slot().status.success()
+    });
+    assert!(moved, "the slot never moved");
+    rig.run_ok();
+    let ran = old.run_args(&[]);
+    assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    let mut ids = ids_of(&read_all_parts(&out.path().join("new")));
+    ids.sort();
+    assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
 }

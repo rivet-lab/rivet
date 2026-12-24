@@ -573,7 +573,9 @@ Notes:
   and so does a stream PostgreSQL cannot publish: one that captures a materialized view, or one
   that names no table and so captures the whole database. Neither plugin needs an extension. A slot
   that exists keeps its plugin: a `test_decoding` slot is read as before on every version, a
-  `pgoutput` slot on 14 and newer (refused on 12 and 13). A slot with any other plugin
+  `pgoutput` slot on 14 and newer (refused on 12 and 13).
+  [`rivet state move-slot`](cli.md#rivet-state-move-slot) moves an old slot to `pgoutput` at the
+  position it holds, with no re-baseline. A slot with any other plugin
   (`wal2json`) is refused when the stream opens, before any read, with
   `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the slot and its plugin. Drop the
   slot (`SELECT pg_drop_replication_slot('<slot>')`) and re-baseline the stream, or

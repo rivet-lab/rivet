@@ -51,6 +51,7 @@ mod run_store;
 mod schema_drift;
 mod single;
 mod sink;
+mod slot_cmd;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
@@ -70,6 +71,7 @@ pub use cli::{
 pub use plan_cmd::{PlanOutputFormat, run_plan_command};
 pub use reconcile_cmd::{ReconcileOutputFormat, run_reconcile_command};
 pub use repair_cmd::{RepairOutputFormat, RepairReportSource, run_repair_command};
+pub use slot_cmd::move_slot;
 pub use validate_cmd::{ValidateOutputFormat, ValidateTarget, run_validate_command};
 pub use validate_manifest::ValidateDepth;
 

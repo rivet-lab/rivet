@@ -14,6 +14,7 @@ pub(crate) mod pgoutput;
 pub(crate) mod pgoutput_stream;
 #[allow(dead_code)]
 pub(crate) mod publication;
+pub(crate) mod slot_move;
 pub(crate) mod slot_retention;
 pub(crate) mod td_line;
 #[allow(dead_code)]

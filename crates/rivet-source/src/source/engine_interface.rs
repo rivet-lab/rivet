@@ -128,6 +128,9 @@ pub trait EngineInterface: Sync {
     /// Drop the server-side resume slot `slot`; an engine that keeps no slot has nothing to drop.
     fn drop_cdc_slot(&self, url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()>;
 
+    /// Move the stream's server-side slot to the output plugin a new slot gets, at the position it holds.
+    fn move_cdc_slot(&self, at: &CdcAnchor<'_>) -> Result<SlotMove>;
+
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
 
@@ -228,6 +231,16 @@ pub struct CdcAnchor<'a> {
     pub checkpoint: Option<&'a Path>,
     pub tls: Option<&'a TlsConfig>,
     pub prior: PriorRun,
+}
+
+/// What [`EngineInterface::move_cdc_slot`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotMove {
+    /// The engine keeps no slot on its server.
+    NoSlot,
+    /// The slot already has the plugin a new slot gets.
+    Already,
+    Moved,
 }
 
 /// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
@@ -340,6 +353,10 @@ impl EngineInterface for ReadsNothing {
     }
 
     fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn move_cdc_slot(&self, _at: &CdcAnchor<'_>) -> Result<SlotMove> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 

@@ -95,7 +95,7 @@ pub mod source {
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, ColumnGrants, EngineInterface, Engines, KeyRange, NoKeyTypes,
-            RecordedKeyTypes, no_key_ranges,
+            RecordedKeyTypes, SlotMove, no_key_ranges,
         };
     }
     pub mod init {

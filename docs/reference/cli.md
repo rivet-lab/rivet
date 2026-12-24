@@ -872,6 +872,23 @@ A run refuses stored progress that was written reading another table, another sc
 - While a run of that export is alive in another rivet process the command is refused with `RIVET_STATE_RUN_IN_PROGRESS` (exit 2, retryable).
 - Each acceptance that changed the row is recorded in the run journal: `rivet journal --config <PATH> --export <NAME>` lists it with status `accepted` and a line naming what the progress was written reading and what it is kept for.
 
+### `rivet state move-slot`
+
+Move the replication slot of a PostgreSQL `mode: cdc` export from the `test_decoding` plugin to `pgoutput`, at the position it holds. The stream goes on from there: no re-baseline, and no change is lost or repeated.
+
+```bash
+rivet state move-slot --config <PATH> --export <NAME>
+```
+
+A slot in use keeps working without this command; it is for a stream that should get the typed values and the server-side table filter of a new slot. Needs PostgreSQL 14 or newer, and one free replication slot (`max_replication_slots`) while it runs.
+
+- The command first creates the publication the new slot is read through, under the rules of [`cdc.publication`](cdc.md#postgresql--the-logical-slot): it prints the statement when its account may not create it, and refuses a table with no replica identity.
+- `pgoutput` cannot send changes written before the publication existed. While the slot may still hold such changes the command is refused with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) and the slot stays as it was. Run the export as usual and repeat the command. PostgreSQL notes how far a slot has come about every 15 seconds, so on a busy database expect two or three runs.
+- A command that was killed is finished by running it again. Until then the stream refuses to run instead of starting from a new slot; its position is kept by a slot named `rivet_move_<hash>`.
+- A failover slot (PostgreSQL 17 and newer) and a stream that captures a materialized view are refused, and nothing changes. A slot that already uses `pgoutput`, and an export of another engine, are answered with `nothing changed` and exit 0.
+- There is no way back: rivet 0.34.0 and older refuse a `pgoutput` slot, so move the slot once you no longer plan to return to such a release.
+- While a run of that export is alive in another rivet process the command waits `--lock-wait` seconds and is then refused.
+
 ### `rivet state runs`
 
 Show the run-status ledger: the extraction-run lifecycle rows that gc and cleanup read. Layout of the ledger: [state.md](state.md).

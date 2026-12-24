@@ -993,6 +993,7 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             let p = if p.is_empty() { None } else { Some(p) };
             pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
+        StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
         StateAction::Files {
             config,
             export,

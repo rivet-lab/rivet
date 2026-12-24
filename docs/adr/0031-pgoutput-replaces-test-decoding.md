@@ -94,7 +94,10 @@ released CDC and no persistent slot on any stand.
 * **A slot can change its plugin without a re-baseline.** `pg_copy_logical_replication_slot(src,
   dst, false, 'pgoutput')` copies the position under another plugin; measured on 13, 14, 16 and
   18, both slots then send the same changes. It is safe only when the publication is older than
-  every unread change, transactions open across its creation included.
+  every unread change, transactions open across its creation included: every transaction that
+  made the publication or a member of it must be older than the slot's `catalog_xmin`.
+  `rivet state move-slot` does this on the operator's request, never a run. A slot has no rename,
+  so the copy goes through a holding slot, and a killed move is finished by the next one.
 * **A publication does not reach back.** `pgoutput` looks it up as of the change's place in the
   log. Older changes fail the read up to PostgreSQL 17 and are skipped with a warning (55000) on
   18, so the reader watches the session's notices and refuses.
@@ -114,7 +117,7 @@ released CDC and no persistent slot on any stand.
 ## Implementation status
 
 Items 1, 2 and 5 below are done: a new slot on PostgreSQL 14 and newer is a `pgoutput` slot, and
-the live suite runs over it. An existing `test_decoding` slot keeps its plugin. Item 3 is
+the live suite runs over it. An existing `test_decoding` slot keeps its plugin until `rivet state move-slot`. Item 3 is
 withdrawn, since both readers stay.
 
 

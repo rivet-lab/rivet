@@ -398,7 +398,7 @@ struct SnapshotTarget {
 }
 
 /// The tables a CDC export captures and whether the config names more than one.
-fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
+pub(super) fn cdc_tables(export: &ExportConfig) -> Result<(Vec<String>, bool)> {
     match (&export.tables, &export.table) {
         (Some(ts), _) => Ok((ts.clone(), true)),
         (None, Some(t)) => Ok((vec![t.clone()], false)),

@@ -1741,7 +1741,10 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
         said.contains("was TRUNCATEd") && said.contains(REBASELINE_REMEDY),
         "the refusal names the slot advance and the re-baseline remedy:\n{said}"
     );
-    let past = lsn_past_the_truncate(&mut c, &slot, &tbl);
+    let past: String = c
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
+        .unwrap()
+        .get(0);
     c.execute(
         &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
         &[],
@@ -1791,7 +1794,10 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
         said.contains("was TRUNCATEd") && said.contains(REBASELINE_REMEDY),
         "the refusal names the slot advance and the re-baseline remedy:\n{said}"
     );
-    let past = lsn_past_the_truncate(&mut c, &slot, &ta);
+    let past: String = c
+        .query_one(&past_the_truncate_sql(&slot, &ta), &[])
+        .unwrap()
+        .get(0);
     c.execute(
         &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
         &[],
@@ -4317,7 +4323,10 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
         "the refusal must name the way OUT of the wedge, not only the re-snapshot: \
          re-snapshotting alone leaves the slot where it is. Got:\n{said}"
     );
-    let past = lsn_past_the_truncate(&mut c, &slot, &tbl);
+    let past: String = c
+        .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
+        .unwrap()
+        .get(0);
     c.execute(
         &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
         &[],
@@ -4985,10 +4994,8 @@ fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let tbl = unique_name("t_standby_stream");
     let slot = unique_name("standby_stream_slot");
     let _slot = Slot::on(standby_url, slot.clone());
-    p.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
+    p.batch_execute(&format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
+        .unwrap();
     let _tbl = PgTable::adopt_on(primary_url, tbl.clone());
     let replicated = |sb: &mut postgres::Client, sql: &str, want: i64| {
         for _ in 0..60 {

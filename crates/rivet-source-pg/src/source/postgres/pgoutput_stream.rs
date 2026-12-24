@@ -95,7 +95,7 @@ pub(crate) fn connect_watched(
 }
 
 /// The first PostgreSQL version whose `pgoutput` sends binary values and logical messages.
-const BINARY_FROM: i32 = 140_000;
+pub(crate) const BINARY_FROM: i32 = 140_000;
 
 /// The refusal for a `pgoutput` slot on a server that cannot send binary values.
 fn server_too_old(slot: &str, version: i32) -> String {
@@ -384,9 +384,11 @@ pub(crate) fn foreign_twin_test(
 
 #[cfg(test)]
 mod tests {
+    use super::super::slot_move::{holding_slot, move_slot};
     use super::*;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
+    use crate::source::engine_interface::SlotMove;
     use postgres::NoTls;
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
@@ -1170,5 +1172,213 @@ mod tests {
             (None, Some("a,b".into())),
             "somebody else's publication stays"
         );
+    }
+
+    /// `move-slot` for one side of `p`, read through the publication `publication`.
+    fn move_side(p: &mut Pair, side: &str, publication: &str, tables: &[&str]) -> Result<SlotMove> {
+        let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+        let slot = format!("{}_{side}", p.db);
+        let at = SlotRef {
+            slot: &slot,
+            publication,
+            tables: &tables,
+        };
+        move_slot(&mut p.client, at)
+    }
+
+    /// Repeat the drain and `move-slot` of the old slot until it moves, `write` between them; what the drains delivered.
+    fn move_when_ready(
+        p: &mut Pair,
+        publication: &str,
+        write: impl Fn(&mut Client),
+    ) -> Vec<ChangeEvent> {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            p.client.batch_execute("CHECKPOINT").unwrap();
+            seen.extend(p.drain("old", &["public.k"], 100));
+            write(&mut p.client);
+            match move_side(p, "old", publication, &["public.k"]) {
+                Ok(moved) => {
+                    assert_eq!(moved, SlotMove::Moved);
+                    return seen;
+                }
+                Err(e) => assert_eq!(crate::error::error_code(&e), Some(PREREQUISITE), "{e:#}"),
+            }
+        }
+        panic!("the slot never moved");
+    }
+
+    /// The plugins of the slots a move of `side` touches: the slot's own and its holding slot's.
+    fn plugins(p: &mut Pair, side: &str) -> [Option<String>; 2] {
+        let slot = format!("{}_{side}", p.db);
+        [holding_slot(&slot), slot].map(|name| {
+            p.client
+                .query_opt(
+                    "SELECT plugin::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
+                    &[&name],
+                )
+                .unwrap()
+                .map(|r| r.get(0))
+        })
+    }
+
+    const NEXT_ROW: &str = "INSERT INTO k SELECT coalesce(max(id), 0) + 1 FROM k";
+
+    /// Live: an old slot is moved only when every unread change is newer than its publication, and every change is delivered once across the move.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_old_slot_moves_without_losing_or_repeating_a_change() {
+        let mut p = Pair::new("move", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+        let publication = format!("{}_old", p.db);
+        p.client.batch_execute(NEXT_ROW).unwrap();
+        let err = move_side(&mut p, "old", &publication, &["public.k"]).unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(PREREQUISITE),
+            "{err:#}"
+        );
+        assert!(format!("{err:#}").contains("written before it"), "{err:#}");
+        assert_eq!(plugins(&mut p, "old"), [None, Some("test_decoding".into())]);
+        let mut seen = move_when_ready(&mut p, &publication, |c| {
+            c.batch_execute(NEXT_ROW).unwrap();
+        });
+        assert_eq!(plugins(&mut p, "old"), [None, Some("pgoutput".into())]);
+        assert_eq!(
+            move_side(&mut p, "old", &publication, &["public.k"]).unwrap(),
+            SlotMove::Already
+        );
+        p.client.batch_execute(NEXT_ROW).unwrap();
+        let after = p.drain("old", &["public.k"], 100);
+        assert!(after.len() > 1, "a change was unread when the slot moved");
+        seen.extend(after);
+        let rows: i64 = p
+            .client
+            .query_one("SELECT count(*) FROM k", &[])
+            .unwrap()
+            .get(0);
+        let ids: Vec<String> = seen
+            .iter()
+            .map(|e| format!("{:?}", e.after.as_ref().unwrap()[0]))
+            .collect();
+        let want: Vec<String> = (1..=rows)
+            .map(|i| format!("{:?}", RivetValue::Int(i)))
+            .collect();
+        assert_eq!(ids, want);
+    }
+
+    /// Live: a table that joined somebody else's publication through its schema after a change keeps the slot from moving.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_schema_published_later_holds_the_move_back() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE SCHEMA other;";
+        let mut p = Pair::new("schema", ddl, "public.k");
+        if server_version_num(&mut p.client).unwrap() < 150_000 {
+            return;
+        }
+        let name = format!("{}_schema", p.db);
+        p.client
+            .batch_execute(&format!(
+                "CREATE PUBLICATION {name} FOR TABLES IN SCHEMA other"
+            ))
+            .unwrap();
+        for _ in 0..3 {
+            p.client.batch_execute(NEXT_ROW).unwrap();
+            p.client.batch_execute("CHECKPOINT").unwrap();
+            p.drain("old", &["public.k"], 100);
+        }
+        p.client.batch_execute(NEXT_ROW).unwrap();
+        p.client
+            .batch_execute(&format!(
+                "ALTER PUBLICATION {name} ADD TABLES IN SCHEMA public"
+            ))
+            .unwrap();
+        let err = move_side(&mut p, "old", &name, &["public.k"]).unwrap_err();
+        assert!(format!("{err:#}").contains("written before it"), "{err:#}");
+        assert_eq!(plugins(&mut p, "old"), [None, Some("test_decoding".into())]);
+    }
+
+    /// Live: a move killed after any of its steps is finished by the next one, and no stream starts over in between.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_killed_move_is_finished_by_the_next_one() {
+        let mut p = Pair::new("killed", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+        let new = format!("{}_new", p.db);
+        let held = holding_slot(&new);
+        p.client.batch_execute(NEXT_ROW).unwrap();
+        let copy = |p: &mut Pair| {
+            p.client
+                .execute(
+                    "SELECT pg_copy_logical_replication_slot($1, $2, false, 'pgoutput')",
+                    &[&new, &held],
+                )
+                .unwrap();
+        };
+        copy(&mut p);
+        assert_eq!(
+            move_side(&mut p, "new", &new, &["public.k"]).unwrap(),
+            SlotMove::Moved
+        );
+        assert_eq!(plugins(&mut p, "new"), [None, Some("pgoutput".into())]);
+        copy(&mut p);
+        p.client
+            .execute("SELECT pg_drop_replication_slot($1)", &[&new])
+            .unwrap();
+        let text = refused(
+            open_at(&p.url, &new, &["public.k"], 100, DrainMode::BoundedAtOpen),
+            PREREQUISITE,
+        );
+        assert!(text.contains("`rivet state move-slot`"), "{text}");
+        assert_eq!(plugins(&mut p, "new"), [Some("pgoutput".into()), None]);
+        assert_eq!(
+            move_side(&mut p, "new", &new, &["public.k"]).unwrap(),
+            SlotMove::Moved
+        );
+        assert_eq!(plugins(&mut p, "new"), [None, Some("pgoutput".into())]);
+        assert_eq!(p.drain("new", &["public.k"], 100).len(), 1);
+        let old = format!("{}_old", p.db);
+        p.client
+            .execute(
+                "SELECT pg_copy_logical_replication_slot($1, $2, false, 'pgoutput')",
+                &[&old, &holding_slot(&old)],
+            )
+            .unwrap();
+        let seen = move_when_ready(&mut p, &old, |_| {});
+        assert_eq!(seen.len(), 1);
+        assert_eq!(plugins(&mut p, "old"), [None, Some("pgoutput".into())]);
+    }
+
+    /// Live: a slot that cannot move is refused with nothing changed.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_slot_that_cannot_move_stays() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE keyless (id int); CREATE MATERIALIZED VIEW m AS SELECT 1 AS id;";
+        let mut p = Pair::new("stays", ddl, "public.k");
+        let publication = format!("{}_old", p.db);
+        let mut cases = vec![
+            ("made", "public.k", "does not exist"),
+            ("old", "public.m", "materialized view"),
+            ("old", "public.keyless", "REPLICA IDENTITY FULL"),
+        ];
+        if server_version_num(&mut p.client).unwrap() >= 170_000 {
+            let made = format!("{}_made", p.db);
+            p.client
+                .execute(
+                    "SELECT pg_create_logical_replication_slot($1, 'test_decoding', false, false, true)",
+                    &[&made],
+                )
+                .unwrap();
+            cases[0] = ("made", "public.k", "failover slot");
+        }
+        for (side, table, why) in cases {
+            let before = plugins(&mut p, side);
+            let err = move_side(&mut p, side, &publication, &[table]).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some(PREREQUISITE),
+                "{err:#}"
+            );
+            assert!(format!("{err:#}").contains(why), "{err:#}");
+            assert_eq!(plugins(&mut p, side), before, "{table}");
+        }
     }
 }
