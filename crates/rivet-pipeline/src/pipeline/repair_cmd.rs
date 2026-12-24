@@ -395,19 +395,14 @@ fn clear_a_settled_reconcile_failure(manifest: &mut RunManifest) {
         (ManifestStatus::Failed, Some(count)) if count == manifest.committed_rows() => {
             manifest.status = ManifestStatus::Success;
         }
-        (ManifestStatus::Failed, Some(count)) => log::warn!(
-            "repair: run {} failed `--reconcile` against {count} source rows and now holds {}, so it stays \
-             recorded failed and `rivet load` does not read it; run the export again",
+        (ManifestStatus::Failed, _) => log::warn!(
+            "repair: run {} stays recorded failed, so `rivet load` does not read it: {} rows are committed and its \
+             `--reconcile` counted {}; run the export again",
             manifest.run_id,
-            manifest.committed_rows()
+            manifest.committed_rows(),
+            counted.map_or_else(|| "nothing".to_string(), |c| c.to_string())
         ),
-        (
-            ManifestStatus::Failed
-            | ManifestStatus::Success
-            | ManifestStatus::Interrupted
-            | ManifestStatus::Running,
-            _,
-        ) => {}
+        (ManifestStatus::Success | ManifestStatus::Interrupted | ManifestStatus::Running, _) => {}
     }
 }
 

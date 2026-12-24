@@ -172,12 +172,17 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
-/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
-fn delivered_run_may_stay(rig: Rig) -> Rig {
+/// `rig` whose failing `--validate` or `--reconcile` run may leave `left`: the flag judges an export that wrote every part, so what the export wrote stays.
+fn a_judged_run_may_leave(rig: Rig, left: &[Leftover]) -> Rig {
     rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+        left,
+        "`run --validate` and `run --reconcile` judge an export that wrote every part: what it wrote stays",
     )
+}
+
+/// [`a_judged_run_may_leave`] for a `run --validate` export, whose parts, manifest and success row stay.
+fn delivered_run_may_stay(rig: Rig) -> Rig {
+    a_judged_run_may_leave(rig, &[Leftover::DeliveredRun])
 }
 
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
@@ -2689,11 +2694,17 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
         .slowed(400)
         .export_line("chunk_column: id")
         .export_line("chunk_size: 20")
-        .export_line("chunk_checkpoint: true")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::ChunkCheckpoint, Leftover::ResumePoint, Leftover::ObservedSchema],
-            "`run --reconcile` judges an export that wrote every part: the parts stay, recorded by a failed run",
-        );
+        .export_line("chunk_checkpoint: true");
+    let rig = a_judged_run_may_leave(
+        rig,
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::ChunkCheckpoint,
+            Leftover::ResumePoint,
+            Leftover::ObservedSchema,
+        ],
+    );
     let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
     insert_ids(e, &table, 5..=5);
     let failed = run.wait_with_output().expect("reap the --reconcile run");
@@ -2709,6 +2720,11 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
         (Some(3), ("failed".to_string(), false)),
         "the run that missed row 5:\n{}",
         String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        !text(&failed).contains("--resume"),
+        "every chunk is done, so nothing is left to resume:\n{}",
+        text(&failed)
     );
     let repair = rig.cli(&["repair", "--export", rig.export_name(), "--execute"]);
     assert_eq!(
@@ -2736,7 +2752,7 @@ fn reconcile_run_beside(
     if let Some(h) = hold {
         h.arm();
     }
-    let mut run = rig.spawn_args_env(&["--reconcile"], &[("RUST_LOG", "debug")]);
+    let mut run = rig.spawn_args_env(&["--validate", "--reconcile"], &[("RUST_LOG", "debug")]);
     let t0 = std::time::Instant::now();
     while !hold.map_or_else(
         || run.stderr_so_far().contains("parquet row_group_rows="),
@@ -2822,10 +2838,8 @@ fn failed_reconcile_is_not_loaded(
     hold: Option<&WireHold>,
     [delete, restore]: [&dyn Fn(); 2],
 ) {
-    let rig = w.shape(rig, key).a_failed_run_may_leave(
-        &[Leftover::OrphanPart, Leftover::FileLog],
-        "`run --reconcile` judges an export that wrote every part: the parts stay, recorded by a failed run",
-    );
+    let rig = w.shape(rig, key);
+    let rig = a_judged_run_may_leave(rig, &[Leftover::OrphanPart, Leftover::FileLog]);
     let served = || -> Vec<i64> {
         let rows = w.pairs(&rig, table, key, key, false, false);
         rows.into_iter().map(|(k, _)| k).collect()
@@ -2846,16 +2860,18 @@ fn failed_reconcile_is_not_loaded(
         (
             failed.status.code(),
             text(&failed).contains("reconcile MISMATCH for"),
+            text(&failed).contains("validated: pass"),
             runs,
             named("_SUCCESS"),
         ),
         (
             Some(3),
             true,
+            true,
             vec!["success".to_string(), "failed".to_string()],
             0
         ),
-        "(exit, by --reconcile, recorded runs, _SUCCESS objects)\n{}",
+        "(exit, by --reconcile, intact parts pass --validate, recorded runs, _SUCCESS objects)\n{}",
         text(&failed)
     );
     restore();

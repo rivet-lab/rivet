@@ -794,6 +794,7 @@ fn judge_reconcile(
         && seeded!("failed-reconcile-recorded-as-success", false, true)
     {
         mark_failed(summary, kind, e);
+        summary.failed_by_reconcile = true;
     }
     gate
 }
@@ -935,6 +936,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
+        failed_by_reconcile: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1627,7 +1629,6 @@ fn execute_resolved_plan(
     crate::notify::maybe_send(tail.notifications, &summary);
 
     let gates = [
-        reconcile_gate,
         seeded!(
             "failed-validation-exits-zero",
             {
@@ -1636,6 +1637,7 @@ fn execute_resolved_plan(
             },
             validate_run_gate(&summary)
         ),
+        reconcile_gate,
         cursor_gate,
     ];
     let final_result = resolve_final_result(failed, result, &delivery, gates);
@@ -3204,12 +3206,12 @@ mod tests {
             assert_eq!(err.to_string(), format!("gate {n}"));
         }
         let all = [
-            Err(test_anyhow!("reconcile")),
             Err(test_anyhow!("validate")),
+            Err(test_anyhow!("reconcile")),
             Err(test_anyhow!("cursor")),
         ];
         let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), all).unwrap_err();
-        assert_eq!(err.to_string(), "reconcile");
+        assert_eq!(err.to_string(), "validate");
         let gap = resolve_final_result(false, Ok(()), &not_delivered(), gate(0));
         assert_eq!(gap.unwrap_err().to_string(), "the manifest write FAILED");
     }

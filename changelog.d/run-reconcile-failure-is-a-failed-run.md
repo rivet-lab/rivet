@@ -3,8 +3,9 @@
   written, the manifest, `rivet state` and notifications said `success`, and `rivet load` took the run and
   refused (`RIVET_LOAD_SOURCE_FILE_MISMATCH`). **Now** it is recorded failed, leaves no `_SUCCESS`, and
   `rivet load` keeps to the runs that passed. `rivet repair --execute` that brings the rows to the
-  count the run failed on turns it into a success. **What to do:** nothing for new runs. If you loaded such
-  runs with `allow_source_drift: true`, run without `--reconcile`. A manifest an earlier version wrote after a
+  count the run failed on makes its manifest a success that `rivet load` reads; `rivet state` keeps the failure. **What to do:** nothing for new runs. If you loaded such
+  runs with `allow_source_drift: true`, run without `--reconcile`: the option now reaches only manifests that
+  earlier versions wrote. A manifest an earlier version wrote after a
   failed `--reconcile` still says `success`: run the export again.
 - **Behaviour change: `--reconcile` no longer counts the snapshot of a CDC export.** The count was
   taken after the snapshot was read, so on a table that is being written the first run failed (exit 3), and

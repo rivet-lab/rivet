@@ -461,7 +461,7 @@ guarantees:
   - id: a_run_that_failed_reconcile_is_a_failed_run
     stated:
       - file: docs/reference/cli.md
-        sentence: "a run that does not pass `--reconcile` is recorded failed and leaves no `_SUCCESS`, an earlier run's included. Its parts stay, `rivet load` does not read them"
+        sentence: "a run that does not pass `--reconcile` is recorded failed and leaves no `_SUCCESS`, an earlier run's included (a run that wrote no part leaves the prefix as it was, as any failed run does). Its parts stay, `rivet load` does not read them"
     held_by:
       postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres, asserts: "the failed run is not loaded" }
       mysql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql, asserts: "the failed run is not loaded" }
