@@ -218,6 +218,25 @@ pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
     SeedClone { name, _drop }
 }
 
+/// A view of the batch stand (see [`SqlEngine::view`]).
+pub struct View {
+    engine: SqlEngine,
+    name: String,
+}
+
+impl View {
+    /// The view's name as the server keeps it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.engine.exec(&format!("DROP VIEW {}", self.name));
+    }
+}
+
 impl SqlEngine {
     /// The source engine this driver opens.
     pub fn source_type(self) -> SourceType {
@@ -586,6 +605,18 @@ impl SqlEngine {
             SqlEngine::Oracle => unreachable!("created above"),
         };
         (name, guard)
+    }
+
+    /// A fresh view over `select`, dropped on scope exit.
+    pub fn view(self, prefix: &str, select: &str) -> View {
+        let minted = unique_name(prefix);
+        let name = if self.folds_upper() {
+            minted.to_uppercase()
+        } else {
+            minted
+        };
+        self.exec(&format!("CREATE VIEW {name} AS {select}"));
+        View { engine: self, name }
     }
 
     /// The INSERT of `ids` with `ext_id = id * 10`, `server_time` `minutes_ago`, `time_spent` and the [`label_of`] each id.

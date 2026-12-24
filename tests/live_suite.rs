@@ -361,6 +361,8 @@ mod live_state_backend_parity;
 mod live_temp_spill;
 #[path = "live/live_three_cycles.rs"]
 mod live_three_cycles;
+#[path = "live/live_type_fidelity.rs"]
+mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
 #[path = "live/live_validate_source.rs"]
