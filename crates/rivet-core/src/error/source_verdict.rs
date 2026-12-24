@@ -14,6 +14,12 @@ fn is_config_refusal(err: &anyhow::Error) -> bool {
     crate::error::error_code(err).is_some_and(|c| c.starts_with("RIVET_CONFIG_"))
 }
 
+/// Whether `text` states the number `code` on its own, not as a part of a name such as `events_4000` or `day403`.
+pub fn states_code(text: &str, code: &str) -> bool {
+    let in_a_name = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.split(|c: char| !in_a_name(c)).any(|word| word == code)
+}
+
 /// The category of a failed source connect or probe, read from its code, its unreachable marker and then its words.
 pub fn categorize_source_error(err: &anyhow::Error) -> &'static str {
     if is_config_refusal(err) {
@@ -346,5 +352,30 @@ mod tests {
     fn source_connection_refused_stays_connectivity_not_auth() {
         let err = test_anyhow!("error connecting to server: Connection refused (os error 61)");
         assert_eq!(categorize_source_error(&err), "connectivity error");
+    }
+
+    #[test]
+    fn a_code_is_stated_only_as_a_number_of_its_own() {
+        use super::states_code;
+        for said in [
+            "status: 403, x",
+            "403 Forbidden",
+            "ERROR 403 (HY000)",
+            "(#403)",
+            "is 403.",
+        ] {
+            assert!(states_code(said, "403"), "{said}");
+        }
+        for named in [
+            "day403",
+            "403_day",
+            "events-403",
+            "ré403",
+            "1403",
+            "4030",
+            "",
+        ] {
+            assert!(!states_code(named, "403"), "{named}");
+        }
     }
 }

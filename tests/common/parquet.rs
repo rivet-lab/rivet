@@ -282,6 +282,41 @@ pub fn duckdb_declared_dir_pairs(dir: &Path, id: &str, value_expr: &str) -> Vec<
         .collect()
 }
 
+/// `(id, cell)` of every non-NULL cell of `column` in `parts`, as Arrow prints it, sorted; a part without the column holds none.
+pub fn delivered_cells(
+    parts: &[arrow::record_batch::RecordBatch],
+    column: &str,
+) -> Vec<(String, String)> {
+    let shown =
+        |a: &arrow::array::ArrayRef, i| arrow::util::display::array_value_to_string(a, i).unwrap();
+    let mut got = Vec::new();
+    for b in parts {
+        let id = b.column_by_name("id").expect("the id column");
+        if let Some(cells) = b.column_by_name(column) {
+            let held = (0..b.num_rows()).filter(|&i| arrow::array::Array::is_valid(cells, i));
+            got.extend(held.map(|i| (shown(id, i), shown(cells, i))));
+        }
+    }
+    got.sort();
+    got
+}
+
+/// The text of every `document` cell of a MongoDB export's `parts`.
+pub fn delivered_documents(parts: &[arrow::record_batch::RecordBatch]) -> Vec<String> {
+    parts
+        .iter()
+        .flat_map(|b| {
+            let d = b
+                .column_by_name("document")
+                .expect("the document column")
+                .clone();
+            (0..b.num_rows())
+                .map(|i| arrow::util::display::array_value_to_string(&d, i).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub fn duckdb_dir_parquet_id_set(dir: &Path) -> BTreeSet<i64> {
     duckdb_dir_parquet_ids(dir).into_iter().collect()
 }

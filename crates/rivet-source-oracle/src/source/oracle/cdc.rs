@@ -1868,6 +1868,7 @@ impl OracleChangeStream {
                 before_names: None,
                 before_poison: None,
                 image_labels: None,
+                image_types: None,
             },
         })
     }

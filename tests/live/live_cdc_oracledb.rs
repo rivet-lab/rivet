@@ -33,10 +33,10 @@ fn graded(label: &str, cols: &str) -> CdcScenario {
     CdcScenario::oracle_cols_with(label, cols, |rig, _| rig.duckdb_oracle())
 }
 
-/// Run `s`, then require `ids` distinct ids over all its runs.
-fn run_and_assert_complete(s: &CdcScenario, ids: i64, why: &str) {
-    s.rig.run_ok();
-    s.rig.assert_complete("ID", ids, why);
+/// Run `rig`, then require `ids` distinct ids over all its runs.
+fn run_and_assert_complete(rig: &Rig, ids: i64, why: &str) {
+    rig.run_ok();
+    rig.assert_complete("ID", ids, why);
 }
 
 /// Commit the row `(id, v)` into `table`.
@@ -1023,7 +1023,7 @@ fn committed_row(table: &str, id: &str, commit: &str) -> String {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = CdcScenario::oracle_with("ora_nowait", |rig, _| rig.duckdb_oracle());
+    let mut s = graded("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     s.rig.run_ok();
     let table = s.table.clone();
     let mut writer = BgWriter::spawn(move |stop| {
@@ -1042,7 +1042,7 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     writer.stop();
     let committed = s.count();
     assert!(committed > 100, "fixture: the writer committed");
-    run_and_assert_complete(&s, committed, "every commit is delivered once");
+    run_and_assert_complete(&s.rig, committed, "every commit is delivered once");
 }
 
 /// A writer commits through run 1.
@@ -1298,8 +1298,7 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
         put(&name, 1, 1);
         let out1 = d.path().join("out1");
         let before = rig(&t, &ckpt, &out1).duckdb_oracle();
-        before.run_ok();
-        before.assert_complete("ID", 1, what);
+        run_and_assert_complete(&before, 1, what);
         let _guard = if ddl.is_empty() {
             drop(t);
             Some(logged(OracleTable::create_exact(&name, COLS)))
@@ -1506,7 +1505,7 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = CdcScenario::oracle_with("ora_rewind", |rig, _| rig.duckdb_oracle());
+    let mut s = graded("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     s.rig.run_ok();
     let doctor = s.rig.cli(&["doctor"]);
     let said = String::from_utf8_lossy(&doctor.stdout);
@@ -1956,7 +1955,7 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
         "the reused logs were not mined again: {said:?}"
     );
     run_and_assert_complete(
-        &s,
+        &s.rig,
         3,
         "a run from the same checkpoint delivers the same rows",
     );

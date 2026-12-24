@@ -1299,6 +1299,12 @@ fn resume_force_on(mut rig: Rig) {
 const CHECKPOINT_INVALID: Refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
 const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
 
+/// A change carries a column the table no longer has, and another stands in its place.
+const COLUMN_REPLACED: Refused = Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5);
+
+/// A capture instance without a column its table has.
+const INSTANCE_LACKS_A_COLUMN: Refused = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+
 /// What the refusal says of `--resume --force` over a complete prefix: it runs as a plain run does (`rerun_rows` rows: the table again, or the delta past a continued key), the old parts stay byte for byte, and manifest.json names only the new ones.
 fn forced_resume_beside(rig: Rig, rerun_rows: i64) {
     rig.run_ok();
@@ -1585,15 +1591,7 @@ fn truncate_is_refused_by_code(mut s: CdcScenario, first: impl FnOnce(&mut Rig))
         &[],
         Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5),
         vec![
-            Remedy::wrong(
-                "moves the destination's files out and nothing else",
-                Then::Refuses(TRUNCATED),
-                |r| {
-                    let out = r.out_dir();
-                    std::fs::rename(&out, out.with_extension("aside")).expect("move the parts");
-                    std::fs::create_dir_all(&out).expect("recreate the destination");
-                },
-            ),
+            moves_the_files_only(TRUNCATED),
             Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
                 first(r);
                 apply_rebaseline_remedy(r, false)
@@ -3237,6 +3235,156 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
         LiveSource::Mongo => {
             let s = CdcScenario::mongo_with("oc_trunc", |r, _| r);
             truncate_is_refused_by_code(s, |_| {});
+        }
+    }
+}
+
+/// The wrong remedy that moves the destination's files out and nothing else: the refusal `still` stands.
+fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
+    Remedy::wrong(
+        "moves the destination's files out and nothing else",
+        Then::Refuses(still),
+        |r| {
+            let out = r.out_dir();
+            std::fs::rename(&out, out.with_extension("aside")).expect("move the parts");
+            std::fs::create_dir_all(&out).expect("recreate the destination");
+        },
+    )
+}
+
+/// `b` dropped and `c` added between a write and the run that reads it: refused by code on every run, and adding `b` back delivers each value under the name it was written by.
+fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn(&str)) {
+    let pair = |id: &str, cell: &str| (id.to_string(), cell.to_string());
+    let t = s.table.clone();
+    s.rig.run_ok();
+    s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+    s.sql(&format!(
+        "ALTER TABLE {t} DROP COLUMN b, ADD COLUMN c BIGINT"
+    ));
+    s.sql(&insert_into(&t, "id, v, c", "2, 20, 5"));
+    s.sql(&format!("DELETE FROM {t} WHERE id = 1"));
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        COLUMN_REPLACED,
+        vec![
+            moves_the_files_only(COLUMN_REPLACED),
+            Remedy::new(
+                "add `b` back to the table with the type it had",
+                Then::DeliversTheSource,
+                |_| exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)")),
+            ),
+        ],
+    );
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "b"),
+        [pair("1", "007")]
+    );
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
+        [pair("2", "5")]
+    );
+    s.sql(&format!("ALTER TABLE {t} DROP COLUMN b"));
+    s.sql(&insert_into(&t, "id, v, c", "3, 30, 6"));
+    s.rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
+        [pair("2", "5"), pair("3", "6")]
+    );
+}
+
+/// The operator-contract row `cdc_replaced_column_code` on the source `kind`.
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT, b VARCHAR(16)";
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => a_replaced_column_is_refused_until_put_back(
+            CdcScenario::pg_with("oc_repl", COLS, |r, _| r),
+            |q| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            },
+        ),
+        LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
+            CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
+            |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let mut s = CdcScenario::mssql("oc_repl", COLS);
+            let t = s.table.clone();
+            s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+            s.settle();
+            mssql_cdc_exec(&format!("ALTER TABLE dbo.{t} DROP COLUMN b"));
+            mssql_cdc_exec(&format!("ALTER TABLE dbo.{t} ADD c BIGINT"));
+            let ci = format!("{t}_c");
+            let _second = MssqlCdcTable {
+                table: t.clone(),
+                ci: ci.clone(),
+            };
+            s.rig.refuses_twice_and_walks_out(
+                &["run"],
+                &[],
+                INSTANCE_LACKS_A_COLUMN,
+                vec![
+                    moves_the_files_only(INSTANCE_LACKS_A_COLUMN),
+                    Remedy::new(
+                        "Re-enable the table with the full column list",
+                        Then::DeliversTheSource,
+                        |r| {
+                            enable_cdc(&t, &ci);
+                            r.replace_cdc_line(
+                                "capture_instance",
+                                &format!("capture_instance: {ci}"),
+                            );
+                            apply_rebaseline_remedy(r, false);
+                        },
+                    ),
+                ],
+            );
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut s = CdcScenario::oracle_cols_with(
+                "oc_repl",
+                "id NUMBER(18) PRIMARY KEY, v NUMBER(18), b VARCHAR2(16)",
+                |r, _| r,
+            );
+            s.rig.run_ok();
+            let t = s.table.clone();
+            s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+            s.sql(&format!("ALTER TABLE {t} DROP COLUMN b"));
+            s.sql(&format!("ALTER TABLE {t} ADD (c NUMBER(18))"));
+            s.rig.refuses_twice_and_walks_out(
+                &["run"],
+                &[],
+                COLUMN_REPLACED,
+                vec![moves_the_files_only(COLUMN_REPLACED), rebaseline(false)],
+            );
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("oc_repl");
+            let m = MongoTest::connect(mongo_rs_port(), &db);
+            let _db = MongoDbGuard {
+                port: mongo_rs_port(),
+                db: db.clone(),
+            };
+            m.drop_collection("t");
+            let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
+            rig.run_ok();
+            m.upsert_set("t", 1, "b", "007");
+            m.run_command_on(
+                &db,
+                mongodb::bson::doc! { "update": "t", "updates": [
+                    { "q": { "_id": 1 }, "u": { "$unset": { "b": "" }, "$set": { "c": 5 } } },
+                ] },
+            )
+            .expect("replace the field");
+            rig.run_ok();
+            assert_eq!(
+                delivered_documents(&read_all_parts(&rig.out_dir())),
+                [r#"{"_id":1,"b":"007"}"#, r#"{"_id":1,"c":5}"#]
+            );
         }
     }
 }
@@ -7765,6 +7913,42 @@ fn a_cdc_truncate_is_refused_by_code_oracle() {
 fn a_cdc_truncate_is_refused_by_code_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_truncate_is_refused_by_code(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mongo)
 }
 
 #[test]

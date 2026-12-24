@@ -3304,6 +3304,30 @@ define_scenarios! {
             test: "mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it",
         }),
     };
+    CdcColumnRetypedWhileARunIsOpen => {
+        matrix: Cdc,
+        id: "cdc_column_retyped_while_a_run_is_open",
+        what: "an integer column retyped to text while a run is open: a value written after it lands as written ('007', not 7), in a new part under the new type, on PostgreSQL, MySQL and SQL Server; Oracle refuses an open run (`until_current: false`), and MongoDB carries the value in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "a_column_retyped_while_a_run_is_open_lands_as_written",
+            stem: "a_column_retyped_while_a_run_is_open_lands_as_written",
+        }),
+    };
+    CdcValueWrittenBeforeATypeChange => {
+        matrix: Cdc,
+        id: "cdc_value_written_before_a_type_change",
+        what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "a_value_written_before_a_type_change_lands_as_written",
+            stem: "a_value_written_before_a_type_change_lands_as_written",
+        }),
+    };
     CdcColumnAddedWhileARunIsOpenMssql => {
         matrix: Cdc,
         id: "cdc_column_added_while_a_run_is_open_mssql",
@@ -5834,6 +5858,19 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_cdc_truncate_is_refused_by_code",
             stem: "a_cdc_truncate_is_refused_by_code",
+        }),
+    };
+    ContractCdcReplacedColumnCode => {
+        matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
+        id: "cdc_replaced_column_code",
+        what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name",
+        codes: &[codes::SOURCE_CDC_UNDECODABLE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_column_replaced_after_the_write_never_takes_its_value",
+            stem: "a_cdc_column_replaced_after_the_write_never_takes_its_value",
         }),
     };
     ContractLogGoneBeforeTheFirstChangesRun => {

@@ -52,6 +52,74 @@ seeds:
       oracle:
         na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused) and resolves its schema after it, so a run never reads a change written after its schema; an ADD COLUMN inside the window is refused before any write as RIVET_SOURCE_CDC_UNDECODABLE (oracle_cdc_a_change_older_than_an_alter_is_refused_by_code), and one between runs is delivered with its values (oracle_cdc_delivers_a_column_added_to_the_source)"
 
+  - name: cdc-retype-under-an-open-run-unseen
+    class: "a column retyped while a CDC run is open keeps the type the run opened with: text written after the change is read as the old integer ('007' lands as 7), exit 0"
+    history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (PostgreSQL, MySQL and SQL Server deliver 7 for '007')"
+    scope: source
+    switch: cdc-retype-under-an-open-run-unseen
+    engines:
+      postgres:
+        cells: [a_column_retyped_while_a_run_is_open_lands_as_written_postgres]
+      mysql:
+        cells: [a_column_retyped_while_a_run_is_open_lands_as_written_mysql, a_column_retyped_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_as_written]
+      mssql:
+        cells: [a_column_retyped_while_a_run_is_open_lands_as_written_mssql]
+      mongo:
+        na: "a MongoDB change lands the whole document in its one `document` column, each value under its own type, so the run holds no column type that a retype can outdate (a_column_retyped_while_a_run_is_open_lands_as_written_mongo)"
+      oracle:
+        na: "Oracle CDC only drains to the SCN current at open (`until_current: false` is refused, a_column_retyped_while_a_run_is_open_lands_as_written_oracle) and resolves its schema after it, so a run never reads a change written after its schema"
+
+  - name: cdc-dropped-column-lands-in-the-added-one
+    class: "a change written before a DROP COLUMN and an ADD COLUMN gives the dropped column's value to the added one that stands in its place, read by the new type, exit 0"
+    history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (PostgreSQL and MySQL: the dropped text '007' lands as 7 in the added integer)"
+    scope: source
+    switch: cdc-dropped-column-lands-in-the-added-one
+    engines:
+      postgres:
+        cells: [a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres]
+      mysql:
+        cells: [a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql, cdc_mid_window_rename_is_refused_until_the_old_name_is_back]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql)"
+      mongo:
+        na: "a MongoDB change lands the whole document in its one `document` column, each value under its own field name (a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo)"
+      oracle:
+        na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE before a value is read (a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle)"
+
+  - name: mysql-cdc-cell-read-by-the-catalog-type
+    class: "a MySQL binlog cell is decoded by the type its column has now, not the one it was written under: an ENUM index, a BIT byte, an unsigned MEDIUMINT or an epoch lands as the value, exit 0"
+    history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (MEDIUMINT -1 lands as 16777215 after MODIFY to BIGINT, ENUM 'off' as '2' after MODIFY to VARCHAR)"
+    scope: source
+    switch: mysql-cdc-cell-read-by-the-catalog-type
+    engines:
+      mysql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql]
+      postgres:
+        na: "test_decoding prints a cell as text by the output function of the type it was written under, so the type the column has now decodes nothing (a_value_written_before_a_type_change_lands_as_written_postgres)"
+      mssql:
+        na: "an ALTER COLUMN of the table alters the change table's column too, and the server converts the values it holds (a_value_written_before_a_type_change_lands_as_written_mssql)"
+      mongo:
+        na: "a MongoDB change carries BSON values, each with its own type (a_value_written_before_a_type_change_lands_as_written_mongo)"
+      oracle:
+        na: "LogMiner decodes only the table's current shape: a change older than the DDL is refused as RIVET_SOURCE_CDC_UNDECODABLE (a_value_written_before_a_type_change_lands_as_written_oracle)"
+
+  - name: mysql-cdc-enum-label-from-the-catalog
+    class: "a MySQL ENUM or SET cell is an index into the labels the column had at the write, and is read by the labels it has now: after a MODIFY that reorders them the change lands under another label, exit 0"
+    history: "found 2026-12-24 while the class of #1406 was run on every engine; RED on main 2026-12-24 (ENUM('on','off') 'off' lands as 'on' after MODIFY to ENUM('off','on'))"
+    scope: source
+    switch: mysql-cdc-enum-label-from-the-catalog
+    engines:
+      mysql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql, "lib:a_table_map_lists_the_labels_of_every_enum_and_set_column"]
+      postgres:
+        na: "test_decoding prints an enum cell as its label, never as an index"
+      mssql:
+        na: "SQL Server has no enum or set type: a change carries the value itself, never an index into labels"
+      mongo:
+        na: "MongoDB has no enum or set type: a change carries the value itself, never an index into labels"
+      oracle:
+        na: "the Oracle type map has no enum: a change carries its value, never an index"
+
   - name: cdc-roll-checkpoints-its-trigger
     class: "the roll a column added while a CDC run is open forces checkpoints and acknowledges the position of the change that carried the column before that change is written: a stop right after the roll resumes past it and the row is never delivered, exit 0 (PostgreSQL also advances the slot past it)"
     history: "found 2026-10-29 by a rivet-verifier probe (a MySQL continuous run, INSERT 3, ALTER TABLE ADD COLUMN, INSERT 4, run stopped after the roll: ck.json at the position of row 4, row 4 in no declared part); RED on main 2026-10-29 (the rig oracle: source row 4 not delivered, PostgreSQL and MySQL)"
