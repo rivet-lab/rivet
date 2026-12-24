@@ -17,7 +17,9 @@ use crate::manifest::{
     PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
-use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
+use crate::pipeline::manifest_writer::{
+    Commit, is_unmarked_stop, write_manifest, write_manifest_as,
+};
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
@@ -774,11 +776,11 @@ fn close_run(
             .map(|(s, m)| (s.out.dest, m))
             .collect();
         crate::workers::run_each(&jobs, |(dest, manifest)| {
-            write_manifest(*dest, manifest).map(|_| ())
+            write_manifest(*dest, manifest).and_then(|d| d.stop())
         })
         .into_iter()
-        .collect::<Result<()>>()
-        .err()
+        .filter_map(Result::err)
+        .min_by_key(is_unmarked_stop)
     } else {
         for s in sinks.iter().filter(|s| s.marked && s.manifested_parts == 0) {
             if let Err(e) = s.close_marker(run) {

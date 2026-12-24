@@ -629,8 +629,13 @@ impl TargetLoader for ClickhouseLoader {
         if let ObjectKind::Absent = self.object_kind(&changes)? {
             return Ok(false);
         }
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
+        );
         let out = self.query(&format!(
-            "SELECT if(count() > 0, 'true', 'false') FROM {} WHERE __op IS NOT NULL",
+            "SELECT if(count() > 0, 'true', 'false') FROM {}{filter}",
             self.quoted(&changes)
         ))?;
         out.parse()

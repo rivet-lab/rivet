@@ -499,11 +499,15 @@ impl SnowflakeLoader {
     fn build_prior_changes_sql(&self, table: &str) -> String {
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
         let tag = sanitize_tag(table);
+        let filter = seeded!(
+            "rebaseline-over-a-first-baseline",
+            " WHERE __op IS NOT NULL",
+            ""
+        );
         format!(
             "ALTER SESSION SET QUERY_TAG = 'rivet_probe_{tag}';\n\
              USE WAREHOUSE {wh};\n\
-             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn} \
-             WHERE __op IS NOT NULL LIMIT 1);",
+             SELECT COUNT(*) AS PROBE_ FROM (SELECT 1 FROM {changes_fqtn}{filter} LIMIT 1);",
             wh = self.warehouse,
         )
     }
@@ -1370,8 +1374,8 @@ mod tests {
              default — every sibling query here does: {sql}"
         );
         assert!(
-            sql.contains("orders__changes"),
-            "and it must probe the change log, not the base: {sql}"
+            sql.contains("(SELECT 1 FROM DB.SC.orders__changes LIMIT 1)"),
+            "and it must ask the change log for any row, a baseline's too: {sql}"
         );
     }
 

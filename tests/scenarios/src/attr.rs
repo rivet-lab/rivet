@@ -5384,6 +5384,30 @@ define_scenarios! {
             stem: "run_validate_fails_the_run_over_a_failed_validation",
         }),
     };
+    ContractMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "missing_success_marker_is_a_delivery",
+        what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_missing_success_marker_is_a_delivery",
+            stem: "a_missing_success_marker_is_a_delivery",
+        }),
+    };
+    ContractCdcMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "cdc_missing_success_marker_is_a_delivery",
+        what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_run_without_its_success_marker_is_a_delivery",
+            stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
@@ -7928,9 +7952,10 @@ define_scenarios! {
     SabotageRefusalLoadRebaselineOverChanges => {
         matrix: Sabotage,
         id: "refusal_load_rebaseline_over_changes",
-        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES: a CDC re-baseline snapshot over a change log that already holds changes",
+        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES into ClickHouse: a row is deleted at the source and a second CDC baseline is taken under a new `destination.prefix`, while the change log holds only the first baseline; two loads are refused, exit 5, and append nothing, another run leaves the refusal, a load that dies after its append is refused again, and the printed TRUNCATE, then load deliver the source without the deleted row",
         codes: &[codes::LOAD_REBASELINE_OVER_CHANGES],
-        body: Body::Open("asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a CDC load cell: refuse twice, TRUNCATE the change log, and one wrong remedy"),
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_second_baseline_waits_for_an_emptied_log", stem: "a_second_baseline_waits_for_an_emptied_log" }),
     };
     SabotageRefusalLoadCdcPositionUnorderable => {
         matrix: Sabotage,

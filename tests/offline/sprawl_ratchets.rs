@@ -95,7 +95,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        196,
+        195,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",

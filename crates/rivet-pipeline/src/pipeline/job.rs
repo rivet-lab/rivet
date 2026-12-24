@@ -691,8 +691,11 @@ fn resolve_final_result(
     if failed {
         return run_result;
     }
-    delivery.stop()?;
-    gates.into_iter().collect()
+    if delivery.not_delivered().is_some() {
+        return delivery.stop();
+    }
+    gates.into_iter().collect::<crate::error::Result<()>>()?;
+    delivery.stop()
 }
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
@@ -950,6 +953,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         skip_reason: None,
         reconciled: None,
         failed_by_reconcile: false,
+        delivered_unmarked: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1012,14 +1016,19 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
     )
 }
 
-/// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
+/// Whether the incremental cursor may advance: only a successful run whose manifest landed (its `_SUCCESS` may be missing) and whose `--validate` did not fail.
 fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    summary.status == "success" && delivery.delivered() && validated
+    let delivered = seeded!(
+        "unmarked-delivery-holds-cursor",
+        delivery.delivered() && delivery.marker_missing().is_none(),
+        delivery.delivered()
+    );
+    summary.status == "success" && delivered && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -1052,13 +1061,18 @@ fn settle_incremental_cursor(
     Ok(())
 }
 
-/// Store the schema baselines a run held, only when it ended Ok as a success or a skip.
+/// Store the schema baselines a run held, only when it ended Ok as a success or a skip, or delivered with its `_SUCCESS` missing.
 fn commit_baselines_of_a_clean_run(
     state: &StateStore,
     summary: &mut RunSummary,
     result: &crate::error::Result<()>,
 ) {
-    if result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped") {
+    let clean = result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped");
+    if clean
+        || result
+            .as_ref()
+            .is_err_and(super::manifest_writer::is_unmarked_stop)
+    {
         summary.pending_baselines.commit(state);
     }
 }
@@ -1288,6 +1302,24 @@ fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.error_message = Some(crate::redact::redact_secrets(why));
 }
 
+/// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
+fn record_what_the_prefix_lacks(summary: &mut RunSummary, gap: Option<&str>, delivery: &Delivery) {
+    if let Some(why) = gap {
+        fail_for_manifest_gap(summary, why);
+    }
+    if let Some(why) = delivery.marker_missing() {
+        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
+    }
+}
+
+/// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
+pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
+    if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
+        summary.status = "failed".into();
+        summary.delivered_unmarked = true;
+    }
+}
+
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
@@ -1358,11 +1390,11 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
     }
 }
 
-/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one.
+/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    force: bool,
+    tail: &TailPolicy<'_>,
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1374,7 +1406,9 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
+    super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
         "cursor-past-manifest-continued",
         (),
@@ -1488,7 +1522,7 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
         Ok(claim) => claim,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1607,9 +1641,7 @@ fn execute_resolved_plan(
     }
     let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
-    if let Some(why) = early_gap {
-        fail_for_manifest_gap(&mut summary, why);
-    }
+    record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
     summary.journal.record(RunEvent::RunCompleted {
         status: summary.status.clone(),
@@ -1650,6 +1682,7 @@ fn execute_resolved_plan(
             e
         );
     }
+    report_an_unmarked_delivery_failed(&mut summary, delivery.marker_missing().is_some());
     finalize_run_report(tail.config_path, &summary, tail.kind);
     crate::notify::maybe_send(tail.notifications, &summary);
 
@@ -1670,7 +1703,7 @@ fn execute_resolved_plan(
     (final_result, summary)
 }
 
-/// Run one export and, when it succeeds, record the load spec `rivet load` plans from.
+/// Run one export and, when it delivers, record the load spec `rivet load` plans from.
 pub(super) fn run_export_job(
     config_path: &str,
     config: &Config,
@@ -1696,7 +1729,12 @@ pub(super) fn run_export_job(
     }
     let (result, summary) =
         run_export_job_inner(config_path, config, export, state, config_dir, opts);
-    if result.is_ok() {
+    let delivered = seeded!(
+        "unmarked-delivery-keeps-the-old-load-spec",
+        result.is_ok(),
+        super::manifest_writer::landed(&result)
+    );
+    if delivered {
         super::load_spec::record_after_run(
             opts.engines,
             config,
@@ -1715,7 +1753,7 @@ fn snapshot_legs_fan_out(allowed: bool, legs: usize) -> bool {
     allowed && legs > 1
 }
 
-/// A CDC export's outcome under its own name: a failed leg stops it, else the stream runs.
+/// A CDC export's outcome under its own name: a failed leg stops it (one that did not deliver before one that only lacks `_SUCCESS`), else the stream runs.
 fn cdc_outcome_with_legs(
     export_name: &str,
     legs: Vec<(Result<()>, RunSummary)>,
@@ -1727,7 +1765,8 @@ fn cdc_outcome_with_legs(
         .collect();
     let failed_leg = legs
         .into_iter()
-        .find_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)));
+        .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)))
+        .min_by_key(|(e, _)| super::manifest_writer::is_unmarked_stop(e));
     let (result, mut summary) = match failed_leg {
         Some((e, run_id)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
@@ -1736,6 +1775,7 @@ fn cdc_outcome_with_legs(
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = "cdc".into();
             failed.run_id = run_id;
+            failed.delivered_unmarked = super::manifest_writer::is_unmarked_stop(&e);
             (Err(e), failed)
         }
         None => stream(),
@@ -1768,7 +1808,16 @@ fn record_snapshot_done(
     }
 }
 
-/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+/// Whether a baseline leg's outcome leaves its table's snapshot done: it succeeded, or it delivered and failed only at its `_SUCCESS`.
+fn baseline_landed(result: &Result<()>) -> bool {
+    seeded!(
+        "unmarked-baseline-is-retaken",
+        result.is_ok(),
+        super::manifest_writer::landed(result)
+    )
+}
+
+/// Run a CDC export's pending snapshot legs, recording each that landed; a serial run stops at the first failure.
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
@@ -1785,7 +1834,7 @@ fn run_snapshot_legs(
         let legs: Vec<&ExportConfig> = pending.iter().collect();
         let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(own, export_name, synth, &outcome.1);
             }
             outcome
@@ -1796,7 +1845,7 @@ fn run_snapshot_legs(
         let mut done = Vec::with_capacity(pending.len());
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(state, export_name, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
@@ -2328,6 +2377,20 @@ mod snapshot_leg_tests {
         );
     }
 
+    /// A leg that did not deliver names the export's stop before a leg that only lacks its `_SUCCESS`.
+    #[test]
+    fn an_undelivered_leg_outranks_an_unmarked_one() {
+        let unmarked = Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        };
+        let first = (unmarked.stop(), wrote("a", "failed", 10, 1).1);
+        let legs = vec![first, wrote("b", "failed", 0, 0)];
+        let (result, summary) =
+            cdc_outcome_with_legs("pg_cdc", legs, || panic!("the stream must not run"));
+        assert_eq!(result.unwrap_err().to_string(), "b broke");
+        assert!(!summary.delivered_unmarked);
+    }
+
     /// Without legs the stream's outcome is the export's, unchanged.
     #[test]
     fn a_cdc_run_without_legs_is_its_stream() {
@@ -2500,6 +2563,45 @@ mod tests {
         Delivery::NotDelivered {
             why: "the manifest write FAILED".into(),
         }
+    }
+
+    /// A delivery whose only missing piece is `_SUCCESS`.
+    fn marker_missing() -> Delivery {
+        Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        }
+    }
+
+    /// A run whose only missing piece is `_SUCCESS` delivered: the cursor moves, the baseline is done and the run stops by the marker's code, after every gate.
+    #[test]
+    fn a_delivered_run_with_a_missing_marker_moves_on_and_exits_by_code() {
+        let mut summary = RunSummary::stub_for_testing("r", "orders");
+        summary.status = "success".into();
+        assert!(cursor_may_advance(&summary, &marker_missing()));
+        assert!(!keyset_anchor_survives(
+            &outcome(false, &marker_missing()),
+            false
+        ));
+        report_an_unmarked_delivery_failed(&mut summary, false);
+        assert_eq!(summary.status, "success");
+        report_an_unmarked_delivery_failed(&mut summary, true);
+        assert_eq!(
+            (summary.status.as_str(), summary.delivered_unmarked),
+            ("failed", true)
+        );
+        let pass = || [Ok(()), Ok(()), Ok(())];
+        let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());
+        assert!(baseline_landed(&unmarked) && baseline_landed(&Ok(())));
+        crate::error::assert_coded(
+            &unmarked.unwrap_err(),
+            "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
+            1,
+        );
+        let gates = [Ok(()), Err(test_anyhow!("a gate")), Ok(())];
+        let gated = resolve_final_result(false, Ok(()), &marker_missing(), gates);
+        assert_eq!(gated.as_ref().unwrap_err().to_string(), "a gate");
+        let unwritten = resolve_final_result(false, Ok(()), &not_delivered(), pass());
+        assert!(!baseline_landed(&gated) && !baseline_landed(&unwritten));
     }
 
     /// A run that broke off mid-data.
@@ -4666,6 +4768,26 @@ mod tests {
         };
         let err = reconcile_run_gate(&summary, Some("source count query failed")).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_RUN_RECONCILE_UNVERIFIED", 1);
+    }
+
+    /// A delivery that only lacks its marker keeps the reason and its status; a manifest gap fails the run.
+    #[test]
+    fn a_missing_marker_is_recorded_without_failing_the_delivery() {
+        use crate::pipeline::manifest_writer::{Delivery, Marker, unmarked_record};
+        let recorded = |gap: Option<&str>, marker: Marker| {
+            let mut summary = super::RunSummary::stub_for_testing("r1", "orders");
+            summary.status = "success".into();
+            super::record_what_the_prefix_lacks(&mut summary, gap, &Delivery::Delivered { marker });
+            (summary.status, summary.error_message)
+        };
+        let missing = || Marker::Missing("denied".into());
+        let note = Some(unmarked_record("denied"));
+        assert_eq!(recorded(None, missing()), ("success".into(), note));
+        assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
+        assert_eq!(
+            recorded(Some("no manifest"), Marker::Written),
+            ("failed".into(), Some("no manifest".into()))
+        );
     }
 
     /// A manifest gap fails the run and carries its reason.
