@@ -8830,6 +8830,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
     };
+    SabotageEqualCursorVersionsClickhouse => {
+        matrix: Sabotage,
+        id: "equal_cursor_versions_clickhouse",
+        what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one", stem: "a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one" }),
+    };
     SabotageEditDestinationStore => {
         matrix: Sabotage,
         id: "edit_destination_store",

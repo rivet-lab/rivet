@@ -1948,6 +1948,106 @@ fn query_column_added_then_removed(e: SqlEngine) {
     );
 }
 
+/// `rig` loads into `w`, then twice over: `change` gives every source row another value under its old cursor value, `state reset` has the next run read the table again, and the view of `table` serves the values `source` holds, before and after ClickHouse merges the log, and after a further delta that `grow` adds.
+fn equal_cursor_serves_the_newest(
+    w: &Warehouse,
+    rig: &Rig,
+    (table, key, value): (&str, &str, &str),
+    change: &dyn Fn(i64),
+    grow: &dyn Fn(),
+    source: &dyn Fn() -> Vec<(i64, i64)>,
+) {
+    let serves_the_source = |when: &str| {
+        w.load(rig);
+        let held = || w.loaded_pairs(table, key, value, true);
+        assert_eq!(held(), source(), "{when}");
+        w.merge_change_log(table);
+        assert_eq!(held(), source(), "{when}, once ClickHouse merged the log");
+    };
+    let reads_the_table_again = |version: i64| {
+        change(version);
+        ok(rig.cli(&["state", "reset", "--export", rig.export_name()]));
+        rig.run_ok();
+    };
+    rig.run_ok();
+    w.load(rig);
+    reads_the_table_again(1);
+    serves_the_source("after a whole pass over the log");
+    reads_the_table_again(2);
+    reads_the_table_again(3);
+    serves_the_source("after two whole passes landed by one load");
+    grow();
+    rig.run_ok();
+    serves_the_source("after a delta that follows the whole passes");
+}
+
+/// The sabotage row `equal_cursor_versions_clickhouse` on the source `kind`.
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_source::<()>(kind);
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "sabtie").expect("the stand's ClickHouse");
+    match LiveSource::of(kind) {
+        LiveSource::Sql(e) => {
+            for (mode, lines) in [
+                ("incremental", &["cursor_column: id"][..]),
+                ("chunked", KEYSET_INCREMENTAL),
+            ] {
+                let (id, v) = (e.col("id"), e.col("v"));
+                let columns = format!("{id} {} PRIMARY KEY, {v} {}", e.int64(), e.int64());
+                let (table, _guard) = e.create("sab_tie", &columns);
+                add_rows(e, &table, 1..=10, "");
+                let rig = w.shape(e.rig(&table).restage(mode, lines), "id");
+                equal_cursor_serves_the_newest(
+                    &w,
+                    &rig,
+                    (&table, "id", "v"),
+                    &|_| e.exec(&format!("UPDATE {table} SET {v} = {v} + 100")),
+                    &|| add_rows(e, &table, 11..=13, ""),
+                    &|| e.id_v_pairs(&table),
+                );
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("sab_tie");
+            let m = MongoTest::connect(MONGO_PORT, &db);
+            m.seed_string_id("t", 10);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&MongoTest::url(MONGO_PORT, &db))
+                .mongo("page_size: 3, resume: true");
+            let value = std::cell::Cell::new(0);
+            let write = |q: mongodb::bson::Document, v: i64| {
+                let update = mongodb::bson::doc! {
+                    "q": q, "u": { "$set": { "v": v } }, "multi": true, "upsert": true
+                };
+                m.run_command_on(
+                    &db,
+                    mongodb::bson::doc! { "update": "t", "updates": [update] },
+                )
+                .expect("another value in the documents");
+            };
+            equal_cursor_serves_the_newest(
+                &w,
+                &w.shape(rig, "_id"),
+                (
+                    "t",
+                    "toInt64(substring(_id, 5))",
+                    "JSONExtractInt(toString(document), 'v')",
+                ),
+                &|version| {
+                    write(mongodb::bson::doc! {}, version * 100);
+                    value.set(version * 100);
+                },
+                &|| write(mongodb::bson::doc! { "_id": "sku-00011" }, 11),
+                &|| {
+                    let served = |g| if value.get() == 0 { g } else { value.get() };
+                    let grown = (m.count("t") > 10).then_some((11, 11));
+                    (1..=10).map(|g| (g, served(g))).chain(grown).collect()
+                },
+            );
+            m.drop_database();
+        }
+    }
+}
+
 /// An incremental export into ClickHouse whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
 fn source_column_widened(e: SqlEngine) {
     let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32()) else {
@@ -7744,6 +7844,42 @@ fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql
 fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(SourceType::Mongo)
 }
 
 #[test]

@@ -1453,6 +1453,14 @@ scenarios:
     mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
 
+  - id: equal_cursor_versions_clickhouse
+    what: "every row changed at the source under its old cursor value (the cursor is the key: `cursor_column`, `keyset_incremental`, a MongoDB `resume` export), then `state reset` and a whole pass loaded into the ClickHouse log that already holds the rows, twice: the view serves the source's values after the load and after ClickHouse merges the log's parts, and a later delta is added to them"
+    postgres: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres }
+    mysql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql }
+    mssql: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql }
+    oracle: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle }
+    mongo: { test: a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo }
+
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"
     varies: none

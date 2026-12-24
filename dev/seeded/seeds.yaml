@@ -10107,6 +10107,27 @@ seeds:
         cells:
           - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
 
+  - name: equal-cursor-serves-any-version
+    class: "a whole pass loaded over an incremental change log leaves two versions of a row with one cursor value and nothing to tell them apart, so the current-state view serves either: on ClickHouse the old one, once the log's parts are merged"
+    history: "2026-12-24 - #1354 on main 746411b9, PostgreSQL into ClickHouse: `state reset`, run and load after every row changed under its old cursor value; the view equalled the source until `OPTIMIZE TABLE ... FINAL` and served the old rows after it, exit 0"
+    scope: target
+    switch: equal-cursor-serves-any-version
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_whole_pass_is_ranked_over_the_rows_its_log_holds"
+      snowflake:
+        cells:
+          - "lib:a_whole_pass_is_ranked_over_the_rows_its_log_holds"
+      clickhouse:
+        cells:
+          - "lib:a_whole_pass_is_ranked_over_the_rows_its_log_holds"
+          - a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_postgres
+          - a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mysql
+          - a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mssql
+          - a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_oracle
+          - a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one_mongo
+
   - name: load-into-a-missing-table
     class: "`rivet load` of an export that delivers only what changed creates its missing warehouse table from the newest runs, or prints up to date over it, so the rows of the runs loaded before are nowhere in the warehouse, exit 0"
     history: "2026-12-23 - the walk of operator actions between healthy runs: tables dropped or `load.database` changed, then run and load; 3 of 16 rows served by a batch export and 5 of 16 by a change stream, on every source engine, into ClickHouse and BigQuery"
