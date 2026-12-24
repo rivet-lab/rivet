@@ -60,8 +60,10 @@ pub struct Refusal {
 /// What ties stored progress to the table it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressIdentity {
-    /// The table's name.
+    /// The table's name: the URL names the database it is read from.
     Name,
+    /// The table's name and the schema the server finds it in, which the login decides for a name written without one.
+    Schema,
     /// The incarnation the server lists for the name: a table dropped and made again is another one.
     Incarnation,
 }
@@ -449,8 +451,9 @@ impl EngineCapabilities for SourceType {
 
     fn progress_identity(self) -> ProgressIdentity {
         match self {
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-                ProgressIdentity::Name
+            SourceType::Mysql => ProgressIdentity::Name,
+            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => {
+                ProgressIdentity::Schema
             }
             SourceType::Mongo => ProgressIdentity::Incarnation,
         }
@@ -1048,10 +1051,10 @@ mod tests {
         assert_eq!(those(SourceType::gained_nanoseconds), [SourceType::Mssql]);
     }
 
-    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with.
+    /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with; where the login picks the schema, progress is tied to it.
     #[test]
     fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {
-        use ProgressIdentity::{Incarnation, Name};
+        use ProgressIdentity::{Incarnation, Name, Schema};
         use TableNames::{Literal, Qualified};
         assert_eq!(
             SourceType::ALL.map(table_names),
@@ -1059,7 +1062,7 @@ mod tests {
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::progress_identity),
-            [Name, Name, Name, Name, Incarnation]
+            [Schema, Name, Schema, Schema, Incarnation]
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::recount_gap),

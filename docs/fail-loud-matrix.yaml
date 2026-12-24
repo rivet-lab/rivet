@@ -168,11 +168,15 @@ scenarios:
     varies: none
     cell: { test: oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it }
 
-  - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
-    what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
+  - id: a_stream_value_is_the_batch_value
+    what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_value_is_the_batch_value_postgres }
+    mysql: { test: a_stream_value_is_the_batch_value_mysql }
+    mssql: { test: a_stream_value_is_the_batch_value_mssql }
+    oracle: { test: a_stream_value_is_the_batch_value_oracle }
+    mongo: { test: a_stream_value_is_the_batch_value_mongo }
 
   - id: override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven
     what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30"
@@ -184,12 +188,6 @@ scenarios:
     code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     varies: none
     cell: { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline }
-
-  - id: override_text_baseline_check_that_could_not_run_warns
-    what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN"
-    code: [RIVET_SOURCE_CONNECT_FAILED]
-    varies: none
-    cell: { test: an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect }
 
   - id: override_integer_text_whole_cell_only
     what: "a text cell under an integer override is an integer only when the whole cell is one: `1.5`, `1.0`, `1e3`, `12abc`, a cell with a space, empty and `-` are refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot and the CDC stream through one reading (`whole_int_text`), never cut to a leading prefix or truncated to its integer part"
@@ -337,18 +335,6 @@ scenarios:
     varies: none
     cell: { test: a_pooled_load_short_of_file_descriptors_never_runs_under_a_lapsed_lease }
 
-  - id: override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline
-    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
-
-  - id: override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export
-    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
-
   - id: refusal_load_value_out_of_target_range
     what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold"
     code: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE]
@@ -407,6 +393,68 @@ scenarios:
     code: [RIVET_LOAD_RUN_NOT_LOADABLE, RIVET_LOAD_TARGET_OBJECT_CONFLICT]
     varies: none
     cell: { test: each_whole_table_stop_carries_its_code }
+
+  - id: refusal_load_lost_part__full
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_full]
+    postgres: { test: refusal_load_lost_part_full_postgres }
+    mysql: { test: refusal_load_lost_part_full_mysql }
+    mssql: { test: refusal_load_lost_part_full_mssql }
+    oracle: { test: refusal_load_lost_part_full_oracle }
+    mongo: { test: refusal_load_lost_part_full_mongo }
+
+  - id: refusal_load_lost_part__chunked
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_chunked]
+    postgres: { test: refusal_load_lost_part_chunked_postgres }
+    mysql: { test: refusal_load_lost_part_chunked_mysql }
+    mssql: { test: refusal_load_lost_part_chunked_mssql }
+    oracle: { test: refusal_load_lost_part_chunked_oracle }
+
+  - id: refusal_load_lost_part__incremental
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_incremental]
+    postgres: { test: refusal_load_lost_part_incremental_postgres }
+    mysql: { test: refusal_load_lost_part_incremental_mysql }
+    mssql: { test: refusal_load_lost_part_incremental_mssql }
+    oracle: { test: refusal_load_lost_part_incremental_oracle }
+
+  - id: refusal_load_lost_part__keyset_incremental
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    needs: [mode_chunked]
+    postgres: { test: refusal_load_lost_part_keyset_incremental_postgres }
+    mysql: { test: refusal_load_lost_part_keyset_incremental_mysql }
+    mssql: { test: refusal_load_lost_part_keyset_incremental_mssql }
+    oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
+
+  - id: refusal_load_lost_part__resume
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    varies: none
+    cell: { test: a_resume_export_that_lost_a_part_is_refused_and_walked_out }
+
+  - id: refusal_load_short_part__full
+    what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_COUNT_MISMATCH]
+    needs: [mode_full]
+    postgres: { test: refusal_load_short_part_full_postgres }
+    mysql: { test: refusal_load_short_part_full_mysql }
+    mssql: { test: refusal_load_short_part_full_mssql }
+    oracle: { test: refusal_load_short_part_full_oracle }
+    mongo: { test: refusal_load_short_part_full_mongo }
+
+  - id: refusal_load_short_part__chunked
+    what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_COUNT_MISMATCH]
+    needs: [mode_chunked]
+    postgres: { test: refusal_load_short_part_chunked_postgres }
+    mysql: { test: refusal_load_short_part_chunked_mysql }
+    mssql: { test: refusal_load_short_part_chunked_mssql }
+    oracle: { test: refusal_load_short_part_chunked_oracle }
 
   - id: refusal_plan_artifact_stale
     what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`"
@@ -895,6 +943,74 @@ scenarios:
     code: [RIVET_DEST_RELATIVE_PATH_MOVED]
     varies: none
     cell: { test: a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow }
+
+  - id: warehouse_table_dropped__incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_a_dropped_table_postgres }
+    mysql: { test: an_incremental_load_over_a_dropped_table_mysql }
+    mssql: { test: an_incremental_load_over_a_dropped_table_mssql }
+    oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__keyset_incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_over_a_dropped_table_postgres }
+    mysql: { test: a_keyset_incremental_load_over_a_dropped_table_mysql }
+    mssql: { test: a_keyset_incremental_load_over_a_dropped_table_mssql }
+    oracle: { test: a_keyset_incremental_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__keyset_parallel
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export with `parallel: 3` were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_parallel_keyset_load_over_a_dropped_table_postgres }
+    mysql: { test: a_parallel_keyset_load_over_a_dropped_table_mysql }
+    mssql: { test: a_parallel_keyset_load_over_a_dropped_table_mssql }
+    oracle: { test: a_parallel_keyset_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__resume
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a MongoDB `resume: true` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_over_a_dropped_table }
+
+  - id: warehouse_table_dropped__cdc
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a change stream were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and a new `destination.prefix`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_a_dropped_table_postgres }
+    mysql: { test: a_stream_load_over_a_dropped_table_mysql }
+    mssql: { test: a_stream_load_over_a_dropped_table_mssql }
+    oracle: { test: a_stream_load_over_a_dropped_table_oracle }
+    mongo: { test: a_stream_load_over_a_dropped_table_mongo }
+
+  - id: warehouse_database_changed__incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of an incremental export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_into_another_database_postgres }
+    mysql: { test: an_incremental_load_into_another_database_mysql }
+    mssql: { test: an_incremental_load_into_another_database_mssql }
+    oracle: { test: an_incremental_load_into_another_database_oracle }
+
+  - id: warehouse_database_changed__resume
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a MongoDB `resume: true` export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_into_another_database }
+
+  - id: warehouse_database_changed__cdc
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a change stream names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one a new `destination.prefix`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_into_another_database_postgres }
+    mysql: { test: a_stream_load_into_another_database_mysql }
+    mssql: { test: a_stream_load_into_another_database_mssql }
+    oracle: { test: a_stream_load_into_another_database_oracle }
+    mongo: { test: a_stream_load_into_another_database_mongo }
 
   - id: refusal_load_column_unit_changed
     what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"

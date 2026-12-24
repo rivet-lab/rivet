@@ -1,6 +1,7 @@
 //! End-to-end load integrity — reconcile **source → file → warehouse** row counts before (and after) a load.
 
 use crate::destination::gcs::GcsStore;
+use crate::load::plan::LoadMode;
 use crate::manifest::MANIFEST_MAX_BYTES;
 use crate::manifest::census::{
     CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation,
@@ -66,6 +67,19 @@ pub(crate) fn select_load_uris(
     store: &GcsStore,
     gcs_prefix: &str,
     new: &[(String, RunManifest)],
+    mode: LoadMode,
+) -> Result<Vec<String>> {
+    select_load_uris_except(store, gcs_prefix, new, mode, &[])
+}
+
+/// [`select_load_uris`] where the runs in `superseded`, whose files the load never reads, may lack parts.
+#[allow(private_interfaces)]
+pub(crate) fn select_load_uris_except(
+    store: &GcsStore,
+    gcs_prefix: &str,
+    new: &[(String, RunManifest)],
+    mode: LoadMode,
+    superseded: &[String],
 ) -> Result<Vec<String>> {
     let (bucket, base) = crate::load::split_object_uri(gcs_prefix)?;
     let all_parquet: Vec<String> = store
@@ -73,32 +87,118 @@ pub(crate) fn select_load_uris(
         .into_iter()
         .filter(|k| k.ends_with(".parquet"))
         .collect();
-    let missing = runs_with_missing_parts(new, &all_parquet);
+    let mut missing = missing_parts(new, &all_parquet);
+    missing.retain(|r| !superseded.contains(&r.run_id));
+    let missing = seeded!(
+        "load-loads-the-parts-it-finds",
+        missing
+            .into_iter()
+            .filter(|r| r.keys.len() == r.declared)
+            .collect::<Vec<_>>(),
+        missing
+    );
     if !missing.is_empty() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_RUN_NOT_LOADABLE,
-            "run(s) {} declare parts that are no longer under {gcs_prefix} — refusing to load \
-             rather than guess which files are theirs (the prefix may hold other runs' parts \
-             or crash leftovers). Re-run the export, then load.",
-            missing.join(", ")
+            "{}",
+            missing_parts_refusal(&missing, gcs_prefix, mode)
         );
     }
-    Ok(select_load_keys(new, &all_parquet)
+    let keys = seeded!(
+        "load-takes-the-prefix-listing",
+        all_parquet.clone(),
+        select_load_keys(new, &all_parquet)
+    );
+    Ok(keys
         .into_iter()
         .map(|k| format!("{}://{bucket}/{k}", crate::load::scheme_of(gcs_prefix)))
         .collect())
 }
 
-/// The runs whose manifest declares parts of which none is present.
-fn runs_with_missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<String> {
+/// The committed parts of one run that the prefix listing does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MissingParts {
+    run_id: String,
+    declared: usize,
+    keys: Vec<String>,
+}
+
+/// Per run, the committed parts its manifest names that are not in `all_parquet`.
+fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<MissingParts> {
     let present: std::collections::HashSet<&str> = all_parquet.iter().map(String::as_str).collect();
     new.iter()
-        .filter(|(key, m)| {
-            m.committed_part_count() > 0
-                && !resolve_parts(key, m).any(|p| present.contains(p.as_str()))
+        .filter_map(|(key, m)| {
+            let declared: Vec<String> = resolve_parts(key, m).collect();
+            let keys: Vec<String> = declared
+                .iter()
+                .filter(|k| !present.contains(k.as_str()))
+                .cloned()
+                .collect();
+            (!keys.is_empty()).then(|| MissingParts {
+                run_id: m.run_id.clone(),
+                declared: declared.len(),
+                keys,
+            })
         })
-        .map(|(_, m)| m.run_id.clone())
         .collect()
+}
+
+/// How many missing keys a refusal prints before it counts the rest.
+const MISSING_SHOWN: usize = 8;
+
+/// How an export loaded in `mode` delivers again what a lost part held.
+fn lost_part_remedy(mode: LoadMode) -> &'static str {
+    match mode {
+        LoadMode::Full => "run `rivet run` again, then load",
+        LoadMode::Incremental => {
+            "this export reads only the rows past its stored cursor, so set a new \
+             `destination.prefix` (the lost run can stay selected under the old one), run \
+             `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the \
+             whole table is delivered again and lands beside the rows already loaded; a load keyed \
+             on `pk:` serves one row per key)"
+        }
+        LoadMode::Cdc => {
+            "the lost change events cannot be read again from the source, so take a new baseline: \
+             set a new `destination.prefix` for this export, not one inside the old prefix, and \
+             keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
+             `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
+             source, TRUNCATE `<table>__changes`, if it exists, before that load"
+        }
+    }
+}
+
+/// The refusal text: each run's missing parts, that no row was written, and the remedy for `mode`.
+fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadMode) -> String {
+    let runs: Vec<String> = missing
+        .iter()
+        .map(|r| {
+            let shown: Vec<&str> = r
+                .keys
+                .iter()
+                .take(MISSING_SHOWN)
+                .map(String::as_str)
+                .collect();
+            let more = r.keys.len().saturating_sub(MISSING_SHOWN);
+            let tail = if more == 0 {
+                String::new()
+            } else {
+                format!(" and {more} more")
+            };
+            format!(
+                "run {} ({} of {} declared parts: {}{tail})",
+                r.run_id,
+                r.keys.len(),
+                r.declared,
+                shown.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{} are no longer under {gcs_prefix}; no row was written to the target, which keeps what it \
+         held. Loading the rest would deliver an incomplete table. Remedy: {}",
+        runs.join("; "),
+        lost_part_remedy(mode)
+    )
 }
 
 /// The bucket-relative COMMITTED part keys a manifest declares (a superseded repair original is neither loaded nor kept, so gc collects it once no run is active), each resolved against the manifest's own directory.
@@ -125,16 +225,7 @@ pub fn select_load_keys(new: &[(String, RunManifest)], all_parquet: &[String]) -
     let present: std::collections::HashSet<&str> = all_parquet.iter().map(String::as_str).collect();
     let mut selected: BTreeSet<String> = BTreeSet::new();
     for (key, m) in new {
-        let mut resolved_any = false;
-        for full in resolve_parts(key, m) {
-            if present.contains(full.as_str()) {
-                selected.insert(full);
-                resolved_any = true;
-            }
-        }
-        if !resolved_any && m.committed_part_count() > 0 {
-            return all_parquet.to_vec();
-        }
+        selected.extend(resolve_parts(key, m).filter(|full| present.contains(full.as_str())));
     }
     selected.into_iter().collect()
 }
@@ -528,6 +619,7 @@ mod tests {
                     cursor_low: None,
                     cursor_high: None,
                     source_row_count: Some(n),
+                    from_first_key: None,
                 }),
             },
             destination: ManifestDestination {
@@ -926,7 +1018,7 @@ mod tests {
 
         let (store, _g) = fs_store(&[]);
         let gone = [keyed(manifest("r1", 10, None))];
-        let e = select_load_uris(&store, "gs://my-bucket/base", &gone).unwrap_err();
+        let e = select_load_uris(&store, "gs://my-bucket/base", &gone, LoadMode::Full).unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_LOAD_RUN_NOT_LOADABLE")
@@ -981,9 +1073,35 @@ mod tests {
         ]);
         let new = vec![keyed("base/manifest-r1.json", "r1", "r1-000.parquet")];
         assert_eq!(
-            select_load_uris(&store, "gs://my-bucket/base", &new).unwrap(),
+            select_load_uris(&store, "gs://my-bucket/base", &new, LoadMode::Full).unwrap(),
             vec!["gs://my-bucket/base/r1-000.parquet".to_string()],
             "the selected key, re-prefixed with the source bucket — never the manifest"
+        );
+    }
+
+    #[test]
+    fn select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans()
+    {
+        let (store, _g) = fs_store(&[
+            ("base/r1-000.parquet", b"a".to_vec()),
+            ("base/r1-001.parquet", b"b".to_vec()),
+            ("base/r2-000.parquet", b"c".to_vec()),
+            ("base/r2-001.parquet", b"d".to_vec()),
+            ("base/killed-000.parquet", b"e".to_vec()),
+            ("base/killed-001.parquet", b"f".to_vec()),
+        ]);
+        let new = vec![keyed_run(
+            "r2",
+            "base/manifest-r2.json",
+            &["r2-000.parquet", "r2-001.parquet"],
+        )];
+        assert_eq!(
+            select_load_uris(&store, "gs://my-bucket/base", &new, LoadMode::Full).unwrap(),
+            vec![
+                "gs://my-bucket/base/r2-000.parquet".to_string(),
+                "gs://my-bucket/base/r2-001.parquet".to_string(),
+            ],
+            "the load takes the parts the last run's manifest names, never the prefix listing"
         );
     }
 
@@ -1001,24 +1119,106 @@ mod tests {
         );
     }
 
+    /// A manifest none of whose parts is listed selects nothing, never the prefix listing.
     #[test]
-    fn select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part() {
+    fn select_load_keys_never_falls_back_to_the_listing_when_no_declared_part_is_present() {
         let all = vec!["base/a.parquet".to_string(), "base/b.parquet".to_string()];
         let new = vec![keyed("base/manifest-r1.json", "r1", "missing.parquet")];
-        assert_eq!(
-            select_load_keys(&new, &all),
-            all,
-            "unresolvable part → blanket fallback"
-        );
+        assert!(select_load_keys(&new, &all).is_empty());
     }
 
+    /// A run whose parts are all gone, or only some, is named with each missing key; a complete run is not.
     #[test]
-    fn a_run_whose_declared_parts_are_all_gone_is_named_not_replaced_by_the_listing() {
+    fn missing_parts_names_every_declared_part_the_listing_lacks() {
         let all = vec!["base/older-run.parquet".to_string()];
         let gone = vec![keyed("base/manifest-r2.json", "r2", "r2-000.parquet")];
-        assert_eq!(runs_with_missing_parts(&gone, &all), ["r2"]);
+        assert_eq!(
+            missing_parts(&gone, &all),
+            [MissingParts {
+                run_id: "r2".into(),
+                declared: 1,
+                keys: vec!["base/r2-000.parquet".into()],
+            }]
+        );
         let present = vec![keyed("base/manifest-r1.json", "r1", "older-run.parquet")];
-        assert!(runs_with_missing_parts(&present, &all).is_empty());
+        assert!(missing_parts(&present, &all).is_empty());
+
+        let two = keyed_run(
+            "r3",
+            "base/manifest-r3.json",
+            &["r3-000.parquet", "r3-001.parquet"],
+        );
+        let listed = vec!["base/r3-000.parquet".to_string()];
+        let got = missing_parts(&[two], &listed);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].declared, 2);
+        assert_eq!(got[0].keys, ["base/r3-001.parquet"]);
+    }
+
+    /// A load over a run with one declared part gone refuses before any key is returned, naming the part and that nothing was written.
+    #[test]
+    fn select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy() {
+        let (store, _g) = fs_store(&[("base/r1-000.parquet", b"a".to_vec())]);
+        let new = vec![keyed_run(
+            "r1",
+            "base/manifest-r1.json",
+            &["r1-000.parquet", "r1-001.parquet"],
+        )];
+        let e = select_load_uris(&store, "gs://my-bucket/base", &new, LoadMode::Full).unwrap_err();
+        crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        let said = e.to_string();
+        assert!(
+            said.contains("run r1 (1 of 2 declared parts: base/r1-001.parquet)"),
+            "{said}"
+        );
+        assert!(!said.contains("r1-000.parquet"), "{said}");
+        assert!(said.contains("no row was written to the target"), "{said}");
+    }
+
+    /// The refusal prints the remedy of the mode the export loads in and no other.
+    #[test]
+    fn a_lost_part_refusal_prints_only_the_remedy_of_its_mode() {
+        let new = vec![keyed("base/manifest-r1.json", "r1", "gone.parquet")];
+        let again = "Remedy: run `rivet run` again, then load";
+        let reset = "`rivet state reset -c <config> --export <name>`";
+        let snapshot = "`cdc.initial: snapshot`";
+        for (mode, prints) in [
+            (LoadMode::Full, again),
+            (LoadMode::Incremental, reset),
+            (LoadMode::Cdc, snapshot),
+        ] {
+            let said = missing_parts_refusal(&missing_parts(&new, &[]), "gs://b/base", mode);
+            for remedy in [again, reset, snapshot] {
+                assert_eq!(said.contains(remedy), remedy == prints, "{mode:?}: {said}");
+            }
+            for part in ["keep its `cdc.backfill:`", "TRUNCATE `<table>__changes`"] {
+                assert_eq!(
+                    said.contains(part),
+                    mode == LoadMode::Cdc,
+                    "{mode:?}: {said}"
+                );
+            }
+        }
+    }
+
+    /// Past the shown cap the refusal counts the rest instead of printing every key.
+    #[test]
+    fn a_refusal_over_many_missing_parts_counts_the_rest() {
+        let names: Vec<String> = (0..MISSING_SHOWN + 3)
+            .map(|i| format!("r1-{i:03}.parquet"))
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let new = vec![keyed_run("r1", "base/manifest-r1.json", &refs)];
+        let said = missing_parts_refusal(&missing_parts(&new, &[]), "gs://b/base", LoadMode::Full);
+        assert!(said.contains("and 3 more"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "{} of {} declared",
+                MISSING_SHOWN + 3,
+                MISSING_SHOWN + 3
+            )),
+            "{said}"
+        );
     }
 
     #[test]
@@ -2041,7 +2241,7 @@ mod tests {
         );
 
         assert_eq!(
-            select_load_uris(&store, &gs, &keyed).unwrap(),
+            select_load_uris(&store, &gs, &keyed, LoadMode::Full).unwrap(),
             vec![format!(
                 "gs://{FAKE_GCS_BUCKET}/{prefix}/part-000000.parquet"
             )],

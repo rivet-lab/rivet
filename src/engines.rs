@@ -380,14 +380,7 @@ mod without_oracle_tests {
         assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
         assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
         assert!(!types.reads_unmapped("NUMBER"));
-        assert_eq!(
-            types.cdc_text("raw", &crate::types::RivetType::Binary),
-            crate::types::CdcText::Alike
-        );
-        let text =
-            crate::types::ColumnOverrides::from([("c".to_string(), crate::types::RivetType::Text)]);
-        assert!(!types.guards_cdc_baseline_text(&text));
-        assert_eq!(types.full_range_declaration("TIMESTAMP(9)"), None);
+        assert!(!types.stream_refuses_unread_text(&crate::types::RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
     }
 }

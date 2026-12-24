@@ -1018,6 +1018,7 @@ impl Config {
             );
         }
 
+        let scope = format!("export '{}'", export.name);
         for t in [self.source.tuning.as_ref(), export.tuning.as_ref()]
             .into_iter()
             .flatten()
@@ -1025,6 +1026,12 @@ impl Config {
             if let Some(n) = t.batch_size {
                 Knob::BATCH_SIZE.validate_export(&export.name, n)?;
             }
+            Knob::tuning(&scope, t)?;
+        }
+        Knob::workers(&scope, export.parallel)?;
+        Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
+        if let Some(p) = &export.parquet {
+            p.check_ceilings(&scope)?;
         }
 
         if let Some(q) = &export.quality {

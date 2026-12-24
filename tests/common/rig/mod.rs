@@ -475,7 +475,7 @@ impl Rig {
     }
 
     /// The bucket and prefix of the primary export's fake-gcs destination.
-    fn fake_gcs_destination(&self) -> (&str, String) {
+    pub fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
                 (bucket, format!("{prefix}/{}/", self.name))
@@ -696,6 +696,12 @@ impl Rig {
             lines: Vec::new(),
             dest_suffix: None,
         });
+        self
+    }
+
+    /// Drop every export added beside the first, as an operator who deletes them from the config.
+    pub fn without_other_exports(mut self) -> Self {
+        self.extra_exports.clear();
         self
     }
 
@@ -1112,6 +1118,7 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
+        scn.settle();
         scn
     }
 

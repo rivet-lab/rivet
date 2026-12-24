@@ -411,6 +411,18 @@ impl<'a> MetaConn<'a> {
         }
     }
 
+    /// A connection already opened as `src`.
+    #[cfg(test)]
+    pub(super) fn holding(
+        cfg: &'a crate::config::SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> Self {
+        Self {
+            src: Some(Box::new(src)),
+            ..Self::empty(cfg)
+        }
+    }
+
     /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
     pub(super) fn require(
         &mut self,
@@ -756,12 +768,47 @@ fn reconcile_run_gate(
     if let Some(reason) = could_not_verify {
         crate::rivet_bail!(
             crate::error::codes::RUN_RECONCILE_UNVERIFIED,
-            "reconcile could not be verified for '{}': {reason}. The export completed and is \
-             durable; re-run to obtain the reconcile assurance, or drop `--reconcile`.",
+            "reconcile could not be verified for '{}': {reason}. The parts are at the destination, \
+             but the run is recorded failed, so `rivet load` does not read them; run the export \
+             again, or drop `--reconcile`.",
             summary.export_name
         );
     }
     Ok(())
+}
+
+/// Whether `--reconcile` counts the source of this run: not for a stream's snapshot leg, whose table is written while it is read.
+fn reconcile_counts(export: &ExportConfig) -> bool {
+    seeded!(
+        "cdc-baseline-graded-by-a-later-count",
+        true,
+        export.snapshot_parent.is_none()
+    )
+}
+
+/// Count the source for `--reconcile`, journal the verdict and record a run that did not pass it as failed.
+fn judge_reconcile(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+    kind: &str,
+) -> crate::error::Result<()> {
+    let could_not_verify = reconcile_source_count(plan, summary, meta);
+    if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
+        summary.journal.record(RunEvent::ReconciliationResult {
+            source_count,
+            exported_rows: summary.total_rows,
+            matched,
+        });
+    }
+    let gate = reconcile_run_gate(summary, could_not_verify.as_deref());
+    if let Err(e) = &gate
+        && seeded!("failed-reconcile-recorded-as-success", false, true)
+    {
+        mark_failed(summary, kind, e);
+        summary.failed_by_reconcile = true;
+    }
+    gate
 }
 
 /// Run the reconcile COUNT(*) and record `source_count` / `reconciled` on the summary; a source with no SQL dialect is counted in the Postgres spelling its `query_scalar` reads.
@@ -863,6 +910,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         cursor_column: None,
         cursor_low: None,
         cursor_high: None,
+        from_first_key: None,
         open_mappings: None,
         pending_baselines: Default::default(),
         open_primary_key: None,
@@ -901,6 +949,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         pg_temp_bytes_delta: None,
         skip_reason: None,
         reconciled: None,
+        failed_by_reconcile: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -1165,7 +1214,7 @@ struct TailPolicy<'a> {
     chunk_source: chunked::ChunkSource,
     /// Apply-only provenance recorded on the summary.
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    /// The reconcile leg exists only on the run path; apply folds `Ok(())`.
+    /// Whether `--reconcile` counts the source ([`reconcile_counts`]); never on apply.
     allow_reconcile: bool,
     /// Run-path notifications; apply sends none.
     notifications: Option<&'a crate::config::NotificationsConfig>,
@@ -1404,6 +1453,20 @@ fn run_batch_runner(
     }
 }
 
+/// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
+fn refused_before_reading(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    strict: bool,
+    asked: super::incarnation::Asked,
+) -> Result<()> {
+    let answered = asked.told_to(summary);
+    warn_then_check_settle(plan, summary.open_mappings.as_deref())
+        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, strict))
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and(answered)
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1417,14 +1480,14 @@ fn execute_resolved_plan(
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
     }
-    let bound = match super::incarnation::bound_to_collection(meta.engines(), plan) {
+    let bound = match super::incarnation::bound_for_the_run(plan, &mut meta, tail.config_path) {
         Ok(bound) => bound,
         Err(e) => {
             let summary = synthetic_failed_summary(&plan.export_name, &e);
             return (Err(e), summary);
         }
     };
-    let plan = bound.as_ref().unwrap_or(plan);
+    let plan = bound.plan.as_ref().unwrap_or(plan);
     let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
         Ok(claim) => claim,
         Err(e) => {
@@ -1455,9 +1518,7 @@ fn execute_resolved_plan(
         });
     }
 
-    let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
-        .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
+    let gate = refused_before_reading(plan, &mut summary, tail.strict, bound.asked);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(
@@ -1513,18 +1574,11 @@ fn execute_resolved_plan(
         log::warn!("{line}");
     }
 
-    let mut reconcile_gate: crate::error::Result<()> = Ok(());
-    if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
-        let could_not_verify = reconcile_source_count(plan, &mut summary, &mut meta);
-        if let (Some(source_count), Some(matched)) = (summary.source_count, summary.reconciled) {
-            summary.journal.record(RunEvent::ReconciliationResult {
-                source_count,
-                exported_rows: summary.total_rows,
-                matched,
-            });
-        }
-        reconcile_gate = reconcile_run_gate(&summary, could_not_verify.as_deref());
-    }
+    let reconcile_gate = if should_reconcile(tail.allow_reconcile, plan.reconcile, failed) {
+        judge_reconcile(plan, &mut summary, &mut meta, tail.kind)
+    } else {
+        Ok(())
+    };
 
     let published = if lease_lost {
         Ok(super::finalize::Finalized::nothing_written())
@@ -1964,7 +2018,7 @@ pub fn run_export_job_inner(
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
-            allow_reconcile: true,
+            allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
             plan_warnings,
@@ -2145,6 +2199,30 @@ mod snapshot_leg_tests {
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
         assert_eq!(summary.export_name, "orders");
+    }
+
+    /// A source that did not say which tables it reads refuses the run before a row is read.
+    #[test]
+    fn a_run_whose_tables_are_not_known_reads_nothing() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let refused = |plan: &ResolvedRunPlan, asked| {
+            refused_before_reading(plan, &mut RunSummary::new(plan), false, asked)
+        };
+        assert!(refused(&plan, Default::default()).is_ok());
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        plan.base_query = "SELECT * FROM orders".into();
+        plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
+        plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: false,
+            parallel: 0,
+            key_rest: Vec::new(),
+        });
+        let mut meta = MetaConn::empty(&plan.source);
+        let bound = super::super::incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        assert!(refused(&plan, bound.unwrap().asked).is_err());
     }
 
     fn cdc_export() -> crate::config::ExportConfig {
@@ -4525,6 +4603,40 @@ mod tests {
             "a count that failed on the held connection is asked again on a fresh one: {why:?}"
         );
         assert_eq!((counted, verdict), (None, None));
+    }
+
+    /// A count that differs, or could not be taken, records the run failed and writes no `_SUCCESS`; a matching one leaves it a success.
+    #[test]
+    fn a_run_that_does_not_pass_reconcile_is_recorded_failed() {
+        let judged = |count: std::result::Result<Option<&str>, &str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = chunked_plan_with_quality(None);
+            plan.destination.path = Some(dir.path().display().to_string());
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::new(&plan);
+            summary.status = "success".into();
+            summary.total_rows = 5;
+            let source = unreachable_source();
+            let held = scripted(
+                count.map(|v| v.map(str::to_string)).map_err(str::to_string),
+                Vec::new(),
+            );
+            let mut meta = meta_holding(&source, held);
+            let gate = judge_reconcile(&plan, &mut summary, &mut meta, "export");
+            summary.total_rows = 0;
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            (
+                gate.is_ok(),
+                summary.status,
+                summary.error_message.is_some(),
+                dir.path().join("_SUCCESS").exists(),
+            )
+        };
+        let failed = (false, "failed".to_string(), true, false);
+        assert_eq!(judged(Ok(Some("5"))), (true, "success".into(), false, true));
+        assert_eq!(judged(Ok(Some("4"))), failed);
+        assert_eq!(judged(Ok(None)), failed);
+        assert_eq!(judged(Err("connection reset")), failed);
     }
 
     #[test]

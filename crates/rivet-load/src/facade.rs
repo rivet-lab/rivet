@@ -10,10 +10,10 @@ pub mod load {
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
         JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership, Refused,
         ShapeControl, TargetLoader, adopt_full_load_table, adoptable, before_write,
-        check_loaded_rows, column_list, create_current_view, ensure_safe_load_uris,
-        ensure_target_own, is_safe_load_ident, no_attempt_made, open_store, probe_load_target,
-        probe_with, refuse_stale_buffer, refused, run_load, run_load_buffer, run_load_cdc,
-        run_load_incremental, scheme_of, split_object_uri, truncate, validate_specs,
+        check_loaded_rows, check_staged_rows, column_list, create_current_view,
+        ensure_safe_load_uris, ensure_target_own, is_safe_load_ident, no_attempt_made, open_store,
+        probe_load_target, probe_with, refuse_stale_buffer, refused, run_load, run_load_buffer,
+        run_load_cdc, run_load_incremental, scheme_of, split_object_uri, truncate, validate_specs,
         warehouse_http_code, warehouse_http_error,
     };
     pub mod cdc {
@@ -52,6 +52,9 @@ pub mod load {
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
     }
+    pub mod missing_tables {
+        pub use crate::load::missing_tables::refuse_missing_table;
+    }
     pub mod part_lists {
         pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};
     }
@@ -71,10 +74,10 @@ pub mod load {
     }
     pub mod plan {
         pub use crate::load::plan::{
-            CdcLayout, Clustering, Granularity, KeyColumns, LoadMode, LoadPlan, LoadSection,
-            LoadTarget, PartitionForm, PartitionKey, PartitionSpec, Rename, Selection, SpecFit,
-            TablePartition, base_carries_delete_flag, base_type, build_plans_keyed, check_spec_fit,
-            file_name, fold_lookalike_columns, hourly_limit_warning,
+            CdcLayout, Clustering, FULL_LOAD_STAGING, Granularity, KeyColumns, LoadMode, LoadPlan,
+            LoadSection, LoadTarget, PartitionForm, PartitionKey, PartitionSpec, Rename, Selection,
+            SpecFit, TablePartition, base_carries_delete_flag, base_type, build_plans_keyed,
+            check_spec_fit, file_name, fold_lookalike_columns, hourly_limit_warning,
             hourly_partitions_outlive_the_table, list_or_none, load_mode_of,
             lookalike_spelling_changes, moving_partition_warning, plan_loads,
             refuse_renamed_shape_column, reject_duplicate_target_tables, resolve_keys,

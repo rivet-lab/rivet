@@ -14,6 +14,7 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::{ExportMode, SourceType};
 use rivet::error::ExitClass;
 
+use crate::common::need::needs;
 use crate::common::*;
 use registry::{
     Cmd, ConfigEdit, Exit, Journey, Mutation, REGISTRY, Slot, SourceChange, Start, Step, Unhappy,
@@ -1248,6 +1249,7 @@ fn walk(id: &str, kind: SourceType) {
 
 /// Runs every command of a journey that reads neither a config nor a source, in an empty directory it must leave empty.
 fn walk_the_binary(id: &str) {
+    needs::<()>();
     let dir = tempfile::tempdir().expect("an empty directory");
     for cmd in journey(id).commands() {
         let argv: Vec<&str> = cmd.text.split(' ').collect();

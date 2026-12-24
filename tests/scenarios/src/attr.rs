@@ -682,6 +682,12 @@ const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capabilit
 /// What a row over a cursor needs.
 const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
 
+/// What a row over a loaded change stream needs.
+const CDC_LOADED: &[Capability] = &[
+    Capability::Mode(ExportMode::Cdc),
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Clickhouse),
+];
+
 /// What a row over a chunked read needs.
 const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
 
@@ -1018,14 +1024,20 @@ define_scenarios! {
             test: "oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it",
         }),
     };
-    OverrideTextOverAServerTextColumnIsRefusedOnAPendingCdcBaseline => {
-        matrix: FailLoud,
-        id: "override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline",
-        what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_value_refusal_text_remedy_cdc.rs",
-            test: "a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres",
+    AStreamValueIsTheBatchValue => {
+        matrix: Cdc,
+        also: &[Matrix::FailLoud],
+        id: "a_stream_value_is_the_batch_value",
+        what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there",
+        codes: &[
+            codes::SOURCE_VALUE_UNREPRESENTABLE,
+            codes::CONFIG_COLUMN_OVERRIDE_CASE,
+        ],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_batch_values.rs",
+            body: "a_stream_value_is_the_batch_value",
+            stem: "a_stream_value_is_the_batch_value",
         }),
     };
     OverrideTextOverATypedColumnIsAdmittedWhereOneSpellingIsProven => {
@@ -1046,16 +1058,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mssql_ns_override.rs",
             test: "a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline",
-        }),
-    };
-    OverrideTextBaselineCheckThatCouldNotRunWarns => {
-        matrix: FailLoud,
-        id: "override_text_baseline_check_that_could_not_run_warns",
-        what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
-        codes: &[codes::SOURCE_CONNECT_FAILED],
-        body: Body::External(External {
-            file: "src/pipeline_tests/planning.rs",
-            test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
         }),
     };
     OverrideIntegerTextWholeCellOnly => {
@@ -1328,26 +1330,6 @@ define_scenarios! {
             test: "a_pooled_load_short_of_file_descriptors_never_runs_under_a_lapsed_lease",
         }),
     };
-    OverrideTextOverADateTimeIsRefusedOnAPendingMssqlCdcBaseline => {
-        matrix: FailLoud,
-        id: "override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline",
-        what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_mssql_ns_override.rs",
-            test: "a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers",
-        }),
-    };
-    OverrideTextOverADateTimeIsRefusedOnAStreamOnlyMssqlExport => {
-        matrix: FailLoud,
-        id: "override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export",
-        what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_mssql_ns_override.rs",
-            test: "a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers",
-        }),
-    };
     RefusalLoadValueOutOfTargetRange => {
         matrix: FailLoud,
         id: "refusal_load_value_out_of_target_range",
@@ -1446,6 +1428,88 @@ define_scenarios! {
         body: Body::External(External {
             file: "src/load_tests/driver.rs",
             test: "each_whole_table_stop_carries_its_code",
+        }),
+    };
+    RefusalLoadLostPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__full",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_full",
+        }),
+    };
+    RefusalLoadLostPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__chunked",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_chunked",
+        }),
+    };
+    RefusalLoadLostPartIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "an_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_incremental",
+        }),
+    };
+    RefusalLoadLostPartKeysetIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__keyset_incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_keyset_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_keyset_incremental",
+        }),
+    };
+    RefusalLoadLostPartResume => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__resume",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        body: Body::External(External {
+            file: "tests/live/live_load_missing_part.rs",
+            test: "a_resume_export_that_lost_a_part_is_refused_and_walked_out",
+        }),
+    };
+    RefusalLoadShortPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__full",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_short_part",
+            stem: "refusal_load_short_part_full",
+        }),
+    };
+    RefusalLoadShortPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__chunked",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_short_part",
+            stem: "refusal_load_short_part_chunked",
         }),
     };
     RefusalPlanArtifactStale => {
@@ -5155,14 +5219,14 @@ define_scenarios! {
             test: "a_failed_ledger_read_stops_an_append_but_not_an_overwrite",
         }),
     };
-    LoadPartsFallBackToTheListing => {
+    LoadPartsAreNeverTakenFromTheListing => {
         matrix: LoadMode,
-        id: "parts_fall_back_to_the_listing",
-        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing.",
+        id: "parts_are_never_taken_from_the_listing",
+        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects nothing, never the listing.",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-load/src/load/reconcile.rs",
-            test: "select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part",
+            test: "select_load_keys_never_falls_back_to_the_listing_when_no_declared_part_is_present",
         }),
     };
     LoadTableBesideAChangelogIsRefused => {
@@ -5307,6 +5371,42 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "run_validate_fails_the_run_over_a_failed_validation",
             stem: "run_validate_fails_the_run_over_a_failed_validation",
+        }),
+    };
+    ContractRunReconcileFailure => {
+        matrix: OperatorContract,
+        id: "run_reconcile_failure_is_a_failed_run",
+        what: "`run --reconcile` whose count does not match exits 3 and is recorded failed with no `_SUCCESS`: `rivet load` keeps the last good run, and the next run and load deliver the source",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded",
+            stem: "a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded",
+        }),
+    };
+    ContractRepairSettlesARunReconcile => {
+        matrix: OperatorContract,
+        id: "repair_settles_a_failed_run_reconcile",
+        what: "`repair --execute` that brings a chunked export to the count its failed `run --reconcile` took makes that run a success with `_SUCCESS`; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "repair_settles_a_failed_run_reconcile",
+            stem: "repair_settles_a_failed_run_reconcile",
+        }),
+    };
+    ContractCdcBaselineUnderReconcile => {
+        matrix: OperatorContract,
+        id: "cdc_baseline_under_reconcile",
+        what: "`run --reconcile` on a CDC stream does not count the baseline: a row deleted while the first run reads the table fails neither that run nor the next, and the stream delivers the delete",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_baseline_under_reconcile_is_not_counted",
+            stem: "a_cdc_baseline_under_reconcile_is_not_counted",
         }),
     };
     ContractUnmeetableContentVerify => {
@@ -5693,7 +5793,7 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -6499,6 +6599,66 @@ define_scenarios! {
             stem: "source_url_without_its_default_port_continues",
         }),
     };
+    TransitionIncrementalSourceCredentialsChanged => {
+        matrix: ModeTransition,
+        id: "incremental_source_credentials_changed",
+        what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_credentials_changed",
+            stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionIncrementalSourceUrlMovedBetweenSlots => {
+        matrix: ModeTransition,
+        id: "incremental_source_url_moved_between_slots",
+        what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_url_moved_between_slots",
+            stem: "incremental_source_url_moved_between_slots",
+        }),
+    };
+    TransitionChunkedOverAnEmptyThenOneRowTable => {
+        matrix: ModeTransition,
+        id: "chunked_over_an_empty_then_one_row_table",
+        what: "a range-chunked export over a table that is empty, then holds one row, then ten: every run exits 0 and delivers the table as it is, an empty pass delivers nothing, and `validate` passes after each",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "chunked_over_an_empty_then_one_row_table",
+            stem: "chunked_over_an_empty_then_one_row_table",
+        }),
+    };
+    TransitionIncrementalFirstRunOverAnEmptyTable => {
+        matrix: ModeTransition,
+        id: "incremental_first_run_over_an_empty_table",
+        what: "the first run of an incremental export finds its table empty: exit 0 and nothing delivered; the rows that arrive later are delivered whole by the next run, and the run after that delivers only the newer ones",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_first_run_over_an_empty_table",
+            stem: "incremental_first_run_over_an_empty_table",
+        }),
+    };
+    TransitionIncrementalOneExportRunAloneThenAll => {
+        matrix: ModeTransition,
+        id: "incremental_one_export_run_alone_then_all",
+        what: "two incremental exports in one config: `run --export <first>` three times while both tables grow delivers the first export's new rows each time and nothing of the second; a run of both then delivers the first's newest rows and the second's table whole, every row once",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_one_export_run_alone_then_all",
+            stem: "incremental_one_export_run_alone_then_all",
+        }),
+    };
     TransitionIncrementalQueryFilterEdited => {
         matrix: ModeTransition,
         id: "incremental_query_filter_edited",
@@ -6573,7 +6733,23 @@ define_scenarios! {
         what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
-        body: Body::OpenSource("no cell changes the login yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_login_picks_another_schema",
+            stem: "incremental_login_picks_another_schema",
+        }),
+    };
+    TransitionInterruptedRunLoginPicksAnotherSchema => {
+        matrix: ModeTransition,
+        id: "interrupted_run_login_picks_another_schema",
+        what: "an interrupted range-chunk run resumed after only the login of the source URL changed, where that login finds the bare table name in another schema: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), the first login finishes the run and `state reset-chunks` starts a full pass; on MySQL the database is in the URL, so the resume finishes the run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "an_interrupted_run_login_picks_another_schema",
+            stem: "an_interrupted_run_login_picks_another_schema",
+        }),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
@@ -7582,6 +7758,99 @@ define_scenarios! {
         codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
         body: Body::Open("no cell asserts this refusal by code; the walk needs a ClickHouse or BigQuery load cell: refuse twice, `ALTER TABLE ... ADD COLUMN`, and one wrong remedy (renaming the table aside, which the text forbids)"),
     };
+    SabotageWarehouseTableDroppedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_table", stem: "an_incremental_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedKeysetIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_keyset_incremental_load_over_a_dropped_table", stem: "a_keyset_incremental_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedKeysetParallel => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__keyset_parallel",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export with `parallel: 3` were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_parallel_keyset_load_over_a_dropped_table", stem: "a_parallel_keyset_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__resume",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a MongoDB `resume: true` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__cdc",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a change stream were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and a new `destination.prefix`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_a_dropped_table", stem: "a_stream_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseDatabaseChangedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of an incremental export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_into_another_database", stem: "an_incremental_load_into_another_database" }),
+    };
+    SabotageWarehouseDatabaseChangedResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__resume",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a MongoDB `resume: true` export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_into_another_database" }),
+    };
+    SabotageWarehouseDatabaseChangedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__cdc",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a change stream names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one a new `destination.prefix`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_into_another_database", stem: "a_stream_load_into_another_database" }),
+    };
+    SabotageWarehouseTableEmptiedIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__incremental",
+        what: "an incremental export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_an_emptied_table", stem: "an_incremental_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseTableEmptiedResume => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__resume",
+        what: "a MongoDB `resume: true` export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseTableEmptiedCdc => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__cdc",
+        what: "a change stream whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
+    };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
         id: "refusal_load_target_not_rivets",
@@ -8406,6 +8675,46 @@ define_scenarios! {
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_compression_is_edited_delivers_the_source", stem: "an_incremental_export_whose_compression_is_edited_delivers_the_source" }),
+    };
+    SabotageEditTuningIncremental => {
+        matrix: Sabotage,
+        id: "edit_tuning_incremental",
+        what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_tuning_is_edited_delivers_the_source", stem: "an_incremental_export_whose_tuning_is_edited_delivers_the_source" }),
+    };
+    SabotageEditDestinationPathFull => {
+        matrix: Sabotage,
+        id: "edit_destination_path_full",
+        what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_export_whose_destination_path_is_edited_delivers_the_source", stem: "a_full_export_whose_destination_path_is_edited_delivers_the_source" }),
+    };
+    SabotageEditExportAddedThenRemoved => {
+        matrix: Sabotage,
+        id: "edit_export_added_then_removed",
+        what: "a second export added to the config beside an incremental one that ran once, and removed again one run later, with no reset: the first export continues through both edits with every source id declared once and `validate` passes; the added export is delivered whole while it is in the config and its files are left as they were once it is gone",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_export_added_beside_an_incremental_one_and_removed_delivers_the_source", stem: "an_export_added_beside_an_incremental_one_and_removed_delivers_the_source" }),
+    };
+    SabotageEditQueryColumnAddedThenRemovedClickhouse => {
+        matrix: Sabotage,
+        id: "edit_query_column_added_then_removed_clickhouse",
+        what: "an incremental export by column list loaded into ClickHouse, its change log already there: a column the source gains changes nothing until the query names it, then lands for the rows exported since, and rows exported before keep NULL there whatever the source holds; the column dropped at the source fails the run, the load gets nothing new, and once the query forgets it the loaded rows equal the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_query_column_added_then_removed_loads_the_source_into_the_warehouse", stem: "a_query_column_added_then_removed_loads_the_source_into_the_warehouse" }),
+    };
+    SabotageSourceColumnWidenedClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_clickhouse",
+        what: "a source column widened from 32 to 64 bits between two loaded runs of an incremental export into ClickHouse: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
     };
     SabotageEditDestinationStore => {
         matrix: Sabotage,

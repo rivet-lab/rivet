@@ -35,6 +35,7 @@ fn run_manifest(run_id: &str, rows: i64, source_rows: i64) -> RunManifest {
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: Some(source_rows),
+                from_first_key: None,
             }),
         },
         destination: ManifestDestination {

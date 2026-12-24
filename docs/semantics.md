@@ -143,6 +143,7 @@ Key properties:
 - **Repair derives only from a reconcile report** (RR1). There is no operator-typed chunk range.
 - **Dry-run by default** (RR2). `--execute` is required to perform writes.
 - **Repair writes new files alongside originals** (RR5). Rivet does **not** delete or overwrite prior destination files. Downstream dedup is the operator's responsibility.
+- **Repair settles a failed `run --reconcile`** when the manifest's rows then equal the count that run failed on: the run becomes a `success` that `rivet load` reads. Otherwise it stays `failed`, and repair says so.
 - **Repair does not advance the committed boundary** (RR4). Run `rivet reconcile` again afterwards to advance `last_verified_*`.
 
 ---

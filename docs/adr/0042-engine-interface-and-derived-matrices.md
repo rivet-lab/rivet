@@ -1,6 +1,6 @@
 # ADR-0042: Engine Interface and Matrices Derived from Code
 
-- **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
+- **Status:** Implemented (2026-12-23): the four conditions of *Done when* hold on main. Step 6 (Mongo parallel export) is outside the closing condition and stays a separate task.
 - Amended 2026-12-10 (owner)
 - Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
 - Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
@@ -149,6 +149,8 @@ Amendment 2026-12-23 (slice D, transaction terms): the words an engine names its
 Amendment 2026-12-23 (type step T2): the CDC text questions of the type step are `EngineTypes` answers too: `cdc_text` (`CdcText`: the two legs write a declared text alike, differently, differently and refused on both legs, or a stream refuses a pair the table does not read), `guards_cdc_baseline_text` (whether a baseline leg with these declarations reads the catalog before it runs), `full_range_declaration` (the microsecond type a SQL Server refusal names) and `unordered_text_cursor` (the PostgreSQL columns whose declared text does not sort in time order). `first_declared_text` is the one search for a column declared text. The two planning guards of a baseline leg are one, `refuse_stream_text_declaration` no longer lists engines, and `EngineTypes::source_type` is replaced by `engine_name`, which a caller can only print. `UnreadTypes` writes every text alike and guards nothing. `NanosSource` (T3) still branches in `rivet-core`; 17 more rows of `tests/offline/ledgers/engine-branches.txt` are gone.
 
 Amendment 2026-12-23 (slice D part 2, CDC value text and identity): what one engine's change stream does to a captured cell is a `CellRules` value (`crates/rivet-source/src/source/cdc/value.rs`): the wire fix of a native type, whether a text column of a native type is reprinted, and the reprinted cell. The MySQL, PostgreSQL and Oracle crates each state theirs beside their reader; the SQL Server and MongoDB engines answer `CellRules::AS_READ`, and so does a build without the `oracle` feature, which opens no Oracle stream. `EngineInterface::cdc_cell_rules()` hands it out; the file sink and the partition guard take it instead of asking which engine it is, and `stamp_text`, `prints_stamp_text` and `mysql_cell_fix` name no engine. `table_matches` reads `table_names()`: a literal name is the whole collection name. 9 rows of `tests/offline/ledgers/engine-branches.txt` are gone.
+
+Amendment 2026-12-24 (one text on every CDC leg): the change stream reads a column declared `text` as the batch export delivers it, so the two legs have no spelling to tell apart. `CdcText`, `cdc_text`, `guards_cdc_baseline_text` and `full_range_declaration` are gone from `EngineTypes`; `stream_refuses_unread_text` stays for the pairs the override table does not read (a SQL Server date or uniqueidentifier). The columns a run declares `text` reach a stream as `DeclaredText` in `CdcOpts`, and each engine's stream reads them through its own text in its own crate.
 
 ### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
 
@@ -474,6 +476,8 @@ ADR-0042 is closed when all of these hold on main:
 2. A decision on an engine is taken only in these places: `crates/rivet-core/src/engine.rs` (the engine identity), `crates/rivet-core/src/sql/dialect.rs` (SQL spelling), `crates/rivet-config/src/config/capability.rs` (capability answers, the URL form), `src/engines.rs` (the engine choice) and `tests/common/readiness.rs` (stand readiness), or in the engine's own directory or crate. `ENGINE_INTERFACE_HOMES` lists exactly these files; it gains no other.
 3. Inside each of those places a question is one exhaustive `match` that names every variant: no `matches!`, `==` or catch-all.
 4. `SourceEngine`, `CdcEngineOpts` and `NanosSource` are deleted. `SourceType` and `SqlEngine`, derived from it, are the only engine enums.
+
+Held on main since 2026-12-23: items 1 to 3 by `shared_code_branches_on_no_engine` in `tests/offline/engine_interface_ratchets.rs` (zero engine branches outside the homes and the engines' own code, no `==`, `matches!` or catch-all on an engine enum inside them, and the reader proven to see the homes' branches); item 4 by `the_engine_enums_are_the_listed_ones_and_their_names_are_unique`.
 
 The owner's choices for the remaining rows:
 

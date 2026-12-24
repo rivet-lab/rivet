@@ -158,9 +158,9 @@ impl SeedClone {
 }
 
 /// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
-struct MongoCollection {
-    db: super::MongoTest,
-    name: String,
+pub struct MongoCollection {
+    pub db: super::MongoTest,
+    pub name: String,
 }
 
 impl Drop for MongoCollection {
@@ -296,6 +296,17 @@ impl SqlEngine {
         }
     }
 
+    /// The schema the stand's own login finds a bare table name in.
+    pub fn own_schema(self) -> &'static str {
+        match self {
+            SqlEngine::Pg => "public",
+            SqlEngine::Mssql => "dbo",
+            SqlEngine::Mysql => "rivet",
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "RIVET",
+        }
+    }
+
     /// The exact decimal column type of `precision` and `scale`.
     pub fn decimal(self, precision: u8, scale: u8) -> String {
         match self {
@@ -313,6 +324,29 @@ impl SqlEngine {
             SqlEngine::Oracle => "NUMBER(19)",
             _ => "BIGINT",
         }
+    }
+
+    /// The 32-bit integer column type.
+    pub fn int32(self) -> &'static str {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "NUMBER(9)",
+            SqlEngine::Pg => "INTEGER",
+            SqlEngine::Mysql => "INT",
+            SqlEngine::Mssql => "INT",
+        }
+    }
+
+    /// Widen the integer column `column` of `table` to [`SqlEngine::int64`], keeping its rows.
+    pub fn widen_to_int64(self, table: &str, column: &str) {
+        let wide = self.int64();
+        self.exec(&match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Pg => format!("ALTER TABLE {table} ALTER COLUMN {column} TYPE {wide}"),
+            SqlEngine::Mysql => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Mssql => format!("ALTER TABLE {table} ALTER COLUMN {column} {wide}"),
+        });
     }
 
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
@@ -646,20 +680,31 @@ impl SqlEngine {
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.
     pub fn reader(self, table: &str) -> Reader {
+        self.reader_or_login(table, false)
+    }
+
+    /// A login other than the stand's own under which the bare name `table` reads the same table; its password can be rotated. Oracle: a user of its own whose sessions take the stand user's schema.
+    pub fn second_login(self, table: &str) -> Reader {
+        self.reader_or_login(table, true)
+    }
+
+    /// The reader of `table`; with `own` the engine whose reader is the stand's user gets a user of its own.
+    fn reader_or_login(self, table: &str, own: bool) -> Reader {
         self.drove();
         let name = unique_name("sab_reader");
-        let (name, url) = match self {
+        let own_user = own && self.folds_upper();
+        let (name, url, held): (_, _, Option<Box<dyn std::any::Any>>) = match self {
             SqlEngine::Pg => {
                 self.exec(&format!("CREATE ROLE {name} LOGIN PASSWORD 'rivet'"));
                 let url = POSTGRES_URL.replace("rivet:rivet@", &format!("{name}:rivet@"));
-                (name, url)
+                (name, url, None)
             }
             SqlEngine::Mysql => {
                 mysql_root_connect()
                     .query_drop(format!("CREATE USER '{name}'@'%' IDENTIFIED BY 'rivet'"))
                     .expect("mysql create user as root");
                 let url = MYSQL_URL.replace("rivet:rivet@", &format!("{name}:rivet@"));
-                (name, url)
+                (name, url, None)
             }
             SqlEngine::Mssql => {
                 self.exec(&format!(
@@ -667,16 +712,30 @@ impl SqlEngine {
                      CREATE USER {name} FOR LOGIN {name}"
                 ));
                 let url = MSSQL_URL.replace("sa:", &format!("{name}:"));
-                (name, url)
+                (name, url, None)
             }
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string()),
+            SqlEngine::Oracle if own_user => {
+                let user = super::OracleLogonUser::create(
+                    "sab_login",
+                    table,
+                    "EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = RIVET';",
+                );
+                let name = user.name().to_string();
+                let password = super::OracleLogonUser::PASSWORD;
+                let url = ORACLE_URL.replace("rivet:rivet@", &format!("{name}:{password}@"));
+                (name, url, Some(Box::new(user)))
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string(), None),
         };
+        assert_eq!(own_user, held.is_some(), "a user of its own is held");
         let reader = Reader {
             engine: self,
             name,
             table: table.to_string(),
             url,
+            held,
         };
         if !self.folds_upper() {
             reader.grant();
@@ -718,6 +777,7 @@ pub struct Reader {
     name: String,
     table: String,
     url: String,
+    held: Option<Box<dyn std::any::Any>>,
 }
 
 impl Reader {
@@ -836,6 +896,73 @@ impl Reader {
         killed
     }
 
+    /// Give this login another password, as the engine's administrator, and return the source URL that carries it.
+    pub fn rotate_password(&mut self) -> &str {
+        let n = &self.name;
+        let (head, tail) = self.url.split_once('@').expect("a URL with userinfo");
+        let (user, old) = head.rsplit_once(':').expect("a URL with a password");
+        let new = format!("{old}2");
+        let url = format!("{user}:{new}@{tail}");
+        match self.engine {
+            SqlEngine::Pg => self
+                .engine
+                .exec(&format!("ALTER ROLE {n} PASSWORD '{new}'")),
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("ALTER USER '{n}'@'%' IDENTIFIED BY '{new}'"))
+                .expect("mysql alter user as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER LOGIN {n} WITH PASSWORD = '{new}'")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                assert!(
+                    self.held.is_some(),
+                    "the stand's own user keeps its password"
+                );
+                super::ora_system_exec(&format!("ALTER USER {n} IDENTIFIED BY \"{new}\""));
+            }
+        }
+        self.url = url;
+        &self.url
+    }
+
+    /// Create the reader's table name once more, with integer columns of type `int` and holding its rows `ids`, in the schema this login finds a bare name in first; `None` on MySQL, where the URL names the database.
+    pub fn table_in_its_own_schema(
+        &self,
+        int: &str,
+        ids: std::ops::RangeInclusive<i64>,
+    ) -> Option<OwnSchema> {
+        let (e, n) = (self.engine, &self.name);
+        let own = OwnSchema {
+            engine: e,
+            name: n.clone(),
+            table: format!("{n}.{}", self.table),
+            of: format!("{}.{}", e.own_schema(), self.table),
+        };
+        match e {
+            SqlEngine::Mysql => return None,
+            SqlEngine::Pg => e.exec(&format!("CREATE SCHEMA {n} AUTHORIZATION {n}")),
+            SqlEngine::Mssql => e.exec(&format!(
+                "EXEC('CREATE SCHEMA {n}'); ALTER USER {n} WITH DEFAULT_SCHEMA = {n}; \
+                 GRANT SELECT ON SCHEMA::{n} TO {n}"
+            )),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                super::ora_system_exec(&format!("ALTER TRIGGER SYSTEM.{n}_LOGON DISABLE"));
+                super::ora_system_exec(&format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"));
+            }
+        }
+        own.exec(&create_sql(
+            &own.table,
+            &format!("({})", e.standard_columns(int)),
+        ));
+        if matches!(e, SqlEngine::Pg) {
+            e.exec(&format!("ALTER TABLE {} OWNER TO {n}", own.table));
+        }
+        own.copy(ids);
+        Some(own)
+    }
+
     /// Take this reader's SELECT on its table away.
     pub fn revoke(&self) {
         self.select("REVOKE", "FROM");
@@ -871,6 +998,45 @@ impl Drop for Reader {
         };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             eprintln!("could not drop the reader {n}");
+        }
+    }
+}
+
+/// A login's own schema holding a table of the stand's name (see [`Reader::table_in_its_own_schema`]); on SQL Server dropped with this guard, elsewhere with the login.
+pub struct OwnSchema {
+    engine: SqlEngine,
+    pub name: String,
+    table: String,
+    /// The stand's table the rows are copied from.
+    of: String,
+}
+
+impl OwnSchema {
+    /// Run `sql` with the rights to write in this schema.
+    fn exec(&self, sql: &str) {
+        match self.engine {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => super::ora_system_exec(sql),
+            e => e.exec(sql),
+        }
+    }
+
+    /// Copy the rows `ids` of the stand's table into the table of this schema.
+    pub fn copy(&self, ids: std::ops::RangeInclusive<i64>) {
+        let (of, from, to) = (&self.of, ids.start(), ids.end());
+        let rows = format!("SELECT * FROM {of} WHERE id BETWEEN {from} AND {to}");
+        self.exec(&add_rows_sql(&self.table, &rows));
+    }
+}
+
+impl Drop for OwnSchema {
+    fn drop(&mut self) {
+        if !matches!(self.engine, SqlEngine::Mssql) {
+            return;
+        }
+        let drop = format!("DROP TABLE {}; DROP SCHEMA {}", self.table, self.name);
+        if std::panic::catch_unwind(|| self.engine.exec(&drop)).is_err() {
+            eprintln!("could not drop the schema {}", self.name);
         }
     }
 }

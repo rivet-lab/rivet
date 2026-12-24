@@ -522,6 +522,96 @@ scenarios:
     varies: none
     cell: { gap: "no cell asserts this refusal by code; the walk needs a ClickHouse or BigQuery load cell: refuse twice, `ALTER TABLE ... ADD COLUMN`, and one wrong remedy (renaming the table aside, which the text forbids)" }
 
+  - id: warehouse_table_dropped__incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_a_dropped_table_postgres }
+    mysql: { test: an_incremental_load_over_a_dropped_table_mysql }
+    mssql: { test: an_incremental_load_over_a_dropped_table_mssql }
+    oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__keyset_incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_over_a_dropped_table_postgres }
+    mysql: { test: a_keyset_incremental_load_over_a_dropped_table_mysql }
+    mssql: { test: a_keyset_incremental_load_over_a_dropped_table_mssql }
+    oracle: { test: a_keyset_incremental_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__keyset_parallel
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export with `parallel: 3` were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_parallel_keyset_load_over_a_dropped_table_postgres }
+    mysql: { test: a_parallel_keyset_load_over_a_dropped_table_mysql }
+    mssql: { test: a_parallel_keyset_load_over_a_dropped_table_mssql }
+    oracle: { test: a_parallel_keyset_load_over_a_dropped_table_oracle }
+
+  - id: warehouse_table_dropped__resume
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a MongoDB `resume: true` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_over_a_dropped_table }
+
+  - id: warehouse_table_dropped__cdc
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a change stream were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and a new `destination.prefix`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_a_dropped_table_postgres }
+    mysql: { test: a_stream_load_over_a_dropped_table_mysql }
+    mssql: { test: a_stream_load_over_a_dropped_table_mssql }
+    oracle: { test: a_stream_load_over_a_dropped_table_oracle }
+    mongo: { test: a_stream_load_over_a_dropped_table_mongo }
+
+  - id: warehouse_database_changed__incremental
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of an incremental export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_into_another_database_postgres }
+    mysql: { test: an_incremental_load_into_another_database_mysql }
+    mssql: { test: an_incremental_load_into_another_database_mssql }
+    oracle: { test: an_incremental_load_into_another_database_oracle }
+
+  - id: warehouse_database_changed__resume
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a MongoDB `resume: true` export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_into_another_database }
+
+  - id: warehouse_database_changed__cdc
+    what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a change stream names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one a new `destination.prefix`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_into_another_database_postgres }
+    mysql: { test: a_stream_load_into_another_database_mysql }
+    mssql: { test: a_stream_load_into_another_database_mssql }
+    oracle: { test: a_stream_load_into_another_database_oracle }
+    mongo: { test: a_stream_load_into_another_database_mongo }
+
+  - id: warehouse_table_emptied__incremental
+    what: "an incremental export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_an_emptied_table_postgres }
+    mysql: { test: an_incremental_load_over_an_emptied_table_mysql }
+    mssql: { test: an_incremental_load_over_an_emptied_table_mssql }
+    oracle: { test: an_incremental_load_over_an_emptied_table_oracle }
+
+  - id: warehouse_table_emptied__resume
+    what: "a MongoDB `resume: true` export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only"
+    varies: none
+    cell: { test: a_resume_load_over_an_emptied_table }
+
+  - id: warehouse_table_emptied__cdc
+    what: "a change stream whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only"
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_an_emptied_table_postgres }
+    mysql: { test: a_stream_load_over_an_emptied_table_mysql }
+    mssql: { test: a_stream_load_over_an_emptied_table_mssql }
+    oracle: { test: a_stream_load_over_an_emptied_table_oracle }
+    mongo: { test: a_stream_load_over_an_emptied_table_mongo }
+
   - id: refusal_load_target_not_rivets
     what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading"
     code: [RIVET_LOAD_TARGET_NOT_RIVETS]
@@ -1294,6 +1384,47 @@ scenarios:
     mysql: { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_mysql }
     mssql: { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_mssql }
     oracle: { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle }
+
+  - id: edit_tuning_incremental
+    what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_postgres }
+    mysql: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_mysql }
+    mssql: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_mssql }
+    oracle: { test: an_incremental_export_whose_tuning_is_edited_delivers_the_source_oracle }
+
+  - id: edit_destination_path_full
+    what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes"
+    postgres: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_postgres }
+    mysql: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mysql }
+    mssql: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mssql }
+    oracle: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_oracle }
+    mongo: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mongo }
+
+  - id: edit_export_added_then_removed
+    what: "a second export added to the config beside an incremental one that ran once, and removed again one run later, with no reset: the first export continues through both edits with every source id declared once and `validate` passes; the added export is delivered whole while it is in the config and its files are left as they were once it is gone"
+    needs: [mode_incremental]
+    postgres: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_postgres }
+    mysql: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mysql }
+    mssql: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mssql }
+    oracle: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_oracle }
+
+  - id: edit_query_column_added_then_removed_clickhouse
+    what: "an incremental export by column list loaded into ClickHouse, its change log already there: a column the source gains changes nothing until the query names it, then lands for the rows exported since, and rows exported before keep NULL there whatever the source holds; the column dropped at the source fails the run, the load gets nothing new, and once the query forgets it the loaded rows equal the source"
+    needs: [mode_incremental]
+    postgres: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_postgres }
+    mysql: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mysql }
+    mssql: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mssql }
+    oracle: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_oracle }
+
+  - id: source_column_widened_clickhouse
+    what: "a source column widened from 32 to 64 bits between two loaded runs of an incremental export into ClickHouse: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_postgres }
+    mysql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mysql }
+    mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
+    oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
 
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"

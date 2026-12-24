@@ -57,9 +57,11 @@ pub fn ora_system_conn() -> oracledb::Connection {
     ora(oracledb::connect(cfg), "connect as system")
 }
 
-/// Run one statement as `SYSTEM`.
+/// Run one statement as `SYSTEM` and commit.
 pub fn ora_system_exec(sql: &str) {
-    ora(ora_system_conn().execute(sql, &[]), sql);
+    let conn = ora_system_conn();
+    ora(conn.execute(sql, &[]), sql);
+    ora(conn.commit(), "commit");
 }
 
 /// Run one statement (DDL or DML) and commit.
@@ -162,7 +164,7 @@ pub fn seed_oracle_numeric_table(rows: i64) -> OracleTable {
 pub struct OracleLogonUser(String);
 
 impl OracleLogonUser {
-    const PASSWORD: &'static str = "Odd_passw0rd1";
+    pub const PASSWORD: &'static str = "Odd_passw0rd1";
 
     pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
         let name = super::unique_name(prefix).to_uppercase();
@@ -179,6 +181,11 @@ impl OracleLogonUser {
             user.0
         ));
         user
+    }
+
+    /// The user's name as the catalog holds it.
+    pub fn name(&self) -> &str {
+        &self.0
     }
 
     pub fn url(&self) -> String {

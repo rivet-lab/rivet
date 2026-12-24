@@ -940,7 +940,7 @@ pub(crate) mod codes {
             "spell `cursor_column` exactly as the result set names the column",
         );
         /// A `columns:` override key matches a result-set column only when case is ignored, so it would not apply.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
@@ -1309,7 +1309,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_COUNT_MISMATCH: Code = integrity(
             "RIVET_LOAD_COUNT_MISMATCH",
-            "compare the warehouse table with the run's manifest before re-running; the source is kept",
+            "compare the counts the message names with the run's manifest before re-running; the source is kept",
         );
         /// A load or compact found its table lease lost after it had written the warehouse.
         pub const LOAD_LEASE_LOST_DURING_WRITE: Code = integrity(
@@ -1397,7 +1397,7 @@ pub(crate) mod codes {
         /// The runs to load are not complete under the prefix: no Success manifest, or parts gone.
         pub const LOAD_RUN_NOT_LOADABLE: Code = refusal(
             "RIVET_LOAD_RUN_NOT_LOADABLE",
-            "re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
+            "follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
         );
         /// An object under the staging prefix a rivet export did not write: an unsafe name, an oversized manifest, a broken Parquet file.
         pub const LOAD_STAGING_OBJECT_UNSAFE: Code = refusal(
@@ -1427,7 +1427,7 @@ pub(crate) mod codes {
         /// `rivet compact` met a buffer whose base table does not exist.
         pub const LOAD_COMPACT_BASE_MISSING: Code = refusal(
             "RIVET_LOAD_COMPACT_BASE_MISSING",
-            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes",
+            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes",
         );
         /// A change log whose partitioning differs from the one the load declares.
         pub const LOAD_CHANGELOG_PARTITION_CHANGED: Code = refusal(
@@ -1443,6 +1443,11 @@ pub(crate) mod codes {
         pub const LOAD_REBASELINE_OVER_CHANGES: Code = refusal(
             "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             "TRUNCATE the change log the message names, then re-run the same `rivet load`",
+        );
+        /// A warehouse table that is gone while the runs to load carry only what changed since.
+        pub const LOAD_TARGET_MISSING: Code = refusal(
+            "RIVET_LOAD_TARGET_MISSING",
+            "put the table or the `load:` database back, or deliver the whole table again as the message names, then load",
         );
         /// A staged CDC part whose positions an older rivet wrote without the order the warehouse versions rows by.
         pub const LOAD_CDC_POSITION_UNORDERABLE: Code = refusal(
@@ -1757,7 +1762,7 @@ pub(crate) mod codes {
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
             "RIVET_RUN_RECONCILE_UNVERIFIED",
             Retry::ByCause,
-            "run again to obtain the reconcile assurance, or drop `--reconcile`; the export completed",
+            "run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them",
         );
         /// A run invariant did not hold.
         pub const INTERNAL_RUN_INVARIANT: Code = internal(
@@ -2228,7 +2233,7 @@ mod tests {
             "| `RIVET_CONFIG_NO_EXPORTS` | usage | 1 | declare at least one export under `exports:` |",
             "| `RIVET_SOURCE_STATEMENT_TIMEOUT` | environment | 1 | raise `tuning.statement_timeout_s`, or narrow the chunk |",
             "| `RIVET_STATE_SCHEMA_NEWER` | refusal | 5 | upgrade rivet, or point this binary at a state DB it created |",
-            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the warehouse table with the run's manifest before re-running; the source is kept |",
+            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |",
             "| `RIVET_INTERNAL_SPILL` | internal | 6 | the CDC spill log is inconsistent — a bug or a damaged spill directory; report it and re-run |",
         ] {
             assert!(md.contains(row), "missing row: {row}\n{md}");

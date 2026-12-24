@@ -1243,7 +1243,7 @@ fn oracle_cdc_a_direct_path_insert_is_delivered() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     const COLS: &str = "id NUMBER(18) NOT NULL, v NUMBER(18) NOT NULL";
     const PARTS: &str = "PARTITION BY RANGE (v) (PARTITION p1 VALUES LESS THAN (10), \
                          PARTITION p2 VALUES LESS THAN (MAXVALUE))";
@@ -1297,8 +1297,9 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
         rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
         put(&name, 1, 1);
         let out1 = d.path().join("out1");
-        rig(&t, &ckpt, &out1).run_ok();
-        assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert")]), "{what}");
+        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        before.run_ok();
+        before.assert_complete("ID", 1, what);
         let _guard = if ddl.is_empty() {
             drop(t);
             Some(logged(OracleTable::create_exact(&name, COLS)))
@@ -2275,11 +2276,10 @@ fn oracle_cdc_date_declared_text_is_the_batch_text() {
     );
 }
 
-/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it. Open defect: the stream refuses it by SOURCE_CDC_CELL_UNSUPPORTED.
+/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it.
 #[test]
-#[ignore = "live+gate-only: requires the oracle service with LogMiner prerequisites"]
-fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it()
-{
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it() {
     let _oracle = needs::<InTurn<Oracle>>();
     let julian = "INSERT INTO {t} VALUES (20, TO_DATE('1500-02-29', 'YYYY-MM-DD'))";
     let legs = stamp_legs(

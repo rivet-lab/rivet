@@ -1543,6 +1543,241 @@ mod load_ledger_tests {
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
 
+    /// A base an empty baseline left out is built unless the buffer that held delivered rows is gone too.
+    #[test]
+    fn a_left_out_base_is_built_unless_its_delivered_buffer_is_gone() {
+        let mut built = Vec::new();
+        for (buffered_rows, buffer) in [
+            (0, load::ObjectKind::Absent),
+            (3, load::ObjectKind::Table),
+            (3, load::ObjectKind::Absent),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = base_plan(&dir, "left_out");
+            loaded_leg(&state, "db.left_out", "r-base", "keyset", 0);
+            delivered_before(&state, &plan, "db.left_out", "r-0", "cdc", buffered_rows);
+            let fake = crate::load_tests::fake_loader(0).with_kind("left_out__changes", buffer);
+            build_missing_base(&plan, Some(&state), &fake).unwrap();
+            built.push(!fake.writes().borrow().is_empty());
+        }
+        assert_eq!(built, [true, true, false]);
+    }
+
+    /// The note comes only when there is something to load and every table the load serves is there and empty.
+    #[test]
+    fn only_an_emptied_table_gets_the_note() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let mut delta = super::live_only_decisions::success_manifest("r-1", "p.parquet");
+        delta.mode = "cdc".into();
+        let delta = [("k".to_string(), delta)];
+        let noted = |layout, table, rows, changes, changed, runs: &[_]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "emptied", LoadMode::Cdc, layout);
+            delivered_before(&state, &plan, "db.emptied", "r-0", "keyset", 6);
+            let fake = crate::load_tests::fake_loader(0)
+                .with_kind("emptied", table)
+                .with_kind("emptied__changes", changes)
+                .holding("emptied", rows)
+                .holding("emptied__changes", changed);
+            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, runs).unwrap()
+        };
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
+        assert!(note.starts_with("`db.emptied` holds no rows"), "{note}");
+        assert!(noted(base, Table, 0, Absent, 0, &delta).is_some(), "base");
+        assert!(noted(base, Table, 0, Table, 0, &delta).is_some(), "both");
+        for (layout, table, rows, changes, changed, runs, why) in [
+            (log, View, 0, Table, 2, &delta[..], "the log holds rows"),
+            (base, Table, 2, Table, 0, &delta[..], "the base holds rows"),
+            (
+                base,
+                Table,
+                0,
+                Table,
+                2,
+                &delta[..],
+                "the buffer holds rows",
+            ),
+            (log, View, 0, View, 0, &delta[..], "no table to count"),
+            (log, View, 9, Table, 0, &[][..], "nothing to load"),
+        ] {
+            assert_eq!(
+                noted(layout, table, rows, changes, changed, runs),
+                None,
+                "{why}"
+            );
+        }
+    }
+
+    /// Record `run` of `plan`'s prefix as loaded into `target` with `rows`, and its staged files as gone.
+    fn delivered_before(
+        state: &StateStore,
+        plan: &load::plan::LoadPlan,
+        target: &str,
+        run: &str,
+        mode: &str,
+        rows: i64,
+    ) {
+        finished_row(state, run);
+        state
+            .record_metric_full(&crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run.into(),
+                total_rows: rows,
+                status: "success".into(),
+                mode: Some(mode.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let load_id = format!("L-{run}");
+        let mut earlier = ctx(state, &load_id);
+        earlier.target_fqtn = target;
+        earlier.export_name = &plan.table;
+        earlier.record_success(&[run.to_string()], rows);
+    }
+
+    /// A table an earlier load wrote and the warehouse no longer has stops every load that brings only what changed since, in both layouts and modes, with something new to load or nothing, and also when the earlier load wrote another database.
+    #[test]
+    fn a_missing_table_stops_a_load_of_changes_on_every_cycle() {
+        use load::plan::{CdcLayout, LoadMode};
+        let mut wrong = Vec::new();
+        for layout in [CdcLayout::LogAndView, CdcLayout::BaseAndBuffer] {
+            for mode in [LoadMode::Incremental, LoadMode::Cdc] {
+                for (staged, home) in [(true, "db"), (false, "db"), (true, "was"), (false, "was")] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let state = StateStore::open_in_memory().unwrap();
+                    let plan = plan_of(&dir, "gone", mode, layout);
+                    delivered_before(&state, &plan, &format!("{home}.gone"), "r-0", "keyset", 6);
+                    if staged {
+                        match mode {
+                            LoadMode::Cdc => stage_run(&dir, "r-1", "cdc"),
+                            LoadMode::Incremental | LoadMode::Full => stage_incremental_run(
+                                &dir,
+                                "r-1",
+                                "2026-08-22T00:00:00Z",
+                                Some("6"),
+                            ),
+                        }
+                    }
+                    let one = |id: &str| {
+                        let fake = crate::load_tests::fake_loader(1);
+                        match (mode, layout) {
+                            (LoadMode::Cdc, CdcLayout::BaseAndBuffer) => {
+                                cdc_base_cycle(&dir, &state, &plan, id, fake)
+                            }
+                            (LoadMode::Cdc, CdcLayout::LogAndView) | (LoadMode::Full, _) => {
+                                cycle(&dir, &state, &plan, id, fake)
+                            }
+                            (LoadMode::Incremental, _) => {
+                                incremental_cycle(&dir, &state, &plan, id, fake)
+                            }
+                        }
+                    };
+                    for id in ["L1", "L2"] {
+                        let seen = one(id);
+                        let coded = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_MISSING")));
+                        if !(coded && seen.typed && seen.writes.is_empty()) {
+                            wrong.push(format!("{layout:?} {mode:?} {staged} {home} {seen:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
+    #[test]
+    fn a_load_that_brings_the_whole_table_is_not_stopped_by_a_missing_one() {
+        use load::ObjectKind::Table;
+        use load::plan::{CdcLayout, LoadMode};
+        let at = "2026-08-22T00:00:00Z";
+        for case in [
+            "first pass",
+            "keyset pass from the first key",
+            "earlier run still staged",
+            "table there",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "back", LoadMode::Incremental, CdcLayout::LogAndView);
+            delivered_before(&state, &plan, "was.back", "r-0", "incremental", 6);
+            let mut fake = crate::load_tests::fake_loader(1);
+            match case {
+                "first pass" => stage_incremental_run(&dir, "r-1", at, None),
+                "keyset pass from the first key" => {
+                    stage_keyset_run(&dir, "r-1", at, Some(true));
+                }
+                "earlier run still staged" => {
+                    stage_incremental_run(&dir, "r-0", "2026-08-21T00:00:00Z", None);
+                    stage_incremental_run(&dir, "r-1", at, Some("6"));
+                }
+                _ => {
+                    stage_incremental_run(&dir, "r-1", at, Some("6"));
+                    fake = fake.with_kind("back__changes", Table);
+                    loaded_before(&state, "db.back");
+                }
+            }
+            let seen = incremental_cycle(&dir, &state, &plan, "L1", fake);
+            assert!(
+                !seen.writes.is_empty()
+                    && seen
+                        .exit
+                        .is_none_or(|(_, code)| code != Some("RIVET_LOAD_TARGET_MISSING")),
+                "{case}: {seen:?}"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = base_plan(&dir, "again");
+        delivered_before(&state, &plan, "db.again", "r-0", "keyset", 6);
+        stage_empty_baseline(&dir, "r-base");
+        let seen = cdc_base_cycle(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(0));
+        assert_eq!(
+            (seen.refusal, seen.writes),
+            (None, vec!["materialize again".to_string()]),
+            "a new baseline builds the base again"
+        );
+    }
+
+    /// A keyset run that continued from a stored cursor, or does not say where it began, carries only what is new, so a missing table stops it.
+    #[test]
+    fn a_missing_table_stops_a_keyset_run_that_is_not_known_to_be_whole() {
+        use load::plan::{CdcLayout, LoadMode};
+        for from_first_key in [Some(false), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "paged", LoadMode::Incremental, CdcLayout::LogAndView);
+            delivered_before(&state, &plan, "db.paged", "r-0", "keyset", 6);
+            stage_keyset_run(&dir, "r-1", "2026-08-22T00:00:00Z", from_first_key);
+            let fake = crate::load_tests::fake_loader(1);
+            let seen = incremental_cycle(&dir, &state, &plan, "L1", fake);
+            assert_eq!(
+                (seen.exit, seen.writes),
+                (Some((5, Some("RIVET_LOAD_TARGET_MISSING"))), vec![]),
+                "{from_first_key:?}"
+            );
+        }
+    }
+
+    /// An empty baseline whose stream already filled a buffer is not healed into an empty base once that buffer is gone too.
+    #[test]
+    fn a_base_and_buffer_both_gone_are_not_replaced_by_an_empty_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = base_plan(&dir, "both");
+        delivered_before(&state, &plan, "db.both", "r-base", "keyset", 0);
+        delivered_before(&state, &plan, "db.both", "r-stream", "cdc", 7);
+        let seen = cdc_base_cycle(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(0));
+        assert_eq!(
+            (seen.exit, seen.writes),
+            (Some((5, Some("RIVET_LOAD_TARGET_MISSING"))), vec![])
+        );
+    }
+
     /// Stage an incremental run: a whole-table pass without `cursor_low`, a delta with one.
     fn stage_incremental_run(
         dir: &tempfile::TempDir,
@@ -1550,19 +1785,38 @@ mod load_ledger_tests {
         at: &str,
         cursor_low: Option<&str>,
     ) {
+        let extraction = serde_json::json!({
+            "strategy": "incremental",
+            "cursor_column": "id",
+            "cursor_low": cursor_low,
+            "cursor_high": "9",
+        });
+        stage_run_over(dir, run, at, extraction);
+    }
+
+    /// Stage a keyset run as rivet writes one: its bounds, no cursor column, and where it began.
+    fn stage_keyset_run(
+        dir: &tempfile::TempDir,
+        run: &str,
+        at: &str,
+        from_first_key: Option<bool>,
+    ) {
+        let extraction = serde_json::json!({
+            "strategy": "keyset",
+            "cursor_low": "6",
+            "cursor_high": "9",
+            "from_first_key": from_first_key,
+        });
+        stage_run_over(dir, run, at, extraction);
+    }
+
+    /// Stage a run of one part whose manifest holds `extraction`.
+    fn stage_run_over(dir: &tempfile::TempDir, run: &str, at: &str, extraction: serde_json::Value) {
         let part = format!("part-{run}.parquet");
         let mut m = super::live_only_decisions::success_manifest(run, &part);
         m.mode = "incremental".into();
         m.started_at = at.into();
-        m.source.extraction = Some(
-            serde_json::from_value(serde_json::json!({
-                "strategy": "incremental",
-                "cursor_column": "id",
-                "cursor_low": cursor_low,
-                "cursor_high": "9",
-            }))
-            .unwrap(),
-        );
+        m.source.extraction = Some(serde_json::from_value(extraction).unwrap());
         super::live_only_decisions::write_at(
             dir,
             &format!("p/manifest-{run}.json"),
@@ -3021,7 +3275,10 @@ mod live_only_decisions {
     fn the_no_success_note_is_for_manifests_without_one_success() {
         let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok);
         let said = note(3, 0).expect("three aborted runs");
-        assert!(said.contains("3 manifest(s) under gs://b/p and NOT ONE is Success"));
+        assert!(said.contains(
+            "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there aborted, \
+             failed `--reconcile` or is still writing, so nothing has been loaded."
+        ));
         assert!(said.starts_with("  load [orders]:"));
         assert!(note(1, 0).is_some());
         assert_eq!(note(0, 0), None, "an empty prefix has its own note");
@@ -3160,6 +3417,72 @@ mod live_only_decisions {
 
     fn ids(runs: &[(String, crate::manifest::RunManifest)]) -> Vec<String> {
         runs.iter().map(|(_, m)| m.run_id.clone()).collect()
+    }
+
+    /// Write each run's manifest under `base/<run>/`, and its one part unless the run is in `lost`.
+    fn stage_runs(
+        dir: &tempfile::TempDir,
+        runs: &[(String, crate::manifest::RunManifest)],
+        lost: &[&str],
+    ) {
+        for (key, m) in runs {
+            write_at(dir, key, &serde_json::to_vec(m).unwrap());
+            if !lost.contains(&m.run_id.as_str()) {
+                write_at(dir, &format!("base/{}/part.parquet", m.run_id), b"x");
+            }
+        }
+    }
+
+    /// A baseline leg of a stream, or one of its drains.
+    fn stream_manifest(run: &str, mode: &str, at: &str) -> (String, crate::manifest::RunManifest) {
+        let mut m = success_manifest(run, "part.parquet");
+        m.mode = mode.into();
+        m.started_at = at.into();
+        m.finished_at = at.into();
+        (format!("base/{run}/manifest.json"), m)
+    }
+
+    /// A run a newer whole-table run supersedes is never read, so its lost part stops no load; a lost part of a run the load reads does.
+    #[test]
+    fn a_superseded_runs_lost_part_stops_no_load() {
+        use crate::load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        let prefix = "gs://b/base";
+        let incremental = vec![
+            incremental_manifest("old", "2026-09-01T00:00:00Z", Some("5")),
+            incremental_manifest("whole", "2026-09-02T00:00:00Z", None),
+            incremental_manifest("delta", "2026-09-03T00:00:00Z", Some("9")),
+        ];
+        let stream = vec![
+            stream_manifest("old", "full", "2026-09-01T00:00:00Z"),
+            stream_manifest("whole", "full", "2026-09-02T00:00:00Z"),
+            stream_manifest("delta", "cdc", "2026-09-03T00:00:00Z"),
+        ];
+        let prepared = |mode, layout, runs: &[_], lost: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            stage_runs(&dir, runs, &[lost]);
+            let mut plan = plan_at(mode, prefix);
+            plan.layout = layout;
+            prepare_load(&fs_store(&dir), &plan, None, "p.d.orders", false)
+                .map(|inputs| inputs.expect("unloaded runs").uris)
+        };
+        let kept = ["delta", "whole"].map(|r| format!("gs://b/base/{r}/part.parquet"));
+        for (mode, layout, runs) in [
+            (LoadMode::Incremental, LogAndView, &incremental),
+            (LoadMode::Incremental, BaseAndBuffer, &incremental),
+            (LoadMode::Cdc, BaseAndBuffer, &stream),
+        ] {
+            assert_eq!(prepared(mode, layout, runs, "old").unwrap(), kept);
+            for read in ["whole", "delta"] {
+                let e = prepared(mode, layout, runs, read).unwrap_err();
+                crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+            }
+        }
+        let e = prepared(LoadMode::Cdc, LogAndView, &stream, "old").unwrap_err();
+        crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        assert_eq!(
+            prepared(LoadMode::Full, LogAndView, &stream[..2], "old").unwrap(),
+            kept[1..]
+        );
     }
 
     #[test]

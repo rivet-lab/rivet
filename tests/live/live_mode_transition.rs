@@ -647,16 +647,6 @@ fn incremental_query_param_value_changes_between_runs(e: SqlEngine) {
     }
 }
 
-struct PgSchema(String);
-
-impl Drop for PgSchema {
-    fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(postgres_url(), postgres::NoTls) {
-            let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.0));
-        }
-    }
-}
-
 /// P-18: the same source spelled without its default port keeps its cursor, on MongoDB its `resume` position.
 fn source_url_without_its_default_port_continues(kind: SourceType) {
     match LiveSource::of(kind) {
@@ -720,6 +710,279 @@ fn sql_url_without_its_default_port_continues(e: SqlEngine) {
     );
 }
 
+/// Run `rig` and require that it delivered exactly the source rows `ids` added since the last run.
+fn delivers_only(e: SqlEngine, rig: &Rig, dest: &Stages, ids: [i64; 3], after: &str) {
+    rig.run_ok();
+    let got = delivered_ids(e, dest.added().path());
+    assert!(
+        got == ids,
+        "{after}: the run delivered ids {got:?}, the delta is {ids:?}"
+    );
+}
+
+/// An incremental export of a fresh table of ten rows, not run yet: the table, its guard, the destination and the rig.
+fn ready_to_run(e: SqlEngine) -> (String, Box<dyn std::any::Any>, Stages, Rig) {
+    e.alive();
+    let (table, guard) = e.table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    (table, guard, dest, rig)
+}
+
+/// The password of the source login rotated, then another login that reads the same table: the cursor is kept under both, and the old password is refused by the server.
+fn incremental_source_credentials_changed(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    let mut login = e.second_login(&table);
+    let rig = rig.source_url(login.url());
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+
+    e.insert(&table, 11..=13, 170, Some(10));
+    let rotated = login.rotate_password().to_string();
+    let stale = rig.run();
+    let said = String::from_utf8_lossy(&stale.stderr);
+    assert!(
+        !stale.status.success() && said.contains("RIVET_SOURCE_CONNECT_FAILED"),
+        "the old password was not refused at connect:\n{said}"
+    );
+    assert!(delivered_ids(e, dest.added().path()).is_empty());
+    let rig = rig.source_url(&rotated);
+    delivers_only(e, &rig, &dest, [11, 12, 13], "a rotated password");
+
+    e.insert(&table, 14..=16, 170, Some(10));
+    let other = e.second_login(&table);
+    let rig = rig.source_url(other.url());
+    delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
+}
+
+/// Only the login changes and it finds the bare table name in a schema of its own: refused twice, walked out by a reset, the first login, the schema named in the export or an acceptance. On MySQL the URL names the database, so the run continues.
+fn incremental_login_picks_another_schema(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(own) = login.table_in_its_own_schema(e.int64(), 1..=7) else {
+        e.insert(&table, 11..=13, 170, Some(10));
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "a login on MySQL");
+    };
+    let qualified = format!("{}.{table}", e.own_schema());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            reset_remedy(&table, None),
+            crate::common::Remedy::wrong(
+                "pointed the export at another destination",
+                Then::Refuses(STREAM_REFUSED),
+                |r| r.rebuilt(|r| r.dest_path(elsewhere.path().to_path_buf())),
+            ),
+            crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
+                r.rebuilt(|r| r.source_url(e.url()))
+            }),
+            crate::common::Remedy::new(
+                "name the schema in the export (`table: schema.name`)",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.repoint(&qualified)),
+            ),
+            accept_remedy(&table, || {
+                e.insert(&table, 11..=12, 170, Some(10));
+                own.copy(11..=12);
+            }),
+        ],
+    );
+    for want in [
+        format!("`{table} in schema {}`", e.own_schema()),
+        format!("`{table} in schema {}`", own.name),
+    ] {
+        assert!(said.contains(&want), "the refusal names {want}:\n{said}");
+    }
+    let delta = delivered_ids(e, dest.added().path());
+    if said.every_remedy_applied() {
+        assert_eq!(delta, vec![11, 12], "the accepted run keeps the cursor");
+    } else {
+        assert_eq!(
+            delta,
+            (1..=7).collect::<Vec<_>>(),
+            "the reset delivers the login's own table in full"
+        );
+    }
+}
+
+/// An interrupted range-chunk run resumed under a login that finds the bare table name in a schema of its own: refused twice, finished by the first login or abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
+    assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(_own) = login.table_in_its_own_schema(e.range_int(), 1..=10) else {
+        rig.run_ok();
+        let ids = delivered_ids(e, dest.path());
+        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    };
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            crate::common::Remedy::new(
+                "abandons it and the next run starts with a full pass",
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::wrong(
+                "runs `rivet state reset` where the text names `rivet state reset-chunks`",
+                Then::Refuses(refused),
+                |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "restore `source.url` as run",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.source_url(e.url())),
+            ),
+        ],
+    );
+    let ids = delivered_ids(e, dest.path());
+    let whole = (1..=10).filter(|id| ids.contains(id)).count();
+    assert!(said.contains("source.url") && whole == 10, "{ids:?}");
+}
+
+/// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
+fn incremental_source_url_moved_between_slots(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+
+    let secrets = tempfile::tempdir().unwrap();
+    let file = secrets.path().join("db.url");
+    std::fs::write(&file, e.url()).unwrap();
+    e.insert(&table, 11..=13, 170, Some(10));
+    let rig = rig.source_url_file(file.to_str().unwrap());
+    delivers_only(e, &rig, &dest, [11, 12, 13], "`url_file:`");
+
+    let rig = rig.source_url_env("MOVED_DATABASE_URL");
+    e.insert(&table, 14..=16, 170, Some(10));
+    let out = rig.run_with_envs(&[("MOVED_DATABASE_URL", e.url())]);
+    assert!(
+        out.status.success(),
+        "`url_env:`: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got = delivered_ids(e, dest.added().path());
+    assert!(
+        got == [14, 15, 16],
+        "`url_env:`: the run delivered ids {got:?}, the delta is [14, 15, 16]"
+    );
+}
+
+/// The first run of an incremental export over an empty table delivers nothing; the rows that arrive later are delivered whole, and the run after that only the next ones.
+fn incremental_first_run_over_an_empty_table(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.table("mode_transition");
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    rig.run_ok();
+    assert!(delivered_ids(e, dest.added().path()).is_empty());
+
+    e.insert(&table, 1..=10, 180, Some(10));
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    e.insert(&table, 11..=13, 170, Some(10));
+    delivers_only(e, &rig, &dest, [11, 12, 13], "the run after the first rows");
+}
+
+/// A chunked export over a table that is empty, then holds one row, then ten: every run exits 0, delivers the table as it is and passes `validate`.
+fn chunked_over_an_empty_then_one_row_table(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.table("mode_transition");
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED_PLAIN, dest.path());
+    let mut held = 0;
+    for rows in [0, 1, 10] {
+        if rows > held {
+            e.insert(&table, held + 1..=rows, 180, Some(10));
+            held = rows;
+        }
+        rig.run_ok();
+        assert_eq!(
+            delivered_ids(e, dest.added().path()),
+            (1..=rows).collect::<Vec<_>>(),
+            "the pass over a table of {rows} rows"
+        );
+        let out = rig.cli(&["validate"]);
+        assert!(
+            out.status.success(),
+            "validate after the pass over {rows} rows: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Two incremental exports in one config, the first run alone with `--export` three times while both tables grow, then a run of both: each export delivers every row of its table once.
+fn incremental_one_export_run_alone_then_all(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    let (other, _other_guard) = e.table("mode_transition_b");
+    e.insert(&other, 1..=5, 180, Some(10));
+    let key = if e.folds_upper() { "ID" } else { "id" };
+    let rig = rig
+        .also_batch_export(&other, &other, "incremental")
+        .also_export_line(&format!("cursor_column: {key}"));
+    let alone = ["--export", table.as_str()];
+    for round in 0..3 {
+        let from = 1 + round * 10;
+        if round > 0 {
+            e.insert(&table, from..=from + 9, 170, Some(10));
+            e.insert(&other, from - 5..=from + 4, 170, Some(10));
+        }
+        let out = rig.run_args(&alone);
+        assert!(
+            out.status.success(),
+            "round {round}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            delivered_ids(e, dest.added().path()),
+            (from..=from + 9).collect::<Vec<_>>(),
+            "round {round}"
+        );
+        assert!(delivered_ids(e, &rig.out_dir_for(&other)).is_empty());
+    }
+    e.insert(&table, 31..=33, 170, Some(10));
+    rig.run_ok();
+    assert_eq!(delivered_ids(e, dest.added().path()), vec![31, 32, 33]);
+    assert_eq!(
+        delivered_ids(e, &rig.out_dir_for(&other)),
+        (1..=25).collect::<Vec<_>>()
+    );
+}
+
 /// Two source URLs that differ before an `@` in their query are two sources: a destination of its own gets the table whole.
 fn two_hosts_with_an_at_in_the_query_are_two_sources(e: SqlEngine, tail: &str) {
     e.alive();
@@ -771,11 +1034,11 @@ fn same_table_in_another_schema(walk: bool) {
     e.alive();
     let (table, _guard) = e.table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
-    let schema = PgSchema(unique_name("mt_schema"));
+    let schema = ScratchSchema::new("mt_schema");
     e.exec(&format!(
-        "CREATE SCHEMA {s}; CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
+        "CREATE TABLE {s}.{table} (LIKE public.{table} INCLUDING ALL); \
          INSERT INTO {s}.{table} SELECT * FROM public.{table} WHERE id <= 7",
-        s = schema.0
+        s = schema.name
     ));
     let dest = Stages::fresh();
     let (fresh, third) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -784,11 +1047,11 @@ fn same_table_in_another_schema(walk: bool) {
     rig.run_ok();
     assert_eq!(read_ids(dest.added().path()), (1..=10).collect::<Vec<_>>());
 
-    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.0);
+    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.name);
     if !walk {
         let rig = staged_for(e, rig, &INCREMENTAL_ID, fresh.path()).source_url(&elsewhere);
         let stored = format!("`{table} under the server's own search_path`");
-        let now = format!("`{table} under search_path {}`", schema.0);
+        let now = format!("`{table} under search_path {}`", schema.name);
         return refused_twice_for_the_stream(&rig, fresh.path(), &stored, &now, &read_ids);
     }
     let mut rig = rig.source_url(&elsewhere);
@@ -810,7 +1073,7 @@ fn same_table_in_another_schema(walk: bool) {
                 e.insert(&table, 11..=12, 170, Some(10));
                 e.exec(&format!(
                     "INSERT INTO {}.{table} SELECT * FROM public.{table} WHERE id > 10",
-                    schema.0
+                    schema.name
                 ));
             }),
         ],
@@ -832,7 +1095,7 @@ fn same_table_in_another_schema(walk: bool) {
     }
     for want in [
         format!("`{table} under the server's own search_path`"),
-        format!("`{table} under search_path {}`", schema.0),
+        format!("`{table} under search_path {}`", schema.name),
     ] {
         assert!(said.contains(&want), "the refusal names {want}:\n{said}");
     }
@@ -2171,6 +2434,151 @@ fn source_url_without_its_default_port_continues_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_source_credentials_changed(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_source_credentials_changed(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_source_credentials_changed(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_credentials_changed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_source_credentials_changed(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_source_url_moved_between_slots(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_source_url_moved_between_slots(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_source_url_moved_between_slots(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_source_url_moved_between_slots_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_source_url_moved_between_slots(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn chunked_over_an_empty_then_one_row_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    chunked_over_an_empty_then_one_row_table(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_first_run_over_an_empty_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_first_run_over_an_empty_table(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_one_export_run_alone_then_all_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_one_export_run_alone_then_all(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_query_filter_edited_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     incremental_query_filter_edited(sql(SourceType::Postgres))
@@ -2283,6 +2691,64 @@ fn incremental_query_param_value_changes_between_runs_mssql() {
 fn incremental_query_param_value_changes_between_runs_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_query_param_value_changes_between_runs(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Oracle))
 }
 
 #[test]

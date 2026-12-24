@@ -82,7 +82,6 @@ code does not count.
   - `rivet load` of an Oracle stream into Snowflake is refused by code until the pre-release check of Snowflake;
   - 19c is not verified;
   - M6: the release gate runs the live module; its CDC stage has no Oracle arm yet;
-  - a DATE that only the Julian calendar has (29 February 1500), declared as text, is refused by the stream where batch delivers it;
   - the driver: Oracle has published no stable `oracledb` crate, only betas.
 
 ### ClickHouse load target — Preview (#308, ADR-0035)
