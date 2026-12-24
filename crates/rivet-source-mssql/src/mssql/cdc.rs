@@ -840,6 +840,7 @@ impl MssqlChangeStream {
             let mut lsn = String::new();
             let mut values: Vec<RivetValue> = Vec::new();
             let mut names: Vec<String> = Vec::new();
+            let mut types: Vec<String> = Vec::new();
             for (idx, (col, data)) in r.cells().enumerate() {
                 match col.name() {
                     "__$operation" => {
@@ -856,6 +857,9 @@ impl MssqlChangeStream {
                     n => {
                         names.push(n.to_string());
                         let ct = col.column_type();
+                        if self.bound.is_none() {
+                            types.push(format!("{ct:?}"));
+                        }
                         values.push(if reads_as_text(ct, n, declared_text) {
                             match cell_text(data) {
                                 Some(t) => RivetValue::Bytes(t.into_bytes()),
@@ -885,6 +889,7 @@ impl MssqlChangeStream {
                 after,
                 position: Position::new(json!({ "lsn": lsn })),
                 committed: false,
+                image_types: self.bound.is_none().then(|| std::sync::Arc::from(types)),
                 image_names: Some(std::sync::Arc::from(names)),
                 seq: 0,
                 poison: None,

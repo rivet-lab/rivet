@@ -1021,6 +1021,11 @@ pub struct CdcScenario {
     _guards: Vec<Box<dyn std::any::Any>>,
 }
 
+/// The statement that writes the row `values` into the columns `cols` of `table`.
+pub fn insert_into(table: &str, cols: &str, values: &str) -> String {
+    format!("INSERT INTO {table} ({cols}) VALUES ({values})")
+}
+
 /// Engine-specific executors for [`CdcScenario`].
 enum ScnExec {
     MySql(mysql::PooledConn),
@@ -1390,7 +1395,7 @@ impl CdcScenario {
     pub fn insert(&mut self, id: i64) {
         self.churn(
             |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
-            |t| format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"),
+            |t| insert_into(t, "id, v", &format!("{id}, {id}")),
         );
     }
 
