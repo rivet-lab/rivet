@@ -322,6 +322,16 @@ impl StateStore {
         }
     }
 
+    /// The runs of `export_name` whose recorded error starts with `lead`.
+    pub fn runs_with_error(&self, export_name: &str, lead: &str) -> Result<Vec<String>> {
+        self.query(
+            "SELECT run_id FROM export_metrics WHERE export_name = ?1 AND run_id IS NOT NULL \
+             AND substr(error_message, 1, length(?2)) = ?2",
+            &[export_name.into(), lead.into()],
+            |r| r.text(0),
+        )
+    }
+
     /// Replace what the row of `run_id` says went wrong.
     pub fn set_run_error(&self, run_id: &str, error: Option<&str>) -> Result<()> {
         self.execute(

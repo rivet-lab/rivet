@@ -786,9 +786,12 @@ pub fn representative_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
     (0..failures.len()).max_by_key(|&i| failure_rank(&failures[i]))
 }
 
-/// The [`ExitClass::stop_rank`] of the class `err` exits by.
-fn failure_rank(err: &anyhow::Error) -> u8 {
-    ExitClass::from_code(classify_exit(err)).map_or(0, ExitClass::stop_rank)
+/// The [`ExitClass::stop_rank`] of the class `err` exits by; of equals, a delivery that lacks only `_SUCCESS` ranks below what was not delivered.
+fn failure_rank(err: &anyhow::Error) -> (u8, bool) {
+    (
+        ExitClass::from_code(classify_exit(err)).map_or(0, ExitClass::stop_rank),
+        error_code(err) != Some(codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id),
+    )
 }
 
 /// Index of the most stop-worthy failure that carries a code or a typed class (the last of equals), `None` when none does.
@@ -2580,6 +2583,18 @@ mod representative_failure_tests {
         ];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::SchemaDrift.code());
+    }
+
+    /// A delivery without its `_SUCCESS` never stands for a batch that also holds an undelivered export of its class.
+    #[test]
+    fn an_undelivered_export_outranks_a_delivery_without_its_marker() {
+        let unmarked = crate::error::coded(
+            crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN,
+            "denied",
+        );
+        let failures = vec![test_anyhow!("no such table"), unmarked];
+        assert_eq!(classify_exit(&failures[0]), classify_exit(&failures[1]));
+        assert_eq!(representative_failure_idx(&failures), Some(0));
     }
 
     #[test]

@@ -2687,17 +2687,18 @@ fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
     let coded = run_without_its_marker(&rig, &out);
     let specs =
         rig.state_count("SELECT COUNT(*) FROM export_load_spec_run WHERE export_name = '{export}'");
+    let empty_coded = run_without_its_marker(&rig, &out);
     let next = rig.run();
     assert_eq!(
         (
-            coded,
+            [coded, empty_coded],
             specs,
             next.status.code(),
             integer_keys(&out, key),
             out.join("_SUCCESS").is_file()
         ),
-        (true, 1, Some(0), (1..=ROWS).collect(), true),
-        "(coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
+        ([true, true], 1, Some(0), (1..=ROWS).collect(), true),
+        "([delivery, empty run] coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
         text(&next)
     );
 }

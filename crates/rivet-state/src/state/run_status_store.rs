@@ -123,6 +123,15 @@ impl StateStore {
         Ok(self.query_opt(&sql, &[prefix.into()], |_| ())?.is_some())
     }
 
+    /// The export name, prefix and start time the ledger holds for `run_id`.
+    pub fn where_run_wrote(&self, run_id: &str) -> Result<Option<(String, String, String)>> {
+        self.query_opt(
+            "SELECT export_name, prefix, started_at FROM run_status WHERE run_id = ?1",
+            &[run_id.into()],
+            |r| (r.text(0), r.text(1), r.text(2)),
+        )
+    }
+
     /// The status of ONE run-status row, or `None` when no row exists.
     pub fn run_status_of(&self, run_id: &str) -> Result<Option<String>> {
         let sql = "SELECT status FROM run_status WHERE run_id = ?1";

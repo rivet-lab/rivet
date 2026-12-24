@@ -80,7 +80,7 @@ pub fn run_repair_command(
             "repair: nothing to repair for '{}' (reconcile report is clean)",
             export_name
         );
-        return super::finalize::mark_the_last_run(&state, export_name, "", &plan.destination)
+        return super::finalize::mark_an_unmarked_prefix(&state, export_name, &plan.destination)
             .stop();
     }
 
@@ -270,9 +270,7 @@ pub fn execute_repair(
             &summary.ledger.integrity.column_checksums,
             summary.ledger.integrity.checksum_key_column.as_deref(),
         )
-        .inspect_err(|e| {
-            super::finalize::note_the_last_run_unmarked(state, &plan.export_name, e)
-        })?;
+        .inspect_err(|e| super::finalize::note_an_unmarked_prefix(state, &plan.destination, e))?;
     }
 
     Ok(RepairReport::new(

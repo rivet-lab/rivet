@@ -535,7 +535,7 @@ pub fn pending_snapshot_legs(
     Ok(legs)
 }
 
-/// Write the `_SUCCESS` that the run of a recorded baseline left missing, under the prefix of that run's day.
+/// Write the `_SUCCESS` that the run of a recorded baseline left missing, under the prefix that run resolved: that of its start, or of the day before when midnight passed since its plan.
 fn mark_an_unmarked_baseline(
     state: &StateStore,
     export: &ExportConfig,
@@ -546,13 +546,23 @@ fn mark_an_unmarked_baseline(
     let Some(run) = state.snapshot_run_id(&export.name, &target.label, &key)? else {
         return Ok(());
     };
-    let Some(metric) = state.get_metric_by_run_id(&run)? else {
+    let Some((leg, prefix, started)) = state.where_run_wrote(&run)? else {
         return Ok(());
     };
-    let day = chrono::DateTime::parse_from_rfc3339(&metric.run_at)?.to_utc();
-    let ctx = PlaceholderContext::for_date(day.date_naive(), metric.export_name);
-    let dest = expand_destination(target.dcfg.clone(), &ctx);
-    super::finalize::mark_an_unmarked_run(state, &run, &dest).stop()
+    let day = chrono::DateTime::parse_from_rfc3339(&started)?
+        .to_utc()
+        .date_naive();
+    let resolved = [Some(day), day.pred_opt()]
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let ctx = PlaceholderContext::for_date(d, export.family());
+            expand_destination(target.dcfg.clone(), &ctx)
+        })
+        .find(|dest| super::finalize::destination_uri_for_manifest(dest) == prefix);
+    resolved.map_or(Ok(()), |dest| {
+        super::finalize::mark_an_unmarked_prefix(state, &leg, &dest).stop()
+    })
 }
 
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
@@ -1051,42 +1061,45 @@ fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, sum
 #[cfg(test)]
 mod tests {
 
-    /// A baseline's missing `_SUCCESS` is written under the prefix its own run resolved, a day later too.
+    /// A baseline's missing `_SUCCESS` is written under the prefix its own run resolved, days later and across midnight too.
     #[test]
-    fn an_unmarked_baseline_is_marked_under_the_day_of_its_run() {
+    fn an_unmarked_baseline_is_marked_under_the_prefix_of_its_run() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().display();
         let (_, _, mut export) = anchored(dir.path(), "mysql", "./out");
-        export.destination.path = Some(format!("{root}/{{table}}/{{date}}"));
-        let state = crate::state::StateStore::open_in_memory().unwrap();
-        let row = crate::state::MetricRow {
-            export_name: "leg".into(),
-            run_id: "r1".into(),
-            status: "success".into(),
-            error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
-            ..Default::default()
-        };
-        state.record_metric_full(&row).unwrap();
-        let day = &state.get_metric_by_run_id("r1").unwrap().unwrap().run_at[..10];
+        export.destination.path = Some(format!("{root}/{{table}}/{{export}}/{{date}}"));
         let target = super::SnapshotTarget {
             label: "orders".into(),
             read: "orders".into(),
             dcfg: export.destination.clone(),
         };
         let key = target.dcfg.state_key();
-        state
-            .mark_snapshot_done(&export.name, "orders", &key, "r1")
-            .unwrap();
-        let prefix = dir.path().join("leg").join(day);
-        std::fs::create_dir_all(&prefix).unwrap();
-        let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
-        std::fs::write(
-            prefix.join("manifest.json"),
-            serde_json::to_vec(&m).unwrap(),
-        )
-        .unwrap();
-        super::mark_an_unmarked_baseline(&state, &export, &target).unwrap();
-        assert!(prefix.join("_SUCCESS").is_file());
+        for started in ["2026-03-05T09:00:00+00:00", "2026-03-06T00:00:01+00:00"] {
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let prefix = dir.path().join(&export.name).join(&export.name);
+            let prefix = prefix.join("2026-03-05");
+            let mut resolved = export.destination.clone();
+            resolved.path = Some(prefix.display().to_string());
+            let uri = crate::pipeline::finalize::destination_uri_for_manifest(&resolved);
+            state.begin_run("r1", "leg", &uri, started).unwrap();
+            let row = crate::state::MetricRow {
+                export_name: "leg".into(),
+                run_id: "r1".into(),
+                status: "success".into(),
+                error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
+                ..Default::default()
+            };
+            state.record_metric_full(&row).unwrap();
+            state
+                .mark_snapshot_done(&export.name, "orders", &key, "r1")
+                .unwrap();
+            std::fs::create_dir_all(&prefix).unwrap();
+            let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
+            let bytes = serde_json::to_vec(&m).unwrap();
+            std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
+            super::mark_an_unmarked_baseline(&state, &export, &target).unwrap();
+            std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
+        }
     }
 
     /// A `mode: cdc` config in `dir` with checkpoint `./cdc/o.ckpt`; its path, config and export.

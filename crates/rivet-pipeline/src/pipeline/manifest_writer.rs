@@ -581,16 +581,10 @@ pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -
     )
 }
 
-/// The line a run records when its delivery is whole but for `_SUCCESS`; [`is_unmarked_record`] reads it back.
+/// The line a run records when its delivery is whole but for `_SUCCESS`; an empty `why` is the lead it is found by.
 pub(crate) fn unmarked_record(why: &str) -> String {
     let code = crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id;
     format!("[{code}] {}", crate::redact::redact_secrets(why))
-}
-
-/// Whether the recorded `error` is an [`unmarked_record`].
-pub(crate) fn is_unmarked_record(error: Option<&str>) -> bool {
-    let code = crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id;
-    error.is_some_and(|e| e.starts_with(&format!("[{code}]")))
 }
 
 /// Whether `stop` is the coded stop of a delivery whose only missing piece is `_SUCCESS`.
