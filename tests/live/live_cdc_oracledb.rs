@@ -1882,6 +1882,76 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
     );
 }
 
+/// A stream whose rows were all read before its online logs were reused mines them again, delivers each row once, and names the columns it was granted.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
+    use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet_core::facade::test_stub::warn_log::{
+        captured_warnings_mentioning, install_warn_capture,
+    };
+    install_warn_capture();
+    let (oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let d = tempfile::tempdir().unwrap();
+    let s = graded("ora_reused", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    s.rig.run_ok();
+    let ckpt = d.path().join("cdc.ckpt");
+    std::fs::copy(s.rig.checkpoint(), &ckpt).unwrap();
+    for id in 1..=3 {
+        put(&s.table, id, id);
+    }
+    let name = format!("RIVET.{}", s.table);
+    let engine = rivet::engines::of(SourceType::Oracle);
+    let url = oracle_cdc_url().to_string();
+    let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
+    let granted = engine
+        .resolve_column_grants(&url, None, &[name.clone()], &Default::default(), None)
+        .unwrap();
+    opts.resolved_grants = Some(granted);
+    let cfg = CdcConfig {
+        config_dir: d.path().to_path_buf(),
+        url: url.into(),
+        checkpoint: Some(ckpt),
+        drain: DrainMode::BoundedAtOpen,
+        tls: None,
+        opts,
+    };
+    let mut stream = create_change_stream(engine, &cfg, PeekBound::Unbounded).unwrap();
+    assert_eq!(stream.retention_warnings(), Vec::<String>::new());
+    let readable = stream.readable_columns(&name).expect("the resolved grants");
+    assert_eq!(readable.columns, ["ID", "V"]);
+    let first = stream.next_change().expect("the first row").unwrap();
+    let root = oracle
+        .url()
+        .replace("rivet:rivet@", "system:rivet@")
+        .replace("/FREEPDB1", "/FREE");
+    let groups = ora_text_rows_on(&root, "SELECT TO_CHAR(group#) FROM v$log").len();
+    for _ in 0..groups {
+        ora_exec_on(&root, "ALTER SYSTEM SWITCH LOGFILE");
+    }
+    let mut seen = vec![format!("{:?}", first.after)];
+    while let Some(change) = stream.next_change() {
+        seen.push(format!("{:?}", change.unwrap().after));
+    }
+    assert_eq!(seen.len(), 3, "each row once: {seen:?}");
+    assert_eq!(
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3,
+        "{seen:?}"
+    );
+    let said = captured_warnings_mentioning("was reused while LogMiner read");
+    assert!(
+        !said.is_empty() && said.iter().all(|l| l.contains("re-planning the redo logs")),
+        "the reused logs were not mined again: {said:?}"
+    );
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "ID",
+        3,
+        "a run from the same checkpoint delivers the same rows",
+    );
+}
+
 type StampCells = std::collections::BTreeMap<String, String>;
 
 /// What the batch export and the CDC snapshot and change stream of one table of temporal columns deliver under one declaration.

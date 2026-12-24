@@ -239,4 +239,11 @@ mod load_probe_tests {
                 .is_none()
         );
     }
+
+    /// Oracle names no column in a denial, so none is taken from the text.
+    #[test]
+    fn a_denial_names_no_column() {
+        let denied = test_anyhow!("oracle: ORA-01031: insufficient privileges on \"T\".\"C\"");
+        assert_eq!(OracleEngine.column_denied_by_server(&denied), None);
+    }
 }

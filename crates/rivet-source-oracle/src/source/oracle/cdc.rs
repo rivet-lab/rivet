@@ -668,14 +668,19 @@ fn container(conn: &Connection) -> Result<(String, String, String)> {
     )?;
     let r = r.into_iter().next().unwrap_or_default();
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
-    match cell(0).as_str() {
-        "0" => Ok((cell(0), String::new(), String::new())),
+    named_container(cell(0), cell(1), cell(2))
+}
+
+/// What [`container`] answers for the session's `CON_ID`, `CON_NAME` and `CON_DBID`; the root itself is refused.
+fn named_container(id: String, name: String, dbid: String) -> Result<(String, String, String)> {
+    match id.as_str() {
+        "0" => Ok((id, String::new(), String::new())),
         "1" => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "oracle cdc: the URL connects to CDB$ROOT — point it at the pluggable database \
              that holds the tables (its service name); rivet switches to the root to mine"
         ),
-        _ => Ok((cell(0), cell(1), cell(2))),
+        _ => Ok((id, name, dbid)),
     }
 }
 
@@ -1012,11 +1017,15 @@ fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String
 
 /// The SCN the current incarnation of the connected PDB was opened at; `None` without the grant.
 fn pdb_incarnation(conn: &Connection) -> Result<Option<String>> {
-    let read = scalar(
+    none_when_denied(scalar(
         conn,
         "SELECT TO_CHAR(MAX(end_resetlogs_scn)) FROM v$pdb_incarnation \
           WHERE status = 'CURRENT' AND con_id = SYS_CONTEXT('USERENV','CON_ID')",
-    );
+    ))
+}
+
+/// `read`, with a view the account may not read as `None`; any other failure stays one.
+fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
     match read {
         Err(e) if super::privilege_denied(&format!("{e:#}")) => Ok(None),
         other => other,
@@ -1044,23 +1053,7 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
     )?;
     let r = r.into_iter().next().unwrap_or_default();
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
-    if cell(3) != "ARCHIVELOG" {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "oracle cdc: the database runs in {} mode; LogMiner capture needs ARCHIVELOG so redo \
-         survives a log switch. As SYSDBA: SHUTDOWN IMMEDIATE; STARTUP MOUNT; ALTER DATABASE \
-         ARCHIVELOG; ALTER DATABASE OPEN;",
-            cell(3)
-        )
-    }
-    if cell(4) != "YES" && cell(4) != "IMPLICIT" {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "oracle cdc: minimal supplemental logging is off, so LogMiner cannot decode DML. As a \
-         DBA in CDB$ROOT: ALTER DATABASE ADD SUPPLEMENTAL LOG DATA; (redo written before it \
-         stays undecodable)"
-        )
-    }
+    refuse_unminable_database(&cell(3), &cell(4))?;
     Ok(OraIdentity {
         dbid: cell(0),
         db_unique_name: cell(1),
@@ -1069,6 +1062,28 @@ fn root_identity(conn: &Connection, con_name: String, con_dbid: String) -> Resul
         con_dbid,
         pdb_incarnation: incarnation,
     })
+}
+
+/// Refuse a database LogMiner cannot capture from: not in ARCHIVELOG mode, or without minimal supplemental logging.
+fn refuse_unminable_database(log_mode: &str, supplemental: &str) -> Result<()> {
+    if log_mode != "ARCHIVELOG" {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "oracle cdc: the database runs in {} mode; LogMiner capture needs ARCHIVELOG so redo \
+         survives a log switch. As SYSDBA: SHUTDOWN IMMEDIATE; STARTUP MOUNT; ALTER DATABASE \
+         ARCHIVELOG; ALTER DATABASE OPEN;",
+            log_mode
+        )
+    }
+    if supplemental != "YES" && supplemental != "IMPLICIT" {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "oracle cdc: minimal supplemental logging is off, so LogMiner cannot decode DML. As a \
+         DBA in CDB$ROOT: ALTER DATABASE ADD SUPPLEMENTAL LOG DATA; (redo written before it \
+         stays undecodable)"
+        )
+    }
+    Ok(())
 }
 
 /// The oldest open transaction's start SCN (or the current SCN), read in the capture's OWN container.
@@ -1336,6 +1351,11 @@ enum Mine {
     Truncate(String),
 }
 
+/// Whether LogMiner says it could not decode a row: by its operation, or by a non-zero status alone.
+fn not_decoded(operation: &str, status: &str) -> bool {
+    operation == "UNSUPPORTED" || status != "0"
+}
+
 /// The row change an operation name stands for, or `None` for a name this reader does not know.
 fn row_operation(name: &str) -> Option<ChangeOp> {
     Some(match name {
@@ -1538,7 +1558,7 @@ impl OracleChangeStream {
             )));
         }
         let status = text(6)?.unwrap_or_default();
-        if op == "UNSUPPORTED" || status != "0" {
+        if not_decoded(&op, &status) {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_UNDECODABLE,
                 "oracle cdc: LogMiner cannot decode a change to `{owner}.{table}` ({op}, status \
@@ -3202,6 +3222,59 @@ mod error_code_tests {
 mod engine_interface_tests {
     use crate::source::cdc::*;
     use crate::source::oracle::OracleEngine;
+
+    fn code_of(e: &anyhow::Error) -> Option<&'static str> {
+        crate::error::error_code(e)
+    }
+
+    /// A pluggable database is named, a database without containers is not, and the root is refused.
+    #[test]
+    fn the_root_is_refused_and_a_database_without_containers_has_no_name() {
+        let of = |id: &str| super::named_container(id.into(), "PDB".into(), "77".into());
+        let named = |id: &str, name: &str, dbid: &str| (id.into(), name.into(), dbid.into());
+        assert_eq!(of("3").unwrap(), named("3", "PDB", "77"));
+        assert_eq!(of("0").unwrap(), named("0", "", ""));
+        let root = of("1").expect_err("the root holds no captured table");
+        assert_eq!(code_of(&root), Some("RIVET_SOURCE_CDC_PREREQUISITE"));
+    }
+
+    /// Only a denied view means "no incarnation"; a read that failed is not taken for one.
+    #[test]
+    fn an_incarnation_is_absent_only_when_its_view_is_denied() {
+        let read = |e: anyhow::Error| super::none_when_denied(Err(e));
+        assert_eq!(
+            super::none_when_denied(Ok(Some("7".into()))).unwrap(),
+            Some("7".into())
+        );
+        let denied = read(test_anyhow!("oracle: ORA-01031: insufficient privileges"));
+        assert_eq!(denied.unwrap(), None);
+        assert!(read(test_anyhow!("oracle: ORA-03113: end-of-file")).is_err());
+    }
+
+    /// LogMiner needs ARCHIVELOG and minimal supplemental logging, which `ALL COLUMNS` logging implies.
+    #[test]
+    fn a_database_logminer_cannot_read_is_refused() {
+        let vet = super::refuse_unminable_database;
+        vet("ARCHIVELOG", "YES").unwrap();
+        vet("ARCHIVELOG", "IMPLICIT").unwrap();
+        for (mode, supplemental, said) in [
+            ("NOARCHIVELOG", "YES", "runs in NOARCHIVELOG mode"),
+            ("ARCHIVELOG", "NO", "minimal supplemental logging is off"),
+        ] {
+            let err = vet(mode, supplemental).expect_err(said);
+            assert_eq!(code_of(&err), Some("RIVET_SOURCE_CDC_PREREQUISITE"));
+            assert!(format!("{err:#}").contains(said), "{err:#}");
+        }
+    }
+
+    /// Either sign alone, the operation or the status, means the row was not decoded.
+    #[test]
+    fn a_row_is_undecoded_by_its_operation_or_by_its_status() {
+        let not = super::not_decoded;
+        assert!(!not("INSERT", "0"));
+        assert!(not("UNSUPPORTED", "0"));
+        assert!(not("INSERT", "2"));
+    }
 
     #[test]
     fn each_read_before_the_first_write_names_the_refused_port() {

@@ -914,7 +914,8 @@ fn oracle_class_census_is_pinned() {
 // 2026-11-18: +6 independent (#712) - the PostgreSQL column-grants cells read the slot back through `confirmed_flush_lsn`.
 // 126 -> 129 (2026-11-25): the PostgreSQL CDC text-declaration cells compare the delivered ids and strings with the row count and the `v::text` a second client reads (`query_one`).
 // 129 -> 135 (2026-12-24): the Oracle CDC cells for a no-op UPDATE, unflushed commits, a PDB rewind and a NUMBER infinity read the parts with DuckDB; two Oracle BigQuery load cells read the warehouse with `bq`.
-const PIN_INDEPENDENT: usize = 136; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 136 -> 137 (2026-12-24): the Oracle cell whose logs are reused under an open stream reads the parts with DuckDB.
+const PIN_INDEPENDENT: usize = 137; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

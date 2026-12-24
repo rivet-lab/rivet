@@ -398,11 +398,53 @@ fn a_source_answers_every_method_mssql() {
     conforms(SqlEngine::Mssql);
 }
 
+/// Oracle's scalars that are no NUMBER or text, its missing replication slots, and a table LogMiner cannot stream.
+#[cfg(feature = "oracle")]
+fn oracle_answers_its_own_way() {
+    let mut source =
+        rivet::engines::connect(SourceType::Oracle, SqlEngine::Oracle.url(), None, None)
+            .expect("connect");
+    let mut scalar = |of: &str| {
+        source
+            .query_scalar(&format!("SELECT {of} FROM dual"))
+            .unwrap_or_else(|e| panic!("{of}: {e:#}"))
+    };
+    assert_eq!(
+        scalar("CAST(1.5 AS BINARY_FLOAT)").as_deref(),
+        Some("1.5"),
+        "a BINARY_FLOAT"
+    );
+    assert_eq!(
+        scalar("CAST(-0.25 AS BINARY_DOUBLE)").as_deref(),
+        Some("-0.25"),
+        "a BINARY_DOUBLE"
+    );
+    assert_eq!(scalar("TRUE").as_deref(), Some("true"), "a BOOLEAN");
+    let slot = source
+        .replication_slot_exists("s")
+        .expect_err("Oracle has no replication slot");
+    assert_eq!(
+        rivet_core::facade::error::error_code(&slot),
+        Some("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED"),
+        "{slot:#}"
+    );
+    let (plain, _plain) = SqlEngine::Oracle.create("conf_flat", "id INT PRIMARY KEY");
+    let (lob, _lob) = SqlEngine::Oracle.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
+    source
+        .refuse_unstreamable(&plain)
+        .expect("a flat table streams");
+    let refused = source
+        .refuse_unstreamable(&lob)
+        .expect_err("LogMiner does not give a CLOB");
+    assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
+}
+
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires the oracle service"]
 fn a_source_answers_every_method_oracle() {
     conforms(SqlEngine::Oracle);
+    oracle_answers_its_own_way();
     super::live_keyset_parallel::assert_oracle_scalar_within_obeys_its_budget();
 }
 
