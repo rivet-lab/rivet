@@ -212,6 +212,13 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     );
 }
 
+/// `rig`, whose key is declared as microsecond `timestamp`, run without the default oracle.
+fn in_microseconds(rig: Rig) -> Rig {
+    rig.no_oracle(
+        "the declared microsecond landing drops what the source's key holds below a microsecond, which the oracle reads the source at",
+    )
+}
+
 /// An MSSQL CDC export keyed on a `datetime2(7)` column lands at nanoseconds and is admitted by `check` and `load`; declared as microsecond `timestamp`, `check` refuses it by the code `load` refuses it by, and the load refuses twice.
 fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, declared: bool) {
     let Some(mut w) = Warehouse::of(kind, "kadmc") else {
@@ -223,9 +230,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         |rig, _| {
             let rig = w.shape(rig.cdc("initial: snapshot"), "dev, ts");
             if declared {
-                rig.export_line("columns: { ts: timestamp }").no_oracle(
-                    "the declared microsecond landing differs from the datetime2(7) source below a microsecond, which the oracle reads the source at",
-                )
+                in_microseconds(rig.export_line("columns: { ts: timestamp }"))
             } else {
                 rig
             }
@@ -279,9 +284,7 @@ fn oracle_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind) {
                     .shape(rig.cdc("initial: snapshot"), "DEV, TS")
                     .export_line(&format!("columns: {{ TS: {declared} }}"));
                 match inexact {
-                    true => rig.no_oracle(
-                        "the declared microsecond landing differs from the TIMESTAMP(9) source below a microsecond, which the oracle reads the source at",
-                    ),
+                    true => in_microseconds(rig),
                     false => rig,
                 }
             },
