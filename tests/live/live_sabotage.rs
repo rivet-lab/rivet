@@ -637,6 +637,11 @@ fn continued_after_with(
 
 /// Sorted ids of the parts the success manifests of `rig`'s destination declare: the cell's own read of what a recovered run delivered, beside the default oracle's.
 fn declared_ids(rig: &Rig) -> Vec<i64> {
+    declared_keys(rig, "id")
+}
+
+/// [`declared_ids`] of the integer column `key`, whatever case and Parquet type it has.
+fn declared_keys(rig: &Rig, key: &str) -> Vec<i64> {
     let mut ids: Vec<i64> = rig
         .read_declared_parts()
         .iter()
@@ -645,13 +650,14 @@ fn declared_ids(rig: &Rig) -> Vec<i64> {
             let i = schema
                 .fields()
                 .iter()
-                .position(|f| f.name().eq_ignore_ascii_case("id"))
-                .expect("an id column");
-            let col = b.column(i).clone();
+                .position(|f| f.name().eq_ignore_ascii_case(key))
+                .expect("the key column");
+            let col = arrow::compute::cast(b.column(i), &arrow::datatypes::DataType::Int64)
+                .expect("an integer key");
             let col = col
                 .as_any()
                 .downcast_ref::<arrow::array::Int64Array>()
-                .expect("a 64-bit id");
+                .expect("a 64-bit key");
             col.values().to_vec()
         })
         .collect();
@@ -1747,6 +1753,17 @@ enum ConfigEdit {
     DestinationPath,
     Format,
     Compression,
+    Tuning,
+}
+
+impl ConfigEdit {
+    /// The source rows added before the edited run of an incremental export, and the fewest parts that run writes for them.
+    fn grows(self) -> (i64, usize) {
+        match self {
+            ConfigEdit::Tuning => (60, 2),
+            ConfigEdit::DestinationPath | ConfigEdit::Format | ConfigEdit::Compression => (3, 1),
+        }
+    }
 }
 
 /// `rig` after `edit`; a moved destination is `fresh`.
@@ -1755,6 +1772,9 @@ fn edited(rig: Rig, edit: ConfigEdit, fresh: &std::path::Path) -> Rig {
         ConfigEdit::DestinationPath => rig.dest_path(fresh.to_path_buf()),
         ConfigEdit::Format => rig.with_format("csv"),
         ConfigEdit::Compression => rig.export_line("compression: gzip"),
+        ConfigEdit::Tuning => rig
+            .export_line("tuning: { batch_size: 2 }")
+            .export_line("max_file_size: 1KB"),
     }
 }
 
@@ -1776,14 +1796,37 @@ fn delivers_whole(rig: &Rig, edit: ConfigEdit, rows: i64) {
     ok(rig.cli(&["validate"]));
 }
 
-/// An incremental export that ran once, then another `compression` and three more source rows: the run continues.
-fn edited_incremental(engine: SqlEngine) {
+/// An incremental export that ran once, then `edit` and more source rows: the run continues, in as many parts as the edit asks for.
+fn edited_incremental(engine: SqlEngine, edit: ConfigEdit) {
     let (table, _guard) = seeded(engine, "sab_edit");
     let rig = Shape::Incremental.staged(engine, engine.rig(&table));
     rig.run_ok();
-    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
-    let rig = rig.export_line("compression: gzip");
-    delivers_whole(&rig, ConfigEdit::Compression, N + 3);
+    let before = files_with_extension(&rig.out_dir(), "parquet").len();
+    let (rows, parts) = edit.grows();
+    engine.insert(&table, N + 1..=N + rows, 170, Some(10));
+    let fresh = tempfile::tempdir().unwrap();
+    let rig = edited(rig, edit, fresh.path());
+    delivers_whole(&rig, edit, N + rows);
+    let wrote = files_with_extension(&rig.out_dir(), "parquet").len() - before;
+    assert!(
+        wrote >= parts,
+        "after {edit:?} was edited the run wrote {wrote} part(s) for {rows} rows, at least {parts} expected"
+    );
+}
+
+/// A full export that ran once, then another destination path: the next run is a full pass delivered there.
+fn edited_full(kind: SourceType) {
+    let seeded = seeded_full(kind, N);
+    seeded.rig.run_ok();
+    let fresh = tempfile::tempdir().unwrap();
+    let rig = seeded.rig.dest_path(fresh.path().to_path_buf());
+    let how = rig.delivers_or_refuses(RERUN, &[]);
+    assert!(
+        how == Survived::Delivered,
+        "after the destination path was edited `rivet run` did not deliver the source: {how:?}"
+    );
+    assert_eq!(declared_keys(&rig, seeded.key), (1..=N).collect::<Vec<_>>());
+    ok(rig.cli(&["validate"]));
 }
 
 /// An unfinished range-checkpoint run, then `edit` (a moved destination): the run delivers the source.
@@ -1807,7 +1850,7 @@ fn walks_out_of_a_cursor_destination_mismatch(
             "restore the destination and format the export had to continue",
             "empty that location first if the full pass lands in it too",
         ),
-        ConfigEdit::DestinationPath | ConfigEdit::Compression => (
+        ConfigEdit::DestinationPath | ConfigEdit::Compression | ConfigEdit::Tuning => (
             "restore the destination and format the export had to continue",
             "starts over with a full pass delivered to",
         ),
@@ -3836,7 +3879,18 @@ fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(kind: Sour
 /// The sabotage row `edit_compression_incremental` on the source `kind`.
 fn an_incremental_export_whose_compression_is_edited_delivers_the_source(kind: SourceType) {
     let engine = sql(kind);
-    edited_incremental(engine);
+    edited_incremental(engine, ConfigEdit::Compression);
+}
+
+/// The sabotage row `edit_tuning_incremental` on the source `kind`.
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source(kind: SourceType) {
+    let engine = sql(kind);
+    edited_incremental(engine, ConfigEdit::Tuning);
+}
+
+/// The sabotage row `edit_destination_path_full` on the source `kind`.
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source(kind: SourceType) {
+    edited_full(kind);
 }
 
 /// The sabotage row `edit_destination_path_cursor_stored_before_destinations_were_recorded` on the source `kind`.
@@ -7064,6 +7118,71 @@ fn an_incremental_export_whose_compression_is_edited_delivers_the_source_mssql()
 fn an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_incremental_export_whose_compression_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_export_whose_tuning_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_export_whose_tuning_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mongo)
 }
 
 #[test]

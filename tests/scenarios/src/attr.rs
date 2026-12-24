@@ -6489,6 +6489,30 @@ define_scenarios! {
             stem: "source_url_without_its_default_port_continues",
         }),
     };
+    TransitionIncrementalSourceCredentialsChanged => {
+        matrix: ModeTransition,
+        id: "incremental_source_credentials_changed",
+        what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_credentials_changed",
+            stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionIncrementalSourceUrlMovedBetweenSlots => {
+        matrix: ModeTransition,
+        id: "incremental_source_url_moved_between_slots",
+        what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_url_moved_between_slots",
+            stem: "incremental_source_url_moved_between_slots",
+        }),
+    };
     TransitionIncrementalQueryFilterEdited => {
         matrix: ModeTransition,
         id: "incremental_query_filter_edited",
@@ -6563,7 +6587,7 @@ define_scenarios! {
         what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
-        body: Body::OpenSource("no cell changes the login yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
+        body: Body::OpenSource("no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
@@ -8396,6 +8420,22 @@ define_scenarios! {
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_compression_is_edited_delivers_the_source", stem: "an_incremental_export_whose_compression_is_edited_delivers_the_source" }),
+    };
+    SabotageEditTuningIncremental => {
+        matrix: Sabotage,
+        id: "edit_tuning_incremental",
+        what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_tuning_is_edited_delivers_the_source", stem: "an_incremental_export_whose_tuning_is_edited_delivers_the_source" }),
+    };
+    SabotageEditDestinationPathFull => {
+        matrix: Sabotage,
+        id: "edit_destination_path_full",
+        what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_export_whose_destination_path_is_edited_delivers_the_source", stem: "a_full_export_whose_destination_path_is_edited_delivers_the_source" }),
     };
     SabotageEditDestinationStore => {
         matrix: Sabotage,
