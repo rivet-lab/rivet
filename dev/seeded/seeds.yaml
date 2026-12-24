@@ -8917,6 +8917,24 @@ seeds:
         na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
         na: "PostgreSQL's text of a far year is the seam; this engine's dates end at year 9999, and an Oracle year before 1 is read from its signed form"
+  - name: pg-cdc-vector-refused
+    class: "a type the batch export delivers as a list stops the change stream, whose text of it is not an array literal"
+    history: "2026-12-24 the boundary-value run of the type matrix, on main 746411b9: an int2vector or oidvector column stopped a PostgreSQL stream with RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) while `check` passed and the batch export delivered the list"
+    scope: source
+    switch: pg-cdc-vector-refused
+    engines:
+      postgres:
+        cells:
+          - a_stream_value_is_the_batch_value_postgres
+          - "lib:a_vector_is_a_list_of_its_integers"
+      mysql:
+        na: "this engine has no catalog vector type"
+      mssql:
+        na: "this engine has no catalog vector type"
+      mongo:
+        na: "this engine has no catalog vector type"
+      oracle:
+        na: "this engine has no catalog vector type"
   - name: pg-infinite-interval-printed-as-a-duration
     class: "a PostgreSQL 17 infinite interval is delivered by the batch export as the largest finite duration where the change stream delivers `infinity`"
     history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: found by code reading of the interval renderers of the batch export and the stream"
