@@ -156,7 +156,7 @@ pub fn project_table_read(
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
-    probe: Option<&mut dyn crate::source::Source>,
+    mut probe: Option<&mut dyn crate::source::Source>,
     engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
@@ -175,7 +175,6 @@ pub fn build_plan_on(
             export.name
         );
     }
-    let mut probe = probe;
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
@@ -293,6 +292,7 @@ pub fn build_plan_on(
         nulled_cells: Default::default(),
         single_pass_of,
         collection_incarnation: None,
+        found_tables: Vec::new(),
         partition_rollover: partition_rollover_of(config, export),
         source_table: export
             .snapshot_label
