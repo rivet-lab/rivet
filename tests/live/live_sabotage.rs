@@ -2083,7 +2083,17 @@ struct Continuing {
     rig: Rig,
     url: String,
     grow: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
+    /// Deletes the rows of these ids.
+    cut: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
     _guard: Box<dyn std::any::Any>,
+}
+
+/// Delete the rows of `ids` from `table`.
+fn cut(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>) {
+    let (lo, hi) = ids.into_inner();
+    engine.exec(&format!(
+        "DELETE FROM {table} WHERE id BETWEEN {lo} AND {hi}"
+    ));
 }
 
 /// [`Continuing`] of the source `kind` under `tag`.
@@ -2091,7 +2101,9 @@ fn continuing(kind: SourceType, tag: &str) -> Continuing {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (table, guard) = seeded(engine, tag);
+            let from = table.clone();
             Continuing {
+                cut: Box::new(move |ids| cut(engine, &from, ids)),
                 rig: Shape::Incremental.staged(engine, engine.rig(&table)),
                 url: engine.url().to_string(),
                 grow: Box::new(move |ids| engine.insert(&table, ids, 170, Some(10))),
@@ -2108,7 +2120,9 @@ fn continuing(kind: SourceType, tag: &str) -> Continuing {
             let mongo = MongoTest::connect(MONGO_PORT, &db);
             mongo.seed_int_id("t", N);
             let url = MongoTest::url(MONGO_PORT, &db);
+            let same = MongoTest::connect(MONGO_PORT, &db);
             Continuing {
+                cut: Box::new(move |ids| ids.for_each(|id| same.delete_one("t", id))),
                 rig: Rig::mongo_batch("t")
                     .source_url(&url)
                     .mongo("page_size: 4, resume: true"),
@@ -2189,6 +2203,100 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     let (_forward, url) = respelled_source(&source.url);
     let mut rig = source.rig.source_url(&url);
     walks_out_of_a_respelled_source(&mut rig);
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_CURSOR_PAST_SOURCE, then walk out: `state reset` over an emptied destination and the export under another name and destination deliver the source whole, and `state reset-chunks` leaves the refusal.
+fn walks_out_of_a_refilled_source(rig: &mut Rig) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                &format!("`rivet state reset -c <config> --export {export}` starts over"),
+                Then::DeliversTheSource,
+                |r| {
+                    state(r, "reset", &export);
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give the export another name, a destination",
+                Then::DeliversTheSource,
+                |r| {
+                    r.rebuilt(|r| {
+                        r.export_named(&format!("{export}_v2"))
+                            .dest_path(fresh.path().to_path_buf())
+                    })
+                },
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, the sibling of the command the text names",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// The rows the parts of `rig` hold.
+fn rows_delivered(rig: &Rig) -> usize {
+    let parts = read_all_parts(rig.out_dir());
+    parts.iter().map(|batch| batch.num_rows()).sum()
+}
+
+/// RIVET_STATE_CURSOR_PAST_SOURCE: an export that ran twice, the second time over an unchanged source, then its three newest rows deleted: refused, and `state accept` moves the cursor back so that rows added after the newest one left are delivered; with every row gone `state accept` is refused too. The same on a SQL engine for `keyset_incremental`.
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceType) {
+    let source = continuing(kind, "sab_refill");
+    let mut rig = source.rig;
+    rig.run_ok();
+    rig.run_ok();
+    (source.cut)(N - 2..=N);
+    walks_out_of_a_refilled_source(&mut rig);
+    accepts_the_newest_row_left(&rig, &*source.grow, &*source.cut);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_refill_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    rig.run_ok();
+    cut(engine, &table, N - 2..=N);
+    accepts_the_newest_row_left(
+        &rig,
+        &|ids| engine.insert(&table, ids, 170, Some(10)),
+        &|ids| cut(engine, &table, ids),
+    );
+}
+
+/// The way back of a `rig` whose three newest source rows are gone: `state accept`, a quiet run, and the ids used again delivered once more; an emptied source is refused by the run and by `state accept`.
+fn accepts_the_newest_row_left(
+    rig: &Rig,
+    grow: &dyn Fn(std::ops::RangeInclusive<i64>),
+    cut: &dyn Fn(std::ops::RangeInclusive<i64>),
+) {
+    let refused = Refused::by_code("RIVET_STATE_CURSOR_PAST_SOURCE", 5);
+    let before = rows_delivered(rig);
+    assert_refused(&rig.run(), refused);
+    state(rig, "accept", rig.export_name());
+    rig.run_ok();
+    assert_eq!(rows_delivered(rig), before, "nothing below the cursor");
+    grow(N - 2..=N + 1);
+    rig.run_ok();
+    assert_eq!(
+        rows_delivered(rig),
+        before + 4,
+        "the rows after the newest one left"
+    );
+    cut(1..=N + 1);
+    assert_refused(&rig.run(), refused);
+    let accept = rig.cli_env(&["state", "accept", "--export", rig.export_name()], &[]);
+    assert_refused(&accept, refused);
 }
 
 /// RIVET_STATE_CURSOR_DESTINATION_MISMATCH across stores: an incremental export that delivered to a local directory, then its destination is an S3 bucket; `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket.
@@ -4912,6 +5020,42 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
         SourceType::Mongo,
     )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]

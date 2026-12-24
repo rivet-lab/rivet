@@ -183,6 +183,10 @@ fn past_source_error(plan: &ResolvedRunPlan, was: &Behind) -> anyhow::Error {
         |table| format!("its table `{table}`"),
     );
     let (holds, deleted) = match &was.newest {
+        Some(newest) if plan.catalog_query.is_some() => (
+            format!("the newest row {place} holds is at `{newest}`"),
+            "The progress of a partition cannot be moved back".to_string(),
+        ),
         Some(newest) => (
             format!("the newest row {place} holds is at `{newest}`"),
             format!(
@@ -245,9 +249,23 @@ pub(super) fn accept_the_newest_row(
     if cursor_plan(plan).is_none() {
         return Ok(None);
     }
+    accepted_newest_row(
+        state,
+        plan,
+        key,
+        engines.create_source(&plan.source)?.as_mut(),
+    )
+}
+
+/// [`accept_the_newest_row`] on the connection `src`.
+fn accepted_newest_row(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    key: &ProgressKey,
+    src: &mut dyn Source,
+) -> Result<Option<String>> {
     let stored = state.get(&key.export_name, &key.source)?;
-    let mut src = engines.create_source(&plan.source)?;
-    let Some(was) = behind(src.as_mut(), plan, &stored)? else {
+    let Some(was) = behind(src, plan, &stored)? else {
         return Ok(None);
     };
     let Some(newest) = &was.newest else {
@@ -259,4 +277,208 @@ pub(super) fn accept_the_newest_row(
          by `rivet state accept`; the rows up to it are not delivered",
         was.stored
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::catalog::scripted::ScriptedSource;
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    const TABLE: &str = "SELECT * FROM orders";
+    const FILTERED: &str = "SELECT * FROM orders WHERE open = 1";
+    const JOINED: &str = "SELECT a.* FROM orders a JOIN items b ON a.id = b.id";
+
+    fn plan(query: &str) -> ResolvedRunPlan {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.export_name = "orders".into();
+        plan.base_query = query.into();
+        plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+            primary_column: "id".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        });
+        plan
+    }
+
+    /// A source whose export's own query reads the ids `own` and whose table holds the ids `whole`; `None` when the table has no such column.
+    fn source(own: &'static [i64], whole: Option<&'static [i64]>) -> ScriptedSource {
+        ScriptedSource::default().export_with(move |request, sink| {
+            let ids = if request.query.starts_with("SELECT \"id\" FROM") {
+                whole.ok_or_else(|| anyhow::anyhow!("no such column"))?
+            } else {
+                own
+            };
+            let newest = ids.iter().copied().max();
+            let found = match request.edge.expect("only edges are read") {
+                CursorEdge::Newest => {
+                    assert!(request.cursor.is_none(), "the newest row has no floor");
+                    newest
+                }
+                CursorEdge::AtOrPastCursor => {
+                    let stored = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
+                    let stored: i64 = stored.expect("a stored cursor").parse()?;
+                    newest.filter(|id| *id >= stored)
+                }
+            };
+            let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+            sink.on_schema(schema.clone())?;
+            if let Some(id) = found {
+                let ids = Arc::new(Int64Array::from(vec![id]));
+                sink.on_batch(&RecordBatch::try_new(schema, vec![ids])?)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn stored(at: Option<&str>) -> CursorState {
+        CursorState {
+            export_name: "orders".into(),
+            last_cursor_value: at.map(str::to_string),
+            last_run_at: None,
+            cursor_column: Some("id".into()),
+        }
+    }
+
+    /// The refusal over `source` at cursor 10, checked for its code and exit; `None` when the run goes on.
+    fn said(plan: &ResolvedRunPlan, mut source: ScriptedSource) -> Option<String> {
+        let is = behind(&mut source, plan, &stored(Some("10"))).unwrap();
+        let e = refuse_when_behind(plan, is).err()?;
+        assert_eq!(
+            crate::error::error_code(&e),
+            Some("RIVET_STATE_CURSOR_PAST_SOURCE")
+        );
+        assert_eq!(crate::error::classify_exit(&e), 5);
+        Some(format!("{e:#}"))
+    }
+
+    /// A row at the cursor or past it lets the run end up to date; none refuses it, with the newest row and the way on that fits.
+    #[test]
+    fn a_source_with_no_row_at_or_past_the_cursor_is_refused() {
+        let table = plan(TABLE);
+        assert_eq!(said(&table, source(&[1, 10], None)), None, "at the cursor");
+        assert_eq!(said(&table, source(&[1, 11], None)), None, "past it");
+        let below = said(&table, source(&[1, 6], None)).expect("refilled below");
+        assert!(
+            below.contains("its table `orders` holds is at `6`")
+                && below.contains("moves the cursor back to `6`")
+                && below.contains("REPLACES the rows in the warehouse"),
+            "{below}"
+        );
+        let empty = said(&table, source(&[], None)).expect("emptied");
+        assert!(
+            empty.contains("its table `orders` holds no row") && !empty.contains("state accept"),
+            "{empty}"
+        );
+        let mut partition = plan(TABLE);
+        partition.catalog_query = Some(TABLE.into());
+        let part = said(&partition, source(&[6], None)).expect("a partition");
+        assert!(
+            part.contains("at `6`") && !part.contains("state accept"),
+            "{part}"
+        );
+    }
+
+    /// A filter that hides the newest row is not a refill: the whole table is asked, and where it cannot be only an older row of the query itself refuses.
+    #[test]
+    fn a_row_a_filter_hides_is_not_a_missing_one() {
+        let filtered = plan(FILTERED);
+        assert_eq!(said(&filtered, source(&[1], Some(&[1, 10]))), None);
+        assert_eq!(said(&filtered, source(&[], Some(&[10]))), None);
+        let gone = said(&filtered, source(&[], Some(&[7]))).expect("gone from the table");
+        assert!(
+            gone.contains("its table `orders` holds is at `7`"),
+            "{gone}"
+        );
+        assert!(said(&filtered, source(&[], Some(&[]))).is_some(), "emptied");
+        for query in [FILTERED, JOINED] {
+            let unknown = plan(query);
+            assert_eq!(said(&unknown, source(&[], None)), None, "{query}");
+            let older = said(&unknown, source(&[3], None)).expect(query);
+            assert!(older.contains("its query holds is at `3`"), "{older}");
+        }
+    }
+
+    /// Nothing is asked of a source by an export that continues from no cursor.
+    #[test]
+    fn an_export_without_a_stored_cursor_is_not_asked() {
+        let mut nothing = ScriptedSource::default();
+        let first = behind(&mut nothing, &plan(TABLE), &stored(None)).unwrap();
+        assert!(first.is_none(), "a first run");
+        let mut full = plan(TABLE);
+        full.strategy = ExtractionStrategy::Snapshot;
+        let is = behind(&mut nothing, &full, &stored(Some("10"))).unwrap();
+        assert!(is.is_none(), "a full export");
+        let state = StateStore::open_in_memory().unwrap();
+        assert!(refuse_progress_past_the_source(&state, &full, &mut nothing).is_ok());
+        for (incremental, asked) in [(true, true), (false, false)] {
+            full.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+                key_column: "id".into(),
+                chunk_size: 10,
+                checkpoint: true,
+                incremental,
+                parallel: 0,
+                key_rest: Vec::new(),
+            });
+            assert_eq!(cursor_plan(&full).is_some(), asked);
+        }
+    }
+
+    /// `check` and `plan` read the cursor from the state and refuse as the run does.
+    #[test]
+    fn a_command_refuses_the_progress_the_state_holds() {
+        let (state, plan) = (StateStore::open_in_memory().unwrap(), plan(TABLE));
+        let ask = |ids| refuse_progress_past_the_source(&state, &plan, &mut source(ids, None));
+        assert!(ask(&[6]).is_ok(), "no progress yet");
+        let key = plan.progress_key();
+        state.update_with_column(&key, "10").unwrap();
+        assert!(ask(&[10]).is_ok());
+        assert!(ask(&[6]).is_err());
+    }
+
+    /// `state accept` stores the newest row left, once, and nothing over an empty source.
+    #[test]
+    fn accept_moves_the_cursor_back_to_the_newest_row() {
+        let (state, plan) = (StateStore::open_in_memory().unwrap(), plan(TABLE));
+        let key = plan.progress_key();
+        state.update_with_column(&key, "10").unwrap();
+        let at = || {
+            state
+                .get(&key.export_name, &key.source)
+                .unwrap()
+                .last_cursor_value
+        };
+        let accept = |ids| accepted_newest_row(&state, &plan, &key, &mut source(ids, None));
+        assert!(accept(&[]).is_err());
+        assert!(accept(&[10]).unwrap().is_none());
+        assert_eq!(at().as_deref(), Some("10"), "nothing changed");
+        let done = accept(&[6]).unwrap().expect("moved back");
+        assert!(
+            done.contains("cursor `10`") && done.contains("newest row `6`"),
+            "{done}"
+        );
+        assert_eq!(at().as_deref(), Some("6"));
+        assert!(accept(&[6]).unwrap().is_none(), "once");
+    }
+
+    /// The table of a one-table query is asked for each column the cursor walks once, under the name the query wrote.
+    #[test]
+    fn the_whole_table_is_asked_for_the_cursor_columns() {
+        let mut walks = cursor_plan(&plan(FILTERED)).unwrap();
+        walks.fallback_column = Some("made".into());
+        walks.settle = Some(crate::source::cursor_plan::SettlePlan {
+            column: Some("id".into()),
+            after_secs: 1,
+        });
+        let asked = |query| whole_table(&plan(query), &walks).map(|p| p.query);
+        assert_eq!(
+            asked("SELECT * FROM s.\"Big\" WHERE x = 1").as_deref(),
+            Some("SELECT \"id\", \"made\" FROM s.\"Big\"")
+        );
+        assert_eq!(asked(TABLE), None, "read whole already");
+        assert_eq!(asked(JOINED), None, "two tables");
+    }
 }

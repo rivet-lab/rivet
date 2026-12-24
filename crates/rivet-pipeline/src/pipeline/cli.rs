@@ -2184,13 +2184,17 @@ exports:
             "stored progress (cursor `10`) written reading `orders (from ? where spent = 1)` is \
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
-        accept_state(
+        let again = accept_state(
             crate::pipeline::TEST_ENGINES,
             &config_path,
             "orders",
             Some(&by("id")),
         )
-        .unwrap();
+        .unwrap_err();
+        assert!(
+            format!("{again:#}").contains("the test engine reads nothing"),
+            "an accept with no edit to keep asks the source for its newest row: {again:#}"
+        );
         assert_eq!(
             acceptances(&state).len(),
             1,
