@@ -53,6 +53,7 @@ use rivet::types::kind::CommonKind;
 use rivet_core::facade::types::RivetType;
 use rivet_core::facade::types::target::ExportTarget;
 use rivet_scenarios::csv::CsvPromise;
+use rivet_scenarios::runner::Seam;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -428,10 +429,9 @@ struct Scenario {
     /// The one cell of a row that varies over nothing.
     #[serde(default)]
     cell: Option<Cell>,
-    /// The row's prose. Read by guard #8, which derives the rows whose `na`
-    /// cells REST on the ADR-0028 seam from the ledger itself rather than from
-    /// a hand-kept list here.
+    /// The row's prose.
     #[serde(default)]
+    #[allow(dead_code)]
     what: Option<String>,
     /// Guarantee ids the row's body pins; `guarantee_cells` grades them against the body.
     #[serde(default)]
@@ -443,6 +443,12 @@ struct Scenario {
     /// The common kind a derived `type_*` row grades; an engine that reads no column as it is absent.
     #[serde(default)]
     reads: Option<String>,
+    /// The runners a generated runner row is about; one outside it, or carried by the row's `seam:`, is absent.
+    #[serde(default)]
+    reach: Option<String>,
+    /// The place in the code that carries a runner row for the runners with no cell.
+    #[serde(default)]
+    seam: Option<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -556,7 +562,9 @@ impl Scenario {
             .iter()
             .filter_map(|eng| match self.cells.get(eng) {
                 Some(cell) => Some((eng.as_str(), cell)),
-                None if !self.needs.is_empty() || self.unread_on(eng) => None,
+                None if !self.needs.is_empty() || self.reach.is_some() || self.unread_on(eng) => {
+                    None
+                }
                 None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
@@ -1565,13 +1573,11 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 /// Before ADR-0028 the drift gate, the Form-B harvest and the shape-drift warn
 /// were re-assembled by hand in seven commit loops, and the ledger graded each
 /// one because each could forget. They now run once, from the CommitLedger the
-/// runners feed, in `finalize_export` — so those rows say `na: shared seam` and
+/// runners feed, in `finalize_export` — so those rows say `seam: job_tail` and
 /// the honest guard for them is not more cells, it is this: that the seam has
 /// exactly one caller and no runner re-applies it.
 ///
-/// That claim was prose in three `what:` fields and nothing checked it. If a
-/// runner starts calling the seam itself, those rows quietly become lies (a
-/// per-runner application graded by an `na` cell that says there isn't one) —
+/// If a runner starts calling the seam itself, those rows quietly become lies —
 /// the runner-bypass class returning through the door the ADR closed. This turns
 /// that into a diff-time failure naming the rows that would be affected.
 ///
@@ -1589,28 +1595,19 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
          seam that no longer exists by that name passes over nothing.",
     );
 
-    // The ledger rows whose `na:` cells REST on the seam being singular, read
-    // from the ledger itself rather than hand-listed here — so a row that starts
-    // (or stops) depending on the seam is named by the message without anyone
-    // remembering to update this test.
     let matrix = load_matrix(RUNNER_MATRIX);
     let seam_rows: Vec<&str> = matrix
         .scenarios
         .iter()
-        .filter(|s| {
-            s.what
-                .as_deref()
-                .is_some_and(|w| w.contains("finalize_export"))
-        })
+        .filter(|s| s.seam.as_deref() == Some(Seam::JobTail.label()))
         .map(|s| s.id.as_str())
         .collect();
     super::nonvacuity::require_enumerated(
         seam_rows.len(),
         2,
-        "scenarios of the runner ledger that cite the finalize_export seam",
-        "Those rows are `na` BECAUSE the tail is applied once; if they no longer say so, \
-         either the ADR was reversed (then they need per-runner cells again) or the prose \
-         drifted away from the mechanism it depends on.",
+        "rows of the runner ledger that the job tail carries",
+        "Those rows have no cell on most runners BECAUSE the tail is applied once; if none \
+         names the seam, they need a cell per runner again.",
     );
 
     let callers = top_level_callers_of(TAIL_SEAM);
@@ -1639,7 +1636,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
             format!(
                 " `{caller}` is a COMMIT LOOP: this is the runner-bypass class returning — \
                  the tail re-applied per runner, which is what ADR-0028 removed and what \
-                 rows [{}] now describe as shared-seam `na` cells.",
+                 rows [{}] now leave to the seam.",
                 seam_rows.join(", ")
             )
         } else {
@@ -1650,7 +1647,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
              caller.{runner} If a second dispatcher genuinely needs the tail, add it to \
              TAIL_SEAM_CALLERS with its reason; if a runner needs a feature the seam does not \
              give it, that feature is per-runner again and rows [{}] of {RUNNER_MATRIX} need \
-             real cells instead of `na: shared seam`.",
+             real cells instead of `seam: job_tail`.",
             seam_rows.join(", ")
         );
     }
