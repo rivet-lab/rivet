@@ -1416,6 +1416,31 @@ fn run_batch_runner(
     }
 }
 
+/// Refuse a run that read no row because its source holds none at or past the stored cursor.
+fn refuse_an_empty_read_of_a_refilled_source(
+    plan: &ResolvedRunPlan,
+    progress: &ProgressClaim<'_>,
+    summary: &mut RunSummary,
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    let read_nothing = summary.total_rows == 0 && summary.manifest_parts.is_empty();
+    if !read_nothing || !plan.strategy.continues_stored_cursor() {
+        return Ok(());
+    }
+    let stored = progress.cursor()?;
+    if stored.last_cursor_value.is_none() {
+        return Ok(());
+    }
+    let held = meta
+        .get()
+        .map(|src| super::refilled::behind(src, plan, &stored));
+    let behind = match held {
+        Some(Ok(answer)) => answer,
+        _ => super::refilled::behind(meta.reopen()?, plan, &stored)?,
+    };
+    super::refilled::refuse_when_behind(plan, behind).inspect_err(|_| summary.cursor_high = None)
+}
+
 /// The refusals a run meets after its record is opened and before it reads a row, a binding question its source did not answer among them.
 fn refused_before_reading(
     plan: &ResolvedRunPlan,
@@ -1495,7 +1520,9 @@ fn execute_resolved_plan(
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
     let lease_lost = settled.lost();
-    let result = settled.into_result();
+    let result = settled.into_result().and_then(|()| {
+        refuse_an_empty_read_of_a_refilled_source(plan, &progress, &mut summary, &mut meta)
+    });
     let data_complete = result.is_ok();
     let result = match result {
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),

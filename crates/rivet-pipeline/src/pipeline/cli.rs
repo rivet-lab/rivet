@@ -457,7 +457,8 @@ pub fn accept_state(
         "accept its edited query",
     )?;
     let bound = super::incarnation::bound_to_source(engines, &plan)?;
-    let kept = match state.accept(&bound.as_ref().unwrap_or(&plan).progress_key())? {
+    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    let kept = match state.accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
                 "Export '{export_name}' holds no stored progress on this source that a run would continue from; nothing to accept."
@@ -465,10 +466,13 @@ pub fn accept_state(
             None
         }
         crate::state::Accepted::Unchanged => {
-            println!(
-                "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
-            );
-            None
+            let moved = super::refilled::accept_the_newest_row(&state, &plan, &key, engines)?;
+            if moved.is_none() {
+                println!(
+                    "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
+                );
+            }
+            moved
         }
         crate::state::Accepted::Rebound { held, was, now } => Some(format!(
             "stored progress ({held}) written reading `{was}` is kept for `{now}` by `rivet state accept`"

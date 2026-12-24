@@ -16,7 +16,7 @@ use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, TlsConfig};
 use crate::error::Result;
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::{BatchSink, ExportRequest, Source};
+use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
@@ -772,7 +772,9 @@ impl Source for MongoSource {
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
         let batch_byte_cap = mongo_batch_byte_cap(request.tuning.max_batch_memory_mb);
 
-        let page_limit = request.page_limit;
+        let page_limit = request.edge.map_or(request.page_limit, |_| Some(1));
+        let newest = request.edge == Some(CursorEdge::Newest);
+        let past = request.edge.map_or("$gt", |_| "$gte");
         let after_id: Option<Bson> =
             match request.cursor.and_then(|c| c.last_cursor_value.as_deref()) {
                 Some(token) => Some(decode_id_cursor(token)?),
@@ -794,7 +796,7 @@ impl Source for MongoSource {
                 let mut cond = Document::new();
                 match &after_id {
                     Some(id) => {
-                        cond.insert("$gt", id.clone());
+                        cond.insert(past, id.clone());
                     }
                     None => {
                         if let Some((lo, _)) = &id_range {
@@ -814,7 +816,9 @@ impl Source for MongoSource {
             let mut find = coll.find(filter);
             #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
-                find = find.sort(doc! { "_id": 1 }).limit(page as i64);
+                find = find
+                    .sort(doc! { "_id": if newest { -1 } else { 1 } })
+                    .limit(page as i64);
             }
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
