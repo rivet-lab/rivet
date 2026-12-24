@@ -686,6 +686,36 @@ pub fn no_success_note(
     })
 }
 
+/// The part URIs of `runs`, re-read right before the write that loads them.
+fn uris_to_write(
+    store: &crate::destination::gcs::GcsStore,
+    plan: &load::plan::LoadPlan,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<String>> {
+    let uris = load::reconcile::select_load_uris(store, &plan.gcs_prefix, runs, plan.mode);
+    load::before_write(uris)
+}
+
+/// The selected runs a newer whole-table run replaces: recorded as loaded, their files never read.
+fn superseded_runs(
+    plan: &load::plan::LoadPlan,
+    new: &[(String, crate::manifest::RunManifest)],
+) -> Result<Vec<String>> {
+    match plan.mode {
+        load::plan::LoadMode::Full => Ok(Vec::new()),
+        load::plan::LoadMode::Incremental => Ok(split_runs(new).superseded),
+        load::plan::LoadMode::Cdc if plan.layout.compacts() => {
+            let baseline = new
+                .iter()
+                .filter(|(_, m)| is_baseline_leg(m))
+                .cloned()
+                .collect();
+            load::reconcile::latest_baseline_generation(baseline).map(|(_, ids)| ids)
+        }
+        load::plan::LoadMode::Cdc => Ok(Vec::new()),
+    }
+}
+
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
@@ -799,7 +829,14 @@ pub fn prepare_load(
         eprintln!("{note}");
     }
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
-    let uris = load::reconcile::select_load_uris(store, &plan.gcs_prefix, &new)?;
+    let superseded = superseded_runs(plan, &new)?;
+    let uris = load::reconcile::select_load_uris_except(
+        store,
+        &plan.gcs_prefix,
+        &new,
+        plan.mode,
+        &superseded,
+    )?;
     let source_run_ids: Vec<String> = new.iter().map(|(_, m)| m.run_id.clone()).collect();
     if nothing_to_load(holds_whole_table_pass(plan, &new), uris.is_empty()) {
         eprintln!(
@@ -1188,19 +1225,11 @@ pub fn load_one_cdc_base(
             let stream_uris = if stream.is_empty() {
                 Vec::new()
             } else {
-                load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &stream,
-                ))?
+                uris_to_write(store, plan, &stream)?
             };
             let stream_uris = buffer_uris(stream_uris);
             if !rebaseline && let [_, ..] = baseline.as_slice() {
-                let uris = load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &baseline,
-                ))?;
+                let uris = uris_to_write(store, plan, &baseline)?;
                 let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
                 let integrity =
                     load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
@@ -1995,22 +2024,14 @@ pub fn load_incremental_job(
             let mut report = None;
             let landed_table = split.first_pass.is_some();
             let delta_uris = match split.has_deltas() {
-                true => buffer_uris(load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    &split.deltas,
-                ))?),
+                true => buffer_uris(uris_to_write(store, plan, &split.deltas)?),
                 false => None,
             };
             let has_deltas = delta_uris.is_some();
             if let Some(first) = split.first_pass {
                 let mut landed_ids = split.superseded.clone();
                 landed_ids.push(first.1.run_id.clone());
-                let uris = load::before_write(load::reconcile::select_load_uris(
-                    store,
-                    &plan.gcs_prefix,
-                    std::slice::from_ref(&first),
-                ))?;
+                let uris = uris_to_write(store, plan, std::slice::from_ref(&first))?;
                 let integrity = load::before_write(load::reconcile::reconcile(
                     std::slice::from_ref(&first.1),
                     allow_source_drift,

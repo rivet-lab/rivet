@@ -344,10 +344,10 @@ scenarios:
     varies: none
     cell: { test: a_failed_ledger_read_stops_an_append_but_not_an_overwrite }
 
-  - id: parts_fall_back_to_the_listing
-    what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing."
+  - id: parts_are_never_taken_from_the_listing
+    what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects nothing, never the listing."
     varies: none
-    cell: { test: select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part }
+    cell: { test: select_load_keys_never_falls_back_to_the_listing_when_no_declared_part_is_present }
 
   - id: table_beside_a_changelog_is_refused
     what: "incremental: a `<table>` beside an existing `<table>__changes` is refused, and nothing is renamed or appended."

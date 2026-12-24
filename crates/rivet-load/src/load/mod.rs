@@ -105,7 +105,7 @@ pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
 
-    /// Overwrite `table` with the Parquet at `uris`, materializing the native column types in `specs`.
+    /// Overwrite `table` with the Parquet at `uris` in the native column types of `specs`: land them beside `table`, pass the warehouse's own count to [`check_staged_rows`], and only then replace it.
     fn materialize(
         &self,
         table: &str,
@@ -766,6 +766,27 @@ pub fn run_load(
         target_table: loader.fqtn(table),
         source_cleaned,
     })
+}
+
+/// Fail a whole-table load whose staged copy, as the warehouse counts it, is not the row count its runs declare: `discard` drops the copy and the table keeps what it held.
+pub fn check_staged_rows(
+    fqtn: &str,
+    staged: u64,
+    expected: Option<u64>,
+    discard: impl FnOnce(),
+) -> Result<()> {
+    if let Some(expected) = expected
+        && seeded!("load-replaces-before-the-count", false, staged != expected)
+    {
+        discard();
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_COUNT_MISMATCH,
+            "count validation failed for `{fqtn}`: the warehouse counted {staged} staged rows, \
+             expected {expected} — the table was not replaced and keeps what it held; NOT cleaning \
+             up source; investigate before re-running"
+        );
+    }
+    Ok(())
 }
 
 /// Refuse a whole-table load that landed another row count than its runs declare.

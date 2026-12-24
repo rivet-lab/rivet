@@ -1096,6 +1096,36 @@ seeds:
       clickhouse:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
 
+  - name: load-replaces-before-the-count
+    class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
+    history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"
+    scope: target
+    switch: load-replaces-before-the-count
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_full_load_replaces_the_target_only_after_its_staged_rows_are_counted"
+      snowflake:
+        cells:
+          - "lib:a_full_load_swaps_in_only_a_counted_copy_and_drops_its_staging_table"
+      clickhouse:
+        cells:
+          - "lib:a_full_load_swaps_in_only_a_table_the_server_counted_right"
+
+  - name: load-drops-the-row-policies
+    class: a whole-table load replaces a BigQuery table and its row access policies are gone, so every reader of the table sees every row
+    history: "2026-12-23 - measured on the real project: LOAD DATA OVERWRITE, CREATE OR REPLACE TABLE AS SELECT and a CLONE of a copy without policies all remove the target's policies, exit 0; every BigQuery full load did"
+    scope: target
+    switch: load-drops-the-row-policies
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_full_load_puts_the_row_access_policies_on_the_copy_before_it_replaces_the_table"
+      snowflake:
+        na: "the load swaps rows into the table it keeps; rivet reads no row access policy there"
+      clickhouse:
+        na: "a row policy belongs to the table's name and stays through EXCHANGE TABLES"
+
   - name: load-append-writes-before-asking
     class: a load writes a warehouse name before asking whether the ledger has a record of it, or journals a stop before the write in a way the next load reads as ownership
     history: "2026-10-06 triage P-03, P-08, P-10 - an incremental or CDC load replaced a foreign view and appended to a foreign `__changes`, exit 0; the stale-buffer stop was journaled `failed` and the `writing` row preceded the ownership check, so the next load overwrote a table it had refused"
@@ -9550,3 +9580,35 @@ seeds:
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
         na: "the seed edits the PostgreSQL state backend's connect (crates/rivet-state/src/state/mod.rs connect_pg); a SQLite state file names no host"
+
+  - name: load-loads-the-parts-it-finds
+    class: "`rivet load` refuses a run only when none of the parts its manifest names is under the prefix, so a run that lost one part loads the rest, the warehouse holds a partial table and the count gate refuses after the write (exit 3) instead of the load refusing before it (exit 5)"
+    history: "2026-12-10 - owner report on release-into-main 4cbfdcd9: PostgreSQL export of 3000000 rows, one part deleted, `rivet load` printed expected_rows=3000000, loaded 2820000 into ClickHouse and exited 3"
+    scope: target
+    switch: load-loads-the-parts-it-finds
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-takes-the-prefix-listing
+    class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
+    history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"
+    scope: target
+    switch: load-takes-the-prefix-listing
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_names_the_resumed_runs_parts_beside_an_older_run_and_a_killed_runs_orphans"
