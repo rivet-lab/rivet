@@ -2171,6 +2171,30 @@ mod snapshot_leg_tests {
         assert_eq!(summary.export_name, "orders");
     }
 
+    /// A source that did not say which tables it reads refuses the run before a row is read.
+    #[test]
+    fn a_run_whose_tables_are_not_known_reads_nothing() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let refused = |plan: &ResolvedRunPlan, asked| {
+            refused_before_reading(plan, &mut RunSummary::new(plan), false, asked)
+        };
+        assert!(refused(&plan, Default::default()).is_ok());
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        plan.base_query = "SELECT * FROM orders".into();
+        plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
+        plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: false,
+            parallel: 0,
+            key_rest: Vec::new(),
+        });
+        let mut meta = MetaConn::empty(&plan.source);
+        let bound = super::super::incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        assert!(refused(&plan, bound.unwrap().asked).is_err());
+    }
+
     fn cdc_export() -> crate::config::ExportConfig {
         let cfg = crate::config::Config::from_yaml(
             "source:\n  type: mysql\n  url: \"mysql://localhost/test\"\n\

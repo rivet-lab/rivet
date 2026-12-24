@@ -1434,6 +1434,35 @@ mod tests {
     const OWNER: &str = "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH";
     const UNKNOWN: &str = "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN";
 
+    /// Only the tables whose schema the query leaves to the login name the incarnation.
+    #[test]
+    fn a_table_whose_schema_the_query_writes_is_not_picked_by_the_login() {
+        let written = found_table("s", Some("S"), "u");
+        let (a, b) = (
+            found_table("mta", None, "t"),
+            found_table("x", Some("y"), "v"),
+        );
+        assert_eq!(picked_by_the_login(std::slice::from_ref(&written)), None);
+        assert_eq!(
+            picked_by_the_login(&[a.clone(), written, b.clone()]),
+            incarnation_of_tables(&[a, b])
+        );
+    }
+
+    /// Stored progress takes the incarnation found now only when it names none and reads the same rows.
+    #[test]
+    fn only_progress_of_the_same_rows_without_an_incarnation_lacks_one() {
+        let found = incarnation_of_tables(&[found_table("mta", None, "t")]);
+        let bound = |rows: &str| population_of(rows.into(), found.as_deref());
+        assert!(lacks_the_incarnation("select 1", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 2", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 1", "select 1"));
+        assert!(!lacks_the_incarnation(
+            &bound("select 1"),
+            &bound("select 1")
+        ));
+    }
+
     #[test]
     fn an_interrupted_keyset_run_is_refused_for_another_mode_every_time_until_it_is_abandoned() {
         let s = store();
