@@ -52,7 +52,7 @@ guarantees:
   - id: at_least_once_at_the_destination
     stated:
       - file: docs/semantics.md
-        sentence: "The trade-off is **at-least-once at the destination**: a crash between write and cursor advancement produces a duplicate file."
+        sentence: "The trade-off is **at-least-once at the destination**: a crash after a run's manifest is published and before the cursor advances delivers its rows again in the next run"
     held_by:
       all: { guarantee: AtLeastOnceAtTheDestination }
 
@@ -66,7 +66,7 @@ guarantees:
   - id: cursor_and_manifest_stay_behind_a_crash_after_the_write
     stated:
       - file: docs/semantics.md
-        sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | re-extract → duplicate file at destination |"
+        sentence: "| After `dest.write`, before manifest | file present | no entry | not advanced | remove the dead run's file, re-extract |"
     held_by:
       all: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 

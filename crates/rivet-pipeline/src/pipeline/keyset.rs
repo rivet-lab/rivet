@@ -1029,17 +1029,15 @@ pub(crate) fn run_keyset_parallel(
     } else {
         None
     };
-    let interrupted = resume_run_id.clone();
     let resume_run_id = resume_anchor(
         state,
-        &plan.export_name,
-        &scope,
+        (&plan.export_name, &scope),
         resume_run_id,
         true,
         &key,
         kp.incremental,
+        &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
     )?;
-    remove_a_dropped_runs_parts(state, plan, interrupted, resume_run_id.as_deref())?;
 
     let incremental = kp.incremental;
     let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
@@ -1390,15 +1388,15 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
     parallel_runner == anchor_has_ranges
 }
 
-/// The crash anchor to resume, or `None` (anchor cleared) when another runner shape wrote it.
+/// The crash anchor to resume, or `None` when another runner shape wrote it: the parts of that run go by `remove_parts`, because this run reads their rows again, then the anchor is cleared.
 fn resume_anchor(
     state: Option<&StateStore>,
-    export_name: &str,
-    scope: &str,
+    (export_name, scope): (&str, &str),
     rid: Option<String>,
     parallel_runner: bool,
     key: &str,
     incremental: bool,
+    remove_parts: &dyn Fn(&StateStore, &str) -> Result<()>,
 ) -> Result<Option<String>> {
     let (Some(rid), Some(st)) = (rid.clone(), state) else {
         return Ok(rid);
@@ -1426,23 +1424,9 @@ fn resume_anchor(
         "export '{export_name}': interrupted run {rid} {why} — starting a fresh pass, which \
          removes the parts that run left"
     );
+    remove_parts(st, &rid)?;
     st.clear_resume_run_id(export_name, scope)?;
     Ok(None)
-}
-
-/// Remove the parts of an `interrupted` run this run does not go on with: it reads their rows again.
-fn remove_a_dropped_runs_parts(
-    state: Option<&StateStore>,
-    plan: &ResolvedRunPlan,
-    interrupted: Option<String>,
-    continued: Option<&str>,
-) -> Result<()> {
-    match (state, interrupted, continued) {
-        (Some(st), Some(run_id), None) => {
-            crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, &run_id)
-        }
-        (None, _, _) | (_, None, _) | (_, _, Some(_)) => Ok(()),
-    }
 }
 
 /// Does a sequential keyset run seek from the persisted cursor (crash recovery, or `keyset_incremental`) rather than from the start of the key space?
@@ -1492,20 +1476,22 @@ pub(crate) fn run_keyset(
         kp.chunk_size
     );
 
-    let interrupted: Option<String> = match (kp.checkpoint, state) {
-        (true, Some(_)) => progress.resume_run_id()?,
-        (true, None) | (false, _) => None,
+    let resume_run_id: Option<String> = if kp.checkpoint {
+        match state {
+            Some(st) => resume_anchor(
+                Some(st),
+                (&plan.export_name, &scope),
+                progress.resume_run_id()?,
+                false,
+                &kp.key_column,
+                kp.incremental,
+                &|st, run_id| crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run_id),
+            )?,
+            None => None,
+        }
+    } else {
+        None
     };
-    let resume_run_id = resume_anchor(
-        state,
-        &plan.export_name,
-        &scope,
-        interrupted.clone(),
-        false,
-        &kp.key_column,
-        kp.incremental,
-    )?;
-    remove_a_dropped_runs_parts(state, plan, interrupted, resume_run_id.as_deref())?;
     let recovering_crash = resume_run_id.is_some();
     summary.resumed = recovering_crash;
 
@@ -1743,12 +1729,45 @@ mod tests {
         }
     }
 
+    /// [`resume_anchor`] of run `rid`, whose parts are removed while its anchor still names it.
+    fn anchor_for(
+        st: &StateStore,
+        rid: &str,
+        parallel: bool,
+        incremental: bool,
+    ) -> Result<Option<String>> {
+        let removed = std::cell::RefCell::new(Vec::new());
+        let remove = |st: &StateStore, run: &str| {
+            assert_eq!(
+                st.get_resume_run_id("e", "p").unwrap().as_deref(),
+                Some(run)
+            );
+            removed.borrow_mut().push(run.to_string());
+            Ok(())
+        };
+        let kept = resume_anchor(
+            Some(st),
+            ("e", "p"),
+            Some(rid.into()),
+            parallel,
+            "id",
+            incremental,
+            &remove,
+        )?;
+        let dropped = Vec::from_iter(kept.is_none().then(|| rid.to_string()));
+        assert_eq!(
+            removed.into_inner(),
+            dropped,
+            "only a dropped run loses its parts"
+        );
+        Ok(kept)
+    }
+
     #[test]
     fn a_parallel_incremental_run_refuses_a_sequential_anchor_whose_cursor_ran_ahead() {
         let st = StateStore::open_in_memory().unwrap();
         st.set_resume_run_id(&anchor_key(), "seq").unwrap();
-        let err =
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", true).unwrap_err();
+        let err = anchor_for(&st, "seq", true, true).unwrap_err();
         assert!(
             err.to_string()
                 .contains("Re-run once with `parallel: 1` to finish run seq"),
@@ -1774,7 +1793,7 @@ mod tests {
         };
         anchored("par", Some("id"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), true, "id", false).unwrap(),
+            anchor_for(&st, "par", true, false).unwrap(),
             Some("par".into())
         );
         assert_eq!(
@@ -1782,10 +1801,7 @@ mod tests {
             Some("par".into()),
             "kept"
         );
-        assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), false, "id", false).unwrap(),
-            None
-        );
+        assert_eq!(anchor_for(&st, "par", false, false).unwrap(), None);
         assert_eq!(
             st.get_resume_run_id("e", "p").unwrap(),
             None,
@@ -1794,13 +1810,10 @@ mod tests {
 
         anchored("seq", None);
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), false, "id", false).unwrap(),
+            anchor_for(&st, "seq", false, false).unwrap(),
             Some("seq".into())
         );
-        assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", false).unwrap(),
-            None
-        );
+        assert_eq!(anchor_for(&st, "seq", true, false).unwrap(), None);
         assert_eq!(
             st.get_resume_run_id("e", "p").unwrap(),
             None,
@@ -1809,7 +1822,7 @@ mod tests {
 
         anchored("other", Some("ts"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("other".into()), true, "id", false).unwrap(),
+            anchor_for(&st, "other", true, false).unwrap(),
             None,
             "ranges on another key do not make a parallel anchor on this one"
         );

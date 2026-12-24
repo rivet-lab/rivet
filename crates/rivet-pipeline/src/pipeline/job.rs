@@ -1147,6 +1147,18 @@ fn continued_run(plan: &ResolvedRunPlan, progress: &ProgressClaim<'_>) -> Result
     }
 }
 
+/// [`begin_batch_run`] for a run that holds `progress`, keeping the parts of the run it continues.
+fn begin_claimed_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    run_id: &str,
+    progress: &ProgressClaim<'_>,
+) -> Result<()> {
+    let continued = continued_run(plan, progress)?;
+    begin_batch_run(state, plan, export_family, run_id, continued.as_deref())
+}
+
 /// Mark a batch run `running` at its START: the parts of the runs it closes are removed, then its ledger row, then its running marker.
 pub(super) fn begin_batch_run(
     state: &StateStore,
@@ -1554,16 +1566,7 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    let begun = continued_run(plan, &progress).and_then(|continued| {
-        begin_batch_run(
-            state,
-            plan,
-            tail.family,
-            &summary.run_id,
-            continued.as_deref(),
-        )
-    });
-    if let Err(e) = begun {
+    if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);

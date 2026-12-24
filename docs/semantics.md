@@ -88,8 +88,8 @@ If the process is killed (SIGKILL, OOM, host reboot), the next state depends on 
 | Crash point | Files at destination | Manifest | Cursor | Next run does |
 |---|---|---|---|---|
 | Mid-extraction (before `dest.write`) | none | no entry | not advanced | re-extract from last cursor |
-| After `dest.write`, before manifest | file present | no entry | not advanced | re-extract → duplicate file at destination |
-| After manifest, before cursor | file present | entry | not advanced | re-extract → second duplicate + manifest entry |
+| After `dest.write`, before manifest | file present | no entry | not advanced | remove the dead run's file, re-extract |
+| After manifest, before cursor | file present | entry | not advanced | remove the dead run's file, re-extract → second manifest entry |
 | After cursor update | file present | entry | advanced | next run starts from new cursor; metric may be missing |
 | Clean error (`Err` return) | none | no entry | not advanced | normal retry |
 
