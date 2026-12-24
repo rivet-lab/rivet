@@ -548,12 +548,14 @@ fn write_manifest_staged(
             put(&run_copy).map_err(|e| (format!("{run_copy} could not be written"), e))
         }
     };
-    let settled = settled.and_then(|()| match how == Commit::HoldMarker {
-        _ if !success => Ok(Marker::NotOwed),
-        true => Ok(Marker::Held(body.clone())),
-        false => publish_marker(dest, &body, staging)
-            .map(|()| Marker::Written)
-            .map_err(|e| ("_SUCCESS could not be written".to_string(), e)),
+    let settled = settled.and_then(|()| match (success, how) {
+        (false, _) => Ok(Marker::NotOwed),
+        (true, Commit::HoldMarker) => Ok(Marker::Held(body.clone())),
+        (true, Commit::Plain | Commit::RunCopyOnly | Commit::SplitUnit) => {
+            publish_marker(dest, &body, staging)
+                .map(|()| Marker::Written)
+                .map_err(|e| ("_SUCCESS could not be written".to_string(), e))
+        }
     });
     let marker = match settled {
         Ok(marker) => marker,
