@@ -1311,6 +1311,31 @@ scenarios:
     oracle: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_oracle }
     mongo: { test: a_full_export_whose_destination_path_is_edited_delivers_the_source_mongo }
 
+  - id: edit_export_added_then_removed
+    what: "a second export added to the config beside an incremental one that ran once, and removed again one run later, with no reset: the first export continues through both edits with every source id declared once and `validate` passes; the added export is delivered whole while it is in the config and its files are left as they were once it is gone"
+    needs: [mode_incremental]
+    postgres: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_postgres }
+    mysql: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mysql }
+    mssql: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mssql }
+    oracle: { test: an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_oracle }
+
+  - id: edit_query_column_added_then_removed_clickhouse
+    what: "an incremental export by column list loaded into ClickHouse, its change log already there: a column the source gains changes nothing until the query names it, then lands for the rows exported since, and rows exported before keep NULL there whatever the source holds; the column dropped at the source fails the run, the load gets nothing new, and once the query forgets it the loaded rows equal the source"
+    needs: [mode_incremental]
+    postgres: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_postgres }
+    mysql: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mysql }
+    mssql: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mssql }
+    oracle: { test: a_query_column_added_then_removed_loads_the_source_into_the_warehouse_oracle }
+
+  - id: source_column_widened_clickhouse
+    what: "a source column widened from 32 to 64 bits between two loaded runs of an incremental export into ClickHouse: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_postgres }
+    mysql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mysql }
+    mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
+    oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
+
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"
     varies: none
