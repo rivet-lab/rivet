@@ -1217,11 +1217,9 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
 
 /// Whether a DDL mined at `scn` committed after `after`, or `None` when only its transaction's COMMIT can tell.
 fn ddl_is_after(commit: Option<u64>, scn: Option<u64>, after: u64) -> Option<bool> {
-    match (commit, scn) {
-        (Some(commit), _) => Some(commit > after),
-        (None, Some(scn)) if scn > after => Some(true),
-        _ => None,
-    }
+    commit
+        .map(|commit| commit > after)
+        .or_else(|| (scn > Some(after)).then_some(true))
 }
 
 /// The query for the commit SCN of transaction `xid`, its id in hex.
