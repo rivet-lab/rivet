@@ -5094,12 +5094,12 @@ mod tests {
                 HashMap::from([("b".to_string(), column("integer", false, false).unwrap())]),
             );
             stream.prove_names(&tokenized(line)).unwrap();
-            stream.prove_names(&tokenized(line)).unwrap();
             assert_eq!(
                 stream.domains.proven.get("d").map(String::as_str),
                 want,
                 "untouched: {untouched}"
             );
+            stream.prove_names(&tokenized(line)).unwrap();
             let names = ["integer", "public.d"].map(String::from);
             assert_eq!(
                 stream.written_names,
