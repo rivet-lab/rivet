@@ -1,4 +1,4 @@
-//! `rivet load` over a run whose parts are not the ones its manifest declares: a lost part is refused before any write, a part holding fewer rows fails before the table is replaced, and the remedy delivers the source.
+//! `rivet load` over a run whose parts are not the ones its manifest declares: a lost part is refused before any write, a part holding fewer rows fails before the table is replaced, the remedy delivers the source, and equal parts all land.
 
 use crate::common::need::*;
 use crate::common::*;
@@ -391,6 +391,50 @@ fn a_full_load_over_a_short_part(kind: SourceType, state: &StateCell) {
 fn a_chunked_load_over_a_short_part(kind: SourceType, state: &StateCell) {
     a_short_part_leaves_the_table(kind, state, Pipeline::Chunked);
 }
+
+/// Rows that repeat fill several equal parts, and a load serves the rows of all of them.
+fn equal_parts_all_land(kind: SourceType, state: &StateCell) {
+    let Some(mut d) = Delivery::of(kind, state, Pipeline::Full) else {
+        return;
+    };
+    let query = format!("SELECT time_spent FROM {}", d.table);
+    d.rig
+        .rebuilt(|r| r.restage("full", &["max_file_size: 64B"]).query(&query));
+    d.w.repoint_clickhouse_url(&mut d.rig, "", CLICKHOUSE_HTTP_URL.get());
+    let rows = 12;
+    (d.insert)(1..=rows);
+    run_in_parts(&d.rig);
+    d.w.load(&d.rig);
+    let served = objects(&d.table);
+    assert_eq!(served.len(), 1, "one table and no staged copy: {served:?}");
+    assert_eq!(
+        served[0]["total_rows"],
+        rows.to_string(),
+        "every row of every part"
+    );
+}
+
+fn a_load_serves_every_row_of_equal_parts_postgres(state: &StateCell) {
+    equal_parts_all_land(SourceType::Postgres, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_postgres);
+
+fn a_load_serves_every_row_of_equal_parts_mysql(state: &StateCell) {
+    equal_parts_all_land(SourceType::Mysql, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_mysql);
+
+fn a_load_serves_every_row_of_equal_parts_mssql(state: &StateCell) {
+    equal_parts_all_land(SourceType::Mssql, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_mssql);
+
+#[cfg(feature = "oracle")]
+fn a_load_serves_every_row_of_equal_parts_oracle(state: &StateCell) {
+    equal_parts_all_land(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn a_load_serves_every_row_of_equal_parts_oracle);
 
 /// A full export.
 fn a_full_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
