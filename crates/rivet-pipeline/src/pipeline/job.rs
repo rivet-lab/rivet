@@ -4373,6 +4373,15 @@ mod tests {
         );
     }
 
+    /// A run whose open could not connect hands the cause on once.
+    #[test]
+    fn an_open_that_could_not_connect_says_why_once() {
+        let source = crate::plan::test_support::test_plan().source;
+        let mut meta = MetaConn::open(crate::pipeline::TEST_ENGINES, &source);
+        let said = [meta.open_failure(), meta.open_failure()].map(|cause| cause.is_some());
+        assert_eq!(said, [true, false], "the test engine opens no connection");
+    }
+
     /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
     #[test]
     fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {

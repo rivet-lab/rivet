@@ -1426,15 +1426,19 @@ mod read_export_tests {
     use arrow::datatypes::Schema;
     use std::sync::Arc;
 
-    struct Sink(bool);
+    /// A sink whose `0` step fails: `schema`, `batch` or none.
+    struct Sink(&'static str);
 
     impl BatchSink for Sink {
         fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
+            if self.0 == "schema" {
+                return Err(test_anyhow!("disk full"));
+            }
             Ok(())
         }
 
         fn on_batch(&mut self, _batch: &RecordBatch) -> Result<()> {
-            if self.0 {
+            if self.0 == "batch" {
                 return Err(test_anyhow!("disk full"));
             }
             Ok(())
@@ -1445,11 +1449,12 @@ mod read_export_tests {
         fn note_nulled(&mut self, _column: &str, _n: u64) {}
     }
 
-    fn read(failure: fn() -> anyhow::Error, sink_fails: bool) -> anyhow::Error {
+    fn read(failure: fn() -> anyhow::Error, sink_fails: &'static str) -> anyhow::Error {
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = ColumnOverrides::new();
         let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
         let mut src = ScriptedSource::default().export_with(move |_, sink| {
+            sink.on_schema(Arc::new(Schema::empty()))?;
             sink.on_batch(&RecordBatch::new_empty(Arc::new(Schema::empty())))?;
             Err(failure())
         });
@@ -1458,10 +1463,7 @@ mod read_export_tests {
 
     #[test]
     fn a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words() {
-        let err = read(
-            || test_anyhow!("db error: column \"x\" does not exist"),
-            false,
-        );
+        let err = read(|| test_anyhow!("db error: column \"x\" does not exist"), "");
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         assert!(
             format!("{err:#}").contains("column \"x\" does not exist"),
@@ -1473,7 +1475,7 @@ mod read_export_tests {
     fn a_dropped_connection_keeps_its_transient_exit_under_the_code() {
         let err = read(
             || anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
-            false,
+            "",
         );
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
     }
@@ -1482,7 +1484,7 @@ mod read_export_tests {
     fn a_coded_source_failure_keeps_its_code() {
         let err = read(
             || anyhow::Error::new(CodedError::new(codes::SOURCE_TABLE_NOT_FOUND, "gone")),
-            false,
+            "",
         );
         assert_eq!(
             crate::error::error_code(&err),
@@ -1498,7 +1500,9 @@ mod read_export_tests {
 
     #[test]
     fn a_failure_the_sink_raised_is_not_called_a_source_failure() {
-        let err = read(|| test_anyhow!("unused"), true);
-        assert_eq!(crate::error::error_code(&err), None, "{err:#}");
+        for step in ["schema", "batch"] {
+            let err = read(|| test_anyhow!("unused"), step);
+            assert_eq!(crate::error::error_code(&err), None, "{step}: {err:#}");
+        }
     }
 }
