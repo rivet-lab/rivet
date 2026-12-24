@@ -33,6 +33,12 @@ fn graded(label: &str, cols: &str) -> CdcScenario {
     CdcScenario::oracle_cols_with(label, cols, |rig, _| rig.duckdb_oracle())
 }
 
+/// Run `s`, then require `ids` distinct ids over all its runs.
+fn run_and_assert_complete(s: &CdcScenario, ids: i64, why: &str) {
+    s.rig.run_ok();
+    s.rig.assert_complete("ID", ids, why);
+}
+
 /// Commit the row `(id, v)` into `table`.
 fn put(table: &str, id: i64, v: i64) {
     ora_exec(&format!("INSERT INTO {table} VALUES ({id}, {v})"));
@@ -1034,11 +1040,9 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
         s.rig.run_ok();
     }
     writer.stop();
-    s.rig.run_ok();
     let committed = s.count();
     assert!(committed > 100, "fixture: the writer committed");
-    s.rig
-        .assert_complete("ID", committed, "every commit is delivered once");
+    run_and_assert_complete(&s, committed, "every commit is delivered once");
 }
 
 /// A writer commits through run 1.
@@ -1905,7 +1909,13 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     let url = oracle_cdc_url().to_string();
     let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
     let granted = engine
-        .resolve_column_grants(&url, None, &[name.clone()], &Default::default(), None)
+        .resolve_column_grants(
+            &url,
+            None,
+            std::slice::from_ref(&name),
+            &Default::default(),
+            None,
+        )
         .unwrap();
     opts.resolved_grants = Some(granted);
     let cfg = CdcConfig {
@@ -1944,9 +1954,8 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
         !said.is_empty() && said.iter().all(|l| l.contains("re-planning the redo logs")),
         "the reused logs were not mined again: {said:?}"
     );
-    s.rig.run_ok();
-    s.rig.assert_complete(
-        "ID",
+    run_and_assert_complete(
+        &s,
         3,
         "a run from the same checkpoint delivers the same rows",
     );
