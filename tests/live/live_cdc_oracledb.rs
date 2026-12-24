@@ -346,7 +346,7 @@ fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
         "ora_noop",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE DEFAULT BINARY_DOUBLE_NAN, \
          note NVARCHAR2(20)",
-        |rig, _| rig,
+        |rig, _| rig.duckdb_oracle(),
     );
     let name = s.table.clone();
     (1..=3).for_each(|id| s.insert(id));
@@ -357,10 +357,10 @@ fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
          UPDATE {name} SET id = 23 - id; END;"
     ));
     s.rig.run_ok();
-    assert_eq!(
-        duckdb_declared_dir_id_set(&s.rig.out_dir()),
-        [1, 2, 3, 10, 11, 12, 13].into(),
-        "every key the table ever held, as DuckDB reads the parts"
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        14,
+        "every change once: 2 updates that change nothing and 6 key moves of two rows each",
     );
     let changes = read_cdc_changes(&s.rig.out_dir());
     let unmoved: Vec<_> = changes
@@ -1004,12 +1004,9 @@ fn committed_row(table: &str, id: &str, commit: &str) -> String {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let out = d.path().join("out");
-    let rig = rig(&t, &d.path().join("cdc.ckpt"), &out);
-    rig.run_ok();
-    let table = t.name().to_string();
+    let mut s = CdcScenario::oracle_with("ora_nowait", |rig, _| rig.duckdb_oracle());
+    s.rig.run_ok();
+    let table = s.table.clone();
     let mut writer = BgWriter::spawn(move |stop| {
         let conn = ora_conn();
         let mut id = 0;
@@ -1021,24 +1018,14 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
         }
     });
     for _ in 0..8 {
-        rig.run_ok();
+        s.rig.run_ok();
     }
     writer.stop();
-    rig.run_ok();
-    let mut got = duckdb_dir_parquet_ids(&out);
-    got.sort_unstable();
-    let source: Vec<i64> =
-        ora_text_rows(&format!("SELECT TO_CHAR(id) FROM {} ORDER BY id", t.name()))
-            .into_iter()
-            .map(|r| r[0].as_deref().unwrap().parse().unwrap())
-            .collect();
-    assert!(source.len() > 100, "fixture: the writers committed");
-    assert!(
-        got == source,
-        "source {} rows, delivered {}",
-        source.len(),
-        got.len()
-    );
+    s.rig.run_ok();
+    let committed = s.count();
+    assert!(committed > 100, "fixture: the writer committed");
+    s.rig
+        .assert_complete("ID", committed, "every commit is delivered once");
 }
 
 /// A writer commits through run 1.
@@ -1370,12 +1357,9 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    let anchored = rig(&t, &ckpt, &d.path().join("anchor"));
-    anchored.run_ok();
-    let doctor = anchored.cli(&["doctor"]);
+    let mut s = CdcScenario::oracle_with("ora_rewind", |rig, _| rig.duckdb_oracle());
+    s.rig.run_ok();
+    let doctor = s.rig.cli(&["doctor"]);
     let said = String::from_utf8_lossy(&doctor.stdout);
     for line in [
         "[OK]  CDC tables — 1 table(s) capturable",
@@ -1385,21 +1369,17 @@ fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
         assert!(said.contains(line), "{line}\n{said}");
     }
     assert!(!said.contains("cannot see a flashback"), "{said}");
-    let out = d.path().join("out");
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    rig(&t, &ckpt, &out).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
-    rewrite_checkpoint(&ckpt, |v| {
+    s.insert(1);
+    s.rig.run_ok();
+    s.insert(2);
+    rewrite_checkpoint(&s.rig.checkpoint(), |v| {
         let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
         v["pdb_incarnation"] = (at + 1).to_string().into();
     });
-    let err = rig(&t, &ckpt, &out).run_expect_fail();
+    let err = s.rig.run_expect_fail();
     assert!(err.contains("was rewound"), "{err}");
-    assert_eq!(
-        duckdb_dir_parquet_ids(&out),
-        [1],
-        "the refused run delivers nothing"
-    );
+    s.rig
+        .assert_complete("ID", 1, "the refused run delivers nothing");
 }
 
 #[test]
@@ -1441,7 +1421,7 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     let mut s = CdcScenario::oracle_cols_with(
         "ora_inf",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
-        |rig, _| rig,
+        |rig, _| rig.duckdb_oracle(),
     );
     s.rig.run_ok();
     s.insert(1);
@@ -1455,11 +1435,8 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
             "{err}"
         );
     }
-    assert_eq!(
-        duckdb_declared_dir_id_set(&s.rig.out_dir()),
-        [1].into(),
-        "only the finite row is delivered"
-    );
+    s.rig
+        .assert_complete("ID", 1, "only the finite row is delivered");
 }
 
 #[test]
