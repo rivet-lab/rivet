@@ -1416,6 +1416,27 @@ fn run_batch_runner(
     }
 }
 
+/// `e` with the code of a revoked column or a missing relation where the read failed for one.
+fn coded_read_failure(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+) -> anyhow::Error {
+    let e = crate::source::column_grants::code_a_revoked_column(
+        e,
+        &plan.export_name,
+        meta.engines().grants_of(&plan.source),
+        cdc_leg,
+    );
+    crate::source::code_a_missing_relation(
+        e,
+        &plan.export_name,
+        plan.source_table.as_deref(),
+        Some(&plan.base_query),
+    )
+}
+
 /// Refuse a run that read no row because its source holds none at or past the stored cursor.
 fn refuse_an_empty_read_of_a_refilled_source(
     plan: &ResolvedRunPlan,
@@ -1528,18 +1549,7 @@ fn execute_resolved_plan(
         Ok(()) => super::finalize::finalize_export(plan, Some(state), &mut summary),
         Err(e) => {
             super::finalize::finalize_export_records(&mut summary);
-            let e = crate::source::column_grants::code_a_revoked_column(
-                e,
-                &plan.export_name,
-                meta.engines().grants_of(&plan.source),
-                tail.cdc_leg,
-            );
-            Err(crate::source::code_a_missing_relation(
-                e,
-                &plan.export_name,
-                plan.source_table.as_deref(),
-                Some(&plan.base_query),
-            ))
+            Err(coded_read_failure(e, plan, tail.cdc_leg, &meta))
         }
     };
 

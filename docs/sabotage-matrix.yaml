@@ -150,6 +150,15 @@ scenarios:
     mssql: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
     oracle: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
 
+  - id: refusal_state_cursor_past_source
+    what: "RIVET_STATE_CURSOR_PAST_SOURCE: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) whose newest source rows were deleted, then all of them; `state reset` over an emptied destination and the export under another name and destination deliver the source whole, `state accept` continues after the newest row left and is refused over an empty source, `state reset-chunks` leaves the refusal"
+    code: [RIVET_STATE_CURSOR_PAST_SOURCE]
+    postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres }
+    mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql }
+    mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql }
+    oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle }
+    mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo }
+
   - id: refusal_state_cursor_stream_mismatch
     what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
     code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]

@@ -2245,14 +2245,26 @@ fn walks_out_of_a_refilled_source(rig: &mut Rig) {
 
 /// The rows the parts of `rig` hold.
 fn rows_delivered(rig: &Rig) -> usize {
-    let parts = read_all_parts(rig.out_dir());
+    let parts = read_all_parts(&rig.out_dir());
     parts.iter().map(|batch| batch.num_rows()).sum()
+}
+
+/// `rig` whose refused runs keep the shape row a keyset run records as it opens.
+fn keeps_its_shape(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+            &[Leftover::ChunkCheckpoint],
+            "a keyset run records its shape as it opens, and the refusal comes after it read to the end of the key; the row names no work to resume",
+        )
 }
 
 /// RIVET_STATE_CURSOR_PAST_SOURCE: an export that ran twice, the second time over an unchanged source, then its three newest rows deleted: refused, and `state accept` moves the cursor back so that rows added after the newest one left are delivered; with every row gone `state accept` is refused too. The same on a SQL engine for `keyset_incremental`.
 fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceType) {
     let source = continuing(kind, "sab_refill");
-    let mut rig = source.rig;
+    let mut rig = if kind == SourceType::Mongo {
+        keeps_its_shape(source.rig)
+    } else {
+        source.rig
+    };
     rig.run_ok();
     rig.run_ok();
     (source.cut)(N - 2..=N);
@@ -2263,7 +2275,7 @@ fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceTyp
     }
     let engine = sql(kind);
     let (table, _guard) = seeded(engine, "sab_refill_ks");
-    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    let rig = keeps_its_shape(engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL));
     rig.run_ok();
     rig.run_ok();
     cut(engine, &table, N - 2..=N);
@@ -4691,6 +4703,42 @@ fn a_cursor_past_the_manifest_is_refused_and_walked_out_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_repointed_incremental_export_is_refused_and_walked_out_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_repointed_incremental_export_is_refused_and_walked_out(SourceType::Postgres)
@@ -5020,42 +5068,6 @@ fn an_incremental_export_reached_under_another_host_spelling_is_refused_and_walk
     an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out(
         SourceType::Mongo,
     )
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo() {
-    let _driven = Driven::stack(SourceType::Mongo);
-    a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
