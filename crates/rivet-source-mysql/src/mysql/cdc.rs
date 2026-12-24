@@ -750,6 +750,14 @@ impl MysqlChangeStream {
         }
     }
 
+    /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
+    fn keep_table_map(&mut self, tme: TableMapEvent<'static>) -> Result<()> {
+        self.note_foreign_text(&tme)?;
+        let map = (tme.table_id(), cached_table_map(tme, &self.charsets));
+        self.tables.extend([map]);
+        Ok(())
+    }
+
     /// Keeps the character sets `tme`'s text and labels read by, when the table is captured.
     fn note_foreign_text(&mut self, tme: &TableMapEvent<'_>) -> Result<()> {
         let id = tme.table_id();
@@ -1339,11 +1347,7 @@ impl MysqlChangeStream {
                 self.file = re.name().to_string();
             }
             Some(EventData::TableMapEvent(tme)) => {
-                let tme = tme.into_owned();
-                self.note_foreign_text(&tme)?;
-                let id = tme.table_id();
-                self.tables
-                    .insert(id, cached_table_map(tme, &self.charsets));
+                self.keep_table_map(tme.into_owned())?;
             }
             Some(EventData::RowsEvent(re)) => {
                 #[expect(clippy::wildcard_enum_match_arm)]
@@ -6347,6 +6351,8 @@ mod quiet_end_tests {
             stream.note_foreign_text(&table_map("e", label)).is_err(),
             "a latin1 label"
         );
+        assert!(stream.keep_table_map(text(8)).is_err(), "nor kept");
+        assert!(stream.keep_table_map(text(45)).is_ok() && stream.tables.len() == 1);
         stream.configured_tables = vec!["db.other".into()];
         assert!(stream.note_foreign_text(&text(8)).is_ok(), "not captured");
     }
