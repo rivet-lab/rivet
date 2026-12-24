@@ -15,6 +15,7 @@ pub fn test_plan() -> ResolvedRunPlan {
         nulled_cells: Default::default(),
         single_pass_of: None,
         collection_incarnation: None,
+        found_tables: Vec::new(),
         export_name: "orders".into(),
         partition_rollover: None,
         source_table: None,

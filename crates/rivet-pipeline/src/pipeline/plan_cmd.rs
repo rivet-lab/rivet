@@ -548,6 +548,7 @@ fn compute_plan_data(
             let key = plan.progress_key();
             state.refuse_respelled_source(&key)?;
             super::renamed::refuse_renamed_export(config, state, &key)?;
+            super::lost_state::refuse_lost_state(Some(state), plan, config.load.is_some())?;
             let cursor_snapshot = state
                 .get(&plan.export_name, &plan.source.state_key())?
                 .last_cursor_value;

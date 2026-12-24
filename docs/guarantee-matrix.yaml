@@ -157,6 +157,18 @@ guarantees:
       partitions: { test: apply_forms_partition_like_run_postgres, asserts: "said.contains(\"RIVET_STATE_EXPORT_RENAMED\")" }
       a_loaded_query_export: { test: a_rename_that_renames_the_warehouse_table_is_not_accepted, asserts: "assert_eq!(accepted.is_ok(), moves" }
 
+  - id: an_export_whose_state_was_lost_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "the run is refused (`RIVET_STATE_PROGRESS_LOST`, exit 5): the state was lost or is another one"
+    held_by:
+      postgres: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mysql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mssql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mongo: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      oracle: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      a_loaded_export: { test: accept_refuses_another_cursor_column_a_loaded_export_and_a_partition, asserts: "assert_eq!(code(&plan, \"id\", true), \"RIVET_STATE_PROGRESS_LOST\");" }
+
   - id: a_cursor_is_not_continued_under_another_source_key_of_the_same_destination
     stated:
       - file: docs/reference/config.md

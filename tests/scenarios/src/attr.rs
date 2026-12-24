@@ -6717,7 +6717,23 @@ define_scenarios! {
         what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
-        body: Body::OpenSource("no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_login_picks_another_schema",
+            stem: "incremental_login_picks_another_schema",
+        }),
+    };
+    TransitionInterruptedRunLoginPicksAnotherSchema => {
+        matrix: ModeTransition,
+        id: "interrupted_run_login_picks_another_schema",
+        what: "an interrupted range-chunk run resumed after only the login of the source URL changed, where that login finds the bare table name in another schema: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), the first login finishes the run and `state reset-chunks` starts a full pass; on MySQL the database is in the URL, so the resume finishes the run",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "an_interrupted_run_login_picks_another_schema",
+            stem: "an_interrupted_run_login_picks_another_schema",
+        }),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
@@ -8387,6 +8403,14 @@ define_scenarios! {
         what: "RIVET_STATE_EXPORT_RENAMED: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran once, then only its `name:` edited and three new source rows; `state accept` moves the progress and the run continues, the old name put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
         codes: &[codes::STATE_EXPORT_RENAMED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_renamed_export_is_refused_and_walked_out", stem: "a_renamed_export_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateProgressLost => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_progress_lost",
+        what: "RIVET_STATE_PROGRESS_LOST: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran twice, then its state database deleted and three new source rows; the state put back continues, `state accept` continues from the cursor of the manifest, an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_PROGRESS_LOST],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_export_whose_state_was_lost_is_refused_and_walked_out", stem: "an_export_whose_state_was_lost_is_refused_and_walked_out" }),
     };
     SabotageRefusalPlanArtifactStale => {
         matrix: Sabotage,

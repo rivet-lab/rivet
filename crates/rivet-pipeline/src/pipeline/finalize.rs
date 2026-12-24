@@ -767,6 +767,28 @@ pub(super) fn last_success_cursor_high(
         .then_some(m.source.extraction?.cursor_high?)
 }
 
+/// Every manifest of a successful run of `export` at `dest`; none when it cannot be read or keeps no objects.
+pub(super) fn success_manifests(
+    dest: &crate::config::DestinationConfig,
+    export: &str,
+) -> Vec<crate::manifest::RunManifest> {
+    use super::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
+    use crate::manifest::{ManifestStatus, RunManifest};
+    let Ok(d) = crate::destination::create_destination(dest) else {
+        return Vec::new();
+    };
+    if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
+        return Vec::new();
+    }
+    crate::manifest::manifest_keys(&*d)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| read_capped(&*d, key, MANIFEST_MAX_BYTES).ok())
+        .filter_map(|bytes| serde_json::from_slice::<RunManifest>(&bytes).ok())
+        .filter(|m| m.status == ManifestStatus::Success && m.export_name == export)
+        .collect()
+}
+
 /// Whether a prior `manifest.json` names a completed run with parts; unparseable counts as yes.
 fn manifest_describes_completed_parts(bytes: &[u8]) -> bool {
     serde_json::from_slice::<crate::manifest::RunManifest>(bytes)

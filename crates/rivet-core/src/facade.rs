@@ -106,7 +106,7 @@ pub mod error {
             STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED, STATE_FILE_CORRUPT,
             STATE_INTERRUPTED_RUN_OWNER_MISMATCH, STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
             STATE_LEASE_KEEPER_UNAVAILABLE, STATE_LEASE_LOST, STATE_LOCK_TIMEOUT,
-            STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE, STATE_RUN_IN_PROGRESS,
+            STATE_MIGRATION_LOCKED, STATE_NOT_WRITABLE, STATE_PROGRESS_LOST, STATE_RUN_IN_PROGRESS,
             STATE_RUN_LEASE_LOST, STATE_RUN_SHAPE_CHANGED, STATE_SCHEMA_NEWER,
             STATE_UPGRADE_BESIDE_LIVE_RUN, STATE_URL_LEAVES_STATE_BEHIND,
             STATE_URL_SCHEME_UNSUPPORTED, STATE_URL_TLS_REQUIRED, TYPE_UNSAFE_MAPPING,
@@ -164,11 +164,11 @@ pub mod sql {
     #[cfg(feature = "oracle")]
     pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
-        NamePart, aggregate_sql, alias, bare_column_source, bind_marker, bounded_count_sql,
-        count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
-        row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from, table_from_simple_query,
+        NamePart, aggregate_sql, alias, answers_of, bare_column_source, bind_marker,
+        bounded_count_sql, count_expr, derived, first_relation, first_rows, null_key_probe_sql,
+        oracle_catalog_name, oracle_catalog_preds, outer_from_relation, page_limit, quote_ident,
+        relations_read, row_at, row_estimate_sql, row_set, select_over, single_relation,
+        strip_select_star_from, strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{

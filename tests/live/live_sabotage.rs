@@ -2265,6 +2265,88 @@ fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
     plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
 }
 
+/// The state database file of `rig`.
+fn state_file(rig: &Rig) -> std::path::PathBuf {
+    rig.config_path().with_file_name(".rivet_state.db")
+}
+
+/// Refuse `rig`'s run twice with RIVET_STATE_PROGRESS_LOST, then walk out: the state database put back from `kept` continues, `state accept` continues from the manifest's cursor, an emptied destination and a destination of its own deliver the source whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
+fn walks_out_of_a_lost_state(rig: &mut Rig, kept: &std::path::Path) {
+    let export = rig.export_name().to_string();
+    let refused = Refused::by_code("RIVET_STATE_PROGRESS_LOST", 5);
+    let fresh = tempfile::tempdir().unwrap();
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                "put back the state database that run wrote",
+                Then::DeliversTheSource,
+                |r| {
+                    std::fs::copy(kept, state_file(r)).expect("the state put back");
+                },
+            ),
+            Remedy::new("takes cursor", Then::DeliversTheSource, |r| {
+                state(r, "accept", &export)
+            }),
+            Remedy::new(
+                "To start over with a full pass, empty",
+                Then::DeliversTheSource,
+                |r| {
+                    std::fs::remove_dir_all(r.out_dir()).expect("empty the destination");
+                    std::fs::create_dir_all(r.out_dir()).expect("the destination directory");
+                },
+            ),
+            Remedy::new(
+                "give the export a destination of its own",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.dest_path(fresh.path().to_path_buf())),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset`, which has nothing to clear",
+                Then::Refuses(refused),
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong(
+                "runs `rivet state reset-chunks`, which has nothing to clear",
+                Then::Refuses(refused),
+                |r| state(r, "reset-chunks", &export),
+            ),
+        ],
+    );
+}
+
+/// RIVET_STATE_PROGRESS_LOST: an export of the source `kind` that ran twice, the second time with no new row, then its state database deleted and three more source rows; on a SQL engine a `keyset_incremental` export is refused the same way.
+fn an_export_whose_state_was_lost_is_refused_and_walked_out(kind: SourceType) {
+    if state_url_under_test().is_some() {
+        skip_live("the state database of this test is a file it deletes");
+        return;
+    }
+    let source = continuing(kind, "sab_lost");
+    source.rig.run_ok();
+    source.rig.run_ok();
+    (source.grow)(N + 1..=N + 3);
+    let aside = tempfile::tempdir().unwrap();
+    let kept = aside.path().join("state.db");
+    let mut rig = source.rig;
+    std::fs::rename(state_file(&rig), &kept).expect("lose the state");
+    walks_out_of_a_lost_state(&mut rig, &kept);
+    if kind == SourceType::Mongo {
+        return;
+    }
+    let engine = sql(kind);
+    let (table, _guard) = seeded(engine, "sab_lost_ks");
+    let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
+    rig.run_ok();
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    std::fs::remove_file(state_file(&rig)).expect("lose the state");
+    let refused = Refused::by_code("RIVET_STATE_PROGRESS_LOST", 5);
+    assert_refused(&rig.run(), refused);
+    state(&rig, "accept", rig.export_name());
+    rig.run_ok();
+}
+
 /// RIVET_STATE_CURSOR_DESTINATION_MISMATCH across stores: an incremental export that delivered to a local directory, then its destination is an S3 bucket; `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket.
 fn cursor_destination_moved_to_another_store() {
     let (_pg, minio) = needs::<(Postgres, Minio)>();
@@ -5059,6 +5141,42 @@ fn a_renamed_export_is_refused_and_walked_out_oracle() {
 fn a_renamed_export_is_refused_and_walked_out_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_renamed_export_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_whose_state_was_lost_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_export_whose_state_was_lost_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
