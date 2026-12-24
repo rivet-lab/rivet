@@ -33,7 +33,15 @@ pub(super) enum Charset {
 /// The character sets of one table's columns by position, `None` where the bytes are UTF-8 or no text.
 pub(super) type ColumnCharsets = Arc<[Option<Arc<Charset>>]>;
 
-/// The collation of each column of `tme` whose text is not UTF-8, by position.
+/// The collation id of the `binary` character set.
+pub(super) const BINARY_COLLATION: u16 = 63;
+
+/// Whether the text of a column of collation `id` is not UTF-8 as it is stored.
+fn is_foreign(id: u16) -> bool {
+    Spelling::of_collation(Some(id)) != Spelling::Utf8 && !ASCII_COLLATIONS.contains(&id)
+}
+
+/// The collation of each column of `tme` whose stored bytes may not be the UTF-8 of its text, by position: a column of another character set, or a binary one.
 pub(super) fn foreign_collations(tme: &TableMapEvent<'_>) -> Vec<(usize, u16)> {
     let columns = usize::try_from(tme.columns_count()).unwrap_or(usize::MAX);
     let text = (0..columns)
@@ -43,10 +51,50 @@ pub(super) fn foreign_collations(tme: &TableMapEvent<'_>) -> Vec<(usize, u16)> {
     };
     text.zip(meta.iter_charset())
         .filter_map(|(i, id)| Some((i, id.ok()?)))
-        .filter(|(_, id)| {
-            Spelling::of_collation(Some(*id)) != Spelling::Utf8 && !ASCII_COLLATIONS.contains(id)
-        })
+        .filter(|(_, id)| is_foreign(*id) || *id == BINARY_COLLATION)
         .collect()
+}
+
+/// What a column is now, as far as the bytes written before its type changed depend on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum HeldNow {
+    /// A binary column: it holds the bytes as they were stored.
+    Bytes,
+    /// A text column of this collation.
+    Text(u16),
+}
+
+/// What each binary or text column of a table is now, by name.
+pub(super) fn held_now(
+    conn: &mut mysql::Conn,
+    schema: &str,
+    table: &str,
+) -> Result<HashMap<String, HeldNow>> {
+    let columns: Vec<(String, String, Option<u16>)> = conn.exec(
+        "SELECT c.COLUMN_NAME, LOWER(c.DATA_TYPE), l.ID FROM information_schema.COLUMNS c \
+         LEFT JOIN information_schema.COLLATIONS l ON l.COLLATION_NAME = c.COLLATION_NAME \
+         WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?",
+        (schema, table),
+    )?;
+    let held = |(name, kind, collation): (String, String, Option<u16>)| {
+        let binary = kind.ends_with("binary") || kind.ends_with("blob");
+        let now = collation.map(HeldNow::Text);
+        Some((name, now.or(binary.then_some(HeldNow::Bytes))?))
+    };
+    Ok(columns.into_iter().filter_map(held).collect())
+}
+
+/// The collation the bytes of a column written under `written` read by, `None` where they are delivered as they are.
+pub(super) fn read_by(written: u16, now: Option<HeldNow>) -> Option<u16> {
+    if seeded!("mysql-cdc-text-turned-binary-converted", true, false) {
+        return Some(written).filter(|id| is_foreign(*id));
+    }
+    let id = match (written, now) {
+        (BINARY_COLLATION, Some(HeldNow::Text(id))) => id,
+        (BINARY_COLLATION, _) | (_, Some(HeldNow::Bytes)) => return None,
+        (written, _) => written,
+    };
+    is_foreign(id).then_some(id)
 }
 
 /// The code patterns, one class of hex digits per half byte, that hold every character of `charset` the server is asked for.
@@ -195,6 +243,25 @@ pub(super) fn into_utf8(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bytes read by the character set they were written in, by the one the column has now when they were written as binary, and as they are when the column is binary now.
+    #[test]
+    fn a_retyped_columns_bytes_read_as_the_server_converts_them() {
+        use HeldNow::{Bytes, Text};
+        for (written, now, want) in [
+            (8, None, Some(8)),
+            (8, Some(Text(8)), Some(8)),
+            (8, Some(Text(45)), Some(8)),
+            (8, Some(Bytes), None),
+            (45, Some(Text(8)), None),
+            (BINARY_COLLATION, Some(Text(8)), Some(8)),
+            (BINARY_COLLATION, Some(Text(45)), None),
+            (BINARY_COLLATION, Some(Bytes), None),
+            (BINARY_COLLATION, None, None),
+        ] {
+            assert_eq!(read_by(written, now), want, "{written} {now:?}");
+        }
+    }
 
     /// A character reads by the longest code the table holds (in `eucjpms` 8F is a character and leads others), and a code it does not hold is no text.
     #[test]
