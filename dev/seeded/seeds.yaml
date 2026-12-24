@@ -5889,8 +5889,25 @@ seeds:
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 
+  - name: oracle-direct-insert-skipped
+    class: "LogMiner files a direct-path insert (INSERT /*+ APPEND */, a MERGE with APPEND, FORALL with APPEND_VALUES) as DIRECT INSERT, the contents query asks for INSERT only, and the run passes over the rows, exit 0, with the checkpoint past them"
+    history: "found 2026-12-24 on 26ai by the performance measurements (2 plain and 500 direct rows, 2 delivered, exit 0); RED on main 746411b9"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-direct-insert-skipped
+        cells: [oracle_cdc_a_direct_path_insert_is_delivered]
+      postgres:
+        na: "no direct path: COPY is decoded as INSERT"
+      mysql:
+        na: "no direct path: LOAD DATA is logged as row events"
+      mssql:
+        na: "a bulk insert reaches the change table as ordinary insert rows (__$operation 2)"
+      mongo:
+        na: "every insert is an oplog entry of its own"
+
   - name: cdc-partition-data-change-not-refused
-    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table is not read by the binlog reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
+    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on Oracle also a DROP TABLE, a rename away and INCLUDING ROWS) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
     history: "owner roast 2026-10-31, handoff issue-no-policy-drop-database-partition; RED on main 2026-11-01 (the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_TRUNCATED (exit 5))"
     scope: source
     engines:
@@ -5902,7 +5919,8 @@ seeds:
       mssql:
         na: "the log is a change table, not statements: this path is never reached"
       oracle:
-        na: "LogMiner rows are decoded changes, not statement text this reader lexes: this path is never reached"
+        switch: cdc-partition-data-change-not-refused
+        cells: [oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes]
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 

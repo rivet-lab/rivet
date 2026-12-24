@@ -7,6 +7,7 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
+use super::ddl::{RowMove, row_move};
 use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
@@ -580,6 +581,8 @@ struct Captured {
     names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     rowid_stable: bool,
+    /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key: schema, and name when the account may read it.
+    parents: Vec<(String, Option<String>)>,
 }
 
 /// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere and for an UPDATE that changed no value, whose redo names no row.
@@ -631,7 +634,10 @@ fn scalar(conn: &Connection, sql: &str) -> Result<Option<String>> {
 }
 
 /// Every row of `sql`, each cell as text.
-fn rows(conn: &Connection, sql: &str) -> Result<Vec<Vec<Option<String>>>> {
+/// A catalog query's rows, every cell as text.
+type TextRows = Vec<Vec<Option<String>>>;
+
+fn rows(conn: &Connection, sql: &str) -> Result<TextRows> {
     let cursor = conn.query(sql, &[]).ora()?;
     let n = cursor.columns().len();
     cursor
@@ -906,6 +912,7 @@ fn resolve_tables(
             ),
         )?
         .is_some();
+        let parents = parents_of(&o, &t, &mut |o, t| rows(conn, &parents_sql(o, t)))?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -914,9 +921,49 @@ fn resolve_tables(
             columns,
             names,
             rowid_stable,
+            parents,
         });
     }
     Ok(out)
+}
+
+/// The tables one step up from `owner.table` over a cascading or partitioning foreign key.
+fn parents_sql(owner: &str, table: &str) -> String {
+    let (owner, table) = (lit(owner), lit(table));
+    format!(
+        "SELECT DISTINCT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
+         ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
+         WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
+         AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
+         FROM all_part_tables WHERE owner = {owner} AND table_name = {table}))"
+    )
+}
+
+/// Every table above `owner.table` whose emptied rows take this one's with them.
+fn parents_of(
+    owner: &str,
+    table: &str,
+    step: &mut dyn FnMut(&str, &str) -> Result<TextRows>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    let mut open = vec![(owner.to_string(), table.to_string())];
+    while let Some((o, t)) = open.pop() {
+        for row in step(&o, &t)? {
+            let mut cells = row.into_iter();
+            let Some(schema) = cells.next().flatten() else {
+                continue;
+            };
+            let parent = (schema, cells.next().flatten());
+            if found.contains(&parent) {
+                continue;
+            }
+            if let (schema, Some(name)) = &parent {
+                open.push((schema.clone(), name.clone()));
+            }
+            found.push(parent);
+        }
+    }
+    Ok(found)
 }
 
 /// Why a table's redo cannot carry a whole row image, from its supplemental log groups.
@@ -1121,7 +1168,7 @@ fn list_logs(conn: &Connection, resetlogs: &str) -> Result<(Vec<LogFile>, Vec<Lo
 }
 
 /// The contents query's columns ahead of the per-column slots, in select order.
-const FIXED_COLUMNS: [&str; 11] = [
+const FIXED_COLUMNS: [&str; 12] = [
     "TO_CHAR(COMMIT_SCN)",
     "TO_CHAR(SEQUENCE#)",
     "RAWTOHEX(XID)",
@@ -1133,7 +1180,11 @@ const FIXED_COLUMNS: [&str; 11] = [
     "CASE WHEN OPERATION = 'DDL' THEN SQL_REDO END",
     "ROW_ID",
     "TO_CHAR(SCN)",
+    "USERNAME",
 ];
+
+/// The operations LogMiner writes for a captured table that change no row of it.
+const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
 
 /// Select-list index of column `j`'s `COLUMN_PRESENT` bits.
 fn presence_slot(j: usize) -> usize {
@@ -1206,10 +1257,15 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
     } else {
         format!("SRC_CON_NAME = {} AND ", lit(con_name))
     };
+    let rowless = seeded!(
+        "oracle-direct-insert-skipped",
+        format!("{ROWLESS_OPERATIONS}, 'DIRECT INSERT'"),
+        ROWLESS_OPERATIONS.to_string()
+    );
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
-         (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
-         'UNSUPPORTED', 'DDL') AND (CSF = 0 OR OPERATION = 'DDL') AND ({}))",
+         (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND (OPERATION = 'DDL' OR \
+         (OPERATION NOT IN ({rowless}) AND CSF = 0 AND ({}))))",
         contents_select(tables).join(", "),
         captured.join(" OR ")
     )
@@ -1272,8 +1328,18 @@ pub(crate) struct OracleChangeStream {
 #[allow(clippy::large_enum_variant)]
 enum Mine {
     Change(Mined),
-    /// The refusal for a TRUNCATE of a captured table.
+    /// The refusal for a DDL that moved a captured table's rows.
     Truncate(String),
+}
+
+/// The row change an operation name stands for, or `None` for a name this reader does not know.
+fn row_operation(name: &str) -> Option<ChangeOp> {
+    Some(match name {
+        "INSERT" | "DIRECT INSERT" => ChangeOp::Insert,
+        "UPDATE" => ChangeOp::Update,
+        "DELETE" => ChangeOp::Delete,
+        _ => return None,
+    })
 }
 
 /// Which image a column value comes from.
@@ -1412,11 +1478,23 @@ impl OracleChangeStream {
             let text = |i: usize| row.get::<Option<String>>(i).ora();
             if text(3)?.as_deref() == Some("DDL") {
                 let stmt = text(8)?.unwrap_or_default();
-                if ddl_truncates(&stmt) && self.committed_after_start(&row)? {
-                    let (owner, table) =
-                        (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
-                    return Ok(Some(Mine::Truncate(truncate_refusal_message(
-                        &owner, &table, &stmt,
+                let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
+                let user = text(11)?.unwrap_or_default();
+                let moved = row_move(&stmt);
+                let moved = seeded!(
+                    "cdc-partition-data-change-not-refused",
+                    moved.filter(|m| m.truncate),
+                    moved
+                );
+                if let Some((moved, hit)) = moved.and_then(|m| {
+                    moved_table(&self.tables, &m, (&owner, &table), &user).map(|t| (m, t))
+                }) && self.committed_after_start(&row)?
+                {
+                    return Ok(Some(Mine::Truncate(row_move_refusal_message(
+                        &hit.owner,
+                        &hit.table,
+                        &stmt,
+                        moved.truncate,
                     ))));
                 }
                 continue;
@@ -1475,11 +1553,13 @@ impl OracleChangeStream {
                     format!("oracle cdc: mined a row of unexpected `{owner}.{table}`"),
                 )
             })?;
-        let op = match op.as_str() {
-            "INSERT" => ChangeOp::Insert,
-            "UPDATE" => ChangeOp::Update,
-            _ => ChangeOp::Delete,
-        };
+        let op = row_operation(&op).ok_or_else(|| {
+            crate::source::cdc::checkpoint_identity::undecodable(format!(
+                "oracle cdc: LogMiner wrote a change to `{owner}.{table}` as `{op}`, an operation \
+                 this reader does not know, so it cannot tell which rows it changed. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ))
+        })?;
         let mut before = Vec::with_capacity(t.columns.len());
         let mut after = Vec::with_capacity(t.columns.len());
         let mut unchanged = op == ChangeOp::Update;
@@ -1725,46 +1805,56 @@ fn start_mining(
     Ok((cursor, reusable))
 }
 
-/// Whether a mined DDL statement removes rows without redo per row.
-pub(crate) fn ddl_truncates(sql: &str) -> bool {
-    let mut s = sql.trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("/*") {
-            s = rest.split_once("*/").map_or("", |(_, t)| t).trim_start();
-        } else if let Some(rest) = s.strip_prefix("--") {
-            s = rest.split_once('\n').map_or("", |(_, t)| t).trim_start();
-        } else {
-            break;
-        }
-    }
-    let upper = s.to_ascii_uppercase();
-    let words: Vec<&str> = upper
-        .split(|c: char| c.is_whitespace() || c == ';')
-        .filter(|w| !w.is_empty())
-        .collect();
-    match words.first() {
-        Some(&"TRUNCATE") => true,
-        Some(&"ALTER") => words.windows(2).any(|w| {
-            w[0] == "TRUNCATE"
-                && matches!(
-                    w[1],
-                    "PARTITION" | "PARTITIONS" | "SUBPARTITION" | "SUBPARTITIONS"
-                )
-        }),
-        _ => false,
-    }
+/// The captured table a row-moving DDL reaches: the one LogMiner files it under, one it names, or a child of one it names.
+fn moved_table<'t>(
+    tables: &'t [Captured],
+    moved: &RowMove,
+    filed: (&str, &str),
+    user: &str,
+) -> Option<&'t Captured> {
+    let names = |owner: &str, table: &str| {
+        moved.tables.iter().any(|n| {
+            n.table == table
+                && match &n.schema {
+                    Some(s) => s == owner,
+                    None => owner == filed.0 || owner == user,
+                }
+        })
+    };
+    let from_parent = |t: &Captured| {
+        moved.reaches_children
+            && t.parents.iter().any(|(schema, name)| match name {
+                Some(name) => names(schema, name),
+                None => moved.cascade && schema == filed.0,
+            })
+    };
+    tables.iter().find(|t| {
+        (t.owner == filed.0 && t.table == filed.1) || names(&t.owner, &t.table) || from_parent(t)
+    })
 }
 
-/// Refuse a TRUNCATE of a captured table, naming why re-running cannot fix it and the recovery order.
-pub(crate) fn truncate_refusal_message(owner: &str, table: &str, stmt: &str) -> String {
+/// Refuse a DDL that moved a captured table's rows, naming why re-running cannot fix it and the recovery order.
+pub(crate) fn row_move_refusal_message(
+    owner: &str,
+    table: &str,
+    stmt: &str,
+    truncate: bool,
+) -> String {
+    let stmt = stmt.trim().trim_end_matches(';');
+    let what = if truncate {
+        format!("was TRUNCATEd (`{stmt}`), and this reader cannot represent that as a change")
+    } else {
+        format!(
+            "was dropped, renamed, or had rows taken out or swapped in by a DDL (`{stmt}`), and \
+             this reader cannot represent that as a change"
+        )
+    };
     format!(
-        "oracle cdc: `{owner}.{table}` was TRUNCATEd (`{}`), and this reader cannot represent \
-         that as a change. Skipping it would leave every row the truncate removed sitting in the \
-         destination with no DELETE to retract it — the source empty, the destination not, \
-         permanently, because those rows left the source without events and no later capture \
-         can reconcile them. Every re-run stops here again: the checkpoint sits at the last \
-         commit before the truncate. {}",
-        stmt.trim().trim_end_matches(';'),
+        "oracle cdc: `{owner}.{table}` {what}. Skipping it would leave every row the statement \
+         removed sitting in the destination with no DELETE to retract it, permanently, and every \
+         row it brought in would never be delivered, because those rows moved without events and \
+         no later capture can reconcile them. Every re-run stops here again: the checkpoint sits \
+         at the last commit before the statement. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -1968,6 +2058,7 @@ mod tests {
                 .collect(),
             names: Arc::from(cols.iter().map(|c| c.to_string()).collect::<Vec<_>>()),
             rowid_stable: true,
+            parents: Vec::new(),
         }
     }
 
@@ -2050,18 +2141,18 @@ mod tests {
 
     #[test]
     fn the_slot_layout_is_three_per_column_after_the_fixed_columns() {
-        assert_eq!(FIXED_COLUMNS.len(), 11);
+        assert_eq!(FIXED_COLUMNS.len(), 12);
         assert_eq!(
             [presence_slot(0), presence_slot(1), presence_slot(4)],
-            [11, 14, 23]
+            [12, 15, 24]
         );
         assert_eq!(
             [value_slot(0, Side::Redo), value_slot(0, Side::Undo)],
-            [12, 13]
+            [13, 14]
         );
         assert_eq!(
             [value_slot(4, Side::Redo), value_slot(4, Side::Undo)],
-            [24, 25]
+            [25, 26]
         );
     }
 
@@ -2072,8 +2163,8 @@ mod tests {
             captured("O'X", "T", &["K"]),
         ];
         let select = contents_select(&tables);
-        assert_eq!(select.len(), 11 + 3 * 3, "the widest table sizes the list");
-        assert_eq!(select[..11], FIXED_COLUMNS);
+        assert_eq!(select.len(), 12 + 3 * 3, "the widest table sizes the list");
+        assert_eq!(select[..12], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
             let spec = format!("'APP.ORDERS.{col}'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
@@ -2133,8 +2224,8 @@ mod tests {
             sql.ends_with(
                 " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (\
                  (COMMIT_SCN > 7 OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND \
-                 OPERATION IN ('INSERT', 'UPDATE', 'DELETE', 'UNSUPPORTED', 'DDL') AND \
-                 (CSF = 0 OR OPERATION = 'DDL') AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
+                 (OPERATION = 'DDL' OR (OPERATION NOT IN ('INTERNAL', 'SELECT_FOR_UPDATE') AND \
+                 CSF = 0 AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))))"
             ),
             "{sql}"
         );
@@ -2345,39 +2436,101 @@ mod tests {
         );
     }
 
-    /// Mined DDL text that removes rows is a truncate; every other DDL is not.
+    /// A row-moving DDL reaches a captured table by its filing, by name, by the session's user, or through a parent.
     #[test]
-    fn only_table_and_partition_truncates_count_as_truncates() {
-        for sql in [
-            "TRUNCATE TABLE ptrunc;",
-            "truncate table   \"RIVET\".\"PTRUNC2\" drop storage;",
-            "  /* nightly */ -- reset\n TRUNCATE TABLE t REUSE STORAGE",
-            "ALTER TABLE ptrunc2 TRUNCATE PARTITION p1;",
-            "alter table t truncate subpartition sp1 update indexes",
-            "ALTER TABLE t TRUNCATE PARTITIONS p1, p2",
-        ] {
-            assert!(ddl_truncates(sql), "{sql}");
-        }
-        for sql in [
-            "",
-            "CREATE TABLE truncate_log (id NUMBER)",
-            "ALTER TABLE ptrunc ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;",
-            "ALTER TABLE t ADD (truncate NUMBER)",
-            "ALTER TABLE t DROP PARTITION p1",
-            "COMMENT ON TABLE t IS 'TRUNCATE PARTITION nightly'",
-            "CREATE UNIQUE INDEX \"RIVET\".\"SYS_C1\" on \"RIVET\".\"T\"(\"ID\")",
-        ] {
-            assert!(!ddl_truncates(sql), "{sql}");
-        }
-        let why = truncate_refusal_message("RIVET", "T", " TRUNCATE TABLE t; ");
-        assert!(
-            why.starts_with("oracle cdc: `RIVET.T` was TRUNCATEd (`TRUNCATE TABLE t`)"),
-            "{why}"
+    fn a_row_moving_ddl_reaches_the_captured_tables_it_empties() {
+        let mut child = captured("APP", "KID", &["ID"]);
+        child.parents = vec![("APP".into(), Some("PAR".into())), ("HID".into(), None)];
+        let tables = [captured("APP", "T", &["ID"]), child];
+        let hit = |sql: &str, filed: (&str, &str), user: &str| {
+            row_move(sql)
+                .and_then(|m| moved_table(&tables, &m, filed, user))
+                .map(|t| t.table.clone())
+        };
+        let t = Some("T".to_string());
+        let kid = Some("KID".to_string());
+        assert_eq!(hit("DROP TABLE syn", ("APP", "T"), "APP"), t);
+        let swap = "ALTER TABLE part EXCHANGE PARTITION p WITH TABLE t";
+        assert_eq!(hit(swap, ("APP", "PART"), "SYS"), t);
+        assert_eq!(hit(swap, ("OTHER", "PART"), "APP"), t);
+        assert_eq!(hit(swap, ("OTHER", "PART"), "OTHER"), None);
+        assert_eq!(hit("DROP TABLE other.t", ("OTHER", "T"), "APP"), None);
+        assert_eq!(
+            hit("TRUNCATE TABLE par CASCADE", ("APP", "PAR"), "APP"),
+            kid
         );
         assert_eq!(
-            crate::error::error_code(&crate::source::cdc::checkpoint_identity::truncated(why)),
-            Some("RIVET_SOURCE_CDC_TRUNCATED")
+            hit("ALTER TABLE par DROP PARTITION p", ("APP", "X"), "APP"),
+            kid
         );
+        assert_eq!(
+            hit("DROP TABLE par CASCADE CONSTRAINTS", ("APP", "PAR"), "APP"),
+            None
+        );
+        assert_eq!(
+            hit("TRUNCATE TABLE any CASCADE", ("HID", "ANY"), "APP"),
+            kid
+        );
+        assert_eq!(hit("TRUNCATE TABLE any", ("HID", "ANY"), "APP"), None);
+        assert_eq!(
+            hit("TRUNCATE TABLE any CASCADE", ("OTHER", "ANY"), "APP"),
+            None
+        );
+    }
+
+    #[test]
+    fn every_table_above_a_child_is_a_parent_once() {
+        let cell = |s: &str| Some(s.to_string());
+        let mut asked = Vec::new();
+        let found = parents_of("A", "KID", &mut |o, t| {
+            asked.push(format!("{o}.{t}"));
+            Ok(match t {
+                "KID" => vec![vec![cell("A"), cell("PAR")], vec![cell("B"), None]],
+                "PAR" => vec![vec![cell("A"), cell("TOP")], vec![cell("A"), cell("PAR")]],
+                _ => vec![vec![None, None]],
+            })
+        })
+        .unwrap();
+        assert_eq!(asked, ["A.KID", "A.PAR", "A.TOP"]);
+        assert_eq!(
+            found,
+            [
+                ("A".to_string(), cell("PAR")),
+                ("B".to_string(), None),
+                ("A".to_string(), cell("TOP")),
+            ]
+        );
+        let sql = parents_sql("O'X", "T");
+        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 2, "{sql}");
+        assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
+    }
+
+    #[test]
+    fn an_operation_this_reader_does_not_know_is_no_row_change() {
+        assert_eq!(row_operation("INSERT"), Some(ChangeOp::Insert));
+        assert_eq!(row_operation("DIRECT INSERT"), Some(ChangeOp::Insert));
+        assert_eq!(row_operation("UPDATE"), Some(ChangeOp::Update));
+        assert_eq!(row_operation("DELETE"), Some(ChangeOp::Delete));
+        assert_eq!(row_operation("LOB_WRITE"), None);
+        assert_eq!(row_operation(""), None);
+    }
+
+    #[test]
+    fn a_row_move_refusal_names_the_table_the_statement_and_the_remedy() {
+        let truncated = row_move_refusal_message("RIVET", "T", " TRUNCATE TABLE t; ", true);
+        assert!(
+            truncated.starts_with("oracle cdc: `RIVET.T` was TRUNCATEd (`TRUNCATE TABLE t`)"),
+            "{truncated}"
+        );
+        let dropped = row_move_refusal_message("RIVET", "T", "DROP TABLE t;", false);
+        assert!(dropped.contains("by a DDL (`DROP TABLE t`)"), "{dropped}");
+        for why in [truncated, dropped] {
+            assert!(why.contains(crate::source::cdc::checkpoint_identity::RECOVER));
+            assert_eq!(
+                crate::error::error_code(&crate::source::cdc::checkpoint_identity::truncated(why)),
+                Some("RIVET_SOURCE_CDC_TRUNCATED")
+            );
+        }
     }
 
     #[test]

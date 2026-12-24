@@ -8,7 +8,11 @@ use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
 pub(crate) fn cdc_table(prefix: &str, columns: &str) -> OracleTable {
-    let t = OracleTable::create(prefix, columns);
+    logged(OracleTable::create(prefix, columns))
+}
+
+/// `t`, logged with ALL columns and readable by the capture user.
+fn logged(t: OracleTable) -> OracleTable {
     ora_exec(&format!(
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
@@ -22,6 +26,16 @@ fn rig(t: &OracleTable, ckpt: &Path, out: &Path) -> Rig {
     Rig::oracle_cdc(t.name())
         .checkpoint_path(ckpt.to_path_buf())
         .dest_path(out.to_path_buf())
+}
+
+/// A captured table of `cols` whose every clean run DuckDB compares with the source.
+fn graded(label: &str, cols: &str) -> CdcScenario {
+    CdcScenario::oracle_cols_with(label, cols, |rig, _| rig.duckdb_oracle())
+}
+
+/// Commit the row `(id, v)` into `table`.
+fn put(table: &str, id: i64, v: i64) {
+    ora_exec(&format!("INSERT INTO {table} VALUES ({id}, {v})"));
 }
 
 /// Run several statements in ONE transaction on one connection.
@@ -174,7 +188,7 @@ fn oracle_cdc_resume_captures_only_new_changes() {
     };
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
     let anchored = low_water();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    put(t.name(), 1, 10);
     ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
     let out1 = d.path().join("out1");
     rig(&t, &ckpt, &out1).run_ok();
@@ -210,7 +224,7 @@ fn oracle_cdc_idle_first_run_then_change_is_captured() {
     );
     assert!(ckpt.exists(), "the idle first run leaves an anchor");
 
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    put(t.name(), 1, 10);
     let out2 = d.path().join("out2");
     rig(&t, &ckpt, &out2).run_ok();
     assert_eq!(
@@ -342,11 +356,10 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = CdcScenario::oracle_cols_with(
+    let mut s = graded(
         "ora_noop",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE DEFAULT BINARY_DOUBLE_NAN, \
          note NVARCHAR2(20)",
-        |rig, _| rig.duckdb_oracle(),
     );
     let name = s.table.clone();
     (1..=3).for_each(|id| s.insert(id));
@@ -1178,6 +1191,137 @@ fn oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun() {
     );
 }
 
+/// Rows written past the buffer cache (`APPEND`) reach the stream as inserts, long and multi-table ones included.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_direct_path_insert_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_direct",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), note VARCHAR2(4000)",
+    );
+    let t = s.table.clone();
+    s.insert(1);
+    s.rig.run_ok();
+    for write in [
+        format!(
+            "INSERT /*+ APPEND */ INTO {t} SELECT 10 + level, 10 + level, 'd' FROM dual CONNECT BY level <= 5"
+        ),
+        format!("INSERT /*+ APPEND */ INTO {t} SELECT 20, 20, RPAD('d', 4000, 'd') FROM dual"),
+        format!(
+            "MERGE /*+ APPEND */ INTO {t} t USING (SELECT level + 14 id FROM dual CONNECT BY level <= 3) s \
+             ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET v = 1500 \
+             WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.id, 'm')"
+        ),
+    ] {
+        ora_exec(&write);
+    }
+    s.insert(30);
+    s.rig.run_ok();
+    s.rig.assert_complete(
+        "(__pos, __seq)",
+        10,
+        "1 plain insert, 8 direct ones and the update of the merge",
+    );
+    let count = |op: &str| {
+        read_cdc_changes(&s.rig.out_dir())
+            .iter()
+            .filter(|c| c.op == op)
+            .count()
+    };
+    assert_eq!(
+        (count("insert"), count("update"), count("delete")),
+        (9, 1, 0)
+    );
+}
+
+/// Every DDL that takes rows out of a captured table, or swaps others in, without row changes stops the stream on every run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    const COLS: &str = "id NUMBER(18) NOT NULL, v NUMBER(18) NOT NULL";
+    const PARTS: &str = "PARTITION BY RANGE (v) (PARTITION p1 VALUES LESS THAN (10), \
+                         PARTITION p2 VALUES LESS THAN (MAXVALUE))";
+    let plain = OracleTable::create("ora_rm_x", COLS);
+    let parted = OracleTable::create("ora_rm_p", COLS);
+    let parent = OracleTable::create("ora_rm_up", "id NUMBER(18) PRIMARY KEY");
+    ora_exec(&format!("ALTER TABLE {} MODIFY {PARTS}", parted.name()));
+    ora_exec(&format!("INSERT INTO {} VALUES (1)", parent.name()));
+    let (x, p, up) = (plain.name(), parted.name(), parent.name());
+    let cases: [(&str, bool, String); 6] = [
+        (
+            "drop partition",
+            true,
+            "ALTER TABLE {t} DROP PARTITION p1".into(),
+        ),
+        (
+            "exchange",
+            true,
+            format!("ALTER TABLE {{t}} EXCHANGE PARTITION p1 WITH TABLE {x}"),
+        ),
+        (
+            "exchange from the other side",
+            false,
+            format!("ALTER TABLE {p} EXCHANGE PARTITION p1 WITH TABLE {{t}}"),
+        ),
+        (
+            "move including rows",
+            false,
+            "ALTER TABLE {t} MOVE INCLUDING ROWS WHERE id > 1".into(),
+        ),
+        (
+            "truncate of a parent",
+            false,
+            format!("TRUNCATE TABLE {up} CASCADE"),
+        ),
+        ("drop and create", false, String::new()),
+    ];
+    for (what, partitioned, ddl) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let t = cdc_table("ora_rm", COLS);
+        let name = t.name().to_string();
+        if partitioned {
+            ora_exec(&format!("ALTER TABLE {name} MODIFY {PARTS}"));
+        }
+        if what == "truncate of a parent" {
+            ora_exec(&format!(
+                "ALTER TABLE {name} ADD FOREIGN KEY (id) REFERENCES {up} (id) ON DELETE CASCADE"
+            ));
+        }
+        let ckpt = d.path().join("cdc.ckpt");
+        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        put(&name, 1, 1);
+        let out1 = d.path().join("out1");
+        rig(&t, &ckpt, &out1).run_ok();
+        assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert")]), "{what}");
+        let _guard = if ddl.is_empty() {
+            drop(t);
+            Some(logged(OracleTable::create_exact(&name, COLS)))
+        } else {
+            ora_exec(&ddl.replace("{t}", &name));
+            Some(t)
+        };
+        let t = OracleTable::adopt(name.clone());
+        for run in ["run 2", "run 3"] {
+            let out = d.path().join(run);
+            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
+            assert!(
+                err.contains("RIVET_SOURCE_CDC_TRUNCATED")
+                    && err.contains(&format!("oracle cdc: `RIVET.{name}`"))
+                    && err.contains(REBASELINE_REMEDY),
+                "{what}, {run}: {err}"
+            );
+            assert!(
+                cdc_id_ops(&out).is_empty(),
+                "{what}, {run}: nothing is delivered"
+            );
+        }
+    }
+}
+
 /// A truncate after its rows went out as change parts.
 #[test]
 #[ignore = "live: requires the oracle service with LogMiner prerequisites + the rivet-duckdb oracle"]
@@ -1418,10 +1562,9 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = CdcScenario::oracle_cols_with(
+    let mut s = graded(
         "ora_inf",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
-        |rig, _| rig.duckdb_oracle(),
     );
     s.rig.run_ok();
     s.insert(1);

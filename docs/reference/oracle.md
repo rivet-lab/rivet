@@ -155,7 +155,11 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
 - CDC (LogMiner) is a preview and runs only as a bounded drain, to the SCN
   current at open; continuous CDC (`until_current: false`, `rivet cdc --stream`) is refused at config load
   (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export loads
-  into ClickHouse and BigQuery (a Snowflake `load:` block is refused). A `TRUNCATE` (table, partition or subpartition) of a captured table
+  into ClickHouse and BigQuery (a Snowflake `load:` block is refused). Rows written by a direct-path insert
+  (`INSERT /*+ APPEND */`) are delivered as inserts; into a `NOLOGGING` table the redo holds no rows and the run is refused.
+  A statement that takes rows out of a captured table, or swaps others in, without row changes (a `TRUNCATE` of the table,
+  a partition or a subpartition, also through `CASCADE` from a parent; `DROP` or `EXCHANGE PARTITION`; `INCLUDING ROWS`;
+  the table dropped, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
   (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table
