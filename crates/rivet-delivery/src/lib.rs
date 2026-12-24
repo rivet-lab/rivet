@@ -17,6 +17,7 @@ pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::http;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::redact;
 pub(crate) use rivet_core::facade::secret;

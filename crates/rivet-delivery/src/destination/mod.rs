@@ -8,6 +8,7 @@ pub(crate) mod local;
 pub(crate) mod placeholder;
 mod s3;
 pub(crate) mod stdout;
+mod transport;
 
 use std::path::Path;
 

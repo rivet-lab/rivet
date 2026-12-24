@@ -20,7 +20,7 @@ pub(crate) use rivet_config::facade::{config, enrich, journal, quality, tuning};
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::{
-    error, redact, resource, scalar, secret, sql, test_hook, types, workers,
+    error, http, redact, resource, scalar, secret, sql, test_hook, types, workers,
 };
 #[cfg(test)]
 pub(crate) use rivet_core::facade::{skip_log, test_arrow, test_budget, test_num, unreachable};

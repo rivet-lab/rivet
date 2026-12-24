@@ -17,28 +17,29 @@ aho-corasick = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 atoi = "3"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 env_logger = "0.11"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "rust_crypto"] }
 libc = "0.2"
 log = "0.4"
 mongodb = "3.9.1"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
+opendal = { version = "0.60", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 percent-encoding = "2"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 rivet-env = { workspace = true }
-reqsign = "0.16"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rsa = { version = "0.9", features = ["pem"] }
+reqsign = { version = "0.21", default-features = false, features = ["google"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+rsa = "0.10"
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"], optional = true }
 schemars = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-sha2 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.11", features = ["oid"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "chrono", "vendored-openssl"] }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
+webpki-root-certs = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 zeroize = { version = "1", features = ["derive"] }
 

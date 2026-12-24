@@ -88,7 +88,7 @@ fn fetch_with_adc(endpoint: &str, name: &str) -> Result<Secret> {
              `gcloud auth application-default login`)"
         );
     };
-    let http = reqwest::blocking::Client::new();
+    let http = crate::http::blocking_client(Vec::new())?.build()?;
     let tokens = gcp_auth::shared_blocking_source(creds, &http);
     let project = name.split('/').nth(1).unwrap_or_default();
     let token = tokens.access_token()?;

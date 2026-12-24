@@ -1,11 +1,11 @@
 //! Google ADC credentials — rivet's ONE Google auth path.
 //!
-//! `reqsign`'s token loader has no `authorized_user` arm, so anything talking to
-//! a Google API natively needs this module or it authenticates in CI and fails
-//! on a developer laptop. Two consumers, one credential:
+//! A `reqsign` provider chain passes over a refused credential to the next one, so
+//! anything talking to a Google API natively needs this module, or a revoked login
+//! signs with another identity. Two consumers, one credential:
 //!
-//! - [`AdcUserTokenLoader`] — async, plugged into opendal's
-//!   `customized_token_loader` for the GCS destination.
+//! - [`AdcUserTokenLoader`] — async, asked for a bearer token by the GCS
+//!   destination's transport before every request.
 //! - [`BlockingAdcTokenSource`] — blocking, for the synchronous BigQuery REST
 //!   loader (`crates/rivet-load-bigquery/src/bq_rest.rs`).
 //!
@@ -30,15 +30,14 @@
 //! here; see `bq_rest::mint_token_via_gcloud_cli` for what happens then.
 
 use std::fmt;
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::secret::Secret;
 use anyhow::{Context, Result};
-use reqsign::{GoogleToken, GoogleTokenLoad};
+use reqsign::ProvideCredential;
+use reqsign::google::{Credential as GoogleCredential, Token as GoogleToken};
 use serde::{Deserialize, Serialize};
 
 use crate::error::retry::{
@@ -401,7 +400,7 @@ struct TokenResponse {
     expires_in: u64,
 }
 
-/// Refreshing token source for opendal's `customized_token_loader` hook.
+/// Refreshing token source for the GCS destination's transport.
 ///
 /// Holds the ADC credentials and re-runs the grant whenever the cached access
 /// token is within [`REFRESH_THRESHOLD`] of expiry, so an export of any
@@ -475,15 +474,16 @@ impl SharedToken {
     }
 }
 
+#[derive(Clone)]
 struct MintedToken {
-    token: GoogleToken,
+    token: Secret,
     minted_at: Instant,
     expires_in_secs: u64,
 }
 
 impl fmt::Debug for AdcUserTokenLoader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // SecOps: `GoogleTokenLoad` requires Debug; redact everything but the
+        // SecOps: `ProvideCredential` requires Debug; redact everything but the
         // (public) principal — the OAuth client id, or the service account's
         // own email address.
         f.debug_struct("AdcUserTokenLoader")
@@ -506,16 +506,16 @@ impl AdcUserTokenLoader {
         self.creds.principal()
     }
 
-    fn cached_token(&self, now: Instant) -> Option<GoogleToken> {
+    fn cached_token(&self, now: Instant) -> Option<MintedToken> {
         #[expect(clippy::expect_used)]
         let cache = self.minted.token.lock().expect("ADC token cache poisoned");
         cache
             .as_ref()
             .filter(|c| token_still_fresh(c.minted_at, c.expires_in_secs, now))
-            .map(|c| c.token.clone())
+            .cloned()
     }
 
-    async fn mint_token(&self, client: &reqwest::Client) -> Result<GoogleToken> {
+    async fn mint_token(&self, client: &reqwest::Client) -> Result<MintedToken> {
         log::info!(
             "GCS: minting an access token from ADC {} credentials ({})",
             self.creds.credential_kind(),
@@ -536,57 +536,60 @@ impl AdcUserTokenLoader {
         };
         log::debug!("GCS: ADC access token minted (expires_in={expires_in}s)");
 
-        let token = GoogleToken::new(
-            access_token.expose(),
-            usize::try_from(expires_in).unwrap_or(usize::MAX),
-            GCS_SCOPE,
-        );
-        {
-            #[expect(clippy::expect_used)]
-            let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
-            *cache = Some(MintedToken {
-                token: token.clone(),
-                minted_at: Instant::now(),
-                expires_in_secs: expires_in,
-            });
+        let minted = MintedToken {
+            token: access_token,
+            minted_at: Instant::now(),
+            expires_in_secs: expires_in,
+        };
+        #[expect(clippy::expect_used)]
+        let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
+        *cache = Some(minted.clone());
+        Ok(minted)
+    }
+
+    /// The shared token while it is fresh, else the one a single caller mints for all.
+    async fn live_token(&self, client: &reqwest::Client) -> Result<MintedToken> {
+        if let Some(token) = self.cached_token(Instant::now()) {
+            return Ok(token);
         }
-        Ok(token)
+        let _minting = self.minted.mint_gate.lock().await;
+        if let Some(token) = self.cached_token(Instant::now()) {
+            return Ok(token);
+        }
+        if let Some(stop) = self.minted.replay_stop(Instant::now()) {
+            return Err(stop);
+        }
+        match self.mint_token(client).await {
+            Ok(token) => {
+                self.minted.forget_stop();
+                Ok(token)
+            }
+            Err(err) => {
+                self.minted.remember_stop(&err, Instant::now());
+                Err(err)
+            }
+        }
     }
 }
 
-// Manual `async_trait` expansion — `reqsign::GoogleTokenLoad` is an
-// async-trait trait and rivet does not depend on the `async-trait` macro.
-impl GoogleTokenLoad for AdcUserTokenLoader {
-    fn load<'a, 'b>(
-        &'a self,
-        client: reqwest::Client,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<GoogleToken>>> + Send + 'b>>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            if let Some(token) = self.cached_token(Instant::now()) {
-                return Ok(Some(token));
-            }
-            let _minting = self.minted.mint_gate.lock().await;
-            if let Some(token) = self.cached_token(Instant::now()) {
-                return Ok(Some(token));
-            }
-            if let Some(stop) = self.minted.replay_stop(Instant::now()) {
-                return Err(stop);
-            }
-            match self.mint_token(&client).await {
-                Ok(token) => {
-                    self.minted.forget_stop();
-                    Ok(Some(token))
-                }
-                Err(err) => {
-                    self.minted.remember_stop(&err, Instant::now());
-                    Err(err)
-                }
-            }
-        })
+impl ProvideCredential for AdcUserTokenLoader {
+    type Credential = GoogleCredential;
+
+    async fn provide_credential(
+        &self,
+        _ctx: &reqsign::Context,
+    ) -> reqsign::Result<Option<GoogleCredential>> {
+        let refused = |e: anyhow::Error| {
+            reqsign::Error::credential_invalid("Google ADC gave no access token").with_source(e)
+        };
+        let client = crate::http::shared_client().map_err(|e| refused(e.into()))?;
+        let minted = self.live_token(&client).await.map_err(refused)?;
+        let left =
+            Duration::from_secs(minted.expires_in_secs).saturating_sub(minted.minted_at.elapsed());
+        Ok(Some(GoogleCredential::with_token(GoogleToken {
+            access_token: minted.token.expose().to_string(),
+            expires_at: Some(reqsign::time::Timestamp::now() + left),
+        })))
     }
 }
 
@@ -709,8 +712,8 @@ pub(crate) fn parse_token_response(data: &str) -> Result<(Secret, u64)> {
     Ok((token.access_token, token.expires_in))
 }
 
-/// Looks for ADC credentials and returns a refreshing token loader to plug into
-/// opendal's `customized_token_loader`.
+/// Looks for ADC credentials and returns a refreshing token loader to ask for
+/// a bearer token before each request.
 ///
 /// Returns `Ok(None)` when the well-known ADC file is absent or holds a shape
 /// rivet cannot mint in process (`external_account`) — the caller should then
@@ -1215,10 +1218,9 @@ mod tests {
 
     #[test]
     fn roast_gcs_adc_loader_plugs_into_opendal_refresh_hook_not_static_token() {
-        // Compile-time pin: the loader satisfies `reqsign::GoogleTokenLoad`,
-        // the bound `customized_token_loader` requires — the seam that
-        // replaces the never-refreshed static token.
-        fn requires_token_load<T: GoogleTokenLoad>() {}
+        // Compile-time pin: the loader is a `reqsign` credential provider, asked
+        // again when its token expires, not a never-refreshed static token.
+        fn requires_token_load<T: ProvideCredential<Credential = GoogleCredential>>() {}
         requires_token_load::<AdcUserTokenLoader>();
     }
 
@@ -1283,7 +1285,7 @@ mod tests {
             "rtoken-other",
         ));
         *first.minted.token.lock().unwrap() = Some(MintedToken {
-            token: GoogleToken::new("tok", 3600, GCS_SCOPE),
+            token: Secret::new("tok".to_string()),
             minted_at: Instant::now(),
             expires_in_secs: 3600,
         });
@@ -1308,7 +1310,7 @@ mod tests {
         {
             let mut cache = loader.minted.token.lock().unwrap();
             *cache = Some(MintedToken {
-                token: GoogleToken::new("t", 3600, GCS_SCOPE),
+                token: Secret::new("t".to_string()),
                 minted_at: now,
                 expires_in_secs: 3600,
             });
@@ -1560,7 +1562,7 @@ mod tests {
             EXPECTED_CLAIMS_JSON
         );
 
-        let key = rsa::RsaPrivateKey::from_pkcs8_pem(TEST_RSA_PKCS8_PEM).unwrap();
+        let key = rsa::PrivateKey::from_pkcs8_pem(TEST_RSA_PKCS8_PEM).unwrap();
         let verifying = VerifyingKey::<sha2::Sha256>::new(key.to_public_key());
         let signature = Signature::try_from(b64url(parts[2]).as_slice()).unwrap();
         let signing_input = format!("{}.{}", parts[0], parts[1]);
@@ -1804,12 +1806,12 @@ mod tests {
                 .iter()
                 .map(|l| {
                     let l = Arc::clone(l);
-                    tokio::spawn(async move { l.load(reqwest::Client::new()).await })
+                    tokio::spawn(async move { l.live_token(&reqwest::Client::new()).await })
                 })
                 .collect();
             let mut got = Vec::new();
             for t in tasks {
-                got.push(t.await.unwrap().unwrap().is_some());
+                got.push(t.await.unwrap().unwrap().token.expose() == "tok");
             }
             got
         });
@@ -1908,7 +1910,7 @@ mod error_code_tests {
             private_key_pem: Secret::new("not a key"),
             token_uri: "https://oauth2.googleapis.com/token".into(),
         };
-        let err = key.encoding_key().err().expect("not a PEM key");
+        let err = key.encoding_key().expect_err("not a PEM key");
         crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
     }
 }
@@ -1936,9 +1938,8 @@ mod token_endpoint_tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let token = rt.block_on(loader.load(reqwest::Client::new()))?;
-            token.expect("the loader mints a token");
-            Ok("tok".to_string())
+            let token = rt.block_on(loader.live_token(&reqwest::Client::new()))?;
+            Ok(token.token.expose().to_string())
         })
     }
 

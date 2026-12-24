@@ -111,9 +111,8 @@ fn post_summary(url: &crate::secret::Secret, summary: &RunSummary) -> crate::err
     crate::config::url::require_https_webhook(url)?;
     let payload = build_slack_payload(summary);
 
-    match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
+    match crate::http::blocking_client(Vec::new())
+        .and_then(|b| b.timeout(std::time::Duration::from_secs(10)).build())
         .and_then(|c| c.post(url.expose()).json(&payload).send())
     {
         Ok(resp) if resp.status().is_success() => {

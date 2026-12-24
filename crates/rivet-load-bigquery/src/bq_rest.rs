@@ -67,7 +67,7 @@ fn shared_http() -> Result<reqwest::blocking::Client> {
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = reqwest::blocking::Client::builder()
+    let built = crate::http::blocking_client(Vec::new())?
         .timeout(HTTP_TIMEOUT)
         .build()
         .context("building the BigQuery HTTP client")?;

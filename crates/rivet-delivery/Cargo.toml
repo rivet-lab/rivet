@@ -20,10 +20,12 @@ csv = "1"
 futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
-opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
+http = "1"
+opendal = { version = "0.60", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
-reqsign = "0.16"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+opendal-http-transport-reqwest = { version = "0.60", default-features = false }
+reqsign = { version = "0.21", default-features = false, features = ["aws-v4", "google"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
