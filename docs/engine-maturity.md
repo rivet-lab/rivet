@@ -49,9 +49,10 @@ code does not count.
     columns with LOBs fails by `chunk_by_key` (ORA-01792);
   - an override pairing with no decoder (a number type on a character column,
     `decimal(p > 38, s)`) passes `check` and fails at run;
-  - M7: the full run of 2026-12-23 (831 mutants, unit tests and then the live tests that reach
-    each) leaves 10 that no test tells apart and 16 on lines no test reaches, with no reviewed
-    exclusion yet;
+  - M7: of the crate's mutants (2026-12-24, unit tests and then the live tests that reach each) two
+    are caught by nothing, because they change nothing: `<=` for `<` in `before_year_one` (Oracle has
+    no year 0) and an empty `Drop` of the change stream (the session it ends closes with the
+    connection). They have no reviewed exclusion yet;
   - the driver: Oracle has published no stable `oracledb` crate, only betas.
 
 ### Oracle source, CDC through LogMiner — GA (2026-12-24, #324, ADR-0037)
