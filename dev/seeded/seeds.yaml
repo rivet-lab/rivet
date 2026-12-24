@@ -6178,6 +6178,21 @@ seeds:
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
 
+  - name: closed-stdout-fails-the-command
+    class: "a report on stdout whose reader went away (`rivet load ... | head`) counts as a failure of the command, so work that is finished exits as failed"
+    history: "2026-12-24 - `rivet load ... | head` loaded every row, panicked on the closed pipe and exited 6; 32 of 39 commands exited 101 or 6 with stdout or stderr closed, and `load` with stderr closed loaded nothing; fixed by the print macros of rivet-core's console"
+    scope: target
+    switch: closed-stdout-fails-the-command
+    engines:
+      clickhouse:
+        cells:
+          - a_run_and_a_load_nobody_reads_deliver_every_table_into_clickhouse
+          - closed_output_a_reader_that_goes_away_keeps_the_exit_code
+      bigquery:
+        cells: [closed_output_a_reader_that_goes_away_keeps_the_exit_code]
+      snowflake:
+        cells: [closed_output_a_reader_that_goes_away_keeps_the_exit_code]
+
   - name: config-size-ceiling-unchecked
     class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"
     history: "2026-12-24 - found by counting the unchecked arithmetic: eight settings overflowed, a panic in debug and a silent wrong number in release; fixed by Knob::megabytes, Knob::seconds and Knob::workers"

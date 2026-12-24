@@ -4,6 +4,9 @@ pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe};
 }
+pub mod console {
+    pub use crate::console::{err, finish, out, stdout};
+}
 pub mod change_order {
     pub use crate::change_order::{
         Dialect, Key, MONGO, MYSQL, ORACLE, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,

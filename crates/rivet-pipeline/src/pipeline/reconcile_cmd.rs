@@ -264,7 +264,7 @@ where
 fn emit_report(report: &ReconcileReport, format: &ReconcileOutputFormat) -> Result<()> {
     match format {
         ReconcileOutputFormat::Pretty => {
-            write_report_pretty(&mut std::io::stdout(), report);
+            write_report_pretty(&mut rivet_core::facade::console::stdout(), report);
         }
         ReconcileOutputFormat::Json(None) => {
             println!("{}", report.to_json_pretty()?);
