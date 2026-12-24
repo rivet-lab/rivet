@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio_util::compat::Compat;
 
 use super::arrow_convert::{
-    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text,
+    cell_text, has_no_delete_image, numeric_to_decimal_string, renders_as_text, utf8_is_rendered,
 };
 use crate::config::TlsConfig;
 use crate::error::Result;
@@ -573,6 +573,20 @@ pub(crate) struct MssqlChangeStream {
     readable: Option<
         std::sync::Arc<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>>,
     >,
+    /// The columns `columns:` declares text, read as a batch export reads them.
+    declared_text: crate::source::cdc::DeclaredText,
+}
+
+/// Whether the stream reads column `name` of wire type `ct` as the server's text: a type no Arrow type holds, or a rendered type `columns:` declares text.
+fn reads_as_text(
+    ct: tiberius::ColumnType,
+    name: &str,
+    declared_text: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
+    let declared = declared_text.is_some_and(|c| c.contains(name))
+        && utf8_is_rendered(ct)
+        && seeded!("cdc-declared-text-reprinted", false, true);
+    declared || renders_as_text(ct)
 }
 
 impl MssqlChangeStream {
@@ -710,6 +724,7 @@ impl MssqlChangeStream {
             exhausted: false,
             bound,
             readable: None,
+            declared_text: crate::source::cdc::DeclaredText::default(),
         })
     }
 
@@ -751,6 +766,15 @@ impl MssqlChangeStream {
             s.readable = readable;
             s
         })
+    }
+
+    /// This stream with the columns of `declared` read as the text a batch export delivers.
+    pub(crate) fn reading_declared_text(
+        mut self,
+        declared: crate::source::cdc::DeclaredText,
+    ) -> Self {
+        self.declared_text = declared;
+        self
     }
 
     /// Refuse a batch read while the readable columns of the captured table differ from the ones the run resolved.
@@ -807,6 +831,7 @@ impl MssqlChangeStream {
                     }
                 })?
         };
+        let declared_text = self.declared_text.columns(&self.table);
         let mut max_lsn: Option<String> = None;
         let mut batch =
             crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
@@ -830,7 +855,8 @@ impl MssqlChangeStream {
                     n if n.starts_with("__$") => {}
                     n => {
                         names.push(n.to_string());
-                        values.push(if renders_as_text(col.column_type()) {
+                        let ct = col.column_type();
+                        values.push(if reads_as_text(ct, n, declared_text) {
                             match cell_text(data) {
                                 Some(t) => RivetValue::Bytes(t.into_bytes()),
                                 None => cell_fallthrough(data)?,
@@ -1233,6 +1259,23 @@ fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A declared column is read as text only where the batch reader renders its type, an undeclared one only where no Arrow type holds it.
+    #[test]
+    fn a_cell_is_read_as_text_where_the_batch_export_reads_it_so() {
+        use tiberius::ColumnType as T;
+        let declared = std::collections::BTreeSet::from(["at".to_string()]);
+        for (ct, name, want) in [
+            (T::Datetime2, "at", true),
+            (T::Datetime2, "other", false),
+            (T::Daten, "at", false),
+            (T::Xml, "other", true),
+        ] {
+            let read = super::reads_as_text(ct, name, Some(&declared));
+            assert_eq!(read, want, "{ct:?} {name}");
+        }
+        assert!(!super::reads_as_text(T::Datetime2, "at", None));
+    }
+
     #[test]
     fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
         let err =

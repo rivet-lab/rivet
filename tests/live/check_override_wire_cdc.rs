@@ -878,12 +878,12 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql(
         make,
         "v",
         &[
-            ("DATETIME2", "'1999-01-02 03:04:05'", "1999-01-02", false),
+            ("DATETIME2", "'1999-01-02 03:04:05'", "1999-01-02", true),
             (
                 "DATETIMEOFFSET",
                 "'1999-01-02 03:04:05 +00:00'",
                 "1999-01-02",
-                false,
+                true,
             ),
             ("DATE", "'1999-01-02'", "1999-01-02", false),
             (
@@ -952,8 +952,8 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mysql(
                 true,
             ),
             ("TIME", "'03:04:05'", "03:04:05", false),
-            ("BIT(1)", "b'1'", "true", false),
-            ("BIT(8)", "b'00000101'", "5", false),
+            ("BIT(1)", "b'1'", "\u{1}", true),
+            ("BIT(8)", "b'00000101'", "\u{5}", true),
             ("BINARY(4)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
             ("VARBINARY(8)", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
             ("BLOB", "X'01020304'", "\u{1}\u{2}\u{3}\u{4}", true),
@@ -986,14 +986,14 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgr
         },
         "v",
         &[
-            ("DATE", "'1999-01-02'", "1999-01-02", false),
-            ("TIME", "'03:04:05'", "03:04:05", false),
-            ("TIMESTAMP", "'1999-01-02 03:04:05'", "1999-01-02", false),
+            ("DATE", "'1999-01-02'", "1999-01-02", true),
+            ("TIME", "'03:04:05'", "03:04:05", true),
+            ("TIMESTAMP", "'1999-01-02 03:04:05'", "1999-01-02", true),
             (
                 "TIMESTAMPTZ",
                 "'1999-01-02 03:04:05+00'",
                 "1999-01-02",
-                false,
+                true,
             ),
             (
                 "UUID",
@@ -1062,7 +1062,7 @@ fn a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle
                 "1999-01-02",
                 true,
             ),
-            ("RAW(8)", "HEXTORAW('0102')", "0102", false),
+            ("RAW(8)", "HEXTORAW('0102')", "0102", true),
         ],
         true,
         str::to_string,

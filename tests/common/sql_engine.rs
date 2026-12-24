@@ -158,9 +158,9 @@ impl SeedClone {
 }
 
 /// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
-struct MongoCollection {
-    db: super::MongoTest,
-    name: String,
+pub struct MongoCollection {
+    pub db: super::MongoTest,
+    pub name: String,
 }
 
 impl Drop for MongoCollection {

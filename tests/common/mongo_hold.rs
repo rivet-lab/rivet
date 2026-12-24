@@ -161,6 +161,19 @@ pub fn a_later_keyset_page(command: &Document) -> bool {
     find_with_id_operator(command, "$gt")
 }
 
+/// The aggregate `count_documents` sends, or a change stream opened from a resume token.
+pub fn the_count_or_a_resumed_stream(command: &Document) -> bool {
+    command.contains_key("aggregate")
+        && command.get_array("pipeline").is_ok_and(|stages| {
+            stages.iter().filter_map(|s| s.as_document()).any(|d| {
+                let has = |stage: &str, key: &str| {
+                    d.get_document(stage).is_ok_and(|x| x.contains_key(key))
+                };
+                has("$group", "n") || has("$changeStream", "resumeAfter")
+            })
+        })
+}
+
 /// The `find` of a full scan: no sort, no limit, no filter.
 pub fn the_full_scan(command: &Document) -> bool {
     command.contains_key("find")
