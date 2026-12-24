@@ -581,7 +581,7 @@ fn a_load_without_the_source_variable_types_its_table_from_the_runs_spec() {
 /// `rivet run ... 2>&1 | head` and `rivet load ... 2>&1 | head`: with nobody reading either output, every export is delivered and every table loaded, exit 0.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_run_and_a_load_nobody_reads_deliver_every_table_into_clickhouse() {
+fn a_run_and_a_load_nobody_reads_deliver_every_table() {
     let (clickhouse, gcs, pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
     ensure_gcs_bucket(BUCKET);
     let (one, _one, mut c) = pg_batch_seeded("rivet_ch_unread_a", 5);
