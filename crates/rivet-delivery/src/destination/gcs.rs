@@ -695,6 +695,7 @@ mod token_endpoint_tests {
                 json(200, STORED)
             }
         });
+        let counted = crate::destination::cloud::transient_retries_total();
         gcs_write_through_production_layers(
             AdcCredentials::user_at_for_test(&url_of(&stand)),
             &stand,
@@ -702,6 +703,10 @@ mod token_endpoint_tests {
         )
         .expect("the write lands after the store recovers");
         assert_eq!(stand.asked("/upload/"), 2);
+        assert!(
+            crate::destination::cloud::transient_retries_total() > counted,
+            "the run summary counts the retry"
+        );
     }
 
     #[test]

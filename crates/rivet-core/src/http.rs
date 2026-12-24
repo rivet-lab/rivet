@@ -47,4 +47,88 @@ mod tests {
         shared_client().unwrap();
         blocking_client(Vec::new()).unwrap().build().unwrap();
     }
+
+    const CA: &[u8] = include_bytes!("../../../dev/clickhouse/tls/ca.pem");
+    const CERT: &[u8] = include_bytes!("../../../dev/clickhouse/tls/server.pem");
+    const KEY: &[u8] = include_bytes!("../../../dev/clickhouse/tls/server.key");
+
+    /// The URL of a loopback server that shows a certificate the test CA signed and answers `ok` to `requests` connections.
+    fn tls_server(requests: usize) -> String {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+        use std::io::{Read, Write};
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            CertificateDer::pem_slice_iter(CERT)
+                .collect::<Result<_, _>>()
+                .unwrap(),
+            PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+        )
+        .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = crate::test_stub::bind();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut stream = rustls::StreamOwned::new(tls, stream.unwrap());
+                if stream.read(&mut [0; 4096]).is_ok() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+            }
+        });
+        url
+    }
+
+    /// Said to the child process whose machine store holds the test CA.
+    const CHILD: &str = "machine-store-holds-the-test-ca";
+
+    /// A certificate the machine's store trusts and rivet's roots do not is refused, unless its CA is given as an extra one.
+    #[test]
+    fn a_certificate_only_the_machine_store_trusts_is_refused() {
+        if !std::env::args().any(|a| a == CHILD) {
+            let ca = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../dev/clickhouse/tls/ca.pem"
+            );
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "http::tests::a_certificate_only_the_machine_store_trusts_is_refused",
+                    "--skip",
+                    CHILD,
+                ])
+                .env("SSL_CERT_FILE", ca)
+                .env("NO_PROXY", "127.0.0.1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && said.contains("1 passed"),
+                "{said}"
+            );
+            return;
+        }
+        let url = tls_server(4);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let extra = blocking_client(vec![Certificate::from_pem(CA).unwrap()]).unwrap();
+        assert_eq!(
+            extra.build().unwrap().get(&url).send().unwrap().status(),
+            200
+        );
+        if cfg!(target_os = "linux") {
+            let machine = rt.block_on(reqwest::Client::new().get(&url).send());
+            assert_eq!(machine.unwrap().status(), 200, "the control client");
+        }
+        let plain = blocking_client(Vec::new()).unwrap().build().unwrap();
+        assert!(plain.get(&url).send().unwrap_err().is_connect());
+        let shared = rt.block_on(shared_client().unwrap().get(&url).send());
+        assert!(shared.unwrap_err().is_connect());
+    }
 }

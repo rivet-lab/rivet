@@ -1949,6 +1949,22 @@ mod token_endpoint_tests {
 
     const SITES: [(&str, Mint); 2] = [("blocking", mint_blocking), ("async", mint_async)];
 
+    /// reqsign is told the end of the minted token's life, not a moment already past.
+    #[test]
+    fn a_token_handed_to_reqsign_expires_when_the_grant_does() {
+        let stand = Stand::start(|_, _| json(200, TOKEN_BODY));
+        let creds = user_at(&url_of(&stand));
+        let ends = within(move || {
+            let loader = isolated_loader_for_test(creds);
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let given = rt.block_on(loader.provide_credential(&reqsign::Context::new()));
+            given.unwrap().unwrap().token.unwrap().expires_at.unwrap()
+        });
+        let now = reqsign::time::Timestamp::now();
+        assert!(ends > now + Duration::from_secs(3000), "{ends:?}");
+        assert!(ends <= now + Duration::from_secs(3600), "{ends:?}");
+    }
+
     fn user_at(url: &str) -> AdcCredentials {
         AdcCredentials::user_at_for_test(url)
     }
