@@ -3,6 +3,7 @@
 use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
+use super::manifest_writer::is_unmarked;
 use super::summary::RunSummary;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
@@ -109,14 +110,13 @@ pub(super) fn run_cdc_export(
         e.destination = crate::destination::placeholder::expand_destination(e.destination, &ctx);
         e
     };
-    let name = &export.name;
-    let marked = super::finalize::mark_unmarked_runs_of(state, name, &export.destination, name);
+    let marked = super::finalize::mark_before_a_run(state, &export.name, &export.destination);
     let export = &expanded_export;
 
-    let begun = super::finalize::may_replace_the_manifest(name, &marked).and_then(|()| {
+    let begun = marked.and_then(|()| {
         super::job::ledger_begin_run(
             state,
-            name,
+            &export.name,
             &config.source.state_key(),
             &export.destination,
             &run_id,
@@ -238,7 +238,7 @@ pub(super) fn run_cdc_export(
     }
 
     record_metric(state, config, export, &summary);
-    super::job::report_an_unmarked_delivery_failed(&mut summary, delivered && outcome.is_err());
+    super::job::report_an_unmarked_delivery_failed(&mut summary, is_unmarked(&outcome));
     finalize_run_report(config_path, &summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), &summary);
     (outcome, summary)

@@ -1289,6 +1289,16 @@ fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
     summary.error_message = Some(crate::redact::redact_secrets(why));
 }
 
+/// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
+fn record_what_the_prefix_lacks(summary: &mut RunSummary, gap: Option<&str>, delivery: &Delivery) {
+    if let Some(why) = gap {
+        fail_for_manifest_gap(summary, why);
+    }
+    if let Some(why) = delivery.marker_missing() {
+        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
+    }
+}
+
 /// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
 pub(super) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
     if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
@@ -1371,7 +1381,7 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    (family, force): (&str, bool),
+    tail: &TailPolicy<'_>,
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1383,8 +1393,8 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
-    let marked = super::finalize::mark_unmarked_runs(state, plan, family);
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
+    let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
     seeded!(
         "cursor-past-manifest-continued",
@@ -1485,14 +1495,13 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) =
-        match claim_export_run(state, plan, (tail.family, tail.force)) {
-            Ok(claim) => claim,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&plan.export_name, &e);
-                return (Err(e), summary);
-            }
-        };
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
+        Ok(claim) => claim,
+        Err(e) => {
+            let summary = synthetic_failed_summary(&plan.export_name, &e);
+            return (Err(e), summary);
+        }
+    };
     let plan = recovered.as_ref().unwrap_or(plan);
     let start = std::time::Instant::now();
     let rss_before = crate::resource::get_rss_mb();
@@ -1607,12 +1616,7 @@ fn execute_resolved_plan(
     }
     let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
-    if let Some(why) = early_gap {
-        fail_for_manifest_gap(&mut summary, why);
-    }
-    if let Some(why) = delivery.marker_missing() {
-        summary.error_message = Some(super::manifest_writer::unmarked_record(why));
-    }
+    record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
     summary.journal.record(RunEvent::RunCompleted {
         status: summary.status.clone(),

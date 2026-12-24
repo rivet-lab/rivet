@@ -712,6 +712,16 @@ pub(crate) fn may_replace_the_manifest(export_name: &str, marked: &Delivery) -> 
     marked.stop()
 }
 
+/// [`mark_unmarked_runs_of`] the stream `export_name` into `written`, and whether its next run may start.
+pub(super) fn mark_before_a_run(
+    state: &StateStore,
+    export_name: &str,
+    written: &crate::config::DestinationConfig,
+) -> Result<()> {
+    let marked = mark_unmarked_runs_of(state, export_name, written, export_name);
+    may_replace_the_manifest(export_name, &marked)
+}
+
 /// [`mark_unmarked_runs_of`] the export of `plan`; a split unit owes no marker of its own.
 pub(crate) fn mark_unmarked_runs(
     state: &StateStore,
