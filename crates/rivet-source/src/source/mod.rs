@@ -1435,7 +1435,7 @@ mod read_export_tests {
 
         fn on_batch(&mut self, _batch: &RecordBatch) -> Result<()> {
             if self.0 {
-                anyhow::bail!("disk full");
+                return Err(test_anyhow!("disk full"));
             }
             Ok(())
         }
