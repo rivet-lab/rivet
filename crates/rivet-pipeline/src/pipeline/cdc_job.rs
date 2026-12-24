@@ -619,6 +619,8 @@ pub fn initial_snapshot_pending(
     (engines.of)(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
         url: url.expose(),
         slot: &slot,
+        publication: cdc.publication.as_deref(),
+        tables: &tables,
         capture_instance: cdc.capture_instance.as_deref(),
         checkpoint: ckpt_path.as_deref(),
         tls,

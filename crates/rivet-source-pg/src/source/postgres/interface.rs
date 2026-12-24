@@ -82,7 +82,11 @@ impl EngineInterface for PostgresEngine {
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         drop(super::cdc::PgChangeStream::open(
             anchor.url,
-            anchor.slot,
+            super::pgoutput_stream::SlotRef {
+                slot: anchor.slot,
+                publication: anchor.publication.unwrap_or(anchor.slot),
+                tables: anchor.tables,
+            },
             anchor.prior,
             anchor.tls,
             PeekBound::Unbounded,
@@ -113,6 +117,7 @@ impl EngineInterface for PostgresEngine {
                 super::pgoutput_stream::SlotRef {
                     slot: &opts.slot,
                     publication: opts.publication.as_deref().unwrap_or(&opts.slot),
+                    tables: &opts.configured_tables,
                 },
                 prior,
                 cfg.tls.as_ref(),

@@ -220,6 +220,10 @@ pub fn no_key_ranges(engine: SourceType) -> anyhow::Error {
 pub struct CdcAnchor<'a> {
     pub url: &'a str,
     pub slot: &'a str,
+    /// The PostgreSQL publication the slot is read through; `None` is the slot's name.
+    pub publication: Option<&'a str>,
+    /// The tables the stream captures.
+    pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
     pub checkpoint: Option<&'a Path>,
     pub tls: Option<&'a TlsConfig>,

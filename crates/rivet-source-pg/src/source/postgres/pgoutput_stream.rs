@@ -12,7 +12,7 @@ use super::cdc::{
     past_the_bound, routes, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
 };
 use super::pgoutput::{Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier};
-use super::publication::verify_publication;
+use super::publication::{self, server_version_num};
 use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
@@ -22,6 +22,8 @@ use crate::error::Result;
 pub(crate) struct SlotRef<'a> {
     pub(crate) slot: &'a str,
     pub(crate) publication: &'a str,
+    /// The tables the publication must carry; empty for a stream over the whole database.
+    pub(crate) tables: &'a [String],
 }
 
 impl<'a> From<&'a str> for SlotRef<'a> {
@@ -30,6 +32,7 @@ impl<'a> From<&'a str> for SlotRef<'a> {
         Self {
             slot,
             publication: slot,
+            tables: &[],
         }
     }
 }
@@ -48,8 +51,9 @@ pub(crate) enum Wire {
 
 /// The state a `pgoutput` read keeps between batches.
 pub(crate) struct PgoutputReader {
-    /// The publication's name as the plugin's option takes it, quoted.
     publication: String,
+    /// The publication's name as the plugin's option takes it, quoted.
+    option: String,
     assembler: Assembler,
     /// The log end was already released since the last yielded transaction; it moves on its own, so it is released once.
     released: bool,
@@ -111,19 +115,51 @@ fn publication_gap(publication: &str) -> anyhow::Error {
     ))
 }
 
-/// How an existing slot is read: by its plugin, with a `pgoutput` slot's publication checked first.
+/// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
+pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
+    let published = server_version_num(client)? >= BINARY_FROM
+        && !at.tables.is_empty()
+        && publication::publishable(client, at.tables)?;
+    let (plugin, name) = if published {
+        (SlotPlugin::Pgoutput, "pgoutput")
+    } else {
+        (SlotPlugin::TestDecoding, "test_decoding")
+    };
+    let created = published && publication::publish_for_a_new_slot(client, at)?;
+    let made = client.execute(
+        "SELECT pg_create_logical_replication_slot($1, $2)",
+        &[&at.slot, &name],
+    );
+    if made.is_err() && created {
+        drop_publications(client, at.slot);
+    }
+    made?;
+    Ok(plugin)
+}
+
+/// Drop what rivet published for `slot`; a failure only leaves an unused publication, so it is said and not raised.
+pub(crate) fn drop_publications(client: &mut Client, slot: &str) {
+    if let Err(e) = publication::drop_ours(client, slot) {
+        log::warn!(target: "rivet::source::postgres::cdc",
+            "pg cdc: the publication rivet created for slot '{slot}' was not dropped ({e:#}); \
+             it is no longer read, drop it with DROP PUBLICATION"
+        );
+    }
+}
+
+/// How a slot is read: by its plugin, with the publication of a `pgoutput` slot in use checked first.
 pub(crate) fn wire_of(
     client: &mut Client,
     at: SlotRef<'_>,
-    plugin: Option<SlotPlugin>,
-    tables: &[String],
+    plugin: SlotPlugin,
+    created: bool,
     assembler: impl FnOnce() -> Assembler,
     skipped: SkippedPublication,
 ) -> Result<Wire> {
     match plugin {
-        None | Some(SlotPlugin::TestDecoding) => Ok(Wire::TestDecoding),
-        Some(SlotPlugin::Pgoutput) => {
-            let version = super::publication::server_version_num(client)?;
+        SlotPlugin::TestDecoding => Ok(Wire::TestDecoding),
+        SlotPlugin::Pgoutput => {
+            let version = server_version_num(client)?;
             if version < BINARY_FROM {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_CDC_PREREQUISITE,
@@ -131,11 +167,12 @@ pub(crate) fn wire_of(
                     server_too_old(at.slot, version)
                 );
             }
-            if !tables.is_empty() {
-                verify_publication(client, at.publication, tables, None)?;
+            if !created && !at.tables.is_empty() {
+                publication::publish_for_a_slot_in_use(client, at)?;
             }
             Ok(Wire::Pgoutput(Box::new(PgoutputReader {
-                publication: crate::sql::quote_ident(
+                publication: at.publication.to_string(),
+                option: crate::sql::quote_ident(
                     crate::sql::dialect::SqlEngine::Postgres,
                     at.publication,
                 ),
@@ -144,7 +181,7 @@ pub(crate) fn wire_of(
                 skipped,
             })))
         }
-        Some(other @ SlotPlugin::Other(_)) => crate::rivet_bail!(
+        other @ SlotPlugin::Other(_) => crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "{}",
             slot_plugin_refusal(at.slot, &other)
@@ -203,6 +240,14 @@ impl PgChangeStream {
         };
         let batch = self.peek_pgoutput(reader)?;
         self.refuse_grants_moved()?;
+        if self.bound.is_none() {
+            let at = SlotRef {
+                slot: &self.slot,
+                publication: &reader.publication,
+                tables: &self.configured_tables,
+            };
+            publication::refuse_a_table_that_left(&mut self.client, at)?;
+        }
         let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.batch_limit);
         let types = &mut reader.assembler.types;
         types.learn(&mut self.client, relation_types(&batch))?;
@@ -232,10 +277,7 @@ impl PgChangeStream {
     fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
         reader.skipped.take();
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(
-                PEEK_SQL,
-                &[&self.slot, &self.batch_limit, &reader.publication],
-            )
+            c.query(PEEK_SQL, &[&self.slot, &self.batch_limit, &reader.option])
         })
         .map_err(|e| {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
@@ -346,6 +388,55 @@ mod tests {
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
 
+    /// Open `slot` over `tables`, `rows` to a peek.
+    fn open_at(
+        url: &str,
+        slot: &str,
+        tables: &[&str],
+        rows: usize,
+        mode: DrainMode,
+    ) -> Result<PgChangeStream> {
+        let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+        PgChangeStream::open(
+            url,
+            slot,
+            PriorRun::default(),
+            None,
+            PeekBound::Sized(rows),
+            mode,
+            &tables,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// The `(table, operation)` of every change left, acknowledged at each commit.
+    fn left(stream: &mut PgChangeStream) -> Vec<(String, ChangeOp)> {
+        let mut out = Vec::new();
+        while let Some(ev) = stream.next_change() {
+            let ev = ev.unwrap();
+            if ev.committed {
+                stream.ack(&ev.position).unwrap();
+            }
+            out.push((ev.table, ev.op));
+        }
+        out
+    }
+
+    /// The refusal of an open, checked for its code.
+    fn refused(opened: Result<PgChangeStream>, code: &str) -> String {
+        let err = opened.err().expect("the open is refused");
+        assert_eq!(crate::error::error_code(&err), Some(code), "{err:#}");
+        format!("{err:#}")
+    }
+
+    /// The text between the first two backticks after `from`.
+    fn quoted_after(text: &str, from: &str) -> String {
+        let rest = &text[text.find(from).unwrap()..];
+        rest.split('`').nth(1).unwrap().to_string()
+    }
+
     /// A scratch database with one slot of each plugin at the same point, dropped with its slots at the end.
     struct Pair {
         db: String,
@@ -386,20 +477,33 @@ mod tests {
 
         /// Open the stream of one side over `tables`, `rows` to a peek.
         fn open(&self, side: &str, tables: &[&str], rows: usize) -> PgChangeStream {
-            let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
-            PgChangeStream::open(
+            open_at(
                 &self.url,
                 &format!("{}_{side}", self.db),
-                PriorRun::default(),
-                None,
-                PeekBound::Sized(rows),
+                tables,
+                rows,
                 DrainMode::BoundedAtOpen,
-                &tables,
-                None,
-                None,
-                None,
             )
             .unwrap()
+        }
+
+        /// Open the slot rivet makes itself.
+        fn made(&self, tables: &[&str]) -> Result<PgChangeStream> {
+            let slot = format!("{}_made", self.db);
+            open_at(&self.url, &slot, tables, 100, DrainMode::BoundedAtOpen)
+        }
+
+        /// The plugin of rivet's own slot and the tables of its publication, comma-separated.
+        fn made_objects(&mut self) -> (Option<String>, Option<String>) {
+            let row = self
+                .client
+                .query_one(
+                    "SELECT (SELECT plugin::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1), \
+                            (SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_publication_tables WHERE pubname = $1)",
+                    &[&format!("{}_made", self.db)],
+                )
+                .unwrap();
+            (row.get(0), row.get(1))
         }
 
         /// Every captured change of one side, acknowledged at each commit.
@@ -434,7 +538,7 @@ mod tests {
 
     impl Drop for Pair {
         fn drop(&mut self) {
-            for side in ["old", "new"] {
+            for side in ["old", "new", "made"] {
                 self.admin
                     .execute(
                         "SELECT pg_drop_replication_slot($1)",
@@ -870,6 +974,198 @@ mod tests {
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_CDC_TRUNCATED"),
             "{err:#}"
+        );
+    }
+
+    const PREREQUISITE: &str = "RIVET_SOURCE_CDC_PREREQUISITE";
+
+    /// Live: a new slot is a `pgoutput` one with a publication of the captured tables, and dropping the slot drops both.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_new_slot_is_read_through_a_publication_of_its_own() {
+        let ddl = "CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY); CREATE TABLE kid () INHERITS (a); CREATE MATERIALIZED VIEW m AS SELECT 1 AS id;";
+        let mut p = Pair::new("made", ddl, "public.a");
+        drop(p.made(&["public.a", "b"]).unwrap());
+        assert_eq!(
+            p.made_objects(),
+            (Some("pgoutput".into()), Some("a,b".into()))
+        );
+        for sql in [
+            "INSERT INTO a VALUES (1)",
+            "UPDATE b SET id = 1",
+            "INSERT INTO b VALUES (1)",
+            "DELETE FROM b",
+        ] {
+            p.client.batch_execute(sql).unwrap();
+        }
+        let got = left(&mut p.made(&["public.a", "b"]).unwrap());
+        assert_eq!(
+            got,
+            [
+                ("a".to_string(), ChangeOp::Insert),
+                ("b".to_string(), ChangeOp::Insert),
+                ("b".to_string(), ChangeOp::Delete),
+            ]
+        );
+        super::super::cdc::drop_slot(&p.url, &format!("{}_made", p.db), None).unwrap();
+        assert_eq!(p.made_objects(), (None, None));
+        drop(p.made(&["public.m"]).unwrap());
+        assert_eq!(p.made_objects(), (Some("test_decoding".into()), None));
+    }
+
+    /// Live: a table whose UPDATE a publication would break is not published, and nothing is created until it has an identity.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_table_with_no_replica_identity_is_not_published() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE keyless (id int); INSERT INTO keyless VALUES (1);";
+        let mut p = Pair::new("keyless", ddl, "public.k");
+        let text = refused(p.made(&["public.k", "public.keyless"]), PREREQUISITE);
+        assert_eq!(p.made_objects(), (None, None));
+        p.client
+            .batch_execute("UPDATE keyless SET id = 2")
+            .expect("the application still writes");
+        p.client
+            .batch_execute(&quoted_after(&text, "Run `"))
+            .unwrap();
+        let mut stream = p.made(&["public.k", "public.keyless"]).unwrap();
+        p.client
+            .batch_execute("UPDATE keyless SET id = 3")
+            .expect("the application still writes");
+        assert_eq!(left(&mut stream), []);
+        drop(stream);
+        let got = left(&mut p.made(&["public.k", "public.keyless"]).unwrap());
+        assert_eq!(got, [("keyless".to_string(), ChangeOp::Update)]);
+    }
+
+    /// Live: an account that may not publish is told the statement, and runs once somebody else has run it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_account_that_may_not_publish_is_told_the_statement() {
+        let mut p = Pair::new("rights", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+        let role = format!("{}_role", p.db);
+        p.client
+            .batch_execute(&format!(
+                "CREATE ROLE {role} LOGIN REPLICATION PASSWORD 'r'; GRANT SELECT ON k TO {role}"
+            ))
+            .unwrap();
+        let url = p.url.replacen("rivet:rivet@", &format!("{role}:r@"), 1);
+        let slot = format!("{}_made", p.db);
+        let open = || open_at(&url, &slot, &["public.k"], 100, DrainMode::BoundedAtOpen);
+        let text = refused(open(), PREREQUISITE);
+        assert_eq!(p.made_objects(), (None, None));
+        p.client
+            .batch_execute(&quoted_after(&text, "Have an account"))
+            .unwrap();
+        drop(open().unwrap());
+        p.client.batch_execute("INSERT INTO k VALUES (1)").unwrap();
+        assert_eq!(
+            left(&mut open().unwrap()),
+            [("k".to_string(), ChangeOp::Insert)]
+        );
+        p.client
+            .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
+            .unwrap();
+    }
+
+    /// Live: a table captured later joins the publication, and the open waits for a transaction that wrote to it before that.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_table_captured_later_joins_after_its_open_writers() {
+        let ddl = "CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("later", ddl, "public.a");
+        drop(p.made(&["public.a"]).unwrap());
+        let mut writer = Client::connect(&p.url, NoTls).unwrap();
+        writer
+            .batch_execute("BEGIN; INSERT INTO b VALUES (1)")
+            .unwrap();
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            writer.batch_execute("COMMIT").unwrap();
+        });
+        let stream = p.made(&["public.a", "public.b"]).unwrap();
+        let visible: i64 = p
+            .client
+            .query_one("SELECT count(*) FROM b", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(visible, 1, "a baseline read after the open sees the row");
+        drop(stream);
+        ending.join().unwrap();
+        p.client.batch_execute("INSERT INTO b VALUES (2)").unwrap();
+        let got = left(&mut p.made(&["public.a", "public.b"]).unwrap());
+        assert_eq!(got, [("b".to_string(), ChangeOp::Insert)]);
+    }
+
+    /// Live: a captured table dropped and created again has left the publication, which every kind of open refuses and a new slot repairs.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_captured_table_that_left_the_publication_is_a_log_gap() {
+        const GAP: &str = "RIVET_SOURCE_CDC_LOG_GAP";
+        let ddl = "CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("left", ddl, "public.a");
+        let slot = format!("{}_made", p.db);
+        let mut endless =
+            open_at(&p.url, &slot, &["public.b"], 100, DrainMode::Continuous).unwrap();
+        p.client
+            .batch_execute(
+                "DROP TABLE b; CREATE TABLE b (id int PRIMARY KEY); INSERT INTO b VALUES (1)",
+            )
+            .unwrap();
+        let err = endless.next_change().unwrap().unwrap_err();
+        assert_eq!(crate::error::error_code(&err), Some(GAP), "{err:#}");
+        drop(endless);
+        let text = refused(p.made(&["public.b"]), GAP);
+        p.client
+            .batch_execute(&quoted_after(&text, "drop the slot"))
+            .unwrap();
+        drop(p.made(&["public.b"]).unwrap());
+        p.client.batch_execute("INSERT INTO b VALUES (2)").unwrap();
+        let got = left(&mut p.made(&["public.b"]).unwrap());
+        assert_eq!(got, [("b".to_string(), ChangeOp::Insert)]);
+    }
+
+    /// Live: somebody else's publication is read when it sends every change, however wide, and refused, never altered, when it does not.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_publication_of_somebody_else_is_judged_and_not_altered() {
+        let ddl =
+            "CREATE TABLE a (id int PRIMARY KEY, v text); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("foreign", ddl, "public.a");
+        let name = format!("{}_made", p.db);
+        let version = server_version_num(&mut p.client).unwrap();
+        let mut narrow = vec![
+            ("FOR TABLE b", "it lacks public.a"),
+            (
+                "FOR TABLE a WITH (publish = 'insert')",
+                "it does not publish",
+            ),
+        ];
+        if version >= 150_000 {
+            narrow.push(("FOR TABLE a (id)", "only some columns of public.a"));
+            narrow.push(("FOR TABLE a WHERE (id > 5)", "only some rows of public.a"));
+        }
+        for (members, why) in narrow {
+            p.client
+                .batch_execute(&format!("CREATE PUBLICATION {name} {members}"))
+                .unwrap();
+            let before = p.made_objects();
+            let text = refused(p.made(&["public.a"]), PREREQUISITE);
+            assert!(text.contains(why), "{members}: {text}");
+            assert_eq!(p.made_objects(), before, "{members}");
+            p.client
+                .batch_execute(&format!("DROP PUBLICATION {name}"))
+                .unwrap();
+        }
+        p.client
+            .batch_execute(&format!("CREATE PUBLICATION {name} FOR ALL TABLES"))
+            .unwrap();
+        drop(p.made(&["public.a"]).unwrap());
+        assert_eq!(p.made_objects().0.as_deref(), Some("pgoutput"));
+        super::super::cdc::drop_slot(&p.url, &name, None).unwrap();
+        assert_eq!(
+            p.made_objects(),
+            (None, Some("a,b".into())),
+            "somebody else's publication stays"
         );
     }
 }

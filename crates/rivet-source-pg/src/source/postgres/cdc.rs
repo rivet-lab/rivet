@@ -291,7 +291,9 @@ pub fn drop_slot(url: &str, slot: &str, tls: Option<&TlsConfig>) -> Result<()> {
         |e| log::debug!(target: "rivet::source::postgres::cdc", "pg cdc: slot '{slot}' not dropped yet: {e}"),
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     )
-    .map_err(Into::into)
+    .map_err(anyhow::Error::from)?;
+    super::pgoutput_stream::drop_publications(&mut client, slot);
+    Ok(())
 }
 
 /// How many times a failed slot drop is retried before its error is returned.
@@ -707,6 +709,14 @@ impl PgChangeStream {
         readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
     ) -> Result<Self> {
         let at: SlotRef<'a> = at.into();
+        let at = SlotRef {
+            tables: if at.tables.is_empty() {
+                configured_tables
+            } else {
+                at.tables
+            },
+            ..at
+        };
         let slot = at.slot;
         let (mut client, skipped) = connect_watched(conn_str, tls)?;
         if let Some(resolved) = &readable {
@@ -743,22 +753,21 @@ impl PgChangeStream {
             ..domains
         };
         let existing = slot_plugin_on(&mut client, slot)?;
-        match slot_action(slot, existing.is_some(), prior) {
+        let created = existing.is_none();
+        let plugin = match slot_action(slot, existing.is_some(), prior) {
             SlotAction::Reuse => {
                 refuse_a_foreign_slot_plugin(slot, existing.clone())?;
-                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?
+                refuse_a_slot_another_reader_advanced(&mut client, slot, checkpoint)?;
+                existing.unwrap_or(SlotPlugin::TestDecoding)
             }
             SlotAction::Refuse(why) => {
                 return Err(crate::source::cdc::checkpoint_identity::log_gap(why));
             }
             SlotAction::Create => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
-                client.execute(
-                    "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                    &[&slot],
-                )?;
+                super::pgoutput_stream::create_slot(&mut client, at)?
             }
-        }
+        };
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
             Self::refuse_unmet_prerequisites_on(
                 &mut client,
@@ -775,14 +784,7 @@ impl PgChangeStream {
                 foreign_twin_test(configured_tables, &bare_schema),
             )
         };
-        let wire = wire_of(
-            &mut client,
-            at,
-            existing,
-            configured_tables,
-            assembler,
-            skipped,
-        )?;
+        let wire = wire_of(&mut client, at, plugin, created, assembler, skipped)?;
         let bound = if mode.is_bounded() {
             use anyhow::Context as _;
             let lsn: String = client
@@ -1859,9 +1861,9 @@ pub(crate) fn old_image(
     }
 }
 
-/// The run-start warning for a captured table whose changes carry no old image, with its remedy.
-pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
-    let (cause, remedy) = match why {
+/// Why `table`'s changes carry no old image, and the statement that gives them one.
+pub(crate) fn no_old_key_cause(table: &str, why: NoOldKey) -> (String, String) {
+    match why {
         NoOldKey::IdentityNothing => (
             "has REPLICA IDENTITY NOTHING".to_string(),
             format!(
@@ -1893,7 +1895,12 @@ pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
             "has no primary key and REPLICA IDENTITY DEFAULT".to_string(),
             format!("Run `ALTER TABLE {table} REPLICA IDENTITY FULL;`, or give it a primary key"),
         ),
-    };
+    }
+}
+
+/// The run-start warning for a captured table whose changes carry no old image, with its remedy.
+pub(crate) fn no_old_key_warning(table: &str, why: NoOldKey) -> String {
+    let (cause, remedy) = no_old_key_cause(table, why);
     format!(
         "table {table} {cause}, so an UPDATE carries no old values and a DELETE carries no \
          columns at all: a DELETE retracts nothing downstream, and an UPDATE that changes the key \
