@@ -338,6 +338,11 @@ fn the_order_of_oracle_changes_decides_the_live_row_after_a_load() {
         s.insert(2);
         s.delete(9);
         cycle(&s, "a key inserted again");
+        assert_eq!(
+            bq.read_bq_count_where(&table, "NOT IFNULL(__is_deleted, FALSE)"),
+            "5",
+            "{layout}: keys 1, 2, 3, 5 and 6 are live"
+        );
     }
 }
 

@@ -5588,7 +5588,7 @@ fn oracle_rows(t: &str) -> Vec<(i64, i64)> {
 
 /// The view of the table `t` holds Oracle's rows, and exactly `deleted` is flagged.
 #[cfg(feature = "oracle")]
-fn oracle_view_is_the_source(db: &Db, t: &str, deleted: &str) {
+fn clickhouse_rows_are_the_source(db: &Db, t: &str, deleted: &str) {
     clickhouse_rows_match_source(&oracle_relation(db, t), oracle_rows(t), deleted);
 }
 
@@ -5597,7 +5597,7 @@ fn oracle_view_is_the_source(db: &Db, t: &str, deleted: &str) {
 fn oracle_cycle(s: &CdcScenario, db: &Db, deleted: &str) {
     s.rig.run_ok();
     load(&s.rig);
-    oracle_view_is_the_source(db, &s.table, deleted);
+    clickhouse_rows_are_the_source(db, &s.table, deleted);
 }
 
 /// Snapshot, then two cycles of changes: a key updated twice in one transaction and across two, a key moved, a key deleted and inserted again; after each load the view equals Oracle.
@@ -5655,7 +5655,7 @@ fn an_oracle_load_that_dies_after_appending_is_re_run_without_duplicating_the_vi
         "9",
         "the re-run appended the two changes twice"
     );
-    oracle_view_is_the_source(&db, &s.table, "2");
+    clickhouse_rows_are_the_source(&db, &s.table, "2");
 }
 
 /// An Oracle change log partitioned by a date that moves: the moved key keeps a version in each month, and the view serves one latest row.
@@ -5686,7 +5686,7 @@ fn an_oracle_change_log_partitioned_by_a_moving_date_serves_one_latest_row_per_k
         "202601\n202602",
         "merges never cross partitions"
     );
-    oracle_view_is_the_source(&db, &t, "");
+    clickhouse_rows_are_the_source(&db, &t, "");
 }
 
 /// A column added to an Oracle table between two runs reaches the loaded view, null on the rows written before it.
@@ -5728,8 +5728,8 @@ fn two_tables_of_one_oracle_stream_load_into_their_own_views() {
     let cycle = |deleted: &str| {
         both.run_ok();
         load(&both);
-        oracle_view_is_the_source(&db, &ta, "");
-        oracle_view_is_the_source(&db, &tb, deleted);
+        clickhouse_rows_are_the_source(&db, &ta, "");
+        clickhouse_rows_are_the_source(&db, &tb, deleted);
     };
     cycle("");
     oracle_tx(&[
@@ -5781,7 +5781,7 @@ fn an_oracle_stream_row_loads_as_the_snapshot_row_does() {
     let db = Db::new("rivet_chtest");
     let rig = oracle_into_clickhouse_as(Rig::oracle_cdc(t), &db, "");
     let rows = || {
-        ch(&format!(
+        clickhouse_rows_tsv(&format!(
             "SELECT * EXCEPT (ID) FROM {}.RIVET_{t} WHERE NOT __is_deleted ORDER BY ID FORMAT TSVWithNames",
             db.0
         ))
@@ -5865,5 +5865,5 @@ fn an_oracle_cdc_config_init_writes_loads_as_written() {
             rivet(&[command, "-c", "rivet.yaml"]);
         }
     }
-    oracle_view_is_the_source(&db, &s.table, "1");
+    clickhouse_rows_are_the_source(&db, &s.table, "1");
 }

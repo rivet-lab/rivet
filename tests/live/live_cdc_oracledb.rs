@@ -341,7 +341,7 @@ fn oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let mut s = CdcScenario::oracle_cols_with(
         "ora_noop",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), bd BINARY_DOUBLE DEFAULT BINARY_DOUBLE_NAN, \
@@ -357,6 +357,11 @@ fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
          UPDATE {name} SET id = 23 - id; END;"
     ));
     s.rig.run_ok();
+    assert_eq!(
+        duckdb_declared_dir_id_set(&s.rig.out_dir()),
+        [1, 2, 3, 10, 11, 12, 13].into(),
+        "every key the table ever held, as DuckDB reads the parts"
+    );
     let changes = read_cdc_changes(&s.rig.out_dir());
     let unmoved: Vec<_> = changes
         .iter()
@@ -601,7 +606,9 @@ fn oracle_cdc_anchor_under_concurrent_commits_never_records_low_water_zero() {
         .map(|i| {
             let ckpt = d.path().join(format!("cdc{i}.ckpt"));
             rig(&t, &ckpt, &d.path().join(format!("out{i}"))).run_ok();
-            checkpoint(&ckpt)["low_water"].as_str().unwrap().to_string()
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+            v["low_water"].as_str().unwrap().to_string()
         })
         .collect();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -996,7 +1003,7 @@ fn committed_row(table: &str, id: &str, commit: &str) -> String {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_nowait", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let out = d.path().join("out");
@@ -1018,7 +1025,7 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     }
     writer.stop();
     rig.run_ok();
-    let mut got: Vec<i64> = cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
+    let mut got = duckdb_dir_parquet_ids(&out);
     got.sort_unstable();
     let source: Vec<i64> =
         ora_text_rows(&format!("SELECT TO_CHAR(id) FROM {} ORDER BY id", t.name()))
@@ -1362,7 +1369,7 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_rewind", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
@@ -1378,12 +1385,21 @@ fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
         assert!(said.contains(line), "{line}\n{said}");
     }
     assert!(!said.contains("cannot see a flashback"), "{said}");
+    let out = d.path().join("out");
+    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
+    rig(&t, &ckpt, &out).run_ok();
+    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
     rewrite_checkpoint(&ckpt, |v| {
         let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
         v["pdb_incarnation"] = (at + 1).to_string().into();
     });
-    let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
+    let err = rig(&t, &ckpt, &out).run_expect_fail();
     assert!(err.contains("was rewound"), "{err}");
+    assert_eq!(
+        duckdb_dir_parquet_ids(&out),
+        [1],
+        "the refused run delivers nothing"
+    );
 }
 
 #[test]
@@ -1421,12 +1437,13 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let mut s = CdcScenario::oracle_cols_with(
         "ora_inf",
         "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
         |rig, _| rig,
     );
+    s.rig.run_ok();
     s.insert(1);
     s.rig.run_ok();
     let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
@@ -1438,6 +1455,11 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
             "{err}"
         );
     }
+    assert_eq!(
+        duckdb_declared_dir_id_set(&s.rig.out_dir()),
+        [1].into(),
+        "only the finite row is delivered"
+    );
 }
 
 #[test]
