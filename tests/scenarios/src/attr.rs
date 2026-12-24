@@ -1016,14 +1016,20 @@ define_scenarios! {
             test: "oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it",
         }),
     };
-    OverrideTextOverAServerTextColumnIsRefusedOnAPendingCdcBaseline => {
-        matrix: FailLoud,
-        id: "override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline",
-        what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_value_refusal_text_remedy_cdc.rs",
-            test: "a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres",
+    AStreamValueIsTheBatchValue => {
+        matrix: Cdc,
+        also: &[Matrix::FailLoud],
+        id: "a_stream_value_is_the_batch_value",
+        what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there",
+        codes: &[
+            codes::SOURCE_VALUE_UNREPRESENTABLE,
+            codes::CONFIG_COLUMN_OVERRIDE_CASE,
+        ],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_batch_values.rs",
+            body: "a_stream_value_is_the_batch_value",
+            stem: "a_stream_value_is_the_batch_value",
         }),
     };
     OverrideTextOverATypedColumnIsAdmittedWhereOneSpellingIsProven => {
@@ -1044,16 +1050,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mssql_ns_override.rs",
             test: "a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline",
-        }),
-    };
-    OverrideTextBaselineCheckThatCouldNotRunWarns => {
-        matrix: FailLoud,
-        id: "override_text_baseline_check_that_could_not_run_warns",
-        what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN",
-        codes: &[codes::SOURCE_CONNECT_FAILED],
-        body: Body::External(External {
-            file: "src/pipeline_tests/planning.rs",
-            test: "an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect",
         }),
     };
     OverrideIntegerTextWholeCellOnly => {
@@ -1324,26 +1320,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_load_lease_keeper.rs",
             test: "a_pooled_load_short_of_file_descriptors_never_runs_under_a_lapsed_lease",
-        }),
-    };
-    OverrideTextOverADateTimeIsRefusedOnAPendingMssqlCdcBaseline => {
-        matrix: FailLoud,
-        id: "override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline",
-        what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_mssql_ns_override.rs",
-            test: "a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers",
-        }),
-    };
-    OverrideTextOverADateTimeIsRefusedOnAStreamOnlyMssqlExport => {
-        matrix: FailLoud,
-        id: "override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export",
-        what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream",
-        codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
-        body: Body::External(External {
-            file: "tests/live/live_mssql_ns_override.rs",
-            test: "a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers",
         }),
     };
     RefusalLoadValueOutOfTargetRange => {

@@ -3,7 +3,7 @@
 use crate::config::SourceType;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
-use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType};
 
 use super::MongoEngine;
 
@@ -53,16 +53,8 @@ impl EngineTypes for MongoEngine {
         native
     }
 
-    fn cdc_text(&self, _native: &str, _src: &RivetType) -> CdcText {
-        CdcText::Alike
-    }
-
-    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
         false
-    }
-
-    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-        None
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -130,10 +122,7 @@ mod tests {
             None
         );
         assert_eq!(types.native_label("datetimen"), "datetimen");
-        assert_eq!(types.cdc_text("date", &RivetType::Date), CdcText::Alike);
-        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
-        assert!(!types.guards_cdc_baseline_text(&text));
-        assert_eq!(types.full_range_declaration("date"), None);
+        assert!(!types.stream_refuses_unread_text(&RivetType::Uuid));
         assert!(types.unordered_text_cursor().is_none());
     }
 }

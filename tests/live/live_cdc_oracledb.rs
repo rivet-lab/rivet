@@ -1879,11 +1879,10 @@ fn oracle_cdc_date_declared_text_is_the_batch_text() {
     );
 }
 
-/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it. Open defect: the stream refuses it by SOURCE_CDC_CELL_UNSUPPORTED.
+/// A Julian-only DATE (1500-02-29) declared `text` is delivered by the change stream as the batch export delivers it.
 #[test]
-#[ignore = "live+gate-only: requires the oracle service with LogMiner prerequisites"]
-fn open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it()
-{
+#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
+fn an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it() {
     let _oracle = needs::<InTurn<Oracle>>();
     let julian = "INSERT INTO {t} VALUES (20, TO_DATE('1500-02-29', 'YYYY-MM-DD'))";
     let legs = stamp_legs(
