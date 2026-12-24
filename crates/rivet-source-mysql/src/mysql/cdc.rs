@@ -6227,6 +6227,37 @@ mod quiet_end_tests {
         }
     }
 
+    /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
+    #[test]
+    fn a_met_grant_change_stops_the_stream_when_the_grants_cannot_be_read_again() {
+        use crate::source::cdc::{DrainMode, ReadableColumns};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000007", "400"),
+            &[("binlog.000007", 60)],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            ("mysql://root@127.0.0.1:1/db".into(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            DrainMode::BoundedAtOpen,
+            ("uuid".into(), String::new()),
+            vec!["t".into()],
+        )
+        .unwrap();
+        let met = Some(("binlog.000007".to_string(), 200));
+        stream.grants_pending = met.clone();
+        assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
+        let readable = ReadableColumns {
+            columns: vec!["id".into()],
+            select: String::new(),
+        };
+        stream.readable = Some([("t".to_string(), readable)].into());
+        assert!(stream.refuse_changed_grants().is_ok(), "no change met");
+        stream.grants_pending = met;
+        assert!(stream.refuse_changed_grants().is_err(), "a change met");
+    }
+
     /// Only a commit that hands something out moves the held file.
     #[test]
     fn an_empty_transaction_holds_nothing() {
