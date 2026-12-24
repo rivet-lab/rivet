@@ -15,6 +15,7 @@ use rivet::config::SourceType;
 
 pub(crate) const N: i64 = 40;
 const MONGO_PORT: u16 = 27017;
+const WIDENED: Refused = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 
 const RANGE_CHECKPOINT: &[&str] = &[
     "chunk_column: id",
@@ -1754,6 +1755,7 @@ enum ConfigEdit {
     Format,
     Compression,
     Tuning,
+    Exports,
 }
 
 impl ConfigEdit {
@@ -1761,7 +1763,10 @@ impl ConfigEdit {
     fn grows(self) -> (i64, usize) {
         match self {
             ConfigEdit::Tuning => (60, 2),
-            ConfigEdit::DestinationPath | ConfigEdit::Format | ConfigEdit::Compression => (3, 1),
+            ConfigEdit::DestinationPath
+            | ConfigEdit::Format
+            | ConfigEdit::Compression
+            | ConfigEdit::Exports => (3, 1),
         }
     }
 }
@@ -1775,6 +1780,7 @@ fn edited(rig: Rig, edit: ConfigEdit, fresh: &std::path::Path) -> Rig {
         ConfigEdit::Tuning => rig
             .export_line("tuning: { batch_size: 2 }")
             .export_line("max_file_size: 1KB"),
+        ConfigEdit::Exports => rig.without_other_exports(),
     }
 }
 
@@ -1814,6 +1820,191 @@ fn edited_incremental(engine: SqlEngine, edit: ConfigEdit) {
     );
 }
 
+/// An incremental export that ran once, a second export added beside it and later removed: the first continues through both edits and the second is delivered whole while it is there.
+fn export_added_then_removed(engine: SqlEngine) {
+    let (table, _guard) = seeded(engine, "sab_edit");
+    let (other, _other_guard) = seeded(engine, "sab_edit_b");
+    let rig = Shape::Incremental.staged(engine, engine.rig(&table));
+    rig.run_ok();
+    engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    let rig = rig.also_batch_export(&other, &other, "full");
+    ok(rig.run());
+    assert_eq!(declared_ids(&rig), (1..=N + 3).collect::<Vec<_>>());
+    let added = files_with_extension(&rig.out_dir_for(&other), "parquet");
+    assert_eq!(
+        read_ids(&rig.out_dir_for(&other)),
+        (1..=N).collect::<Vec<_>>()
+    );
+
+    engine.insert(&table, N + 4..=N + 6, 170, Some(10));
+    engine.insert(&other, N + 1..=N + 3, 170, Some(10));
+    let out = rig.out_dir_for(&other);
+    let rig = rig.without_other_exports();
+    delivers_whole(&rig, ConfigEdit::Exports, N + 6);
+    assert_eq!(files_with_extension(&out, "parquet"), added);
+}
+
+/// A table of `e` with a 64-bit `id` and an integer `v` of type `value`, an incremental export of its `id, v` into a ClickHouse database whose change log two loaded runs created: the table, its guard, the warehouse and the rig.
+fn logged_in_the_warehouse(
+    e: SqlEngine,
+    value: &str,
+) -> Option<(String, Box<dyn std::any::Any>, Warehouse, Rig)> {
+    WarehouseKind::ClickHouse.needs_source::<()>(e.source_type());
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "sabcol")?;
+    let (id, v) = (e.col("id"), e.col("v"));
+    let (table, guard) = e.create(
+        "sab_col",
+        &format!("{id} {} PRIMARY KEY, {v} {value}", e.int64()),
+    );
+    let rig = w.shape(
+        e.rig(&table)
+            .restage("incremental", &["cursor_column: id"])
+            .query(&format!("SELECT {id}, {v} FROM {table}")),
+        "id",
+    );
+    add_rows(e, &table, 1..=10, "");
+    rig.run_ok();
+    w.load(&rig);
+    add_rows(e, &table, 11..=13, "");
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "v", true),
+        (1..=13).map(|g| (g, g)).collect::<Vec<_>>(),
+        "before the edit ClickHouse holds the source"
+    );
+    Some((table, guard, w, rig))
+}
+
+/// Insert rows `(id, id)` for `ids` into `table`, each with `id * 10` in the column `extra` when one is named.
+fn add_rows(e: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>, extra: &str) {
+    let (id, v) = (e.col("id"), e.col("v"));
+    match extra.is_empty() {
+        true => e.insert_rows(table, &format!("{id}, {v}"), ids, |g| format!("({g}, {g})")),
+        false => e.insert_rows(table, &format!("{id}, {v}, {extra}"), ids, |g| {
+            format!("({g}, {g}, {g}0)")
+        }),
+    }
+}
+
+/// An incremental export by column list into ClickHouse: a column the source gains lands once the query names it, a column the source drops stops the run until the query forgets it, and the loaded rows stay the source's.
+fn query_column_added_then_removed(e: SqlEngine) {
+    let Some((table, _guard, w, rig)) = logged_in_the_warehouse(e, e.int64()) else {
+        return;
+    };
+    let (id, v, extra) = (e.col("id"), e.col("v"), e.col("extra"));
+    let source = || e.id_v_pairs(&table);
+    let loaded = || w.loaded_pairs(&table, "id", "v", true);
+
+    e.exec(&format!("ALTER TABLE {table} ADD {extra} {}", e.int64()));
+    add_rows(e, &table, 14..=16, "");
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "a column the query does not name changes nothing"
+    );
+
+    let rig = rig.query(&format!("SELECT {id}, {v}, {extra} FROM {table}"));
+    add_rows(e, &table, 17..=19, &extra);
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "the rows after the query named the column"
+    );
+    let landed: Vec<(i64, i64)> = (1..=19)
+        .map(|g| (g, if g < 17 { -1 } else { g * 10 }))
+        .collect();
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "ifNull(extra, -1)", true),
+        landed,
+        "the new column holds the values of the rows exported since the query named it"
+    );
+
+    e.exec(&format!("ALTER TABLE {table} DROP COLUMN {extra}"));
+    add_rows(e, &table, 20..=22, "");
+    let staged = rig.fake_gcs_destination_names();
+    let out = rig.run();
+    assert!(
+        !out.status.success(),
+        "a run whose query names a dropped column must fail"
+    );
+    assert_eq!(
+        rig.fake_gcs_destination_names(),
+        staged,
+        "a failed run stages nothing"
+    );
+
+    let rig = rig.query(&format!("SELECT {id}, {v} FROM {table}"));
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        loaded(),
+        source(),
+        "the rows after the query forgot the column"
+    );
+}
+
+/// An incremental export into ClickHouse whose source column is widened from 32 to 64 bits: the load is refused by code on every attempt, `rivet validate` leaves the refusal, and the `ALTER TABLE` the refusal prints, run as printed, lets the load deliver the source.
+fn source_column_widened(e: SqlEngine) {
+    let Some((table, _guard, w, mut rig)) = logged_in_the_warehouse(e, e.int32()) else {
+        return;
+    };
+    let (id, v) = (e.col("id"), e.col("v"));
+    e.widen_to_int64(&table, &v);
+    e.insert_rows(&table, &format!("{id}, {v}"), 14..=14, |g| {
+        format!("({g}, 5000000000)")
+    });
+    rig.run_ok();
+    let before = w.fingerprint(&rig, &table);
+    let out = rig.cli_env(&["load"], &w.load_envs());
+    assert_refused(&out, WIDENED);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        w.fingerprint(&rig, &table),
+        before,
+        "a refused load touches no warehouse object"
+    );
+    let remedy = said
+        .split_once("Widen it with `")
+        .and_then(|(_, rest)| rest.split_once("` (not possible"))
+        .unwrap_or_else(|| {
+            panic!("the refusal prints the statement that widens the column:\n{said}")
+        })
+        .0
+        .to_string();
+
+    rig.refuses_twice_and_walks_out(
+        &["load"],
+        &w.load_envs(),
+        WIDENED,
+        vec![
+            Remedy::wrong(
+                "checks the staged files with `rivet validate`",
+                Then::Refuses(WIDENED),
+                |r| ok(r.cli(&["validate"])),
+            ),
+            Remedy::new("Widen it with `ALTER TABLE", Then::DeliversTheSource, |r| {
+                assert_eq!(
+                    w.fingerprint(r, &table),
+                    before,
+                    "no refused load touched a warehouse object"
+                );
+                clickhouse_run_sql_json(&remedy);
+            })
+            .in_place(),
+        ],
+    );
+    assert_eq!(
+        w.loaded_pairs(&table, "id", "v", true),
+        e.id_v_pairs(&table),
+        "after the printed statement the load delivers the source"
+    );
+}
+
 /// A full export that ran once, then another destination path: the next run is a full pass delivered there.
 fn edited_full(kind: SourceType) {
     let seeded = seeded_full(kind, N);
@@ -1850,7 +2041,10 @@ fn walks_out_of_a_cursor_destination_mismatch(
             "restore the destination and format the export had to continue",
             "empty that location first if the full pass lands in it too",
         ),
-        ConfigEdit::DestinationPath | ConfigEdit::Compression | ConfigEdit::Tuning => (
+        ConfigEdit::DestinationPath
+        | ConfigEdit::Compression
+        | ConfigEdit::Tuning
+        | ConfigEdit::Exports => (
             "restore the destination and format the export had to continue",
             "starts over with a full pass delivered to",
         ),
@@ -3886,6 +4080,21 @@ fn an_incremental_export_whose_compression_is_edited_delivers_the_source(kind: S
 fn an_incremental_export_whose_tuning_is_edited_delivers_the_source(kind: SourceType) {
     let engine = sql(kind);
     edited_incremental(engine, ConfigEdit::Tuning);
+}
+
+/// The sabotage row `edit_export_added_then_removed` on the source `kind`.
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(kind: SourceType) {
+    export_added_then_removed(sql(kind));
+}
+
+/// The sabotage row `edit_query_column_added_then_removed_clickhouse` on the source `kind`.
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse(kind: SourceType) {
+    query_column_added_then_removed(sql(kind));
+}
+
+/// The sabotage row `source_column_widened_clickhouse` on the source `kind`.
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(kind: SourceType) {
+    source_column_widened(sql(kind));
 }
 
 /// The sabotage row `edit_destination_path_full` on the source `kind`.
@@ -7183,6 +7392,93 @@ fn a_full_export_whose_destination_path_is_edited_delivers_the_source_oracle() {
 fn a_full_export_whose_destination_path_is_edited_delivers_the_source_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_full_export_whose_destination_path_is_edited_delivers_the_source(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_export_added_beside_an_incremental_one_and_removed_delivers_the_source_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_export_added_beside_an_incremental_one_and_removed_delivers_the_source(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_column_added_then_removed_loads_the_source_into_the_warehouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_query_column_added_then_removed_loads_the_source_into_the_warehouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened(SourceType::Oracle)
 }
 
 #[test]

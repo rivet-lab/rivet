@@ -315,6 +315,29 @@ impl SqlEngine {
         }
     }
 
+    /// The 32-bit integer column type.
+    pub fn int32(self) -> &'static str {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "NUMBER(9)",
+            SqlEngine::Pg => "INTEGER",
+            SqlEngine::Mysql => "INT",
+            SqlEngine::Mssql => "INT",
+        }
+    }
+
+    /// Widen the integer column `column` of `table` to [`SqlEngine::int64`], keeping its rows.
+    pub fn widen_to_int64(self, table: &str, column: &str) {
+        let wide = self.int64();
+        self.exec(&match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Pg => format!("ALTER TABLE {table} ALTER COLUMN {column} TYPE {wide}"),
+            SqlEngine::Mysql => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Mssql => format!("ALTER TABLE {table} ALTER COLUMN {column} {wide}"),
+        });
+    }
+
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
     pub fn id_v_pairs(self, table: &str) -> Vec<(i64, i64)> {
         self.drove();
