@@ -2411,6 +2411,38 @@ mod tests {
         assert!(state.get_metrics(Some("orders"), 1).unwrap().is_empty());
     }
 
+    /// A stream whose source cannot be opened fails its run under its own name.
+    #[test]
+    fn a_stream_with_no_source_is_a_failed_run_of_that_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("a.yaml").display().to_string();
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n  - name: c\n    mode: cdc\n    tables: [orders]\n    format: parquet\n\
+             \x20   cdc: { slot: s1 }\n    destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let opts = RunOptions {
+            validate: false,
+            reconcile: false,
+            resume: false,
+            force: false,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines: crate::pipeline::TEST_ENGINES,
+        };
+        let export = &config.exports[0];
+        let (result, summary) =
+            run_export_job_inner(&config_path, &config, export, &state, dir.path(), &opts);
+        assert!(result.is_err(), "the test engines open no source");
+        assert_eq!(
+            (summary.export_name.as_str(), summary.status.as_str()),
+            ("c", "failed")
+        );
+    }
+
     /// A resume that ADOPTS a prior run's id must still close the row the ledger was opened under.
     #[test]
     fn an_adopted_run_id_does_not_strand_the_row_the_ledger_opened() {

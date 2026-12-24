@@ -2044,6 +2044,37 @@ exports:
         std::fs::write(config_path, yaml).unwrap();
     }
 
+    /// `state accept` of a stream whose tables a run recorded asks the source which tables the names stand for now.
+    #[test]
+    fn accept_of_a_stream_asks_which_tables_its_names_stand_for() {
+        let (_dir, config_path) = setup_dir();
+        write_accept_config(&config_path, "url: postgresql://localhost/testdb", "a = 1");
+        let by = [("cursor".to_string(), "id".to_string())].into();
+        let accept = || {
+            accept_state(
+                crate::pipeline::TEST_ENGINES,
+                &config_path,
+                "changes",
+                Some(&by),
+            )
+        };
+        accept().expect("nothing recorded, so there is nothing to ask");
+        let state = StateStore::open(&config_path).unwrap();
+        let config = Config::load_with_params(&config_path, Some(&by)).unwrap();
+        let stream = &config.exports[1];
+        let tables = ["orders".to_string()];
+        let key = crate::state::ProgressKey::cdc(&stream.name, &config.source.state_key(), &tables);
+        let to = stream.destination.state_key();
+        state.record_captured_tables(&key, &to).unwrap();
+        let numbers = [("orders".to_string(), "1".to_string())].into();
+        state.record_captured_numbers(&key, &to, &numbers).unwrap();
+        let unasked = accept().unwrap_err();
+        assert!(
+            format!("{unasked:#}").contains("reads nothing"),
+            "{unasked:#}"
+        );
+    }
+
     /// The journals `rivet state accept` left for `orders`, as (run id, status, message).
     fn acceptances(state: &StateStore) -> Vec<(String, String, String)> {
         let journals = state.recent_journals("orders", 10).unwrap();
