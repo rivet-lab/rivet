@@ -1269,12 +1269,12 @@ impl MysqlChangeStream {
                 for row in re.rows(&tme) {
                     let (before, after) = row?;
                     let mut images = [before.map(render_row), after.map(render_row)];
+                    let named = (schema.as_str(), table.as_str());
                     if captured {
-                        let named = (schema.as_str(), table.as_str());
                         refuse_partial_images(&images, full_arity, named)?;
-                        if let Some(charsets) = self.foreign_text.get(&re.table_id()) {
-                            images_into_utf8(&mut images, charsets, &all_names, named)?;
-                        }
+                    }
+                    if let Some(charsets) = self.foreign_text.get(&re.table_id()) {
+                        images_into_utf8(&mut images, charsets, &all_names, named)?;
                     }
                     let [before, after] = images.map(|image| image.map(project));
                     if grants::changes_only_hidden(captured, before.as_ref(), after.as_ref()) {
@@ -1380,14 +1380,15 @@ fn refuse_partial_images(
     Ok(())
 }
 
-/// Turns the text of each column `charsets` names into UTF-8 in both images of a row, or refuses the value by its column in `names`.
+/// Turns the text of each column `charsets` names into UTF-8 in the whole images of a row, or refuses the value by its column in `names`; an image that lacks columns is left for its own refusal.
 fn images_into_utf8(
     images: &mut [RenderedImage; 2],
     charsets: &ColumnCharsets,
     names: &[String],
     (schema, table): (&str, &str),
 ) -> Result<()> {
-    for (values, _) in images.iter_mut().flatten() {
+    let whole = |(values, _): &&mut (Vec<RivetValue>, Vec<usize>)| values.len() == names.len();
+    for (values, _) in images.iter_mut().flatten().filter(whole) {
         into_utf8(values, charsets).map_err(|at| {
             no_text_refusal(schema, table, names.get(at).map_or("", String::as_str))
         })?;
@@ -2900,6 +2901,26 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.
+    #[test]
+    fn only_a_whole_image_is_turned_into_utf8() {
+        let latin1 = Charset::Table(HashMap::from([(vec![0xE9], "\u{e9}".to_string())]));
+        let charsets: ColumnCharsets = vec![None, Some(std::sync::Arc::new(latin1))].into();
+        let names = ["id", "v"].map(str::to_string);
+        let bytes = |b: &[u8]| RivetValue::Bytes(b.to_vec());
+        let read = |values: &[RivetValue]| {
+            let mut images = [None, Some((values.to_vec(), Vec::new()))];
+            images_into_utf8(&mut images, &charsets, &names, ("s", "t"))
+                .map(|()| images[1].take().unwrap().0)
+        };
+        let whole = read(&[RivetValue::Int(1), bytes(b"\xe9")]).unwrap();
+        assert_eq!(whole[1], bytes("\u{e9}".as_bytes()));
+        let partial = [bytes(b"\xe9")];
+        assert_eq!(read(&partial).unwrap(), partial);
+        let refused = read(&[RivetValue::Int(1), bytes(b"\xfe")]).unwrap_err();
+        assert!(refused.to_string().contains("s.t: column 'v'"), "{refused}");
+    }
+
     /// Only a DATE or a DATETIME of any precision is a date type.
     #[test]
     fn a_date_type_is_a_date_or_a_datetime() {
