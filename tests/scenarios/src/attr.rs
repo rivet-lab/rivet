@@ -6489,6 +6489,66 @@ define_scenarios! {
             stem: "source_url_without_its_default_port_continues",
         }),
     };
+    TransitionIncrementalSourceCredentialsChanged => {
+        matrix: ModeTransition,
+        id: "incremental_source_credentials_changed",
+        what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_credentials_changed",
+            stem: "incremental_source_credentials_changed",
+        }),
+    };
+    TransitionIncrementalSourceUrlMovedBetweenSlots => {
+        matrix: ModeTransition,
+        id: "incremental_source_url_moved_between_slots",
+        what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_source_url_moved_between_slots",
+            stem: "incremental_source_url_moved_between_slots",
+        }),
+    };
+    TransitionChunkedOverAnEmptyThenOneRowTable => {
+        matrix: ModeTransition,
+        id: "chunked_over_an_empty_then_one_row_table",
+        what: "a range-chunked export over a table that is empty, then holds one row, then ten: every run exits 0 and delivers the table as it is, an empty pass delivers nothing, and `validate` passes after each",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "chunked_over_an_empty_then_one_row_table",
+            stem: "chunked_over_an_empty_then_one_row_table",
+        }),
+    };
+    TransitionIncrementalFirstRunOverAnEmptyTable => {
+        matrix: ModeTransition,
+        id: "incremental_first_run_over_an_empty_table",
+        what: "the first run of an incremental export finds its table empty: exit 0 and nothing delivered; the rows that arrive later are delivered whole by the next run, and the run after that delivers only the newer ones",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_first_run_over_an_empty_table",
+            stem: "incremental_first_run_over_an_empty_table",
+        }),
+    };
+    TransitionIncrementalOneExportRunAloneThenAll => {
+        matrix: ModeTransition,
+        id: "incremental_one_export_run_alone_then_all",
+        what: "two incremental exports in one config: `run --export <first>` three times while both tables grow delivers the first export's new rows each time and nothing of the second; a run of both then delivers the first's newest rows and the second's table whole, every row once",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_one_export_run_alone_then_all",
+            stem: "incremental_one_export_run_alone_then_all",
+        }),
+    };
     TransitionIncrementalQueryFilterEdited => {
         matrix: ModeTransition,
         id: "incremental_query_filter_edited",
@@ -6563,7 +6623,7 @@ define_scenarios! {
         what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
-        body: Body::OpenSource("no cell changes the login yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
+        body: Body::OpenSource("no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run"),
     };
     TransitionIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
@@ -8396,6 +8456,46 @@ define_scenarios! {
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_compression_is_edited_delivers_the_source", stem: "an_incremental_export_whose_compression_is_edited_delivers_the_source" }),
+    };
+    SabotageEditTuningIncremental => {
+        matrix: Sabotage,
+        id: "edit_tuning_incremental",
+        what: "`tuning.batch_size: 2` and `max_file_size: 1KB` added between two runs with no reset, an incremental export that ran once and has sixty new source rows: the run continues in more than one part, every source id declared once, and `validate` passes",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_whose_tuning_is_edited_delivers_the_source", stem: "an_incremental_export_whose_tuning_is_edited_delivers_the_source" }),
+    };
+    SabotageEditDestinationPathFull => {
+        matrix: Sabotage,
+        id: "edit_destination_path_full",
+        what: "the destination path of a `mode: full` export edited between two runs with no reset: the run is a full pass delivered to the new path, every source key declared once there, and `validate` passes",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_export_whose_destination_path_is_edited_delivers_the_source", stem: "a_full_export_whose_destination_path_is_edited_delivers_the_source" }),
+    };
+    SabotageEditExportAddedThenRemoved => {
+        matrix: Sabotage,
+        id: "edit_export_added_then_removed",
+        what: "a second export added to the config beside an incremental one that ran once, and removed again one run later, with no reset: the first export continues through both edits with every source id declared once and `validate` passes; the added export is delivered whole while it is in the config and its files are left as they were once it is gone",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_export_added_beside_an_incremental_one_and_removed_delivers_the_source", stem: "an_export_added_beside_an_incremental_one_and_removed_delivers_the_source" }),
+    };
+    SabotageEditQueryColumnAddedThenRemovedClickhouse => {
+        matrix: Sabotage,
+        id: "edit_query_column_added_then_removed_clickhouse",
+        what: "an incremental export by column list loaded into ClickHouse, its change log already there: a column the source gains changes nothing until the query names it, then lands for the rows exported since, and rows exported before keep NULL there whatever the source holds; the column dropped at the source fails the run, the load gets nothing new, and once the query forgets it the loaded rows equal the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_query_column_added_then_removed_loads_the_source_into_the_warehouse", stem: "a_query_column_added_then_removed_loads_the_source_into_the_warehouse" }),
+    };
+    SabotageSourceColumnWidenedClickhouse => {
+        matrix: Sabotage,
+        id: "source_column_widened_clickhouse",
+        what: "a source column widened from 32 to 64 bits between two loaded runs of an incremental export into ClickHouse: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened", stem: "a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened" }),
     };
     SabotageEditDestinationStore => {
         matrix: Sabotage,

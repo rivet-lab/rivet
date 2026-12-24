@@ -315,6 +315,29 @@ impl SqlEngine {
         }
     }
 
+    /// The 32-bit integer column type.
+    pub fn int32(self) -> &'static str {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "NUMBER(9)",
+            SqlEngine::Pg => "INTEGER",
+            SqlEngine::Mysql => "INT",
+            SqlEngine::Mssql => "INT",
+        }
+    }
+
+    /// Widen the integer column `column` of `table` to [`SqlEngine::int64`], keeping its rows.
+    pub fn widen_to_int64(self, table: &str, column: &str) {
+        let wide = self.int64();
+        self.exec(&match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Pg => format!("ALTER TABLE {table} ALTER COLUMN {column} TYPE {wide}"),
+            SqlEngine::Mysql => format!("ALTER TABLE {table} MODIFY {column} {wide}"),
+            SqlEngine::Mssql => format!("ALTER TABLE {table} ALTER COLUMN {column} {wide}"),
+        });
+    }
+
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
     pub fn id_v_pairs(self, table: &str) -> Vec<(i64, i64)> {
         self.drove();
@@ -646,20 +669,31 @@ impl SqlEngine {
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.
     pub fn reader(self, table: &str) -> Reader {
+        self.reader_or_login(table, false)
+    }
+
+    /// A login other than the stand's own under which the bare name `table` reads the same table; its password can be rotated. Oracle: a user of its own whose sessions take the stand user's schema.
+    pub fn second_login(self, table: &str) -> Reader {
+        self.reader_or_login(table, true)
+    }
+
+    /// The reader of `table`; with `own` the engine whose reader is the stand's user gets a user of its own.
+    fn reader_or_login(self, table: &str, own: bool) -> Reader {
         self.drove();
         let name = unique_name("sab_reader");
-        let (name, url) = match self {
+        let own_user = own && self.folds_upper();
+        let (name, url, held): (_, _, Option<Box<dyn std::any::Any>>) = match self {
             SqlEngine::Pg => {
                 self.exec(&format!("CREATE ROLE {name} LOGIN PASSWORD 'rivet'"));
                 let url = POSTGRES_URL.replace("rivet:rivet@", &format!("{name}:rivet@"));
-                (name, url)
+                (name, url, None)
             }
             SqlEngine::Mysql => {
                 mysql_root_connect()
                     .query_drop(format!("CREATE USER '{name}'@'%' IDENTIFIED BY 'rivet'"))
                     .expect("mysql create user as root");
                 let url = MYSQL_URL.replace("rivet:rivet@", &format!("{name}:rivet@"));
-                (name, url)
+                (name, url, None)
             }
             SqlEngine::Mssql => {
                 self.exec(&format!(
@@ -667,16 +701,30 @@ impl SqlEngine {
                      CREATE USER {name} FOR LOGIN {name}"
                 ));
                 let url = MSSQL_URL.replace("sa:", &format!("{name}:"));
-                (name, url)
+                (name, url, None)
             }
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string()),
+            SqlEngine::Oracle if own_user => {
+                let user = super::OracleLogonUser::create(
+                    "sab_login",
+                    table,
+                    "EXECUTE IMMEDIATE 'ALTER SESSION SET CURRENT_SCHEMA = RIVET';",
+                );
+                let name = user.name().to_string();
+                let password = super::OracleLogonUser::PASSWORD;
+                let url = ORACLE_URL.replace("rivet:rivet@", &format!("{name}:{password}@"));
+                (name, url, Some(Box::new(user)))
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RIVET".to_string(), ORACLE_URL.to_string(), None),
         };
+        assert_eq!(own_user, held.is_some(), "a user of its own is held");
         let reader = Reader {
             engine: self,
             name,
             table: table.to_string(),
             url,
+            held,
         };
         if !self.folds_upper() {
             reader.grant();
@@ -718,6 +766,7 @@ pub struct Reader {
     name: String,
     table: String,
     url: String,
+    held: Option<Box<dyn std::any::Any>>,
 }
 
 impl Reader {
@@ -834,6 +883,36 @@ impl Reader {
             panic!("{why}");
         }
         killed
+    }
+
+    /// Give this login another password, as the engine's administrator, and return the source URL that carries it.
+    pub fn rotate_password(&mut self) -> &str {
+        let n = &self.name;
+        let (head, tail) = self.url.split_once('@').expect("a URL with userinfo");
+        let (user, old) = head.rsplit_once(':').expect("a URL with a password");
+        let new = format!("{old}2");
+        let url = format!("{user}:{new}@{tail}");
+        match self.engine {
+            SqlEngine::Pg => self
+                .engine
+                .exec(&format!("ALTER ROLE {n} PASSWORD '{new}'")),
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("ALTER USER '{n}'@'%' IDENTIFIED BY '{new}'"))
+                .expect("mysql alter user as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER LOGIN {n} WITH PASSWORD = '{new}'")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                assert!(
+                    self.held.is_some(),
+                    "the stand's own user keeps its password"
+                );
+                super::ora_system_exec(&format!("ALTER USER {n} IDENTIFIED BY \"{new}\""));
+            }
+        }
+        self.url = url;
+        &self.url
     }
 
     /// Take this reader's SELECT on its table away.
