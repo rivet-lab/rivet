@@ -36,7 +36,7 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 proptest = "1"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }

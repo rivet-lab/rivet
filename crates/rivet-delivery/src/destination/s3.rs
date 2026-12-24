@@ -33,11 +33,10 @@ fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Sec
     Ok(secret)
 }
 
-/// The one AWS identity a destination signs with.
-type AwsIdentity = Arc<dyn ProvideCredentialDyn<Credential = Credential>>;
-
 /// The identity of the shared-file profile `profile` and nothing else.
-fn named_profile_identity(profile: &str) -> Result<AwsIdentity> {
+fn named_profile_identity(
+    profile: &str,
+) -> Result<Arc<dyn ProvideCredentialDyn<Credential = Credential>>> {
     if seeded!("named-profile-falls-back", true, false) {
         return Ok(Arc::new(DefaultCredentialProvider::new()));
     }
@@ -65,7 +64,9 @@ fn named_profile_identity(profile: &str) -> Result<AwsIdentity> {
 }
 
 /// The identity `profile` spells: its static keys, else its web identity role.
-fn profile_identity(profile: &Profile) -> Option<AwsIdentity> {
+fn profile_identity(
+    profile: &Profile,
+) -> Option<Arc<dyn ProvideCredentialDyn<Credential = Credential>>> {
     if let (Some(key), Some(secret)) = (
         profile.get("aws_access_key_id"),
         profile.get("aws_secret_access_key"),
@@ -96,7 +97,11 @@ fn profile_identity(profile: &Profile) -> Option<AwsIdentity> {
 }
 
 /// Exactly these keys, never the environment, the shared files or the instance metadata.
-fn static_identity(key: &str, secret: &str, token: Option<&str>) -> AwsIdentity {
+fn static_identity(
+    key: &str,
+    secret: &str,
+    token: Option<&str>,
+) -> Arc<dyn ProvideCredentialDyn<Credential = Credential>> {
     let keys = StaticCredentialProvider::new(key, secret);
     Arc::new(match token {
         Some(token) => keys.with_session_token(token),
@@ -175,7 +180,9 @@ mod tests {
     use futures_util::FutureExt as _;
 
     /// The access key, secret key and session token `identity` answers with, asked without a runtime.
-    fn keys_of(identity: &super::AwsIdentity) -> (String, String, Option<String>) {
+    fn keys_of(
+        identity: &std::sync::Arc<dyn super::ProvideCredentialDyn<Credential = super::Credential>>,
+    ) -> (String, String, Option<String>) {
         let ctx = super::credential_context();
         let got = identity.provide_credential_dyn(&ctx).now_or_never();
         let key = got.unwrap().unwrap().unwrap();

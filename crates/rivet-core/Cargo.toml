@@ -25,12 +25,13 @@ libc = "0.2"
 log = "0.4"
 mongodb = "3.9.1"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
-opendal = { version = "0.60", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
+opendal = { version = "0.60", default-features = false, features = ["blocking", "executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 percent-encoding = "2"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 rivet-env = { workspace = true }
 reqsign = { version = "0.21", default-features = false, features = ["google"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rsa = "0.10"
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"], optional = true }
 schemars = { version = "1", features = ["preserve_order"] }

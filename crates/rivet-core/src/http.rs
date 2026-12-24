@@ -2,8 +2,9 @@
 
 use reqwest::Certificate;
 
-/// The compiled-in public roots followed by `extra`.
+/// The compiled-in public roots followed by `extra`; every client asks here first, so this also chooses the process's crypto provider.
 fn roots(extra: Vec<Certificate>) -> reqwest::Result<Vec<Certificate>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut all = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .map(|der| Certificate::from_der(der))

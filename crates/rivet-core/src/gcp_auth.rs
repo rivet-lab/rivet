@@ -541,9 +541,11 @@ impl AdcUserTokenLoader {
             minted_at: Instant::now(),
             expires_in_secs: expires_in,
         };
-        #[expect(clippy::expect_used)]
-        let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
-        *cache = Some(minted.clone());
+        *self
+            .minted
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(minted.clone());
         Ok(minted)
     }
 

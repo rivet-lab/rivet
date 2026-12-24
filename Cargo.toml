@@ -78,7 +78,7 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
-# builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
+# builds its TLS config: the driver brings aws-lc-rs, rivet uses ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }

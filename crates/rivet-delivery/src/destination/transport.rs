@@ -6,7 +6,7 @@ use http::{HeaderValue, Request, Response, request::Parts};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, HttpTransporter, Operator};
 use opendal_http_transport_reqwest::ReqwestTransport;
 use reqsign::google::{Credential, RequestSigner, StaticCredentialProvider};
-use reqsign::{Context, OsEnv, ProvideCredential as _, Signer};
+use reqsign::{Context, OsEnv, ProvideCredential as _, RustCryptoProvider, Signer};
 
 use crate::error::Result;
 use crate::gcp_auth::AdcUserTokenLoader;
@@ -27,7 +27,8 @@ impl reqsign::FileRead for PlainFileRead {
 
 /// The context a credential provider reads the process environment and the credential files through.
 pub(super) fn credential_context() -> Context {
-    opendal::raw::reqsign_context()
+    Context::new()
+        .with_crypto(RustCryptoProvider::new())
         .with_env(OsEnv)
         .with_file_read(PlainFileRead)
 }
@@ -93,11 +94,12 @@ impl HttpTransport for CloudTransport {
     }
 }
 
-/// `op` sending through the process's client, signed by `identity` when one is given.
+/// `op` sending through the process's client, signed by `identity` when one is given; the cloud services sign with the crypto chosen here.
 pub(super) fn through_rivet_http(
     op: Operator,
     identity: Option<GoogleIdentity>,
 ) -> Result<Operator> {
+    let _ = reqsign::crypto::install_default(RustCryptoProvider::new());
     let transport = HttpTransporter::new(CloudTransport {
         inner: ReqwestTransport::new(crate::http::shared_client()?),
         identity,
