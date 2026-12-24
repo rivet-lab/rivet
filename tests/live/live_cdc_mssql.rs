@@ -2772,9 +2772,12 @@ fn mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg() {
         table: table.clone(),
         ci: ci.clone(),
     };
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (1, '2000-01-01 00:00:00.5')"
-    ));
+    let insert = |id: i32| {
+        mssql_cdc_exec(&format!(
+            "INSERT INTO dbo.{table} VALUES ({id}, '2000-01-01 00:00:00.5')"
+        ));
+    };
+    insert(1);
     wait_for_capture(&ci, 1);
     let declared = "columns: {t7: text}";
     let rig = Rig::mssql_cdc(&table, &ci)
@@ -2797,9 +2800,7 @@ fn mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg() {
         .cdc("until_current: true")
         .export_line(declared);
     stream_only.run_ok();
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES (2, '2000-01-01 00:00:00.5')"
-    ));
+    insert(2);
     wait_for_capture(&ci, 2);
     let out = stream_only.out_dir();
     assert_eq!(

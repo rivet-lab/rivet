@@ -2569,7 +2569,7 @@ mod tests {
         );
         assert!(decode(ColKind::Raw, "xyz").is_err());
         assert_eq!(
-            decode(ColKind::Single, "1.00000001E-001").unwrap(),
+            decode(ColKind::of("BINARY_FLOAT").unwrap(), "1.00000001E-001").unwrap(),
             RivetValue::Float(f64::from(0.1f32))
         );
         assert!(decode(ColKind::Single, "one").is_err());
@@ -2659,7 +2659,11 @@ mod tests {
                 "2023-05-03T00:30:00.000000",
             ),
             (ColKind::Raw, "deadBEEF", "DEADBEEF"),
-            (ColKind::Single, "1.00000001E-001", "0.1"),
+            (
+                ColKind::of("BINARY_FLOAT").unwrap(),
+                "1.00000001E-001",
+                "0.1",
+            ),
             (ColKind::Text, "a b", "a b"),
         ] {
             assert_eq!(text(kind, mined), want, "{mined}");

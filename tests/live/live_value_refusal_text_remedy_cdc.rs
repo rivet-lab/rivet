@@ -286,6 +286,30 @@ fn a_pending_baseline_declared_text_over_a_type_batch_does_not_read_as_text_is_r
     typed_columns_the_stream_spells_otherwise_are_refused_on_the_baseline();
 }
 
+/// `text` declared over a server-text column after its baseline is done streams the later rows as the server's text.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_text_declared_after_the_baseline_is_the_servers_text_on_the_stream() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let mut scn = scenario("vrt_cdc_done", "TIMESTAMP", |r| r);
+    put(&mut scn, "'2024-03-15 10:11:12.5'");
+    scn.rig.run_ok();
+    let name = scn.rig.export_name().to_string();
+    scn.rig.amend_export_lines(&["columns:", "  v: \"text\""]);
+    both_check_spellings_accept(&scn.rig, &name);
+    scn.sql(&format!(
+        "UPDATE {} SET v = '2024-03-16 11:12:13.25'",
+        scn.table
+    ));
+    scn.rig.run_ok();
+    let want: String = source_client()
+        .query_one(&format!("SELECT v::text FROM {}", scn.table), &[])
+        .unwrap()
+        .get(0);
+    let delivered = parquet_column_values(&scn.rig, "v");
+    assert!(delivered.contains(&want), "{want}: {delivered:?}");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spelling_on_every_leg_postgres()

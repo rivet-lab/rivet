@@ -23,6 +23,11 @@ type Shape<'a> = &'a dyn Fn(Rig, &str) -> Rig;
 /// Makes the scenario of `(label, columns DDL, shape)`.
 type MakeScenario = fn(&str, &str, Shape<'_>) -> CdcScenario;
 
+/// `rig` ungraded by the rig oracle, for a table that holds a value outside the oracle's own types.
+pub(crate) fn ungraded(rig: Rig) -> Rig {
+    rig.no_oracle("the oracle reads a zero date as NULL and stops at an infinity or a day outside its own calendar, so it cannot grade their text")
+}
+
 /// One engine's side of the comparison.
 struct Engine {
     /// Makes the scenario of `(label, columns DDL, shape)`.
@@ -33,6 +38,8 @@ struct Engine {
     column: char,
     /// The statement run before the rows, `""` for none.
     setup: &'static str,
+    /// Whether the rig oracle reads every value of `delivered` from the source.
+    oracle_reads: bool,
     /// The columns whose every value both exports deliver.
     delivered: &'static [Column],
     /// The integer types whose 2^53 + 1 no `float8` holds.
@@ -56,6 +63,7 @@ fn sql_engine(kind: SourceType) -> Option<Engine> {
         id: "BIGINT",
         column: 'c',
         setup,
+        oracle_reads: false,
         delivered,
         integers,
     };
@@ -72,12 +80,15 @@ fn sql_engine(kind: SourceType) -> Option<Engine> {
             MYSQL,
             &["BIGINT", "BIGINT UNSIGNED"],
         ),
-        SourceType::Mssql => of(
-            |l, c, s| CdcScenario::mssql_with(l, c, s),
-            "",
-            MSSQL,
-            &["BIGINT"],
-        ),
+        SourceType::Mssql => Engine {
+            oracle_reads: true,
+            ..of(
+                |l, c, s| CdcScenario::mssql_with(l, c, s),
+                "",
+                MSSQL,
+                &["BIGINT"],
+            )
+        },
         SourceType::Oracle => Engine {
             id: "NUMBER(18)",
             column: 'C',
@@ -121,8 +132,12 @@ fn anchored(engine: &Engine, columns: &[Column]) -> CdcScenario {
         "cdc_vs_batch",
         &format!("ID {} PRIMARY KEY, {}", engine.id, ddl.join(", ")),
         &|rig, _| {
-            rig.no_oracle("the subject is the value of the stream against the value of the batch export of the same row, both read back here")
-                .export_line(&line)
+            let rig = rig.export_line(&line);
+            if engine.oracle_reads {
+                rig
+            } else {
+                ungraded(rig)
+            }
         },
     );
     scn.rig.run_ok();
@@ -246,7 +261,7 @@ fn an_override_key_in_another_case_is_refused(engine: &Engine) {
         &|rig, _| rig.export_line(&format!("columns: {{{other}0: text}}")),
     );
     assert_refused(&scn.rig.run(), KEY_CASE);
-    scn.sql(&format!("INSERT INTO {} (ID) VALUES (1)", scn.table));
+    insert(&mut scn, 1, &[("INTEGER", "", &["1"])]);
     assert_refused(&scn.rig.into_full_batch().run(), KEY_CASE);
 }
 
@@ -454,19 +469,13 @@ fn the_stream_delivers_the_batch_document() {
         db: db.clone(),
     };
     mongo.create_empty_collection("t");
-    let rig = Rig::mongo_cdc("t")
-        .source_url(&MongoTest::url(port, &db))
-        .no_oracle("the subject is the document of the stream against the document of the batch export, both read back here");
+    let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(port, &db));
     rig.run_ok();
     let values = bson_values();
     let rows = values.len();
-    mongo.insert_many(
-        "t",
-        (0_i64..)
-            .zip(values)
-            .map(|(id, v)| doc! { "_id": id, "v": v })
-            .collect(),
-    );
+    for (id, v) in (0_i64..).zip(values) {
+        mongo.upsert_fields("t", id, doc! { "v": v });
+    }
     rig.run_ok();
     let documents = |dir: &std::path::Path| -> BTreeMap<_, _> {
         dir_parquet_display(dir, "_id")

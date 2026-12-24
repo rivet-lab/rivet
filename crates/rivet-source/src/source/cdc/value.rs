@@ -1290,9 +1290,9 @@ impl MysqlCellFix {
                 }
             }
             (MysqlCellFix::ZeroDate, V::Bytes(b)) if is_no_calendar_day(b) => V::Null,
-            #[expect(clippy::as_conversions)]
             (MysqlCellFix::SingleText, V::Float(f)) => {
-                V::Bytes((*f as f32).to_string().into_bytes())
+                let single: f32 = f.to_string().parse().map_err(|_| "is not a FLOAT")?;
+                V::Bytes(single.to_string().into_bytes())
             }
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),

@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_batch_values::ungraded;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 
@@ -9257,18 +9258,14 @@ fn a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
     c.query_drop("SET SESSION sql_mode=''").unwrap();
     c.query_drop(format!("INSERT INTO {t} VALUES (2, '0000-00-00 00:00:00')"))
         .unwrap();
-    const UNREAD: &str = "the oracle reads a zero datetime as NULL, so it cannot grade its text";
-    let streamed = leg(
-        cdc_rig(&t, &ckpt, &stream).no_oracle(UNREAD),
-        Side::Stream,
-        &stream,
-    )
-    .unwrap_or_else(|e| panic!("stream was refused: {e}"));
+    let streamed = leg(ungraded(cdc_rig(&t, &ckpt, &stream)), Side::Stream, &stream)
+        .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
-        Rig::mysql_batch(&t)
-            .source_url(&mysql_cdc.url())
-            .dest_path(batch.clone())
-            .no_oracle(UNREAD),
+        ungraded(
+            Rig::mysql_batch(&t)
+                .source_url(&mysql_cdc.url())
+                .dest_path(batch.clone()),
+        ),
         Side::Batch,
         &batch,
     )
@@ -9318,6 +9315,9 @@ fn a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
         .dest_path(out.path().to_path_buf())
         .export_line(declared);
     let batched = run_cells(&batch.run(), Side::Batch, out.path(), "id", &["t", "z"]);
+    let server = c
+        .query_one("SELECT t::text, z::text FROM public.tst WHERE id = 3", &[])
+        .unwrap();
     let word = |v: &Result<_, String>| match v {
         Ok(_) => "delivered".to_string(),
         Err(e) => e.clone(),
@@ -9332,6 +9332,16 @@ fn a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
         streamed.as_ref().unwrap().get("insert:3"),
         batched.as_ref().unwrap().get(":3"),
         "a timestamp declared text reads differently on the stream and on batch"
+    );
+    let server = format!(
+        "{} | {}",
+        server.get::<_, String>(0),
+        server.get::<_, String>(1)
+    );
+    assert_eq!(
+        streamed.unwrap()["insert:3"],
+        server,
+        "the server's own text"
     );
 }
 
