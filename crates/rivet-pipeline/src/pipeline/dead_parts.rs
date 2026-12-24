@@ -982,6 +982,25 @@ mod tests {
     }
 
     #[test]
+    fn a_time_window_run_that_lost_its_lease_keeps_its_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = plan_into(dir.path());
+        plan.strategy = ExtractionStrategy::TimeWindow {
+            column: "at".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        let (state, own, part) = dead_run_with_a_part(dir.path(), &plan);
+
+        plan_own_parts_removal(&plan, &own)
+            .unwrap()
+            .apply(&state, &plan)
+            .unwrap();
+
+        assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[test]
     fn a_dead_runs_parts_go_when_the_next_run_begins_whatever_refuses_it_after() {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_into(dir.path());

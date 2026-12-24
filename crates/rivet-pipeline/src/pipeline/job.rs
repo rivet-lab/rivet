@@ -2749,6 +2749,43 @@ mod tests {
     }
 
     #[test]
+    fn a_run_goes_on_with_the_run_its_own_strategy_resumes() {
+        let keyset = keyset_plan(false);
+        let st = anchored_state(&keyset);
+        let on = continued_run(&keyset, &claimed(&st, &keyset)).unwrap();
+        assert_eq!(on.as_deref(), Some("r1"), "a keyset run");
+
+        let plain = chunked_plan_with_quality(None);
+        let mut kept = plain.clone();
+        if let ExtractionStrategy::Chunked(cp) = &mut kept.strategy {
+            cp.checkpoint = true;
+        }
+        let st = StateStore::open_in_memory().unwrap();
+        st.create_chunk_run("c1", "orders", "h", 3).unwrap();
+        let progress = claimed(&st, &kept);
+        let on = continued_run(&kept, &progress).unwrap();
+        assert_eq!(on.as_deref(), Some("c1"), "a checkpointed chunk run");
+        let on = continued_run(&plain, &progress).unwrap();
+        assert_eq!(on, None, "a chunk run without its checkpoint");
+    }
+
+    #[test]
+    fn a_claimed_run_is_recorded_running_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = keyset_plan(false);
+        plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+        let st = anchored_state(&plan);
+        begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
+        let running: Vec<String> = st
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
+        assert_eq!(running, ["r2"]);
+    }
+
+    #[test]
     fn a_plan_without_its_checkpoint_is_refused_beside_the_run_its_checkpointed_twin_left() {
         let checkpointed = keyset_plan(false);
         let mut plain = keyset_plan(false);
