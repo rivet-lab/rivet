@@ -365,16 +365,6 @@ impl Delivery {
         }
     }
 
-    /// Whether a `--validate` run still holds its `_SUCCESS`.
-    fn holds_a_marker(&self) -> bool {
-        matches!(
-            self,
-            Self::Delivered {
-                marker: Marker::Held(_)
-            }
-        )
-    }
-
     /// The text of a delivered run whose `_SUCCESS` is missing.
     pub fn marker_missing(&self) -> Option<&str> {
         match self {
@@ -429,7 +419,13 @@ impl Delivery {
         let withheld = Self::Delivered {
             marker: Marker::Withheld,
         };
-        if !pass && (self.marker_missing().is_some() || self.holds_a_marker()) {
+        let unsettled = matches!(
+            self,
+            Self::Delivered {
+                marker: Marker::Held(_) | Marker::Missing(_)
+            }
+        );
+        if !pass && unsettled {
             return (withheld, None);
         }
         let Self::Delivered {
