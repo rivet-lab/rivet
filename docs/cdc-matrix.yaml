@@ -109,6 +109,24 @@ scenarios:
     varies: none
     cell: { test: mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it }
 
+  - id: cdc_column_retyped_while_a_run_is_open
+    what: "an integer column retyped to text while a run is open: a value written after it lands as written ('007', not 7), in a new part under the new type, on PostgreSQL, MySQL and SQL Server; Oracle refuses an open run (`until_current: false`), and MongoDB carries the value in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: a_column_retyped_while_a_run_is_open_lands_as_written_postgres }
+    mysql: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mysql }
+    mssql: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mssql }
+    oracle: { test: a_column_retyped_while_a_run_is_open_lands_as_written_oracle }
+    mongo: { test: a_column_retyped_while_a_run_is_open_lands_as_written_mongo }
+
+  - id: cdc_value_written_before_a_type_change
+    what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: a_value_written_before_a_type_change_lands_as_written_postgres }
+    mysql: { test: a_value_written_before_a_type_change_lands_as_written_mysql }
+    mssql: { test: a_value_written_before_a_type_change_lands_as_written_mssql }
+    oracle: { test: a_value_written_before_a_type_change_lands_as_written_oracle }
+    mongo: { test: a_value_written_before_a_type_change_lands_as_written_mongo }
+
   - id: cdc_column_added_while_a_run_is_open_mssql
     what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column."
     varies: none

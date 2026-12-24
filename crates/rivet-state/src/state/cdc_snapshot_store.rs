@@ -49,6 +49,23 @@ impl StateStore {
             > 0)
     }
 
+    /// The run that recorded `(export_name, table_name)`'s baseline under `prefix`.
+    pub fn snapshot_run_id(
+        &self,
+        export_name: &str,
+        table_name: &str,
+        prefix: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .query_opt(
+                "SELECT run_id FROM cdc_snapshot
+                 WHERE export_name = ?1 AND table_name = ?2 AND prefix = ?3",
+                &[export_name.into(), table_name.into(), prefix.into()],
+                |r| r.opt_text(0),
+            )?
+            .flatten())
+    }
+
     /// The tables the CDC stream of `key` captured into `destination` on its last run.
     pub fn captured_tables(
         &self,
