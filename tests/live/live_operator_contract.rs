@@ -2166,19 +2166,24 @@ impl ThrowawayReplicaSet {
         ]))
     }
 
-    /// Write more than one oplog of filler and keep writing (the server truncates nothing newer than its last checkpoint, and only as a later write closes a truncate marker) until the oplog no longer holds anything as old as this call.
-    fn roll_the_oplog(&self) {
+    /// Write more than one oplog of filler and keep writing (the server truncates nothing newer than its last checkpoint, and only as a later write closes a truncate marker) until the oplog no longer holds anything as old as this call; `halfway` runs with the filler half written.
+    fn roll_the_oplog(&self, halfway: &dyn Fn()) {
         let before: i64 = self
             .mongosh("print(db.hello().operationTime.t)")
             .trim()
             .parse()
             .expect("fixture: the server's operationTime");
         std::thread::sleep(std::time::Duration::from_secs(2));
-        let said = self.mongosh(
-            "const f = db.getSiblingDB('oc_filler').f; const p = 'x'.repeat(15 * 1024 * 1024); \
-             for (let i = 0; i < 80; i++) { f.insertOne({p}); } db.getSiblingDB('oc_filler').dropDatabase(); print('filled')",
-        );
-        assert!(said.contains("filled"), "fixture: filler writes:\n{said}");
+        let fill = || {
+            let said = self.mongosh(
+                "const f = db.getSiblingDB('oc_filler').f; const p = 'x'.repeat(15 * 1024 * 1024); \
+                 for (let i = 0; i < 40; i++) { f.insertOne({p}); } db.getSiblingDB('oc_filler').dropDatabase(); print('filled')",
+            );
+            assert!(said.contains("filled"), "fixture: filler writes:\n{said}");
+        };
+        fill();
+        halfway();
+        fill();
         let t0 = std::time::Instant::now();
         loop {
             let first = self.mongosh(
@@ -2204,7 +2209,7 @@ impl Drop for ThrowawayReplicaSet {
     }
 }
 
-/// MongoDB: the oplog rolled past the resume token is refused as a log gap. Server-wide, hence on a replica set of the cell's own.
+/// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
     let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| {
@@ -2216,10 +2221,12 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     if after_a_changes_run {
         s.insert(2);
         s.rig.run_ok();
+        rs.roll_the_oplog(&|| s.rig.run_ok());
+        s.rig.run_ok();
     }
     s.update(1);
     s.insert(3);
-    rs.roll_the_oplog();
+    rs.roll_the_oplog(&|| ());
     let said = s.rig.refuses_twice_then(
         &["run"],
         &[],
@@ -2257,7 +2264,7 @@ impl Drop for ReplicatedTable {
     }
 }
 
-/// RESULTS 17 (MySQL): the binlogs purged past the checkpoint are refused as a log gap. Server-wide on the replica (:3309), hence serial.
+/// RESULTS 17 (MySQL): the binlogs purged past the checkpoint are refused as a log gap; ones a run read to the end first are not. Server-wide on the replica (:3309), hence serial.
 fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
     use mysql::prelude::Queryable as _;
     let mut p = mysql::Conn::new(REPLICA_PRIMARY).expect("connect mysql-primary :3308");
@@ -2293,16 +2300,22 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         .source_url(REPLICA_RIVET)
         .cdc("initial: snapshot");
     rig.run_ok();
+    let purge = |r: &mut mysql::Conn, between: &dyn Fn()| {
+        r.query_drop("FLUSH BINARY LOGS").unwrap();
+        between();
+        let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
+        let file: String = last.get(0).unwrap();
+        r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
+            .unwrap();
+    };
     if after_a_changes_run {
         write(&mut p, &mut r, 2);
         rig.run_ok();
+        purge(&mut r, &|| rig.run_ok());
+        rig.run_ok();
     }
     write(&mut p, &mut r, 3);
-    r.query_drop("FLUSH BINARY LOGS").unwrap();
-    let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
-    let file: String = last.get(0).unwrap();
-    r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
-        .unwrap();
+    purge(&mut r, &|| ());
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
