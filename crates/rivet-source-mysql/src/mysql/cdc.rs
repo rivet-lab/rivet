@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
+use mysql::binlog::EventType;
 use mysql::binlog::events::{
     EventData, QueryEvent, RowsEventData, StatusVarVal, StatusVarsIterator, TableMapEvent,
 };
@@ -78,6 +79,84 @@ type CachedTableMap = (
     Option<std::sync::Arc<[WireLabels]>>,
 );
 
+/// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
+const FILE_STARTED: &str = "file_started";
+
+/// Moves the checkpoint of a source with no committed row changes off a binlog the server may purge.
+#[derive(Default)]
+struct QuietEnd {
+    /// The bounded drain read everything up to the open-time ceiling.
+    drained: bool,
+    /// The file of the last position resumed from or handed out.
+    held_file: String,
+    /// When the server started the bound's file, read from the file's first event.
+    bound_started: Option<u32>,
+    /// The start time the checkpoint recorded for the file it resumes in.
+    expected_started: Option<u32>,
+}
+
+impl QuietEnd {
+    /// Take the start time of `file`, refusing a checkpoint whose file started at another time.
+    fn note_started(
+        &mut self,
+        file: &str,
+        started: u32,
+        bound: Option<&(String, u64)>,
+    ) -> Result<()> {
+        if let Some(recorded) = self.expected_started.take()
+            && seeded!(
+                "mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog",
+                false,
+                recorded != started
+            )
+        {
+            CheckpointIdentity::FileReplaced {
+                file: file.to_string(),
+                recorded,
+                found: started,
+            }
+            .verdict()
+            .enforce()?;
+        }
+        if bound.is_some_and(|(f, _)| f == file) {
+            self.bound_started = Some(started);
+        }
+        Ok(())
+    }
+
+    /// A transaction committed in `file`; one that hands out nothing leaves the held position where it was.
+    fn hold(&mut self, file: &str, no_head: bool, no_tail: bool) {
+        if !(no_head && no_tail) {
+            self.held_file = file.to_string();
+        }
+    }
+
+    /// The open-time end of the log, once a drain read up to it and the held position is in an older file.
+    fn frontier(
+        &self,
+        bound: Option<&(String, u64)>,
+        identity: &(String, String),
+    ) -> Option<Position> {
+        let (file, pos) = bound.filter(|_| self.drained)?;
+        let started = self.bound_started?;
+        let moved_on = seeded!(
+            "quiet-source-leaves-the-checkpoint-behind",
+            false,
+            commit_past_bound(file, 0, Some(&(self.held_file.clone(), 0)))
+        );
+        moved_on.then(|| {
+            Position::new(json!({
+                "file": file,
+                "pos": pos,
+                "server_uuid": identity.0,
+                "gtid_executed": identity.1,
+                "commit": null,
+                FILE_STARTED: started,
+            }))
+        })
+    }
+}
+
 /// How long the server keeps the binlog dump open while rivet is busy flushing a roll to the store (the server default is 60 s).
 const DUMP_WRITE_TIMEOUT_SECS: u32 = 3600;
 
@@ -102,6 +181,8 @@ pub(crate) struct MysqlChangeStream {
     configured_tables: Vec<String>,
     /// Bound tripped — the stream ended at the open-time ceiling.
     past_bound: bool,
+    /// What moves the checkpoint off a binlog the drain read to its end.
+    quiet: QuietEnd,
     /// The connection's own database — what a BARE configured name means.
     own_db: String,
     /// The database each bare configured name means ([`Self::bare_name_database`]), read at open.
@@ -774,6 +855,7 @@ impl MysqlChangeStream {
         if mode.is_bounded() {
             req = req.with_flags(BinlogDumpFlags::BINLOG_DUMP_NON_BLOCK);
         }
+        let held_file = file.clone();
         let stream = conn
             .get_binlog_stream(req)
             .map_err(|e| binlog_read_error(e, &file))?;
@@ -788,6 +870,10 @@ impl MysqlChangeStream {
             file,
             bound,
             past_bound: false,
+            quiet: QuietEnd {
+                held_file,
+                ..QuietEnd::default()
+            },
             own_db,
             bare_db,
             identity,
@@ -995,8 +1081,15 @@ impl MysqlChangeStream {
                 .verdict()
                 .enforce()?;
             let identity = (server_uuid, server_gtid);
-            return Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
-                .map(with_dir);
+            let mut stream =
+                Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
+                    .map(with_dir)?;
+            stream.quiet.expected_started = pos
+                .0
+                .get(FILE_STARTED)
+                .and_then(Json::as_u64)
+                .and_then(|t| u32::try_from(t).ok());
+            return Ok(stream);
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_absent_tables_on(&mut conn, &configured_tables)?;
@@ -1049,6 +1142,7 @@ impl MysqlChangeStream {
         if commit_past_bound(&self.file, log_pos, self.bound.as_ref()) {
             self.tx.clear();
             self.past_bound = true;
+            self.quiet.drained = true;
             return false;
         }
         let commit = self.commit_position_at(log_pos, commit);
@@ -1057,6 +1151,7 @@ impl MysqlChangeStream {
             .close_transaction(&commit, &format_args!("{}:{log_pos}", self.file))
         {
             Ok((head, tail)) => {
+                self.quiet.hold(&self.file, head.is_empty(), tail.is_none());
                 self.pending.extend(seeded!(
                     "committed-every-event",
                     head.into_iter()
@@ -1074,17 +1169,28 @@ impl MysqlChangeStream {
         true
     }
 
+    /// The next event of the dump, or `None` at the end of the log, noting when each file was started.
+    fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
+        let Some(ev) = self.stream.next() else {
+            self.refuse_changed_grants()?;
+            self.quiet.drained = true;
+            return Ok(None);
+        };
+        let ev = ev.map_err(|e| binlog_read_error(e, &self.file))?;
+        if let Ok(EventType::FORMAT_DESCRIPTION_EVENT) = ev.header().event_type() {
+            self.quiet
+                .note_started(&self.file, ev.header().timestamp(), self.bound.as_ref())?;
+        }
+        Ok(Some(ev))
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.past_bound {
             return Ok(false);
         }
-        let ev = match self.stream.next() {
-            Some(ev) => ev.map_err(|e| binlog_read_error(e, &self.file))?,
-            None => {
-                self.refuse_changed_grants()?;
-                return Ok(false);
-            }
+        let Some(ev) = self.next_event()? else {
+            return Ok(false);
         };
         #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
@@ -2761,7 +2867,7 @@ impl ChangeStream for MysqlChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<Position> {
-        None
+        self.quiet.frontier(self.bound.as_ref(), &self.identity)
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
@@ -5539,6 +5645,12 @@ pub(crate) enum CheckpointIdentity {
         recorded: String,
         found: String,
     },
+    /// The file the checkpoint names was started at another time than the server's file of that name.
+    FileReplaced {
+        file: String,
+        recorded: u32,
+        found: u32,
+    },
 }
 
 impl CheckpointIdentity {
@@ -5560,6 +5672,17 @@ impl CheckpointIdentity {
                  name, which is what a `RESET MASTER` leaves once the numbering reaches the \
                  checkpoint's file again. Resuming would skip whatever the new file holds before \
                  that offset, silently."
+            )),
+            Self::FileReplaced {
+                file,
+                recorded,
+                found,
+            } => Some(format!(
+                "mysql cdc: the checkpoint resumes in `{file}`, which the server started at Unix \
+                 time {recorded}, but the server's `{file}` was started at {found} — it is a \
+                 different file of the same name, which is what a `RESET MASTER` leaves once the \
+                 numbering reaches the checkpoint's file again. Resuming would skip whatever the \
+                 new file holds before that offset, silently."
             )),
             Self::ForeignServer { checkpoint, server } => Some(format!(
                 "mysql cdc: this checkpoint was written by server `{checkpoint}` and \
@@ -5824,6 +5947,88 @@ mod error_code_tests {
         assert_eq!(
             err.to_string(),
             "mysql: binlog disabled (binlog status empty)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quiet_end_tests {
+    use super::{FILE_STARTED, QuietEnd};
+
+    /// A drain that ended in the bound's file, last held in `held`.
+    fn ended(held: &str) -> QuietEnd {
+        QuietEnd {
+            drained: true,
+            held_file: held.into(),
+            bound_started: Some(70),
+            expected_started: None,
+        }
+    }
+
+    /// The checkpoint moves to the open-time end only after a whole drain and only off an older file.
+    #[test]
+    fn a_drain_moves_the_checkpoint_only_off_an_older_binlog() {
+        let id = ("uuid".to_string(), "g:1-5".to_string());
+        let bound = ("binlog.000009".to_string(), 157u64);
+        let to = ended("binlog.000007").frontier(Some(&bound), &id).unwrap();
+        let mut want = serde_json::json!({"file": "binlog.000009", "pos": 157,
+            "server_uuid": "uuid", "gtid_executed": "g:1-5", "commit": null});
+        want[FILE_STARTED] = 70.into();
+        assert_eq!(*to.json(), want);
+        for (held, why) in [
+            ("binlog.000009", "the commit in the bound's file is kept"),
+            ("binlog.000010", "a later file is never left"),
+        ] {
+            assert!(ended(held).frontier(Some(&bound), &id).is_none(), "{why}");
+        }
+        let mut cut = ended("binlog.000007");
+        cut.drained = false;
+        assert!(cut.frontier(Some(&bound), &id).is_none(), "not drained");
+        let mut unseen = ended("binlog.000007");
+        unseen.bound_started = None;
+        assert!(
+            unseen.frontier(Some(&bound), &id).is_none(),
+            "the bound's file was never reached"
+        );
+        assert!(ended("binlog.000007").frontier(None, &id).is_none());
+    }
+
+    /// Only a commit that hands something out moves the held file.
+    #[test]
+    fn an_empty_transaction_holds_nothing() {
+        let mut q = ended("binlog.000007");
+        q.hold("binlog.000008", true, true);
+        assert_eq!(q.held_file, "binlog.000007");
+        q.hold("binlog.000008", false, true);
+        assert_eq!(q.held_file, "binlog.000008");
+        q.hold("binlog.000009", true, false);
+        assert_eq!(q.held_file, "binlog.000009");
+    }
+
+    /// A checkpoint in a file the server started at another time is refused by code; the start of the bound's file is kept.
+    #[test]
+    fn a_file_started_at_another_time_is_refused() {
+        let bound = ("binlog.000009".to_string(), 157u64);
+        let mut q = QuietEnd {
+            expected_started: Some(70),
+            ..QuietEnd::default()
+        };
+        q.note_started("binlog.000008", 70, Some(&bound)).unwrap();
+        assert_eq!(q.bound_started, None);
+        q.note_started("binlog.000009", 90, Some(&bound))
+            .expect("only the resumed file is compared");
+        assert_eq!(q.bound_started, Some(90));
+        q.expected_started = Some(70);
+        let err = q.note_started("binlog.000009", 71, None).unwrap_err();
+        assert_eq!(crate::error::classify_exit(&err), 5);
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT")
+        );
+        let why = err.to_string();
+        assert!(
+            why.contains("`binlog.000009`") && why.contains("70") && why.contains("71"),
+            "{why}"
         );
     }
 }
