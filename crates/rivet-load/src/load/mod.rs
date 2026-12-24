@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod ledger;
+pub(crate) mod missing_tables;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -105,7 +106,7 @@ pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
 
-    /// Overwrite `table` with the Parquet at `uris`, materializing the native column types in `specs`.
+    /// Overwrite `table` with the Parquet at `uris` in the native column types of `specs`: land them beside `table`, pass the warehouse's own count to [`check_staged_rows`], and only then replace it.
     fn materialize(
         &self,
         table: &str,
@@ -342,7 +343,8 @@ pub(crate) fn view_as_base_refusal(base_fqtn: &str, buffer_fqtn: &str) -> String
     format!(
         "that name is a VIEW — the current-state view of the changelog+view layout, which has no \
          base to land rows in or merge into (`{base_fqtn}`, change log `{buffer_fqtn}`). To move \
-         to base+buffer, drop the view and `{buffer_fqtn}` and load again; to stay on the view, \
+         to base+buffer, drop the view and `{buffer_fqtn}`, set a new `destination.prefix`, then \
+         `rivet run` and `rivet load`; to stay on the view, \
          set `load.layout: log_view` (or delete a written `layout:` key — a written one WINS over \
          `cdc.backfill:`, and `rivet init` writes it), and remove `cdc.backfill:` from the export \
          if it has one"
@@ -766,6 +768,27 @@ pub fn run_load(
         target_table: loader.fqtn(table),
         source_cleaned,
     })
+}
+
+/// Fail a whole-table load whose staged copy, as the warehouse counts it, is not the row count its runs declare: `discard` drops the copy and the table keeps what it held.
+pub fn check_staged_rows(
+    fqtn: &str,
+    staged: u64,
+    expected: Option<u64>,
+    discard: impl FnOnce(),
+) -> Result<()> {
+    if let Some(expected) = expected
+        && seeded!("load-replaces-before-the-count", false, staged != expected)
+    {
+        discard();
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_COUNT_MISMATCH,
+            "count validation failed for `{fqtn}`: the warehouse counted {staged} staged rows, \
+             expected {expected} — the table was not replaced and keeps what it held; NOT cleaning \
+             up source; investigate before re-running"
+        );
+    }
+    Ok(())
 }
 
 /// Refuse a whole-table load that landed another row count than its runs declare.

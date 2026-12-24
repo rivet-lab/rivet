@@ -234,6 +234,13 @@ enum Step {
     Stop,
 }
 
+impl PgoutputReader {
+    /// Read the columns of `declared` as the server's own text.
+    pub(crate) fn declare_text(&mut self, declared: crate::source::cdc::DeclaredText) {
+        self.assembler.types.declare_text(declared);
+    }
+}
+
 impl PgChangeStream {
     /// Peek one bounded batch of a `pgoutput` slot into `pending` without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
@@ -641,11 +648,37 @@ mod tests {
         ("\"char\"", &["x"]),
         ("name", &["nm"]),
         ("bytea", &["\\x00ff5c27", ""]),
-        ("date", &["2024-02-29", "infinity", "0001-01-01"]),
+        (
+            "date",
+            &[
+                "2024-02-29",
+                "infinity",
+                "0001-01-01",
+                "0044-03-15 BC",
+                "12024-02-29",
+                "5874897-12-31",
+            ],
+        ),
         ("time", &["23:59:59.999999", "24:00:00"]),
         ("timetz", &["12:30:00.5+05:30"]),
-        ("timestamp", &["2024-02-29 01:02:03.000004", "infinity"]),
-        ("timestamptz", &["2024-02-29 01:02:03+05:30", "-infinity"]),
+        (
+            "timestamp",
+            &[
+                "2024-02-29 01:02:03.000004",
+                "infinity",
+                "0044-03-15 01:02:03 BC",
+                "12024-02-29 01:02:03",
+            ],
+        ),
+        (
+            "timestamptz",
+            &[
+                "2024-02-29 01:02:03+05:30",
+                "-infinity",
+                "0044-03-15 01:02:03+00 BC",
+                "12024-02-29 01:02:03+00",
+            ],
+        ),
         (
             "interval",
             &["1 year -2 mons 3 days -04:05:06.7", "0", "300:00:00"],
@@ -713,6 +746,8 @@ mod tests {
         ("point[]", &["{\"(1,2)\"}"]),
         ("int4range[]", &["{\"[1,5)\"}"]),
         ("xml[]", &["{<a/>}"]),
+        ("int2vector", &["1 2 3", ""]),
+        ("oidvector", &["16 17"]),
         ("pgo_mood", &["sad", "very happy"]),
         ("pgo_mood[]", &["{sad,NULL,\"very happy\"}"]),
         ("pgo_int", &["7"]),
@@ -842,28 +877,108 @@ mod tests {
         }
     }
 
-    /// Live: where the text reader stops on a value the batch reader delivers, the binary one delivers it: a BC date and an array with its own lower bound.
+    /// Live: an array with its own lower bound is a list, where the text reader delivers its literal.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
-    fn live_a_value_only_the_text_form_hides_is_delivered() {
-        let ddl = "CREATE TABLE k (id int PRIMARY KEY, d date, a int4[]);";
-        let mut p = Pair::new("hidden", ddl, "public.k");
+    fn live_a_list_with_its_own_lower_bound_is_a_list() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY, a int4[]);";
+        let mut p = Pair::new("bounds", ddl, "public.k");
         p.client
-            .batch_execute("INSERT INTO k VALUES (1, '0044-03-15 BC', '[0:1]={1,2}')")
+            .batch_execute("INSERT INTO k VALUES (1, '[0:1]={1,2}')")
             .unwrap();
-        let old = p.drain("old", &["public.k"], 100);
-        assert!(old[0].poison.is_some());
-        let new = p.drain("new", &["public.k"], 100);
-        assert_eq!(new[0].poison, None);
-        let day = chrono::NaiveDate::from_ymd_opt(-43, 3, 15).unwrap();
-        assert_eq!(
-            new[0].after,
-            Some(vec![
-                RivetValue::Int(1),
-                RivetValue::DateTime(day.and_hms_opt(0, 0, 0).unwrap()),
-                RivetValue::Array(vec![RivetValue::Int(1), RivetValue::Int(2)]),
-            ])
+        let of =
+            |side: &str| p.drain(side, &["public.k"], 100)[0].after.clone().unwrap()[1].clone();
+        assert_eq!(of("old"), RivetValue::Bytes(b"[0:1]={1,2}".to_vec()));
+        let list = vec![RivetValue::Int(1), RivetValue::Int(2)];
+        assert_eq!(of("new"), RivetValue::Array(list));
+    }
+
+    /// Live: a column declared text holds the server's own text in both readers, for every type and value.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_column_declared_text_reads_alike_in_both_readers() {
+        let mut ddl = USER_TYPES.to_string();
+        ddl.push_str("CREATE DOMAIN pgo_day AS date;");
+        let day: (&str, &[&str]) = ("pgo_day", &["2024-02-29", "infinity"]);
+        let columns: Vec<_> = VALUES.iter().copied().chain([day]).collect();
+        let defs: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (ty, _))| format!("v{i} {ty}"))
+            .collect();
+        ddl.push_str(&format!(
+            "CREATE TABLE k (id int PRIMARY KEY, {}); ALTER TABLE k REPLICA IDENTITY FULL;",
+            defs.join(", ")
+        ));
+        let mut p = Pair::new("declared", &ddl, "public.k");
+        for (i, (ty, values)) in columns.iter().enumerate() {
+            for v in *values {
+                let lit = v.replace('\'', "''");
+                p.client
+                    .batch_execute(&format!(
+                        "INSERT INTO k (id, v{i}) VALUES (1, '{lit}'::{ty}); UPDATE k SET id = 2; DELETE FROM k"
+                    ))
+                    .unwrap_or_else(|e| panic!("{ty} {v}: {e:?}"));
+            }
+        }
+        let tables = ["public.k".to_string()];
+        let overrides = crate::types::ColumnOverrides::from_iter(
+            (0..columns.len()).map(|i| (format!("v{i}"), crate::types::RivetType::Text)),
         );
+        let declared = crate::source::cdc::DeclaredText::of(&tables, &overrides);
+        let read = |side: &str| -> Vec<ChangeEvent> {
+            let mut stream = p
+                .open(side, &["public.k"], 10_000)
+                .reading_declared_text(declared.clone());
+            std::iter::from_fn(|| stream.next_change())
+                .map(Result::unwrap)
+                .collect()
+        };
+        let (old, new) = (read("old"), read("new"));
+        assert_eq!(same(&old, &new), Vec::<String>::new());
+        let day = |t: &str| RivetValue::Bytes(t.as_bytes().to_vec());
+        let last = new[new.len() - 3].after.as_ref().unwrap();
+        assert_eq!(*last.last().unwrap(), day("infinity"));
+    }
+
+    /// Live: an unbounded run says the type each cell was written under, a bounded one does not, and a retype between two writes changes it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_an_unbounded_run_names_the_type_each_cell_was_written_under() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY, v int, w text); ALTER TABLE k REPLICA IDENTITY DEFAULT;";
+        let mut p = Pair::new("types_said", ddl, "public.k");
+        p.client
+            .batch_execute(
+                "INSERT INTO k VALUES (1, 5, 'a'); ALTER TABLE k ALTER v TYPE numeric(9,2);",
+            )
+            .unwrap();
+        p.client
+            .batch_execute("INSERT INTO k VALUES (2, 5.25, 'b'); DELETE FROM k WHERE id = 1")
+            .unwrap();
+        for (mode, said) in [
+            (DrainMode::BoundedAtOpen, false),
+            (DrainMode::Continuous, true),
+        ] {
+            let slot = format!("{}_new", p.db);
+            let mut stream = open_at(&p.url, &slot, &["public.k"], 100, mode).unwrap();
+            let types: Vec<Option<Vec<String>>> = std::iter::from_fn(|| stream.next_change())
+                .map(|ev| ev.unwrap())
+                .map(|ev| {
+                    let types = ev.image_types.map(|t| t.to_vec());
+                    let names = ev.image_names.map(|n| n.len());
+                    assert!(types.is_none() || types.as_ref().map(Vec::len) == names);
+                    types
+                })
+                .collect();
+            let numeric = format!("1700:{}", (9 << 16) + 2 + 4);
+            let want = [
+                vec!["23:-1", "23:-1", "25:-1"],
+                vec!["23:-1", &numeric, "25:-1"],
+                vec!["23:-1"],
+            ]
+            .map(|t| said.then(|| t.iter().map(|t| t.to_string()).collect::<Vec<_>>()));
+            assert_eq!(types, want, "{mode:?}");
+        }
     }
 
     /// Live: the statements a drain sends do not grow with the rows, whatever their types, except one rendering per thousand distinct values only the server can print.

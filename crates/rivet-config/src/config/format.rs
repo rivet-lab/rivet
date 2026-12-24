@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::quantity::Knob;
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum FormatType {
@@ -111,6 +113,17 @@ pub struct ParquetConfig {
 
 impl ParquetConfig {
     pub const DEFAULT_TARGET_ROW_GROUP_MB: usize = 128;
+
+    /// Refuse a memory setting whose bytes overflow.
+    pub(crate) fn check_ceilings(&self, scope: &str) -> crate::error::Result<()> {
+        for (name, mb) in [
+            ("parquet.target_row_group_mb", self.target_row_group_mb),
+            ("parquet.max_row_group_mb", self.max_row_group_mb),
+        ] {
+            Knob::megabytes(scope, name, mb)?;
+        }
+        Ok(())
+    }
 
     /// Compute the effective rows-per-group from schema column types.
     pub fn effective_row_group_rows(&self, schema: &arrow::datatypes::SchemaRef) -> Option<usize> {

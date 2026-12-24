@@ -2537,6 +2537,14 @@ impl LossyProxy {
     }
 }
 
+/// `rig`, whose failed load leaves its `failed` ledger row: the load did write to ClickHouse before it failed.
+pub(crate) fn whose_load_fails_after_a_write(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[Leftover::LoadAttempt],
+        "the load's INSERTs reached ClickHouse before it failed: it did attempt the write",
+    )
+}
+
 /// An INSERT into a CDC change log whose answer is lost after ClickHouse ran it is sent
 /// again, and the load completes: the second copy carries the same key and version, so
 /// the view still equals the source row for row.
@@ -2572,12 +2580,8 @@ fn a_cdc_insert_whose_every_answer_is_lost_fails_after_five_attempts() {
     let (tbl, _guard) = seeded("rivet_ch_lostall", 3);
     let db = Db::new("rivet_chtest");
     let proxy = LossyProxy::start(usize::MAX);
-    let rig = Rig::mysql_cdc(&tbl)
+    let rig = whose_load_fails_after_a_write(Rig::mysql_cdc(&tbl))
         .cdc("initial: snapshot")
-        .a_failed_run_may_leave(
-            &[Leftover::LoadAttempt],
-            "every INSERT reached ClickHouse and only the answers were lost: the load did attempt the write",
-        )
         .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     rig.run_ok();
@@ -2603,12 +2607,8 @@ fn a_full_load_insert_whose_answer_is_lost_is_not_resent() {
     let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_lostfull", 5);
     let db = Db::new("rivet_chtest");
     let proxy = LossyProxy::start(0);
-    let rig = Rig::pg_batch(&tbl)
+    let rig = whose_load_fails_after_a_write(Rig::pg_batch(&tbl))
         .mode("full")
-        .a_failed_run_may_leave(
-            &[Leftover::LoadAttempt],
-            "the INSERT reached ClickHouse and only its answer was lost: the load did attempt the write",
-        )
         .dest_gcs(BUCKET, &unique_name("chload"), &gcs.url())
         .top_line(&load_line(&proxy.url(), &db, ""));
     let table = format!("{}.{tbl}", db.0);
@@ -4171,6 +4171,39 @@ fn a_column_added_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_with_every
     );
 }
 
+/// A column retyped to text while a CDC run is open lands in parts of two types; one ClickHouse load serves every value as written.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_as_written() {
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    let db = Db::new("rivet_chtest");
+    let mut scn = CdcScenario::mysql_with("hot_type_ch", "id BIGINT PRIMARY KEY, v INT", |r, _| {
+        into_clickhouse(r, &db)
+            .cdc("rollover: 1")
+            .cdc("max_events: 1000000")
+    });
+    let table = scn.table.clone();
+    let exec = |q: &str| conn().query_drop(q).expect(q);
+    let (out, said) = crate::live_cdc_schema_drift::run_while_a_column_is_retyped(
+        &mut scn,
+        &exec,
+        &format!("ALTER TABLE {table} MODIFY COLUMN v VARCHAR(16)"),
+    );
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    load(&scn.rig);
+    assert_eq!(
+        ch(&format!(
+            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
+            db.0
+        )),
+        "1\t10\n2\t20\n3\t30\n4\t007\n5\tfive",
+        "every value as it was written"
+    );
+}
+
 /// A Mongo CDC export of collection `t` in `mdb` on the server at `port`, staged on fake-gcs under `prefix` and loaded into `db`.
 fn mongo_cdc_into_clickhouse_on(port: u16, mdb: &str, db: &Db, prefix: &str) -> Rig {
     Rig::mongo_cdc("t")
@@ -4671,7 +4704,7 @@ struct RebaselineSource<'a> {
 }
 
 /// The `TRUNCATE TABLE ...` statement a refusal printed, without its `;`.
-fn printed_truncate(out: &std::process::Output) -> String {
+pub(crate) fn printed_truncate(out: &std::process::Output) -> String {
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

@@ -105,6 +105,7 @@ impl EngineInterface for OracleEngine {
                 &opts.configured_tables,
                 opts.resolved_grants.clone(),
             )
+            .map(|s| s.reading_declared_text(&opts.declared_text))
             .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
         ))
     }

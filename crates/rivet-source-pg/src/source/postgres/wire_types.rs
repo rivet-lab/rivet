@@ -43,6 +43,7 @@ pub(crate) enum CellRead {
 pub(crate) struct WireTypes {
     met: HashMap<u32, WireType>,
     rendered: HashMap<(u32, Vec<u8>), String>,
+    declared_text: crate::source::cdc::DeclaredText,
 }
 
 /// One `pg_type` row a user type is classified from.
@@ -181,7 +182,59 @@ fn read_plain(ty: &WireType, raw: &[u8]) -> Option<RivetValue> {
     }
 }
 
+/// Whether `oid` is a catalog vector, whose empty value the server sends but does not take back.
+fn is_vector(oid: u32) -> bool {
+    oid == Type::INT2_VECTOR.oid() || oid == Type::OID_VECTOR.oid()
+}
+
+/// A vector's list as the server prints it, its numbers with spaces between; any other cell untouched.
+fn vector_text(cell: RivetValue) -> RivetValue {
+    let RivetValue::Array(items) = cell else {
+        return cell;
+    };
+    let numbers: Vec<String> = items
+        .iter()
+        .filter_map(|v| {
+            if let RivetValue::Int(n) = v {
+                Some(n.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    RivetValue::Bytes(numbers.join(" ").into_bytes())
+}
+
+/// The base OID a date, time, timestamp or array cell of a column declared text is printed under; `None` for a type whose typed form is already the batch text.
+fn declared_text_oid(ty: &WireType) -> Option<u32> {
+    match ty {
+        WireType::Native(oid) => [Type::DATE, Type::TIME, Type::TIMESTAMP, Type::TIMESTAMPTZ]
+            .iter()
+            .any(|t| t.oid() == *oid)
+            .then_some(*oid),
+        WireType::List { array, .. } => (!is_vector(*array)).then_some(*array),
+        WireType::Label | WireType::ServerText(_) | WireType::Gone => None,
+    }
+}
+
 impl WireTypes {
+    /// Read the columns of `declared` as the server's own text.
+    pub(crate) fn declare_text(&mut self, declared: crate::source::cdc::DeclaredText) {
+        self.declared_text = declared;
+    }
+
+    /// Which `columns` of `table` are declared text, by position.
+    pub(crate) fn declared_text_of(&self, table: &str, columns: &[Column]) -> Vec<bool> {
+        let declared = self.declared_text.columns(table);
+        columns
+            .iter()
+            .map(|c| {
+                declared.is_some_and(|d| d.contains(&c.name))
+                    && seeded!("cdc-declared-text-reprinted", false, true)
+            })
+            .collect()
+    }
+
     /// Whether a cell of `oid` may arrive as text although the slot is read in binary: a type with no binary output.
     pub(crate) fn may_arrive_as_text(&self, oid: u32) -> bool {
         matches!(self.type_of(oid).as_ref(), WireType::ServerText(_))
@@ -196,8 +249,12 @@ impl WireTypes {
     }
 
     /// The base OID to print a cell under when only the server can print it.
-    fn needs_server(&self, oid: u32, raw: &[u8]) -> Option<u32> {
-        match self.type_of(oid).as_ref() {
+    fn needs_server(&self, oid: u32, raw: &[u8], as_text: bool) -> Option<u32> {
+        let ty = self.type_of(oid);
+        if as_text && let Some(printed) = declared_text_oid(&ty) {
+            return Some(printed);
+        }
+        match ty.as_ref() {
             WireType::Native(_) | WireType::Label | WireType::Gone => None,
             WireType::ServerText(oid) => Some(*oid),
             WireType::List { array, elem } => read_list(elem, raw).is_none().then_some(*array),
@@ -207,15 +264,17 @@ impl WireTypes {
     /// The cells of a batch only the server can print, each under the columns in force where it stands.
     pub(crate) fn cells_for_the_server(&self, batch: &[(String, Message)]) -> Vec<(u32, Vec<u8>)> {
         let mut out = Vec::new();
-        let mut relations: HashMap<u32, &[Column]> = HashMap::new();
+        let mut relations: HashMap<u32, (&[Column], Vec<bool>)> = HashMap::new();
         for (_, msg) in batch {
             let (relation_id, images) = match msg {
                 Message::Relation {
                     relation_id,
+                    name,
                     columns,
                     ..
                 } => {
-                    relations.insert(*relation_id, columns);
+                    let as_text = self.declared_text_of(name, columns);
+                    relations.insert(*relation_id, (columns, as_text));
                     continue;
                 }
                 Message::Insert { relation_id, after } => (relation_id, [Some(after), None]),
@@ -234,14 +293,16 @@ impl WireTypes {
                 | Message::Logical { .. }
                 | Message::Other(_) => continue,
             };
-            let columns = relations.get(relation_id).copied().unwrap_or_default();
-            for (cell, col) in images
+            let Some((columns, as_text)) = relations.get(relation_id) else {
+                continue;
+            };
+            for ((cell, col), as_text) in images
                 .into_iter()
                 .flatten()
-                .flat_map(|i| i.iter().zip(columns))
+                .flat_map(|i| i.iter().zip(*columns).zip(as_text))
             {
                 if let Cell::Binary(raw) = cell
-                    && let Some(oid) = self.needs_server(col.type_oid, raw)
+                    && let Some(oid) = self.needs_server(col.type_oid, raw, *as_text)
                 {
                     out.push((oid, raw.clone()));
                 }
@@ -250,23 +311,32 @@ impl WireTypes {
         out
     }
 
-    /// Read one binary cell.
-    pub(crate) fn read(&self, oid: u32, raw: &[u8]) -> CellRead {
+    /// Read one binary cell, `as_text` when its column is declared text.
+    pub(crate) fn read(&self, oid: u32, raw: &[u8], as_text: bool) -> CellRead {
         let ty = self.type_of(oid);
+        if as_text && let Some(printed) = declared_text_oid(&ty) {
+            return self.printed(printed, raw);
+        }
         let server = match ty.as_ref() {
             WireType::Native(_) | WireType::Label => {
                 return read_plain(&ty, raw).map_or(CellRead::Unrepresentable, CellRead::Value);
             }
             WireType::Gone => return CellRead::Gone,
             WireType::List { array, elem } => match read_list(elem, raw) {
+                Some(v) if as_text => return CellRead::Value(vector_text(v)),
                 Some(v) => return CellRead::Value(v),
                 None => *array,
             },
             WireType::ServerText(oid) => *oid,
         };
-        match self.rendered.get(&(server, raw.to_vec())) {
+        self.printed(server, raw)
+    }
+
+    /// The server's text of a cell of base type `oid`, when it was asked for.
+    fn printed(&self, oid: u32, raw: &[u8]) -> CellRead {
+        match self.rendered.get(&(oid, raw.to_vec())) {
             Some(text) => CellRead::Value(RivetValue::Bytes(text.as_bytes().to_vec())),
-            None => CellRead::NeedsServer(server),
+            None => CellRead::NeedsServer(oid),
         }
     }
 
@@ -421,21 +491,24 @@ mod tests {
         let one = 1i32.to_be_bytes();
         let list = array(&[2], 23, &[Some(&one), None]);
         assert_eq!(
-            t.read(1007, &list),
+            t.read(1007, &list, false),
             CellRead::Value(RivetValue::Array(vec![
                 RivetValue::Int(1),
                 RivetValue::Null
             ]))
         );
         assert_eq!(
-            t.read(1007, &array(&[], 23, &[])),
+            t.read(1007, &array(&[], 23, &[]), false),
             CellRead::Value(RivetValue::Array(Vec::new()))
         );
         let square = array(&[1, 1], 23, &[Some(&one)]);
-        assert_eq!(t.read(1007, &square), CellRead::NeedsServer(1007));
+        assert_eq!(t.read(1007, &square, false), CellRead::NeedsServer(1007));
         let forever = array(&[1], 1114, &[Some(&i64::MAX.to_be_bytes())]);
-        assert_eq!(t.read(1115, &forever), CellRead::NeedsServer(1115));
-        assert_eq!(t.read(1007, &list[..22]), CellRead::NeedsServer(1007));
+        assert_eq!(t.read(1115, &forever, false), CellRead::NeedsServer(1115));
+        assert_eq!(
+            t.read(1007, &list[..22], false),
+            CellRead::NeedsServer(1007)
+        );
     }
 
     /// A scalar with no representable value is said so, never NULL; an unlearned user type is gone.
@@ -443,13 +516,13 @@ mod tests {
     fn a_scalar_out_of_range_is_unrepresentable_and_an_unknown_type_is_gone() {
         let t = WireTypes::default();
         assert_eq!(
-            t.read(1114, &i64::MAX.to_be_bytes()),
+            t.read(1114, &i64::MAX.to_be_bytes(), false),
             CellRead::Unrepresentable
         );
-        assert_eq!(t.read(90_404, b"x"), CellRead::Gone);
-        assert_eq!(t.read(869, b"x"), CellRead::NeedsServer(869));
+        assert_eq!(t.read(90_404, b"x", false), CellRead::Gone);
+        assert_eq!(t.read(869, b"x", false), CellRead::NeedsServer(869));
         assert_eq!(
-            t.read(1700, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 7]),
+            t.read(1700, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 7], false),
             CellRead::Value(RivetValue::Bytes(b"7".to_vec())),
             "a numeric needs no round trip"
         );

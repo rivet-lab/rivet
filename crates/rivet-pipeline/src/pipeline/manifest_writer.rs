@@ -71,6 +71,7 @@ impl ManifestBuilder {
                     cursor_low: None,
                     cursor_high: None,
                     source_row_count: None,
+                    from_first_key: None,
                 }),
             },
             destination: ManifestDestination {
@@ -129,6 +130,13 @@ impl ManifestBuilder {
     pub fn set_source_row_count(&mut self, source_row_count: Option<i64>) {
         if let Some(ex) = self.source.extraction.as_mut() {
             ex.source_row_count = source_row_count;
+        }
+    }
+
+    /// Record whether a keyset run read the table from its first key.
+    pub fn set_from_first_key(&mut self, from_first_key: Option<bool>) {
+        if let Some(ex) = self.source.extraction.as_mut() {
+            ex.from_first_key = from_first_key;
         }
     }
 

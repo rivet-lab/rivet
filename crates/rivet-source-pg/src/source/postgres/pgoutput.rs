@@ -476,6 +476,8 @@ pub(crate) struct Assembler {
     keep: Option<KeepColumns>,
     /// Whether `(schema, table)` is a relation the run does not mean.
     foreign: Option<ForeignTwin>,
+    /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
+    says_types: bool,
     /// A refusal inside the CURRENT transaction poisons the rest of it.
     poisoned: Option<(crate::error::Code, String)>,
     /// The open transaction's commit LSN as text, for the spill log lines.
@@ -504,10 +506,30 @@ struct RelationInfo {
     columns: Vec<Column>,
     /// Built once per relation, shared by every event that references it.
     names: std::sync::Arc<[String]>,
+    /// The type each of `names` is written under, when the run says it.
+    types: Option<std::sync::Arc<[String]>>,
     /// The columns the run may not deliver, by position.
     hidden: Vec<bool>,
+    /// The columns declared text, by position.
+    as_text: Vec<bool>,
     /// A relation the run does not mean.
     foreign: bool,
+}
+
+/// The type a column's cells are written under, its modifier included.
+fn written_type(c: &Column) -> String {
+    format!("{}:{}", c.type_oid, c.type_modifier)
+}
+
+impl RelationInfo {
+    /// The types of an old image's columns `names`, when the run says them.
+    fn types_under(&self, names: Option<&[String]>) -> Option<std::sync::Arc<[String]>> {
+        self.types.as_ref()?;
+        names?
+            .iter()
+            .map(|n| self.columns.iter().find(|c| c.name == *n).map(written_type))
+            .collect()
+    }
 }
 
 /// A committed transaction: its in-memory head, then a tail on disk when it crossed the cap.
@@ -544,6 +566,7 @@ impl Assembler {
             types: super::wire_types::WireTypes::default(),
             keep: None,
             foreign: None,
+            says_types: false,
             poisoned: None,
             at: String::new(),
         }
@@ -553,6 +576,12 @@ impl Assembler {
     pub(crate) fn keeping(mut self, keep: Option<KeepColumns>, foreign: ForeignTwin) -> Self {
         self.keep = keep;
         self.foreign = Some(foreign);
+        self
+    }
+
+    /// The same assembler for a run of `mode`: an unbounded run's changes name their types.
+    pub(crate) fn draining(mut self, mode: crate::source::cdc::DrainMode) -> Self {
+        self.says_types = !mode.is_bounded();
         self
     }
 
@@ -624,6 +653,15 @@ impl Assembler {
                     .filter(|(_, hidden)| !**hidden)
                     .map(|(c, _)| c.name.clone())
                     .collect();
+                let types = self.says_types.then(|| {
+                    columns
+                        .iter()
+                        .zip(&hidden)
+                        .filter(|(_, hidden)| !**hidden)
+                        .map(|(c, _)| written_type(c))
+                        .collect()
+                });
+                let as_text = self.types.declared_text_of(&name, &columns);
                 let foreign = self.foreign.as_ref().is_some_and(|f| f(&namespace, &name));
                 self.relations.insert(
                     relation_id,
@@ -632,7 +670,9 @@ impl Assembler {
                         table: name,
                         columns,
                         names,
+                        types,
                         hidden,
+                        as_text,
                         foreign,
                     },
                 );
@@ -715,6 +755,10 @@ impl Assembler {
             .map(|i| (i.values, std::sync::Arc::<[String]>::from(i.names)))
             .unzip();
         let after = after.map(|i| i.values);
+        let image_types = match op {
+            ChangeOp::Delete => rel.types_under(old_names.as_deref()),
+            ChangeOp::Insert | ChangeOp::Update => rel.types.clone(),
+        };
         let (image_names, before_names) = match op {
             ChangeOp::Delete => (old_names, None),
             ChangeOp::Insert | ChangeOp::Update => (Some(rel.names.clone()), old_names),
@@ -743,6 +787,7 @@ impl Assembler {
             before_names,
             before_poison,
             image_labels: None,
+            image_types,
         };
         self.tx
             .push(ev, crate::source::cdc::spill::encode_event, &self.at)?;
@@ -779,7 +824,8 @@ impl Assembler {
             );
         }
         let mut img = Image::default();
-        for ((cell, col), hidden) in cells.iter().zip(&rel.columns).zip(&rel.hidden) {
+        let columns = rel.columns.iter().zip(&rel.hidden).zip(&rel.as_text);
+        for (cell, ((col, hidden), as_text)) in cells.iter().zip(columns) {
             let sent = !old || (col.is_key && *cell != Cell::ToastUnchanged);
             if *hidden || !sent {
                 continue;
@@ -790,7 +836,7 @@ impl Assembler {
                     img.unrecovered.push(col.name.clone());
                     V::Null
                 }
-                Cell::Binary(raw) => match self.types.read(col.type_oid, raw) {
+                Cell::Binary(raw) => match self.types.read(col.type_oid, raw, *as_text) {
                     CellRead::Value(v) => v,
                     CellRead::Unrepresentable => {
                         img.unrepresentable.push(col.name.clone());

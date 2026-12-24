@@ -377,6 +377,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: crate::source::cdc::DeclaredText::default(),
         },
     };
     let Some(dir) = a.output else {

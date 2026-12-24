@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
+use mysql::binlog::EventType;
 use mysql::binlog::events::{
     EventData, QueryEvent, RowsEventData, StatusVarVal, StatusVarsIterator, TableMapEvent,
 };
@@ -14,6 +15,7 @@ use serde_json::{Value as Json, json};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mysql::column_charset::{Charset, ColumnCharsets, foreign_collations, into_utf8};
 use crate::mysql::column_grants::NAMES_MATCH;
 use crate::mysql::statement::{SqlMode, Tok, tokens};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -36,9 +38,16 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
         fix: crate::source::cdc::value::mysql_cell_fix,
-        reprints: |_| false,
+        reprints: is_date_type,
         text: batch_text,
+        text_is_utf8: true,
     };
+
+/// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
+fn is_date_type(native: &str) -> bool {
+    let n = native.to_ascii_lowercase();
+    n == "date" || n.starts_with("datetime")
+}
 
 /// A date or datetime as the batch export's text of it, every other cell untouched.
 fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
@@ -71,12 +80,111 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
     }
 }
 
-/// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
+/// One table map and what its optional metadata says of the columns, parsed once.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,
     Option<std::sync::Arc<[String]>>,
     Option<std::sync::Arc<[WireLabels]>>,
+    Option<std::sync::Arc<[String]>>,
 );
+
+/// What `tme` says of its columns, read once.
+fn cached_table_map(tme: TableMapEvent<'static>) -> CachedTableMap {
+    let names = super::table_map_labels::column_names(&tme);
+    let labels = names
+        .as_deref()
+        .and_then(|n| super::table_map_labels::of(&tme, n));
+    let types = names
+        .as_deref()
+        .map(|n| super::table_map_labels::types(&tme, n.len()));
+    (std::sync::Arc::new(tme), names, labels, types)
+}
+
+/// The entries of `all` at the positions `keep`; every one when there is no projection.
+fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::Arc<[String]> {
+    match keep {
+        Some(k) => k.iter().map(|&i| all[i].clone()).collect(),
+        None => all,
+    }
+}
+
+/// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
+const FILE_STARTED: &str = "file_started";
+
+/// Moves the checkpoint of a source with no committed row changes off a binlog the server may purge.
+#[derive(Default)]
+struct QuietEnd {
+    /// The bounded drain read everything up to the open-time ceiling.
+    drained: bool,
+    /// The file of the last position resumed from or handed out.
+    held_file: String,
+    /// When the server started the bound's file, read from the file's first event.
+    bound_started: Option<u32>,
+    /// The start time the checkpoint recorded for the file it resumes in.
+    expected_started: Option<u32>,
+}
+
+impl QuietEnd {
+    /// Take the start time of `file`, refusing a checkpoint whose file started at another time.
+    fn note_started(
+        &mut self,
+        file: &str,
+        started: u32,
+        bound: Option<&(String, u64)>,
+    ) -> Result<()> {
+        if let Some(recorded) = self.expected_started.take()
+            && seeded!(
+                "mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog",
+                false,
+                recorded != started
+            )
+        {
+            CheckpointIdentity::FileReplaced {
+                file: file.to_string(),
+                recorded,
+                found: started,
+            }
+            .verdict()
+            .enforce()?;
+        }
+        if bound.is_some_and(|(f, _)| f == file) {
+            self.bound_started = Some(started);
+        }
+        Ok(())
+    }
+
+    /// A transaction committed in `file`; one that hands out nothing leaves the held position where it was.
+    fn hold(&mut self, file: &str, no_head: bool, no_tail: bool) {
+        if !(no_head && no_tail) {
+            self.held_file = file.to_string();
+        }
+    }
+
+    /// The open-time end of the log, once a drain read up to it and the held position is in an older file.
+    fn frontier(
+        &self,
+        bound: Option<&(String, u64)>,
+        identity: &(String, String),
+    ) -> Option<Position> {
+        let (file, pos) = bound.filter(|_| self.drained)?;
+        let started = self.bound_started?;
+        let moved_on = seeded!(
+            "quiet-source-leaves-the-checkpoint-behind",
+            false,
+            commit_past_bound(file, 0, Some(&(self.held_file.clone(), 0)))
+        );
+        moved_on.then(|| {
+            Position::new(json!({
+                "file": file,
+                "pos": pos,
+                "server_uuid": identity.0,
+                "gtid_executed": identity.1,
+                "commit": null,
+                FILE_STARTED: started,
+            }))
+        })
+    }
+}
 
 /// How long the server keeps the binlog dump open while rivet is busy flushing a roll to the store (the server default is 60 s).
 const DUMP_WRITE_TIMEOUT_SECS: u32 = 3600;
@@ -102,6 +210,8 @@ pub(crate) struct MysqlChangeStream {
     configured_tables: Vec<String>,
     /// Bound tripped — the stream ended at the open-time ceiling.
     past_bound: bool,
+    /// What moves the checkpoint off a binlog the drain read to its end.
+    quiet: QuietEnd,
     /// The connection's own database — what a BARE configured name means.
     own_db: String,
     /// The database each bare configured name means ([`Self::bare_name_database`]), read at open.
@@ -112,8 +222,12 @@ pub(crate) struct MysqlChangeStream {
     row_image: crate::source::cdc::RowImage,
     /// `columns_from: grants`: each configured table's readable columns; `None` = every column.
     readable: Option<HashMap<String, crate::source::cdc::ReadableColumns>>,
-    /// `columns_from: grants`: the source the readable columns are re-read from at a grant change.
-    grants_source: Option<(String, Option<TlsConfig>)>,
+    /// The source a question past the open is asked on: a re-read of the readable columns, the characters of a column's character set.
+    dial: (String, Option<TlsConfig>),
+    /// The character sets read so far, by collation.
+    charsets: HashMap<u16, std::sync::Arc<Charset>>,
+    /// The captured tables with a column whose text is not UTF-8, by the id of the table map.
+    foreign_text: HashMap<u64, ColumnCharsets>,
     /// `(file, position)` of the first privilege statement not yet answered by a re-read.
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
@@ -553,9 +667,9 @@ impl MysqlChangeStream {
         let identity = Self::server_identity(&mut conn)?;
         Self::open_on(
             conn,
+            (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity,
             configured_tables,
@@ -629,14 +743,49 @@ impl MysqlChangeStream {
         }
     }
 
+    /// Keeps the character sets of `tme`'s columns whose text is not UTF-8, when the table is captured; a set seen for the first time is read from the server.
+    fn note_foreign_text(&mut self, tme: &TableMapEvent<'_>) -> Result<()> {
+        let id = tme.table_id();
+        self.foreign_text.remove(&id);
+        let (schema, table) = (tme.database_name(), tme.table_name());
+        let captured = undecodable_event_is_ours(Some((&schema, &table)), &self.configured_tables);
+        let foreign = foreign_collations(tme);
+        let Some((last, _)) = foreign.last().filter(|_| captured) else {
+            return Ok(());
+        };
+        if seeded!("mysql-cdc-column-charset-unread", true, false) {
+            return Ok(());
+        }
+        let mut columns = vec![None; last + 1];
+        let mut conn = None;
+        for (at, collation) in foreign {
+            let charset = match self.charsets.get(&collation) {
+                Some(known) => known.clone(),
+                None => {
+                    let conn = match &mut conn {
+                        Some(open) => open,
+                        None => conn.insert(connect_conn(&self.dial.0, self.dial.1.as_ref())?),
+                    };
+                    let read = std::sync::Arc::new(Charset::read(conn, collation)?);
+                    self.charsets.insert(collation, read.clone());
+                    read
+                }
+            };
+            columns[at] = Some(charset);
+        }
+        self.foreign_text.insert(id, columns.into());
+        Ok(())
+    }
+
     /// Re-read the grants for the privilege statements met since the last re-read.
     fn refuse_changed_grants(&mut self) -> Result<()> {
         let Some((file, log_pos)) = self.grants_pending.take() else {
             return Ok(());
         };
-        let (Some(before), Some((url, tls))) = (&self.readable, &self.grants_source) else {
+        let Some(before) = &self.readable else {
             return Ok(());
         };
+        let (url, tls) = &self.dial;
         let mut conn = seeded!(
             "column-grants-reread-on-a-cached-session",
             match GRANTS_SESSION.lock().ok().and_then(|mut g| g.take()) {
@@ -736,9 +885,9 @@ impl MysqlChangeStream {
     /// Open the stream on `conn`: every question asked before the dump rides the connection that then dumps, so a bounded run costs the server ONE session.
     fn open_on(
         mut conn: mysql::Conn,
+        dial: (String, Option<TlsConfig>),
         server_id: u32,
-        file: String,
-        pos: u64,
+        (file, pos): (String, u64),
         mode: DrainMode,
         identity: (String, String),
         configured_tables: Vec<String>,
@@ -774,6 +923,7 @@ impl MysqlChangeStream {
         if mode.is_bounded() {
             req = req.with_flags(BinlogDumpFlags::BINLOG_DUMP_NON_BLOCK);
         }
+        let held_file = file.clone();
         let stream = conn
             .get_binlog_stream(req)
             .map_err(|e| binlog_read_error(e, &file))?;
@@ -788,12 +938,18 @@ impl MysqlChangeStream {
             file,
             bound,
             past_bound: false,
+            quiet: QuietEnd {
+                held_file,
+                ..QuietEnd::default()
+            },
             own_db,
             bare_db,
             identity,
             row_image,
             readable: None,
-            grants_source: None,
+            dial,
+            charsets: HashMap::new(),
+            foreign_text: HashMap::new(),
             grants_pending: None,
             in_transaction: false,
             fold_names,
@@ -961,12 +1117,10 @@ impl MysqlChangeStream {
         if let (Some(read), Some(resolved)) = (&readable, &resolved_grants) {
             Self::refuse_grants_moved_since_resolved(&configured_tables, resolved, read)?;
         }
-        let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
             s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, spill_dir.clone());
             s.readable = readable;
-            s.grants_source = grants_source;
             s
         };
         if let Some(path) = ckpt
@@ -995,8 +1149,22 @@ impl MysqlChangeStream {
                 .verdict()
                 .enforce()?;
             let identity = (server_uuid, server_gtid);
-            return Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
-                .map(with_dir);
+            let mut stream = Self::open_on(
+                conn,
+                (url.to_string(), tls.cloned()),
+                server_id,
+                (file, p),
+                mode,
+                identity,
+                configured_tables,
+            )
+            .map(with_dir)?;
+            stream.quiet.expected_started = pos
+                .0
+                .get(FILE_STARTED)
+                .and_then(Json::as_u64)
+                .and_then(|t| u32::try_from(t).ok());
+            return Ok(stream);
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
             Self::refuse_absent_tables_on(&mut conn, &configured_tables)?;
@@ -1025,9 +1193,9 @@ impl MysqlChangeStream {
         }
         Self::open_on(
             conn,
+            (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity?,
             configured_tables,
@@ -1049,6 +1217,7 @@ impl MysqlChangeStream {
         if commit_past_bound(&self.file, log_pos, self.bound.as_ref()) {
             self.tx.clear();
             self.past_bound = true;
+            self.quiet.drained = true;
             return false;
         }
         let commit = self.commit_position_at(log_pos, commit);
@@ -1057,6 +1226,7 @@ impl MysqlChangeStream {
             .close_transaction(&commit, &format_args!("{}:{log_pos}", self.file))
         {
             Ok((head, tail)) => {
+                self.quiet.hold(&self.file, head.is_empty(), tail.is_none());
                 self.pending.extend(seeded!(
                     "committed-every-event",
                     head.into_iter()
@@ -1074,17 +1244,28 @@ impl MysqlChangeStream {
         true
     }
 
+    /// The next event of the dump, or `None` at the end of the log, noting when each file was started.
+    fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
+        let Some(ev) = self.stream.next() else {
+            self.refuse_changed_grants()?;
+            self.quiet.drained = true;
+            return Ok(None);
+        };
+        let ev = ev.map_err(|e| binlog_read_error(e, &self.file))?;
+        if let Ok(EventType::FORMAT_DESCRIPTION_EVENT) = ev.header().event_type() {
+            self.quiet
+                .note_started(&self.file, ev.header().timestamp(), self.bound.as_ref())?;
+        }
+        Ok(Some(ev))
+    }
+
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.past_bound {
             return Ok(false);
         }
-        let ev = match self.stream.next() {
-            Some(ev) => ev.map_err(|e| binlog_read_error(e, &self.file))?,
-            None => {
-                self.refuse_changed_grants()?;
-                return Ok(false);
-            }
+        let Some(ev) = self.next_event()? else {
+            return Ok(false);
         };
         #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
@@ -1123,12 +1304,8 @@ impl MysqlChangeStream {
             }
             Some(EventData::TableMapEvent(tme)) => {
                 let tme = tme.into_owned();
-                let names = super::table_map_labels::column_names(&tme);
-                let labels = names
-                    .as_deref()
-                    .and_then(|n| super::table_map_labels::of(&tme, n));
-                self.tables
-                    .insert(tme.table_id(), (std::sync::Arc::new(tme), names, labels));
+                self.note_foreign_text(&tme)?;
+                self.tables.insert(tme.table_id(), cached_table_map(tme));
             }
             Some(EventData::RowsEvent(re)) => {
                 #[expect(clippy::wildcard_enum_match_arm)]
@@ -1147,7 +1324,7 @@ impl MysqlChangeStream {
                         return Ok(true);
                     }
                 };
-                let Some((tme, image_names, image_labels)) =
+                let Some((tme, image_names, image_labels, image_types)) =
                     self.tables.get(&re.table_id()).cloned()
                 else {
                     return Ok(true);
@@ -1200,10 +1377,9 @@ impl MysqlChangeStream {
                 );
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
-                let image_names: std::sync::Arc<[String]> = match &keep {
-                    Some(k) => k.iter().map(|&i| image_names[i].clone()).collect(),
-                    None => image_names,
-                };
+                let all_names = image_names.clone();
+                let image_names = kept_of(image_names, keep.as_deref());
+                let image_types = image_types.map(|t| kept_of(t, keep.as_deref()));
                 let project = |r| match &keep {
                     Some(k) => grants::project_row(r, k),
                     None => r,
@@ -1211,20 +1387,15 @@ impl MysqlChangeStream {
                 let position = self.position_at(log_pos);
                 for row in re.rows(&tme) {
                     let (before, after) = row?;
-                    let before = before.map(render_row);
-                    let after = after.map(render_row);
+                    let mut images = [before.map(render_row), after.map(render_row)];
+                    let named = (schema.as_str(), table.as_str());
                     if captured {
-                        for img in [before.as_ref(), after.as_ref()] {
-                            if grants::is_partial(full_arity, img) {
-                                let n = img.map_or(0, |(v, _)| v.len());
-                                return Err(crate::source::cdc::partial_image_refusal(
-                                    &schema, &table, n, full_arity,
-                                ));
-                            }
-                        }
+                        refuse_partial_images(&images, full_arity, named)?;
                     }
-                    let before = before.map(project);
-                    let after = after.map(project);
+                    if let Some(charsets) = self.foreign_text.get(&re.table_id()) {
+                        images_into_utf8(&mut images, charsets, &all_names, named)?;
+                    }
+                    let [before, after] = images.map(|image| image.map(project));
                     if grants::changes_only_hidden(captured, before.as_ref(), after.as_ref()) {
                         if seeded!(
                             "update-delivering-nothing-leaves-the-checkpoint-behind",
@@ -1260,6 +1431,7 @@ impl MysqlChangeStream {
                         before_names: None,
                         before_poison: None,
                         image_labels: image_labels.clone(),
+                        image_types: image_types.clone(),
                     };
                     self.tx.push(
                         ev,
@@ -1306,6 +1478,54 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// One rendered row image: its values and the positions no decoder read.
+type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
+
+/// Refuses a row image that lacks columns of its table.
+fn refuse_partial_images(
+    images: &[RenderedImage; 2],
+    full_arity: usize,
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    for image in images.iter().map(Option::as_ref) {
+        if grants::is_partial(full_arity, image) {
+            let n = image.map_or(0, |(values, _)| values.len());
+            return Err(crate::source::cdc::partial_image_refusal(
+                schema, table, n, full_arity,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Turns the text of each column `charsets` names into UTF-8 in the whole images of a row, or refuses the value by its column in `names`; an image that lacks columns is left for its own refusal.
+fn images_into_utf8(
+    images: &mut [RenderedImage; 2],
+    charsets: &ColumnCharsets,
+    names: &[String],
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    let whole = |(values, _): &&mut (Vec<RivetValue>, Vec<usize>)| values.len() == names.len();
+    for (values, _) in images.iter_mut().flatten().filter(whole) {
+        into_utf8(values, charsets).map_err(|at| {
+            no_text_refusal(schema, table, names.get(at).map_or("", String::as_str))
+        })?;
+    }
+    Ok(())
+}
+
+/// The refusal of a value that is no text of its column's character set.
+fn no_text_refusal(schema: &str, table: &str, column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "mysql cdc: {schema}.{table}: column '{column}' holds bytes that are no text of the column's character set, so they have no UTF-8. \
+             Correct the value at the source, then: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
 }
 
 /// The refusal text for a row whose JSON column holds an opaque leaf, or None when no column is undecodable.
@@ -1400,6 +1620,7 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
         before_names: None,
         before_poison: None,
         image_labels: None,
+        image_types: None,
     }
 }
 
@@ -2642,7 +2863,25 @@ fn binlog_value_to_rivet(bv: &BinlogValue) -> Option<RivetValue> {
     }
 }
 
-/// Serialise with MySQL's own JSON text spacing.
+/// A JSON double as MySQL prints it: plain digits up to 15 places either side of the point, else an exponent with no plus sign.
+fn mysql_json_double(v: f64) -> String {
+    let scientific = format!("{v:e}");
+    let point = scientific
+        .split_once('e')
+        .and_then(|(_, exp)| exp.parse::<i32>().ok())
+        .map_or(1, |exp| exp + 1);
+    if !(-14..=15).contains(&point) {
+        return scientific;
+    }
+    let plain = v.to_string();
+    if plain.contains('.') {
+        plain
+    } else {
+        format!("{plain}.0")
+    }
+}
+
+/// Serialise with MySQL's own JSON text: its spacing and its doubles.
 fn mysql_style_json(v: &serde_json::Value) -> String {
     struct MySqlFmt;
     impl serde_json::ser::Formatter for MySqlFmt {
@@ -2671,6 +2910,18 @@ fn mysql_style_json(v: &serde_json::Value) -> String {
             w: &mut W,
         ) -> std::io::Result<()> {
             w.write_all(b": ")
+        }
+        fn write_f64<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            let text = seeded!(
+                "mysql-cdc-json-double-respelled",
+                serde_json::Value::from(value).to_string(),
+                mysql_json_double(value)
+            );
+            w.write_all(text.as_bytes())
         }
     }
     let mut out = Vec::new();
@@ -2761,7 +3012,7 @@ impl ChangeStream for MysqlChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<Position> {
-        None
+        self.quiet.frontier(self.bound.as_ref(), &self.identity)
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
@@ -2771,7 +3022,80 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// An image with fewer values than its table has columns is refused, whichever of the two it is.
+    #[test]
+    fn a_row_image_that_lacks_a_column_is_refused() {
+        let image = |n: usize| Some((vec![RivetValue::Null; n], Vec::new()));
+        let refused = |images| refuse_partial_images(&images, 2, ("s", "t")).is_err();
+        assert!(!refused([None, image(2)]));
+        assert!(refused([image(1), image(2)]));
+        assert!(refused([None, image(1)]));
+    }
+
+    /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.
+    #[test]
+    fn only_a_whole_image_is_turned_into_utf8() {
+        let latin1 = Charset::Table(HashMap::from([(vec![0xE9], "\u{e9}".to_string())]));
+        let charsets: ColumnCharsets = vec![None, Some(std::sync::Arc::new(latin1))].into();
+        let names = ["id", "v"].map(str::to_string);
+        let bytes = |b: &[u8]| RivetValue::Bytes(b.to_vec());
+        let read = |values: &[RivetValue]| {
+            let mut images = [None, Some((values.to_vec(), Vec::new()))];
+            images_into_utf8(&mut images, &charsets, &names, ("s", "t"))
+                .map(|()| images[1].take().unwrap().0)
+        };
+        let whole = read(&[RivetValue::Int(1), bytes(b"\xe9")]).unwrap();
+        assert_eq!(whole[1], bytes("\u{e9}".as_bytes()));
+        let partial = [bytes(b"\xe9")];
+        assert_eq!(read(&partial).unwrap(), partial);
+        let refused = read(&[RivetValue::Int(1), bytes(b"\xfe")]).unwrap_err();
+        assert!(refused.to_string().contains("s.t: column 'v'"), "{refused}");
+    }
+
+    /// Only a DATE or a DATETIME of any precision is a date type.
+    #[test]
+    fn a_date_type_is_a_date_or_a_datetime() {
+        for (native, want) in [
+            ("DATE", true),
+            ("datetime", true),
+            ("datetime(6)", true),
+            ("timestamp", false),
+            ("time", false),
+        ] {
+            assert_eq!(is_date_type(native), want, "{native}");
+        }
+    }
+
+    /// A JSON double prints as MySQL prints it in a query, so the stream and the batch export hold one text.
+    #[test]
+    fn a_json_double_prints_as_mysql_prints_it() {
+        for (value, want) in [
+            (1.5, "1.5"),
+            (1.0, "1.0"),
+            (0.0, "0.0"),
+            (-2.0, "-2.0"),
+            (1e14, "100000000000000.0"),
+            (1e15, "1e15"),
+            (1e-7, "0.0000001"),
+            (1e-15, "0.000000000000001"),
+            (1e-16, "1e-16"),
+            (18446744073709551616.0, "1.8446744073709552e19"),
+        ] {
+            assert_eq!(
+                mysql_style_json(&serde_json::json!([value])),
+                format!("[{want}]")
+            );
+        }
+    }
+
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn a_projection_keeps_the_entries_at_its_positions() {
+        let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
+        assert_eq!(kept_of(all.clone(), None), all);
+        assert_eq!(kept_of(all, Some(&[0, 2]))[..], ["a", "c"]);
+    }
+
     #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
         let t = super::TX_TERMS;
@@ -3833,7 +4157,7 @@ mod tests {
             .iter()
             .map(|(id, db, table)| {
                 let tme = table_map_event(*id, db, table);
-                (*id, (std::sync::Arc::new(tme), None, None))
+                (*id, (std::sync::Arc::new(tme), None, None, None))
             })
             .collect()
     }
@@ -5539,6 +5863,12 @@ pub(crate) enum CheckpointIdentity {
         recorded: String,
         found: String,
     },
+    /// The file the checkpoint names was started at another time than the server's file of that name.
+    FileReplaced {
+        file: String,
+        recorded: u32,
+        found: u32,
+    },
 }
 
 impl CheckpointIdentity {
@@ -5560,6 +5890,17 @@ impl CheckpointIdentity {
                  name, which is what a `RESET MASTER` leaves once the numbering reaches the \
                  checkpoint's file again. Resuming would skip whatever the new file holds before \
                  that offset, silently."
+            )),
+            Self::FileReplaced {
+                file,
+                recorded,
+                found,
+            } => Some(format!(
+                "mysql cdc: the checkpoint resumes in `{file}`, which the server started at Unix \
+                 time {recorded}, but the server's `{file}` was started at {found} — it is a \
+                 different file of the same name, which is what a `RESET MASTER` leaves once the \
+                 numbering reaches the checkpoint's file again. Resuming would skip whatever the \
+                 new file holds before that offset, silently."
             )),
             Self::ForeignServer { checkpoint, server } => Some(format!(
                 "mysql cdc: this checkpoint was written by server `{checkpoint}` and \
@@ -5824,6 +6165,158 @@ mod error_code_tests {
         assert_eq!(
             err.to_string(),
             "mysql: binlog disabled (binlog status empty)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quiet_end_tests {
+    use super::{FILE_STARTED, QuietEnd};
+
+    /// A drain that ended in the bound's file, last held in `held`.
+    fn ended(held: &str) -> QuietEnd {
+        QuietEnd {
+            drained: true,
+            held_file: held.into(),
+            bound_started: Some(70),
+            expected_started: None,
+        }
+    }
+
+    /// The checkpoint moves to the open-time end only after a whole drain and only off an older file.
+    #[test]
+    fn a_drain_moves_the_checkpoint_only_off_an_older_binlog() {
+        let id = ("uuid".to_string(), "g:1-5".to_string());
+        let bound = ("binlog.000009".to_string(), 157u64);
+        let to = ended("binlog.000007").frontier(Some(&bound), &id).unwrap();
+        let mut want = serde_json::json!({"file": "binlog.000009", "pos": 157,
+            "server_uuid": "uuid", "gtid_executed": "g:1-5", "commit": null});
+        want[FILE_STARTED] = 70.into();
+        assert_eq!(*to.json(), want);
+        for (held, why) in [
+            ("binlog.000009", "the commit in the bound's file is kept"),
+            ("binlog.000010", "a later file is never left"),
+        ] {
+            assert!(ended(held).frontier(Some(&bound), &id).is_none(), "{why}");
+        }
+        let mut cut = ended("binlog.000007");
+        cut.drained = false;
+        assert!(cut.frontier(Some(&bound), &id).is_none(), "not drained");
+        let mut unseen = ended("binlog.000007");
+        unseen.bound_started = None;
+        assert!(
+            unseen.frontier(Some(&bound), &id).is_none(),
+            "the bound's file was never reached"
+        );
+        assert!(ended("binlog.000007").frontier(None, &id).is_none());
+    }
+
+    /// A drain of a dump with no transaction ends at the open-time end, which is handed out only when it lies in a newer file.
+    #[test]
+    fn a_quiet_dump_hands_out_the_end_of_a_newer_file_only() {
+        use crate::source::cdc::{ChangeStream, DrainMode};
+        for (end, files, want) in [
+            (
+                ("binlog.000009", "157"),
+                &[
+                    ("binlog.000007", 60),
+                    ("binlog.000008", 65),
+                    ("binlog.000009", 70),
+                ][..],
+                Some(("binlog.000009", 157, 70)),
+            ),
+            (("binlog.000007", "400"), &[("binlog.000007", 60)][..], None),
+        ] {
+            let url = crate::mysql::fake_server::dumping_quiet_files(end, files);
+            let mut stream = super::MysqlChangeStream::open_on(
+                crate::mysql::dial_conn(&url, None).unwrap(),
+                (url.clone(), None),
+                7,
+                ("binlog.000007".into(), 157),
+                DrainMode::BoundedAtOpen,
+                ("uuid".into(), String::new()),
+                Vec::new(),
+            )
+            .unwrap();
+            assert!(stream.next_change().is_none(), "no change");
+            let got = stream.drained_frontier().map(|p| p.json().clone());
+            let want = want.map(|(file, pos, started)| {
+                let mut at = serde_json::json!({"file": file, "pos": pos,
+                    "server_uuid": "uuid", "gtid_executed": "", "commit": null});
+                at[FILE_STARTED] = started.into();
+                at
+            });
+            assert_eq!(got, want);
+        }
+    }
+
+    /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
+    #[test]
+    fn a_met_grant_change_stops_the_stream_when_the_grants_cannot_be_read_again() {
+        use crate::source::cdc::{DrainMode, ReadableColumns};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000007", "400"),
+            &[("binlog.000007", 60)],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            ("mysql://root@127.0.0.1:1/db".into(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            DrainMode::BoundedAtOpen,
+            ("uuid".into(), String::new()),
+            vec!["t".into()],
+        )
+        .unwrap();
+        let met = Some(("binlog.000007".to_string(), 200));
+        stream.grants_pending = met.clone();
+        assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
+        let readable = ReadableColumns {
+            columns: vec!["id".into()],
+            select: String::new(),
+        };
+        stream.readable = Some([("t".to_string(), readable)].into());
+        assert!(stream.refuse_changed_grants().is_ok(), "no change met");
+        stream.grants_pending = met;
+        assert!(stream.refuse_changed_grants().is_err(), "a change met");
+    }
+
+    /// Only a commit that hands something out moves the held file.
+    #[test]
+    fn an_empty_transaction_holds_nothing() {
+        let mut q = ended("binlog.000007");
+        q.hold("binlog.000008", true, true);
+        assert_eq!(q.held_file, "binlog.000007");
+        q.hold("binlog.000008", false, true);
+        assert_eq!(q.held_file, "binlog.000008");
+        q.hold("binlog.000009", true, false);
+        assert_eq!(q.held_file, "binlog.000009");
+    }
+
+    /// A checkpoint in a file the server started at another time is refused by code; the start of the bound's file is kept.
+    #[test]
+    fn a_file_started_at_another_time_is_refused() {
+        let bound = ("binlog.000009".to_string(), 157u64);
+        let mut q = QuietEnd {
+            expected_started: Some(70),
+            ..QuietEnd::default()
+        };
+        q.note_started("binlog.000008", 70, Some(&bound)).unwrap();
+        assert_eq!(q.bound_started, None);
+        q.note_started("binlog.000009", 90, Some(&bound))
+            .expect("only the resumed file is compared");
+        assert_eq!(q.bound_started, Some(90));
+        q.expected_started = Some(70);
+        let err = q.note_started("binlog.000009", 71, None).unwrap_err();
+        assert_eq!(crate::error::classify_exit(&err), 5);
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT")
+        );
+        let why = err.to_string();
+        assert!(
+            why.contains("`binlog.000009`") && why.contains("70") && why.contains("71"),
+            "{why}"
         );
     }
 }

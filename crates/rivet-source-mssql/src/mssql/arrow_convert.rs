@@ -53,7 +53,7 @@ pub(super) fn has_no_delete_image(ct: ColumnType) -> bool {
 }
 
 /// Whether a batch cell of wire type `ct` read into a `Utf8` field is the server's text of the value: `sql_variant`, a CLR UDT, or a date-time type declared `text`.
-fn utf8_is_rendered(ct: ColumnType) -> bool {
+pub(super) fn utf8_is_rendered(ct: ColumnType) -> bool {
     renders_as_text(ct)
         || matches!(
             ct,

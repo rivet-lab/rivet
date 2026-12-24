@@ -84,6 +84,8 @@ pub struct RunSummary {
     pub cursor_column: Option<String>,
     pub cursor_low: Option<String>,
     pub cursor_high: Option<String>,
+    /// Whether a keyset run read the table from its first key; `None` for the other runners.
+    pub from_first_key: Option<bool>,
     /// The source columns as the run resolved them at OPEN — what the load spec records.
     pub open_mappings: Option<Vec<crate::types::TypeMapping>>,
     /// Schema baselines this run observed, stored only when the run ends clean.
@@ -117,6 +119,8 @@ pub struct RunSummary {
     pub source_count: Option<i64>,
     /// Whether reconciliation passed (Some(true) = match, Some(false) = mismatch, None = skipped).
     pub reconciled: Option<bool>,
+    /// Whether `--reconcile` alone failed this run: every row it read is at the destination.
+    pub failed_by_reconcile: bool,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -191,6 +195,15 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 }
 
 impl RunSummary {
+    /// Record the key a keyset run starts after, and whether that is the table's first page.
+    pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
+        self.from_first_key = Some(super::keyset::reads_from_first_key(
+            incremental,
+            after.as_deref(),
+        ));
+        self.cursor_low = after;
+    }
+
     /// Parts this run committed itself — not the ones a resume adopted.
     pub(super) fn files_committed_here(&self) -> usize {
         self.files_committed.saturating_sub(self.files_adopted)
@@ -250,6 +263,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
+            failed_by_reconcile: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -263,6 +277,7 @@ impl RunSummary {
             cursor_column: None,
             cursor_low: None,
             cursor_high: None,
+            from_first_key: None,
             open_mappings: None,
             pending_baselines: Default::default(),
             open_primary_key: None,
@@ -315,6 +330,7 @@ impl RunSummary {
             skip_reason: None,
             source_count: None,
             reconciled: None,
+            failed_by_reconcile: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -328,6 +344,7 @@ impl RunSummary {
             cursor_column: None,
             cursor_low: None,
             cursor_high: None,
+            from_first_key: None,
             open_mappings: None,
             pending_baselines: Default::default(),
             open_primary_key: None,

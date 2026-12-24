@@ -172,12 +172,17 @@ fn stale_chunk_checkpoint(engine: SqlEngine) {
     );
 }
 
-/// Declares what a run failed by its `--validate` verdict leaves behind: the delivered export.
-fn delivered_run_may_stay(rig: Rig) -> Rig {
+/// `rig` whose failing `--validate` or `--reconcile` run may leave `left`: the flag judges an export that wrote every part, so what the export wrote stays.
+fn a_judged_run_may_leave(rig: Rig, left: &[Leftover]) -> Rig {
     rig.a_failed_run_may_leave(
-        &[Leftover::DeliveredRun],
-        "`run --validate` is a verdict on an export that completed: its parts, manifest and success row stay",
+        left,
+        "`run --validate` and `run --reconcile` judge an export that wrote every part: what it wrote stays",
     )
+}
+
+/// [`a_judged_run_may_leave`] for a `run --validate` export, whose parts, manifest and success row stay.
+fn delivered_run_may_stay(rig: Rig) -> Rig {
+    a_judged_run_may_leave(rig, &[Leftover::DeliveredRun])
 }
 
 /// RESULTS 2: `run --validate` over a destination that fails verification exits as `rivet validate` does on that prefix.
@@ -413,7 +418,7 @@ fn lose_the_failed_validate_snapshot(rig: &Rig, snap: &std::path::Path) -> Strin
     text(&failed)
 }
 
-/// Sorted values of column `key` in every part anywhere under `out`, as text.
+/// Sorted values of column `key` in every part anywhere under `out`, as text; a baseline part has no `__op`.
 fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
     use arrow::array::{Array, StringArray};
     let mut keys = Vec::new();
@@ -422,7 +427,10 @@ fn delivered_keys(out: &std::path::Path, key: &str) -> Vec<String> {
         .filter_map(|p| p.parent().map(std::path::Path::to_path_buf))
         .collect();
     for b in dirs.iter().flat_map(|d| read_all_parts(d)) {
-        let col = b.column_by_name(key).expect("the key column");
+        let Some(col) = b.column_by_name(key) else {
+            assert_eq!(key, "__op", "every part holds the key column");
+            continue;
+        };
         let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Utf8).expect("text");
         let col = col.as_any().downcast_ref::<StringArray>().expect("Utf8");
         keys.extend((0..col.len()).map(|i| col.value(i).to_string()));
@@ -1291,6 +1299,12 @@ fn resume_force_on(mut rig: Rig) {
 const CHECKPOINT_INVALID: Refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
 const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
 
+/// A change carries a column the table no longer has, and another stands in its place.
+const COLUMN_REPLACED: Refused = Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5);
+
+/// A capture instance without a column its table has.
+const INSTANCE_LACKS_A_COLUMN: Refused = Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1);
+
 /// What the refusal says of `--resume --force` over a complete prefix: it runs as a plain run does (`rerun_rows` rows: the table again, or the delta past a continued key), the old parts stay byte for byte, and manifest.json names only the new ones.
 fn forced_resume_beside(rig: Rig, rerun_rows: i64) {
     rig.run_ok();
@@ -1577,15 +1591,7 @@ fn truncate_is_refused_by_code(mut s: CdcScenario, first: impl FnOnce(&mut Rig))
         &[],
         Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5),
         vec![
-            Remedy::wrong(
-                "moves the destination's files out and nothing else",
-                Then::Refuses(TRUNCATED),
-                |r| {
-                    let out = r.out_dir();
-                    std::fs::rename(&out, out.with_extension("aside")).expect("move the parts");
-                    std::fs::create_dir_all(&out).expect("recreate the destination");
-                },
-            ),
+            moves_the_files_only(TRUNCATED),
             Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
                 first(r);
                 apply_rebaseline_remedy(r, false)
@@ -2160,19 +2166,24 @@ impl ThrowawayReplicaSet {
         ]))
     }
 
-    /// Write more than one oplog of filler and keep writing (the server truncates nothing newer than its last checkpoint, and only as a later write closes a truncate marker) until the oplog no longer holds anything as old as this call.
-    fn roll_the_oplog(&self) {
+    /// Write more than one oplog of filler and keep writing (the server truncates nothing newer than its last checkpoint, and only as a later write closes a truncate marker) until the oplog no longer holds anything as old as this call; `halfway` runs with the filler half written.
+    fn roll_the_oplog(&self, halfway: &dyn Fn()) {
         let before: i64 = self
             .mongosh("print(db.hello().operationTime.t)")
             .trim()
             .parse()
             .expect("fixture: the server's operationTime");
         std::thread::sleep(std::time::Duration::from_secs(2));
-        let said = self.mongosh(
-            "const f = db.getSiblingDB('oc_filler').f; const p = 'x'.repeat(15 * 1024 * 1024); \
-             for (let i = 0; i < 80; i++) { f.insertOne({p}); } db.getSiblingDB('oc_filler').dropDatabase(); print('filled')",
-        );
-        assert!(said.contains("filled"), "fixture: filler writes:\n{said}");
+        let fill = || {
+            let said = self.mongosh(
+                "const f = db.getSiblingDB('oc_filler').f; const p = 'x'.repeat(15 * 1024 * 1024); \
+                 for (let i = 0; i < 40; i++) { f.insertOne({p}); } db.getSiblingDB('oc_filler').dropDatabase(); print('filled')",
+            );
+            assert!(said.contains("filled"), "fixture: filler writes:\n{said}");
+        };
+        fill();
+        halfway();
+        fill();
         let t0 = std::time::Instant::now();
         loop {
             let first = self.mongosh(
@@ -2198,7 +2209,7 @@ impl Drop for ThrowawayReplicaSet {
     }
 }
 
-/// MongoDB: the oplog rolled past the resume token is refused as a log gap. Server-wide, hence on a replica set of the cell's own.
+/// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
 fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
     let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| {
@@ -2210,10 +2221,12 @@ fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     if after_a_changes_run {
         s.insert(2);
         s.rig.run_ok();
+        rs.roll_the_oplog(&|| s.rig.run_ok());
+        s.rig.run_ok();
     }
     s.update(1);
     s.insert(3);
-    rs.roll_the_oplog();
+    rs.roll_the_oplog(&|| ());
     let said = s.rig.refuses_twice_then(
         &["run"],
         &[],
@@ -2251,7 +2264,7 @@ impl Drop for ReplicatedTable {
     }
 }
 
-/// RESULTS 17 (MySQL): the binlogs purged past the checkpoint are refused as a log gap. Server-wide on the replica (:3309), hence serial.
+/// RESULTS 17 (MySQL): the binlogs purged past the checkpoint are refused as a log gap; ones a run read to the end first are not. Server-wide on the replica (:3309), hence serial.
 fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
     use mysql::prelude::Queryable as _;
     let mut p = mysql::Conn::new(REPLICA_PRIMARY).expect("connect mysql-primary :3308");
@@ -2287,16 +2300,22 @@ fn mysql_binlogs_purged_past_the_checkpoint(after_a_changes_run: bool) {
         .source_url(REPLICA_RIVET)
         .cdc("initial: snapshot");
     rig.run_ok();
+    let purge = |r: &mut mysql::Conn, between: &dyn Fn()| {
+        r.query_drop("FLUSH BINARY LOGS").unwrap();
+        between();
+        let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
+        let file: String = last.get(0).unwrap();
+        r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
+            .unwrap();
+    };
     if after_a_changes_run {
         write(&mut p, &mut r, 2);
         rig.run_ok();
+        purge(&mut r, &|| rig.run_ok());
+        rig.run_ok();
     }
     write(&mut p, &mut r, 3);
-    r.query_drop("FLUSH BINARY LOGS").unwrap();
-    let last: mysql::Row = r.query_first("SHOW MASTER STATUS").unwrap().unwrap();
-    let file: String = last.get(0).unwrap();
-    r.query_drop(format!("PURGE BINARY LOGS TO '{file}'"))
-        .unwrap();
+    purge(&mut r, &|| ());
     rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
@@ -2641,6 +2660,244 @@ fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `run_reconcile_failure_is_a_failed_run` on the source `kind`.
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(kind: SourceType) {
+    WarehouseKind::ClickHouse.needs_source::<()>(kind);
+    let Some(w) = Warehouse::of(WarehouseKind::ClickHouse, "oc_recon") else {
+        return;
+    };
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, _guard) = id_v_table(engine, "oc_recon", ROWS);
+            let id = engine.col("id");
+            let rig = engine.staged(engine.rig(&table), "full", &[LOGS_ITS_FIRST_BATCH]);
+            let delete = || engine.exec(&format!("DELETE FROM {table} WHERE {id} = 1"));
+            let restore = || insert_ids(engine, &table, 1..=1);
+            failed_reconcile_is_not_loaded(
+                &w,
+                rig.slowed(1000),
+                [&table, &id],
+                None,
+                [&delete, &restore],
+            );
+        }
+        LiveSource::Mongo => {
+            let (_, m, guard) = mongo_db("oc_recon", ROWS);
+            let hold = WireHold::holding(MONGO_PORT, a_later_keyset_page);
+            let rig = Rig::mongo_batch("t")
+                .source_url(&MongoTest::url(hold.port(), &guard.db))
+                .mongo("page_size: 10");
+            let delete = || m.delete_one("t", 1);
+            let restore = || m.append_int_id("t", 1, 1);
+            failed_reconcile_is_not_loaded(&w, rig, ["t", "_id"], Some(&hold), [&delete, &restore]);
+        }
+    }
+}
+
+/// `repair --execute` that brings a chunked export to the count its failed `run --reconcile` took makes that run a success: `_SUCCESS` is back and the parts list every source row once.
+fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair", 40);
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .slowed(400)
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    let rig = a_judged_run_may_leave(
+        rig,
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::ChunkCheckpoint,
+            Leftover::ResumePoint,
+            Leftover::ObservedSchema,
+        ],
+    );
+    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
+    insert_ids(e, &table, 5..=5);
+    let failed = run.wait_with_output().expect("reap the --reconcile run");
+    let recorded = || {
+        let out = rig.out_dir();
+        let text = std::fs::read_to_string(out.join("manifest.json")).expect("a manifest");
+        let manifest: serde_json::Value = serde_json::from_str(&text).expect("a JSON manifest");
+        let status = manifest["status"].as_str().expect("a status").to_string();
+        (status, out.join("_SUCCESS").exists())
+    };
+    assert_eq!(
+        (failed.status.code(), recorded()),
+        (Some(3), ("failed".to_string(), false)),
+        "the run that missed row 5:\n{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(
+        !text(&failed).contains("--resume"),
+        "every chunk is done, so nothing is left to resume:\n{}",
+        text(&failed)
+    );
+    let repair = rig.cli(&["repair", "--export", rig.export_name(), "--execute"]);
+    assert_eq!(
+        (repair.status.code(), recorded()),
+        (Some(0), ("success".to_string(), true)),
+        "the repair:\n{}",
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=40).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
+/// The export line that makes a run log its first batch at debug level.
+const LOGS_ITS_FIRST_BATCH: &str = "parquet: {row_group_strategy: auto}";
+
+/// Run `--reconcile`, doing `act` once the first rows are read (or `hold` holds a command) and before the source can be counted.
+fn reconcile_run_beside(
+    rig: &Rig,
+    hold: Option<&WireHold>,
+    act: impl FnOnce(),
+) -> std::process::Output {
+    if let Some(h) = hold {
+        h.arm();
+    }
+    let mut run = rig.spawn_args_env(&["--validate", "--reconcile"], &[("RUST_LOG", "debug")]);
+    let t0 = std::time::Instant::now();
+    while !hold.map_or_else(
+        || run.stderr_so_far().contains("parquet row_group_rows="),
+        |h| h.holds(1),
+    ) {
+        assert!(
+            run.try_wait().expect("try_wait").is_none() && t0.elapsed().as_secs() < 120,
+            "fixture: the run never reached the point between its read and its count\n{}",
+            run.stderr_so_far()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    act();
+    if let Some(h) = hold {
+        h.release();
+    }
+    run.wait_with_output().expect("reap the --reconcile run")
+}
+
+/// `run --reconcile` does not count a CDC baseline: a row deleted while the first run reads the table fails neither that run nor the next, and its delete is delivered.
+fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_basecnt");
+    (1..=ROWS).for_each(|id| s.insert(id));
+    s.settle();
+    let (hold, spare, key) = match LiveSource::of(kind) {
+        LiveSource::Mongo => {
+            let port = mongo_rs_port();
+            let hold = WireHold::holding(port, the_count_or_a_resumed_stream);
+            let url = s.rig.cdc_source_url();
+            let through = url.replace(&format!(":{port}/"), &format!(":{}/", hold.port()));
+            s.rig = s.rig.source_url(&through);
+            (Some(hold), Rig::mongo_cdc("unused"), "_id")
+        }
+        LiveSource::Sql(engine) => {
+            s.rig = s.rig.slowed(1000).export_line(LOGS_ITS_FIRST_BATCH);
+            (
+                None,
+                engine.rig("unused"),
+                if engine.folds_upper() { "ID" } else { "id" },
+            )
+        }
+    };
+    let rig = std::mem::replace(&mut s.rig, spare);
+    let first = reconcile_run_beside(&rig, hold.as_ref(), || s.delete(1));
+    s.rig = rig;
+    assert_eq!(
+        (
+            first.status.code(),
+            text(&first).contains("reconcile MISMATCH")
+        ),
+        (Some(0), false),
+        "the first run\n{}",
+        text(&first)
+    );
+    s.insert(100);
+    s.settle();
+    s.rig.run_ok();
+    let out = s.rig.out_dir();
+    let mut got: Vec<i64> = delivered_keys(&out, key)
+        .iter()
+        .map(|k| k.parse().expect("an integer key"))
+        .collect();
+    got.sort_unstable();
+    got.dedup();
+    let want: Vec<i64> = (1..=ROWS).chain([100]).collect();
+    let deletes = delivered_keys(&out, "__op")
+        .iter()
+        .filter(|op| *op == "delete")
+        .count();
+    assert_eq!(
+        (got, deletes),
+        (want, 1),
+        "every row, and the delete of row 1"
+    );
+}
+
+/// A `--reconcile` run whose first row `delete` takes away once it is read ends failed, with no `_SUCCESS`; a load after it leaves the table of the good run, and the next run and load deliver the source.
+fn failed_reconcile_is_not_loaded(
+    w: &Warehouse,
+    rig: Rig,
+    [table, key]: [&str; 2],
+    hold: Option<&WireHold>,
+    [delete, restore]: [&dyn Fn(); 2],
+) {
+    let rig = w.shape(rig, key);
+    let rig = a_judged_run_may_leave(rig, &[Leftover::OrphanPart, Leftover::FileLog]);
+    let served = || -> Vec<i64> {
+        let rows = w.pairs(&rig, table, key, key, false, false);
+        rows.into_iter().map(|(k, _)| k).collect()
+    };
+    let named = |end: &str| {
+        let mut names = rig.fake_gcs_destination_names();
+        names.retain(|n| n.ends_with(end));
+        names.len()
+    };
+    let all: Vec<i64> = (1..=ROWS).collect();
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(served(), all, "fixture: the good run is loaded");
+
+    let failed = reconcile_run_beside(&rig, hold, delete);
+    let (runs, _) = run_statuses_and_cursor(&rig.config_path(), rig.export_name());
+    assert_eq!(
+        (
+            failed.status.code(),
+            text(&failed).contains("reconcile MISMATCH for"),
+            text(&failed).contains("validated: pass"),
+            runs,
+            named("_SUCCESS"),
+        ),
+        (
+            Some(3),
+            true,
+            true,
+            vec!["success".to_string(), "failed".to_string()],
+            0
+        ),
+        "(exit, by --reconcile, intact parts pass --validate, recorded runs, _SUCCESS objects)\n{}",
+        text(&failed)
+    );
+    restore();
+    w.load(&rig);
+    assert_eq!(served(), all, "the failed run is not loaded");
+    delete();
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        served(),
+        all[1..],
+        "the next run and load deliver the source"
+    );
+}
+
 /// The operator-contract row `run_validate_holds_the_incremental_cursor` on the source `kind`.
 fn run_validate_failure_holds_the_incremental_cursor(kind: SourceType) {
     match LiveSource::of(kind) {
@@ -2978,6 +3235,156 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
         LiveSource::Mongo => {
             let s = CdcScenario::mongo_with("oc_trunc", |r, _| r);
             truncate_is_refused_by_code(s, |_| {});
+        }
+    }
+}
+
+/// The wrong remedy that moves the destination's files out and nothing else: the refusal `still` stands.
+fn moves_the_files_only<'a>(still: Refused<'a>) -> Remedy<'a> {
+    Remedy::wrong(
+        "moves the destination's files out and nothing else",
+        Then::Refuses(still),
+        |r| {
+            let out = r.out_dir();
+            std::fs::rename(&out, out.with_extension("aside")).expect("move the parts");
+            std::fs::create_dir_all(&out).expect("recreate the destination");
+        },
+    )
+}
+
+/// `b` dropped and `c` added between a write and the run that reads it: refused by code on every run, and adding `b` back delivers each value under the name it was written by.
+fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn(&str)) {
+    let pair = |id: &str, cell: &str| (id.to_string(), cell.to_string());
+    let t = s.table.clone();
+    s.rig.run_ok();
+    s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+    s.sql(&format!(
+        "ALTER TABLE {t} DROP COLUMN b, ADD COLUMN c BIGINT"
+    ));
+    s.sql(&insert_into(&t, "id, v, c", "2, 20, 5"));
+    s.sql(&format!("DELETE FROM {t} WHERE id = 1"));
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        COLUMN_REPLACED,
+        vec![
+            moves_the_files_only(COLUMN_REPLACED),
+            Remedy::new(
+                "add `b` back to the table with the type it had",
+                Then::DeliversTheSource,
+                |_| exec(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(16)")),
+            ),
+        ],
+    );
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "b"),
+        [pair("1", "007")]
+    );
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
+        [pair("2", "5")]
+    );
+    s.sql(&format!("ALTER TABLE {t} DROP COLUMN b"));
+    s.sql(&insert_into(&t, "id, v, c", "3, 30, 6"));
+    s.rig.run_ok();
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
+        [pair("2", "5"), pair("3", "6")]
+    );
+}
+
+/// The operator-contract row `cdc_replaced_column_code` on the source `kind`.
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT, b VARCHAR(16)";
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => a_replaced_column_is_refused_until_put_back(
+            CdcScenario::pg_with("oc_repl", COLS, |r, _| r),
+            |q| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            },
+        ),
+        LiveSource::Sql(SqlEngine::Mysql) => a_replaced_column_is_refused_until_put_back(
+            CdcScenario::mysql_with("oc_repl", COLS, |r, _| r),
+            |q| mysql::prelude::Queryable::query_drop(&mut cdc_conn(), q).expect(q),
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let mut s = CdcScenario::mssql("oc_repl", COLS);
+            let t = s.table.clone();
+            s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+            s.settle();
+            mssql_cdc_exec(&format!("ALTER TABLE dbo.{t} DROP COLUMN b"));
+            mssql_cdc_exec(&format!("ALTER TABLE dbo.{t} ADD c BIGINT"));
+            let ci = format!("{t}_c");
+            let _second = MssqlCdcTable {
+                table: t.clone(),
+                ci: ci.clone(),
+            };
+            s.rig.refuses_twice_and_walks_out(
+                &["run"],
+                &[],
+                INSTANCE_LACKS_A_COLUMN,
+                vec![
+                    moves_the_files_only(INSTANCE_LACKS_A_COLUMN),
+                    Remedy::new(
+                        "Re-enable the table with the full column list",
+                        Then::DeliversTheSource,
+                        |r| {
+                            enable_cdc(&t, &ci);
+                            r.replace_cdc_line(
+                                "capture_instance",
+                                &format!("capture_instance: {ci}"),
+                            );
+                            apply_rebaseline_remedy(r, false);
+                        },
+                    ),
+                ],
+            );
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut s = CdcScenario::oracle_cols_with(
+                "oc_repl",
+                "id NUMBER(18) PRIMARY KEY, v NUMBER(18), b VARCHAR2(16)",
+                |r, _| r,
+            );
+            s.rig.run_ok();
+            let t = s.table.clone();
+            s.sql(&insert_into(&t, "id, v, b", "1, 10, '007'"));
+            s.sql(&format!("ALTER TABLE {t} DROP COLUMN b"));
+            s.sql(&format!("ALTER TABLE {t} ADD (c NUMBER(18))"));
+            s.rig.refuses_twice_and_walks_out(
+                &["run"],
+                &[],
+                COLUMN_REPLACED,
+                vec![moves_the_files_only(COLUMN_REPLACED), rebaseline(false)],
+            );
+        }
+        LiveSource::Mongo => {
+            let db = unique_name("oc_repl");
+            let m = MongoTest::connect(mongo_rs_port(), &db);
+            let _db = MongoDbGuard {
+                port: mongo_rs_port(),
+                db: db.clone(),
+            };
+            m.drop_collection("t");
+            let rig = Rig::mongo_cdc("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
+            rig.run_ok();
+            m.upsert_set("t", 1, "b", "007");
+            m.run_command_on(
+                &db,
+                mongodb::bson::doc! { "update": "t", "updates": [
+                    { "q": { "_id": 1 }, "u": { "$unset": { "b": "" }, "$set": { "c": 5 } } },
+                ] },
+            )
+            .expect("replace the field");
+            rig.run_ok();
+            assert_eq!(
+                delivered_documents(&read_all_parts(&rig.out_dir())),
+                [r#"{"_id":1,"b":"007"}"#, r#"{"_id":1,"c":5}"#]
+            );
         }
     }
 }
@@ -4134,11 +4541,37 @@ fn drop_the_slot(slot: &str) {
         .expect("drop the cell's own slot");
 }
 
-/// A renamed bytea domain with one change written under its old name, refused on the next read by the text parser (a `pgoutput` slot names types by OID and delivers it): the scenario, its domains' guard and the slot.
-fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String) {
+/// How the domain a change was written under stops meaning what it meant: its base, the written value, the DDL that follows given the domain and its new name, and a value written after it.
+struct LabelShift {
+    base: &'static str,
+    value: &'static str,
+    ddl: fn(&str, &str) -> String,
+    later: &'static str,
+}
+
+/// The domain is renamed away and nothing takes its name.
+const RENAMED_AWAY: LabelShift = LabelShift {
+    base: "bytea",
+    value: r"'\x0102ff'",
+    ddl: |dom, renamed| format!("ALTER DOMAIN {dom} RENAME TO {renamed}"),
+    later: r"'\x03'",
+};
+
+/// The domain is renamed away and a boolean domain takes its name.
+const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
+    base: "date",
+    value: "'2024-01-02'",
+    ddl: |dom, renamed| {
+        format!("ALTER DOMAIN {dom} RENAME TO {renamed}; CREATE DOMAIN {dom} AS boolean")
+    },
+    later: "'2024-01-03'",
+};
+
+/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
+fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
     let renamed = format!("{dom}_r");
-    let domains = PgDomains(vec![dom.clone(), renamed.clone()]);
+    let domains = PgDomains(vec![dom.clone(), renamed.clone(), format!("{dom}_new")]);
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
@@ -4149,39 +4582,66 @@ fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String)
     ));
     let table = s.table.clone();
     s.sql(&format!(
-        "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
+        "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
+        shift.base
     ));
     s.insert(1);
     s.rig.run_ok();
     s.sql(&format!(
-        "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
+        "INSERT INTO {table} VALUES (2, 2, {}); {}; INSERT INTO {table} VALUES (3, 3, {})",
+        shift.value,
+        (shift.ddl)(&dom, &renamed),
+        shift.later
     ));
     (s, domains, slot)
 }
 
-/// A value under a bytea domain renamed after it was written is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+/// A value under a domain renamed after it was written, its name left free or taken by a boolean domain, is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the name given its old meaning for one run delivers every change; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
-    let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
-    let sentence =
-        format!("first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)");
-    s.rig.refuses_twice_and_walks_out(
-        &["run"],
-        &[],
-        refused,
-        vec![
-            deletes_only_the_checkpoint(Then::Refuses(refused)),
+    for (shift, old_meaning) in [
+        (RENAMED_AWAY, false),
+        (TAKEN_BY_A_BOOLEAN, false),
+        (TAKEN_BY_A_BOOLEAN, true),
+    ] {
+        let (mut s, domains, slot) = a_stream_refused_under(&shift);
+        let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let sentence = format!(
+            "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source)"
+        );
+        let dom = &domains.0[0];
+        let give_the_old_meaning = format!(
+            "ALTER DOMAIN {dom} RENAME TO {dom}_new; CREATE DOMAIN {dom} AS {}",
+            shift.base
+        );
+        let remedy = if old_meaning {
+            Remedy::new(
+                "make the name mean its old type for one run",
+                Then::DeliversTheSource,
+                move |_| {
+                    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                        .expect("connect postgres-cdc")
+                        .batch_execute(&give_the_old_meaning)
+                        .expect("give the name its old meaning");
+                },
+            )
+        } else {
             Remedy::new(&sentence, Then::DeliversTheSource, move |r| {
                 drop_the_slot(&slot);
                 let cleared =
                     move_the_destination_out_and_clear_the_snapshot_rows(r, "pre-rebaseline");
                 assert!(cleared > 0, "fixture: the baseline's `cdc_snapshot` row");
-            }),
-        ],
-    );
+            })
+        };
+        s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            refused,
+            vec![deletes_only_the_checkpoint(Then::Refuses(refused)), remedy],
+        );
+    }
 }
 
 /// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
@@ -4189,7 +4649,7 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
 #[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let (mut s, _domains, slot) = a_stream_refused_under_a_renamed_domain();
+    let (mut s, _domains, slot) = a_stream_refused_under(&RENAMED_AWAY);
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let sentence = "If a re-baseline already ran before the slot was dropped";
     s.rig.refuses_twice_and_walks_out(
@@ -6475,6 +6935,107 @@ fn run_validate_fails_the_run_over_a_failed_validation_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    repair_settles_a_failed_run_reconcile(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    repair_settles_a_failed_run_reconcile(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    repair_settles_a_failed_run_reconcile(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn repair_settles_a_failed_run_reconcile_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    repair_settles_a_failed_run_reconcile(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_baseline_under_reconcile_is_not_counted_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_baseline_under_reconcile_is_not_counted(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Postgres)
@@ -7358,6 +7919,42 @@ fn a_cdc_truncate_is_refused_by_code_oracle() {
 fn a_cdc_truncate_is_refused_by_code_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_truncate_is_refused_by_code(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mongo)
 }
 
 #[test]

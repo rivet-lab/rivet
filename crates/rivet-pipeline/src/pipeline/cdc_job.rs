@@ -69,19 +69,16 @@ pub(super) fn cdc_ignored_run_flags_warning(
     validate: bool,
     reconcile: bool,
 ) -> Option<String> {
-    let named: Vec<&str> = [("--validate", validate), ("--reconcile", reconcile)]
-        .iter()
-        .filter(|(_, on)| *on)
-        .map(|(k, _)| *k)
-        .collect();
-    (!named.is_empty()).then(|| {
-        format!(
-            "export '{export}': {} checks only an `initial: snapshot` / `backfill:` baseline — \
-             the change stream is not validated or reconciled by `rivet run`. Run `rivet \
-             validate` over the destination to check the captured parts.",
-            named.join(" and ")
-        )
-    })
+    let validated = validate.then_some(
+        "--validate checks only an `initial: snapshot` / `backfill:` baseline, not the change stream; \
+         run `rivet validate` over the destination to check the captured parts",
+    );
+    let counted = reconcile.then_some(
+        "--reconcile counts nothing here: a count taken after the baseline was read also counts \
+         the rows the change stream delivers",
+    );
+    let said: Vec<&str> = [validated, counted].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| format!("export '{export}': {}.", said.join(". ")))
 }
 
 pub(super) fn run_cdc_export(
@@ -755,6 +752,7 @@ fn cdc_opts(
     cdc: &crate::config::CdcExportConfig,
     configured_tables: Vec<String>,
     resolved_grants: Option<RunGrants>,
+    overrides: &crate::types::ColumnOverrides,
 ) -> CdcOpts {
     let engine = config.source.source_type;
     let defaults = CdcOpts::of(engine, configured_tables);
@@ -770,6 +768,7 @@ fn cdc_opts(
             .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
+        declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
     }
@@ -904,6 +903,7 @@ fn run_cdc_inner(
                     &cdc,
                     wired.iter().map(|(t, _, _)| t.clone()).collect(),
                     grants,
+                    &all_overrides,
                 ),
             },
             outputs,
@@ -1401,13 +1401,19 @@ mod tests {
     #[test]
     fn cdc_warns_that_run_validate_and_reconcile_skip_the_change_stream() {
         assert!(cdc_ignored_run_flags_warning("orders", false, false).is_none());
-        let msg = cdc_ignored_run_flags_warning("orders", true, true).expect("must warn");
+        let both = cdc_ignored_run_flags_warning("orders", true, true).expect("must warn");
         assert!(
-            msg.starts_with("export 'orders': --validate and --reconcile checks only"),
-            "names both flags: {msg}"
+            both.starts_with("export 'orders': --validate checks only")
+                && both.contains("captured parts. --reconcile counts nothing here"),
+            "names both flags: {both}"
         );
         let msg = cdc_ignored_run_flags_warning("orders", false, true).expect("must warn");
-        assert!(msg.contains("'orders': --reconcile checks only"), "{msg}");
+        assert!(
+            msg.starts_with("export 'orders': --reconcile counts") && !msg.contains("--validate"),
+            "{msg}"
+        );
+        let msg = cdc_ignored_run_flags_warning("orders", true, false).expect("must warn");
+        assert!(!msg.contains("--reconcile"), "{msg}");
     }
 
     /// The split `cdc.backfill` rests on.

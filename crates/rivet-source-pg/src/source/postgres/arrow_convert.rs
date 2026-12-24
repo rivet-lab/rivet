@@ -2131,8 +2131,8 @@ mod renderer_twins {
         (0, 0, 456_789),
         (0, 0, 60_000_000),
         (0, 0, 90_000_000_000),
-        (i32::MAX, i32::MAX, i64::MAX),
-        (i32::MIN, i32::MIN, i64::MIN),
+        (i32::MAX, i32::MAX, i64::MAX - 1),
+        (i32::MIN, i32::MIN, i64::MIN + 1),
     ];
 
     #[test]

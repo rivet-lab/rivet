@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 pub(crate) mod checkpoint_identity;
+mod declared_text;
+pub use declared_text::DeclaredText;
 pub(crate) mod identity;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
@@ -250,8 +252,10 @@ pub struct ChangeEvent {
     pub before_names: Option<std::sync::Arc<[String]>>,
     /// A deferred refusal of an undecodable old-image cell, raised only where the old image is written.
     pub before_poison: Option<String>,
-    /// Labels of the ENUM and SET columns whose catalog spelling cannot be trusted, read from the binlog table map (MySQL only).
+    /// Labels of the ENUM and SET columns as they stood at the write, read from the binlog table map (MySQL only).
     pub image_labels: Option<std::sync::Arc<[value::WireLabels]>>,
+    /// The type each cell of `image_names` was written under, as the log names it; `None` where the stream does not say.
+    pub image_types: Option<std::sync::Arc<[String]>>,
 }
 
 /// Stamps each change with its intra-transaction ordinal ([`ChangeEvent::seq`]).
@@ -352,16 +356,13 @@ impl ChangeEvent {
                     + vs.iter().map(RivetValue::estimated_bytes).sum::<usize>()
             })
         };
-        let names = self.image_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
-        let before_names = self.before_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
+        let strings = |of: &Option<std::sync::Arc<[String]>>| {
+            of.as_ref().map_or(0, |a| {
+                let own: usize = a.len() * std::mem::size_of::<String>()
+                    + a.iter().map(String::len).sum::<usize>();
+                own / std::sync::Arc::strong_count(a).max(1)
+            })
+        };
         let labels = self.image_labels.as_ref().map_or(0, |a| {
             let own: usize = a
                 .iter()
@@ -383,8 +384,9 @@ impl ChangeEvent {
             + text(&self.poison)
             + text(&self.before_poison)
             + text(&self.row_id)
-            + names
-            + before_names
+            + strings(&self.image_names)
+            + strings(&self.before_names)
+            + strings(&self.image_types)
             + labels
             + img(&self.before)
             + img(&self.after)
@@ -622,6 +624,8 @@ pub struct CdcOpts {
     pub keyed_tables: Vec<String>,
     /// The grants the run resolved before its anchor.
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
+    /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.
+    pub declared_text: DeclaredText,
 }
 
 impl CdcOpts {
@@ -637,6 +641,7 @@ impl CdcOpts {
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: DeclaredText::default(),
         }
     }
 }
@@ -1000,8 +1005,7 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.source_native_type = ct.to_string();
             }
         }
-        refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine.types(), &mappings, overrides)?;
+        refuse_overrides_before_a_change(self.source(), &select, &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1062,24 +1066,26 @@ pub fn stream_override_refusal(
     else {
         return Ok(());
     };
-    refuse_by_override_table(src, query, &mappings, overrides)?;
-    refuse_stream_text_declaration(src.types(), &mappings, overrides)?;
+    refuse_overrides_before_a_change(src, query, &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
-pub(crate) fn refuse_stream_text_declaration(
-    types: &dyn crate::types::EngineTypes,
+/// Every refusal of a stream's `columns:` that needs no change to decide: a key in another case than its column, a pair the batch table decides, and text the engine does not read.
+fn refuse_overrides_before_a_change(
+    src: &mut dyn crate::source::Source,
+    query: &str,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::types::override_table as table;
-    if seeded!("cdc-stream-text-declaration-admitted", true, false) {
-        return Ok(());
+    let keys: Vec<String> = overrides.keys().cloned().collect();
+    let names: Vec<&str> = detected.iter().map(|m| m.column_name.as_str()).collect();
+    if seeded!("cdc-override-case-miss-ignored", false, true) {
+        crate::types::refuse_override_case_miss(&keys, &names)?;
     }
-    table::refuse_cdc_text_declaration(types, table::CdcLeg::Stream, detected, overrides)
+    refuse_by_override_table(src, query, detected, overrides)?;
+    crate::types::override_table::refuse_unread_stream_text(src.types(), detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -1677,6 +1683,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut seq = TxnSeq::default();
 
@@ -1719,6 +1726,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let empty = mk(None, None).estimated_bytes();
         assert_eq!(
@@ -2165,6 +2173,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut stream = Fake(
             [
@@ -2339,6 +2348,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2461,6 +2471,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2820,6 +2831,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let names = super::ChangeEvent {
@@ -2837,6 +2849,20 @@ mod tests {
             "an Arc held twice charges each holder half"
         );
         drop(shared);
+        for (image_names, image_types) in [
+            (Some(vec!["identifier".to_string()].into()), None),
+            (None, Some(vec!["identifier".to_string()].into())),
+        ] {
+            let one = super::ChangeEvent {
+                image_names,
+                image_types,
+                ..bare.clone()
+            };
+            assert_eq!(
+                one.estimated_bytes(),
+                base + std::mem::size_of::<String>() + "identifier".len()
+            );
+        }
         let ids = super::ChangeEvent {
             row_id: Some("AAAVrg".into()),
             before_poison: Some("bad".into()),
@@ -2863,6 +2889,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let labels: std::sync::Arc<[super::value::WireLabels]> = vec![
@@ -2884,6 +2911,7 @@ mod tests {
             + "bcd".len();
         let ev = super::ChangeEvent {
             image_labels: Some(labels.clone()),
+            image_types: None,
             ..bare
         };
         drop(labels);
@@ -2915,6 +2943,7 @@ mod tests {
             before_names: Some(vec!["id".to_string()].into()),
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         assert_eq!(
             super::ndjson_line(&ev),
@@ -2928,6 +2957,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
             before: Some(vec![RivetValue::Bytes(b"a".to_vec()), RivetValue::Int(1)]),
             ..ev
         };
@@ -3019,6 +3049,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let payload = ev.payload_bytes();
         assert_eq!(
@@ -3208,6 +3239,21 @@ mod override_table_tests {
             .expect("a string override is not the table's pair");
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
+    }
+
+    /// A stream refuses an override key that names its column in another case, as a batch export does; one that names no column of this table is another table's.
+    #[test]
+    fn a_stream_refuses_an_override_key_in_another_case() {
+        let mut src = table_source(vec![numeric()]);
+        let mut verdict = |key: &str| {
+            let all = ColumnOverrides::from([(key.to_string(), RivetType::String)]);
+            super::stream_override_refusal(&mut src, "q", &all)
+        };
+        verdict("v").expect("the column as it is spelled");
+        verdict("other").expect("a column of another table");
+        let err = verdict("V").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
+        assert!(format!("{err:#}").contains("Spell the key `v`"), "{err:#}");
     }
 
     fn column(native: &str, t: RivetType) -> TypeMapping {
