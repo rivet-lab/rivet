@@ -838,7 +838,7 @@ impl Image {
     fn refusal(&self, schema: &str, table: &str) -> Option<String> {
         if !self.unrecovered.is_empty() {
             return Some(format!(
-                "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged TOAST value this \
+                "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged-TOAST value this \
                  UPDATE did not carry, and no pre-image holds it. Capture the old row with the \
                  change: ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;",
                 self.unrecovered.join(", ")
@@ -1429,7 +1429,7 @@ mod tests {
             yielded.iter().flatten().any(|e| e
                 .poison
                 .as_ref()
-                .is_some_and(|w| w.contains("unchanged TOAST"))),
+                .is_some_and(|w| w.contains("unchanged-TOAST"))),
             "the DEFAULT-identity UPDATE carries its refusal, naming the column"
         );
         assert!(

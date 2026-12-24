@@ -970,7 +970,7 @@
           ]
         },
         "publication": {
-          "description": "PostgreSQL publication for the pgoutput stream a `pgoutput` slot is read through (default: the slot name); unused by a `test_decoding` slot.",
+          "description": "PostgreSQL publication a `pgoutput` slot is read through (default: the slot name); rivet creates it when its account may. Unused by a `test_decoding` slot.",
           "type": [
             "string",
             "null"

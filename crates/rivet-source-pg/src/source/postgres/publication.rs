@@ -4,9 +4,7 @@ use postgres::Client;
 use postgres::error::SqlState;
 
 use crate::error::Result;
-use crate::source::postgres::cdc::{
-    OldImage, PgChangeStream, no_old_key_cause, search_path_relation,
-};
+use crate::source::postgres::cdc::{OldImage, PgChangeStream, no_old_key_cause};
 use crate::source::postgres::pgoutput_stream::SlotRef;
 
 /// One captured table as the catalog spells it.
@@ -219,10 +217,10 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<Observed>> {
 fn resolve_tables(client: &mut Client, tables: &[String]) -> Result<Vec<PubTable>> {
     let mut out: Vec<PubTable> = Vec::new();
     for cfg in tables {
-        let Some((schema, table)) = search_path_relation(client, cfg)? else {
+        let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                "pg cdc: configured table '{cfg}' does not resolve to a base table, so the publication cannot name it. \
+                "pg cdc: configured table '{cfg}' names no table of this database, so the publication cannot name it. \
                  Set `table:` to `schema.table` as the catalog spells it."
             );
         };
@@ -234,13 +232,20 @@ fn resolve_tables(client: &mut Client, tables: &[String]) -> Result<Vec<PubTable
     Ok(out)
 }
 
+/// The captured tables as quoted SQL names.
+pub(crate) fn quoted_tables(client: &mut Client, tables: &[String]) -> Result<Vec<String>> {
+    let resolved = resolve_tables(client, tables)?;
+    Ok(resolved.iter().map(PubTable::quoted).collect())
+}
+
 /// Whether every table of `tables` can be in a publication; a materialized view cannot.
 pub(crate) fn publishable(client: &mut Client, tables: &[String]) -> Result<bool> {
+    let quoted = quoted_tables(client, tables)?;
     Ok(client
         .query_one(
             "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::pg_catalog.text[]) AS t(name) \
                JOIN pg_class c ON c.oid = to_regclass(t.name) WHERE c.relkind = 'm')",
-            &[&tables],
+            &[&quoted],
         )?
         .get(0))
 }
@@ -281,8 +286,10 @@ fn publish(client: &mut Client, name: &str, statement: &str, mark: &Mark) -> Res
     };
     crate::rivet_bail!(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
-        "pg cdc: the stream is read through publication '{name}', and {why}: {e}. \
-         Have an account that may run `{statement}`, then re-run."
+        "pg cdc: the stream is read through publication '{name}', and {why}: {}. \
+         Have an account that may run `{statement}`, then re-run.",
+        e.as_db_error()
+            .map_or_else(|| e.to_string(), |d| d.message().to_string())
     )
 }
 
@@ -341,8 +348,12 @@ pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) ->
     wait_for_older_writers(client, name)
 }
 
-/// Refuse when a captured table is no longer in the publication, asked between the reads of an unbounded stream.
-pub(crate) fn refuse_a_table_that_left(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
+/// Refuse when one of the `quoted` captured tables is no longer in the publication, asked between the reads of an unbounded stream.
+pub(crate) fn refuse_a_table_that_left(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    quoted: &[String],
+) -> Result<()> {
     let left = client.query_opt(
         "SELECT t.name FROM unnest($2::pg_catalog.text[]) AS t(name) \
           WHERE NOT EXISTS (SELECT 1 FROM pg_publication_tables pt \
@@ -350,7 +361,7 @@ pub(crate) fn refuse_a_table_that_left(client: &mut Client, at: SlotRef<'_>) -> 
                               JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = pt.tablename \
                              WHERE pt.pubname = $1 AND c.oid = to_regclass(t.name)) \
           LIMIT 1",
-        &[&at.publication, &at.tables],
+        &[&at.publication, &quoted],
     )?;
     match left {
         Some(row) => Err(left_the_publication(at, row.get(0))),

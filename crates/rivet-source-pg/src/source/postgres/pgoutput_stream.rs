@@ -54,6 +54,8 @@ pub(crate) struct PgoutputReader {
     publication: String,
     /// The publication's name as the plugin's option takes it, quoted.
     option: String,
+    /// The captured tables as quoted SQL names.
+    published: Vec<String>,
     assembler: Assembler,
     /// The log end was already released since the last yielded transaction; it moves on its own, so it is released once.
     released: bool,
@@ -176,6 +178,7 @@ pub(crate) fn wire_of(
                     crate::sql::dialect::SqlEngine::Postgres,
                     at.publication,
                 ),
+                published: publication::quoted_tables(client, at.tables)?,
                 assembler: assembler(),
                 released: false,
                 skipped,
@@ -246,7 +249,7 @@ impl PgChangeStream {
                 publication: &reader.publication,
                 tables: &self.configured_tables,
             };
-            publication::refuse_a_table_that_left(&mut self.client, at)?;
+            publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
         }
         let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.batch_limit);
         let types = &mut reader.assembler.types;

@@ -100,13 +100,22 @@ released CDC and no persistent slot on any stand.
   18, so the reader watches the session's notices and refuses.
 * **A publication can break the application.** `UPDATE` and `DELETE` on a published table with no
   replica identity fail, so rivet must not publish such a table by itself.
+* **rivet creates the publication when it may.** This replaces "refusing is the safer default"
+  above: an account with the rights would run the printed statement anyway. Without them the run
+  stops and prints it. rivet records its slot and tables in the publication's comment, so it
+  alters and drops only its own, and tells a table that left from one captured later.
+* **A transaction open while a table joins is sent to nobody**, so the open waits for the writers
+  that are older than the publication's last change.
+* **Some streams cannot be published**: a materialized view, and a stream that names no table.
+  Their new slots stay `test_decoding`.
 * **Values only the server can print** (`inet`, ranges, composites and the like) are sent back to
   it, a thousand distinct values to a statement, and arrive as its own output text.
 
 ## Implementation status
 
-Item 2 below is done, and an existing `pgoutput` slot is read. rivet still creates
-`test_decoding` slots only.
+Items 1, 2 and 5 below are done: a new slot on PostgreSQL 14 and newer is a `pgoutput` slot, and
+the live suite runs over it. An existing `test_decoding` slot keeps its plugin. Item 3 is
+withdrawn, since both readers stay.
 
 
 Done, and each piece pure and offline-graded against REAL wire bytes:
@@ -145,7 +154,7 @@ Remaining, all of it glue around those three:
    with its own expiry note;
 4. simplify routing once server-side filtering is in force — MEASURE which classes
    it actually removes rather than assuming all of them;
-5. the live PG CDC suite: the rig still creates `test_decoding` slots.
+5. the live PG CDC suite over `pgoutput` slots.
 
 ### Two fixture thresholds this cost, recorded so they are not rediscovered
 

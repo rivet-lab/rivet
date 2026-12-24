@@ -161,8 +161,9 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-/// A snapshot-then-stream rig on `role` with `columns_from: grants`; graded by the cell, since the oracle reads the source with this account.
+/// A snapshot-then-stream rig on `role` with `columns_from: grants`, over a publication the table's owner made; graded by the cell, since the oracle reads the source with this account.
 fn grant_rig(table: &str, slot: &str, role: &GrantRole) -> Rig {
+    publish_tables(&mut root(), slot, &[table]);
     Rig::pg_cdc(table, slot)
         .source_url(&role.url())
         .cdc("initial: snapshot")
@@ -381,6 +382,7 @@ fn a_role_that_may_read_every_column_delivers_what_the_run_without_the_policy_do
         let slot = unique_name("cg_pg_all_slot");
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::on_the_table(&table);
+        publish_tables(&mut root(), &slot, &[&table]);
         let mut rig = Rig::pg_cdc(&table, &slot)
             .source_url(&role.url())
             .cdc("initial: snapshot");

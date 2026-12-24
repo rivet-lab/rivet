@@ -244,7 +244,7 @@ and behind a pooler alike, and sends no session-level `SET`, in a batch run or i
 Behind a transaction-mode pooler (pgBouncer, Odyssey) the server connection goes back to the pool with
 every setting as rivet found it.
 
-`mode: cdc` reads the slot the same way. Its `test_decoding` reader parses the server's text of
+`mode: cdc` reads the slot the same way. A `pgoutput` slot sends binary values, which need no format. Its `test_decoding` reader parses the server's text of
 every value, so each read of the slot runs in a transaction of its own that sets the four formats
 and `extra_float_digits = 3` with `SET LOCAL`.
 A `bit` or `bit varying` column is delivered as the server's text (`110`): the reader unwraps the

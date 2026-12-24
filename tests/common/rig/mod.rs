@@ -1166,12 +1166,7 @@ impl CdcScenario {
             ))
             .unwrap();
         let tguard = super::pg::PgTable::adopt_on(super::env::postgres_cdc_url(), table.clone());
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
+        super::pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
             rig: shape(Rig::pg_cdc(&table, &slot), &table),
             table,
@@ -1205,12 +1200,7 @@ impl CdcScenario {
                 rows.join(", ")
             ))
             .unwrap();
-        client
-            .execute(
-                "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
-                &[&slot],
-            )
-            .unwrap();
+        super::pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
             rig: shape(Rig::pg_cdc(&table, &slot), &table),
             table,

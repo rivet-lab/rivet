@@ -4134,7 +4134,7 @@ fn drop_the_slot(slot: &str) {
         .expect("drop the cell's own slot");
 }
 
-/// A renamed bytea domain with one change written under its old name, refused on the next read: the scenario, its domains' guard and the slot.
+/// A renamed bytea domain with one change written under its old name, refused on the next read by the text parser (a `pgoutput` slot names types by OID and delivers it): the scenario, its domains' guard and the slot.
 fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
     let renamed = format!("{dom}_r");
@@ -4142,6 +4142,11 @@ fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String)
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
+    let slot = slot_of(&s.rig);
+    drop_the_slot(&slot);
+    s.sql(&format!(
+        "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
+    ));
     let table = s.table.clone();
     s.sql(&format!(
         "CREATE DOMAIN {dom} AS bytea; ALTER TABLE {table} ADD COLUMN b {dom}"
@@ -4151,7 +4156,6 @@ fn a_stream_refused_under_a_renamed_domain() -> (CdcScenario, PgDomains, String)
     s.sql(&format!(
         "INSERT INTO {table} VALUES (2, 2, '\\x0102ff'); ALTER DOMAIN {dom} RENAME TO {renamed}; INSERT INTO {table} VALUES (3, 3, '\\x03')"
     ));
-    let slot = slot_of(&s.rig);
     (s, domains, slot)
 }
 
@@ -4957,7 +4961,9 @@ fn the_config_init_writes_runs_cdc_on_a_standby_postgres() {
     let _tbl = PgTable::adopt_on(PG_STANDBY_PRIMARY_URL, tbl.clone());
     std::thread::sleep(std::time::Duration::from_secs(2));
     let cfg = init_config(PG_STANDBY_URL, &tbl, "cdc");
-    let _slot = cfg.field("slot").map(|s| Slot::on(PG_STANDBY_URL, s));
+    let slot = cfg.field("slot").expect("init names a slot");
+    let _slot = Slot::on(PG_STANDBY_URL, slot.clone());
+    let _published = publish_for_the_standby(&slot, &tbl);
     generated_config_runs(&cfg);
 }
 

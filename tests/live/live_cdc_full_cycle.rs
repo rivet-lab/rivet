@@ -295,17 +295,7 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
         bq.gcs_objects().len() > parts_before,
         "fixture: the refused run flushed the change before the truncate as a part"
     );
-    let past: String = c
-        .query_one(
-            &format!(
-                "WITH p AS (SELECT lsn, data FROM pg_logical_slot_peek_changes('{slot}', NULL, NULL)) \
-                 SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-                 AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{table}%: TRUNCATE:%')"
-            ),
-            &[],
-        )
-        .unwrap()
-        .get(0);
+    let past = lsn_past_the_truncate(&mut c, &slot, &table);
     c.execute(
         &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
         &[],
