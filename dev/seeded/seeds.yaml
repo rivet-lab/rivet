@@ -6221,7 +6221,7 @@ seeds:
         na: "the change stream carries no statement text: this path is never reached"
 
   - name: cdc-partition-data-change-not-refused
-    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table is not read by the binlog reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
+    class: "an ALTER TABLE ... TRUNCATE PARTITION, DROP PARTITION or EXCHANGE PARTITION of a captured table (on SQL Server an ALTER TABLE ... SWITCH) is not read by the log reader: the rows it takes out have no row events, so the run exits 0 and they stay live in the destination"
     history: "owner roast 2026-10-31, handoff issue-no-policy-drop-database-partition; RED on main 2026-11-01 (the invocation ends with success (exit 0), expected RIVET_SOURCE_CDC_TRUNCATED (exit 5))"
     scope: source
     engines:
@@ -6231,7 +6231,8 @@ seeds:
       postgres:
         na: "the logical stream carries decoded changes and no statement text the reader lexes (a TRUNCATE is its own message), so this path is never reached"
       mssql:
-        na: "the log is a change table, not statements: this path is never reached"
+        switch: cdc-partition-data-change-not-refused
+        cells: [mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows, "lib:the_first_switch_of_the_history_is_the_stop"]
       oracle:
         na: "LogMiner rows are decoded changes, not statement text this reader lexes: this path is never reached"
       mongo:
@@ -9313,6 +9314,40 @@ seeds:
         na: "a BSON string is UTF-8 by the format, on the change stream as in a read"
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
+  - name: mysql-cdc-foreign-label-from-the-catalog
+    class: "a MySQL ENUM or SET label outside ASCII, in a column whose character set is not UTF-8, is read from the catalog: a change written before the labels were reordered lands under another label, exit 0"
+    history: "found 2026-12-24 on the merge of the written-type fix with the character set fix: latin1 ENUM('a','\u00e9') written '\u00e9', reordered, delivered 'a'"
+    scope: source
+    switch: mysql-cdc-foreign-label-from-the-catalog
+    engines:
+      postgres:
+        na: "test_decoding prints an enum cell as its label, never as an index"
+      mysql:
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql]
+      mssql:
+        na: "SQL Server has no enum or set type: a change carries the value itself, never an index into labels"
+      mongo:
+        na: "MongoDB has no enum or set type: a change carries the value itself, never an index into labels"
+      oracle:
+        na: "the Oracle type map has no enum: a change carries its value, never an index"
+  - name: mysql-cdc-text-turned-binary-converted
+    class: "a text column in a character set other than UTF-8 retyped to a binary one, or back, between a write and the run delivers bytes the server's own conversion does not give, exit 0"
+    history: "found 2026-12-24 on the merge of the written-type fix with the character set fix: latin1 VARCHAR '\u00e9' retyped to VARBINARY delivered C3A9 where the server holds E9; VARBINARY E9 retyped to latin1 VARCHAR delivered the text \\xe9"
+    scope: source
+    switch: mysql-cdc-text-turned-binary-converted
+    engines:
+      postgres:
+        na: "the server converts every value it decodes to the client encoding, UTF-8, and a bytea is printed as hex; one database holds one encoding"
+      mysql:
+        cells:
+          - a_value_written_before_a_type_change_lands_as_written_mysql
+          - "lib:a_retyped_columns_bytes_read_as_the_server_converts_them"
+      mssql:
+        na: "the server converts what the change table holds to the capture instance's column type; a column in another code page than the database's is refused with RIVET_SOURCE_CDC_PREREQUISITE"
+      mongo:
+        na: "a BSON string is UTF-8 by the format, and a document carries each value with its own type"
+      oracle:
+        na: "the server converts every value it mines to the client character set, and a table altered since the write is refused with RIVET_SOURCE_CDC_UNDECODABLE"
   - name: mysql-cdc-bytes-under-text-delivered
     class: "bytes that are not UTF-8 in a column declared `text` are delivered by the change stream as the text of their hex, where the batch export refuses them with RIVET_SOURCE_VALUE_UNREPRESENTABLE"
     history: "2026-12-24 class check of batch against the change stream on main 746411b9: VARBINARY x'deadbeef' under `text` was refused by batch and streamed as \\xdeadbeef at exit 0"
