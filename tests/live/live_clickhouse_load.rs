@@ -5861,9 +5861,9 @@ fn an_oracle_cdc_config_init_writes_loads_as_written() {
     let changes: [fn(&mut CdcScenario); 3] = [|_| {}, |s| s.update(5), |s| s.delete(1)];
     for change in changes {
         change(&mut s);
-        for command in ["check", "run", "load"] {
-            rivet(&[command, "-c", "rivet.yaml"]);
-        }
+        rivet(&["check", "-c", "rivet.yaml"]);
+        rivet(&["run", "-c", "rivet.yaml"]);
+        rivet(&["load", "-c", "rivet.yaml"]);
     }
     clickhouse_rows_are_the_source(&db, &s.table, "1");
 }

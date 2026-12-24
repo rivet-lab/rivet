@@ -1299,19 +1299,25 @@ fn init_oracle_schema_wide_discovers_seeded_table() {
 #[ignore = "live: requires docker compose stand"]
 fn init_pages_an_oracle_table_by_its_single_column_unique_key() {
     let oracle = needs::<Oracle>();
-    let t = OracleTable::create(
-        "ora_ukey",
-        "a NUMBER(10) NOT NULL, code NUMBER(10) NOT NULL, v NUMBER(10), UNIQUE (a, v), UNIQUE (code)",
-    );
-    let url = oracle.url();
-    let args = ["init", "--source", &url, "--table", t.name()];
-    let out = run_rivet(&[&args[..], &["--mode", "chunked"]].concat());
-    let yaml = String::from_utf8_lossy(&out.stdout);
+    let t = seed_oracle_numeric_table(300);
+    for change in [
+        "DROP PRIMARY KEY",
+        "MODIFY (id NOT NULL)",
+        "ADD UNIQUE (name, amount)",
+        "ADD UNIQUE (id)",
+    ] {
+        ora_exec(&format!("ALTER TABLE {} {change}", t.name()));
+    }
+    let cfg = InitConfig::generate(&oracle.url(), &["--table", t.name(), "--mode", "chunked"]);
+    assert_eq!(cfg.field("chunk_by_key").as_deref(), Some("ID"));
+    let c = cfg.run_after(&["check"], &[], Pairing::SameRefusal);
     assert!(
-        out.status.success() && yaml.contains("chunk_by_key: CODE "),
-        "{yaml}{}",
-        String::from_utf8_lossy(&out.stderr)
+        c.green && c.run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c.run.stderr)
     );
+    let out = cfg.dir().join("output").join(t.name());
+    assert_eq!(rows_and_keys(&out, "ID"), (300, 300), "every row once");
 }
 
 /// `rivet init --discover --table` names the Oracle table by its catalog owner and name.
