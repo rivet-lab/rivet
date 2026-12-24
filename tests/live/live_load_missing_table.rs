@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 const BUCKET: &str = "rivet-qa-load-tables";
+const REBASELINE: Refused = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
 const MISSING: Refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
 /// Rows each round finds new at the source.
 const ROUND: i64 = 20;
@@ -428,6 +429,69 @@ fn an_emptied_table_is_loaded_with_a_warning(served: Option<Served>) {
     assert!(!said.contains(warning), "a table with rows:\n{said}");
 }
 
+/// A second baseline loaded over a change log that holds only the first, a row deleted at the source in between: refused with the log untouched until the printed TRUNCATE, again after a load that dies once it appended, and then the source is served.
+fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
+    let Some(mut s) = Served::stream_export(kind) else {
+        return;
+    };
+    let db = s.w.database().to_string();
+    let log = format!("{db}.{}__changes", s.table);
+    let held = |filter: &str| -> u64 {
+        clickhouse_run_sql_json(&format!(
+            "SELECT toString(count()) AS n FROM {log} {filter}"
+        ))[0]["n"]
+            .as_str()
+            .and_then(|n| n.parse().ok())
+            .expect("a count")
+    };
+    s.export_rig().run_ok();
+    s.w.load(s.export_rig());
+    let first = s.source_keys();
+    assert_eq!(s.served_by(&db), first, "the first baseline");
+    assert_eq!(held("WHERE __op IS NOT NULL"), 0, "the log holds no change");
+    let rows = held("");
+
+    s.delete_at_the_source(1);
+    s.export_rig().run_ok();
+    into_a_new_prefix(s.export_rig_mut());
+    s.export_rig().run_ok();
+    let envs = s.w.load_envs();
+    let dies = [&envs[..], &[("RIVET_TEST_PANIC_AT", "load_after_append")]].concat();
+    let empty_the_log = || clickhouse_run_sql_json(&format!("TRUNCATE TABLE {log}"));
+    let printed = format!("TRUNCATE TABLE `{db}`.`{}__changes`", s.table);
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        REBASELINE,
+        vec![
+            Remedy::wrong("runs the export again", Then::Refuses(REBASELINE), |r| {
+                assert_eq!(held(""), rows, "two refused loads append nothing");
+                r.run_ok();
+            }),
+            Remedy::new(&printed, Then::DeliversTheSource, |r| {
+                assert_eq!(held(""), rows, "no refused load appends");
+                empty_the_log();
+                let died = r.load_args_env(&[], &dies);
+                assert!(!died.status.success(), "the injected panic stops the load");
+                assert!(held("") > 0, "it died after its append");
+                assert_refused(&r.load_args_env(&[], &envs), REBASELINE);
+                empty_the_log();
+            })
+            .in_place(),
+        ],
+    );
+    let source = s.source_keys();
+    assert_eq!(source.len() + 1, first.len(), "one row was deleted");
+    assert_eq!(
+        s.served_by(&db),
+        source,
+        "the second baseline is the source"
+    );
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
+}
+
 /// An incremental export whose table was dropped.
 fn an_incremental_load_over_a_dropped_table(kind: SourceType) {
     a_dropped_table_stops_the_load(Served::incremental_export(kind));
@@ -715,6 +779,34 @@ fn a_stream_load_over_an_emptied_table_mssql() {
 fn a_stream_load_over_an_emptied_table_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_load_over_an_emptied_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_baseline_waits_for_an_emptied_log_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_second_baseline_waits_for_an_emptied_log(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_baseline_waits_for_an_emptied_log_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_second_baseline_waits_for_an_emptied_log(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_baseline_waits_for_an_emptied_log_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_second_baseline_waits_for_an_emptied_log(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_second_baseline_waits_for_an_emptied_log_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_second_baseline_waits_for_an_emptied_log(SourceType::Mongo)
 }
 
 // @generated end
