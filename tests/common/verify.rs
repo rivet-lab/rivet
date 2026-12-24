@@ -330,7 +330,11 @@ fn grade_exit(
         && case.exports.len() == 1
         && case.verb == "run"
         && refusal::names_its_delivery(&String::from_utf8_lossy(stderr));
-    if status.success() || delivered_unrecorded {
+    let unmarked = !status.success()
+        && case.exports.len() == 1
+        && case.verb == "run"
+        && refusal::names_its_missing_marker(&String::from_utf8_lossy(stderr));
+    if status.success() || delivered_unrecorded || unmarked {
         if delivered_unrecorded {
             case.unrecorded = Some(format!(
                 "exit {}: the run says its rows are delivered and its state was not stored, and its ledger holds no success row, so rivet's ledger (export_metrics, file_log) was not compared",

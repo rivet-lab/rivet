@@ -2297,11 +2297,6 @@ fn ddl_in_the_backlog(policy: bool, ddl: &str) -> String {
     let (table, _table) = seeded("cg_ddl");
     let user = GrantUser::new(&table, "id, name");
     let mut rig = Rig::mysql_cdc(&table).cdc("initial: snapshot");
-    if ddl.contains("RENAME COLUMN") && !policy {
-        rig = rig.no_oracle(
-            "a rename met in a backlog is delivered as two columns, the old name for the rows before it and the new one after; the oracle reads the one column the source has now",
-        );
-    }
     if policy {
         rig = rig
             .source_url(&user.url())
@@ -2356,6 +2351,13 @@ fn ddl_in_the_backlog_is_met_as_before_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let id_cells = r#"["1", "1", "1", "2", "3""#;
     let ann = r#""ann", "ann-after", "ann-before", "bob", "cid"]"#;
+    let replaced = the_ddl_run(
+        5,
+        "SOURCE_CDC_UNDECODABLE",
+        false,
+        r#"["id", "name", "pass"]"#,
+        r#"["1", "2", "3", "SECRET-1", "SECRET-2", "SECRET-3", "ann", "bob", "cid"]"#,
+    );
     let off: [(&str, String); 4] = [
         (
             "ALTER TABLE rivet.{t} ADD COLUMN nick VARCHAR(10) NULL",
@@ -2381,27 +2383,11 @@ fn ddl_in_the_backlog_is_met_as_before_mysql() {
         ),
         (
             "ALTER TABLE rivet.{t} RENAME COLUMN name TO nm",
-            the_ddl_run(
-                0,
-                "-",
-                true,
-                r#"["id", "name", "nm", "pass"]"#,
-                &format!(
-                    r#"{id_cells}, "SECRET-1", "SECRET-1", "SECRET-1", "SECRET-2", "SECRET-3", {ann}"#
-                ),
-            ),
+            replaced.clone(),
         ),
         (
             "ALTER TABLE rivet.{t} RENAME COLUMN pass TO pw",
-            the_ddl_run(
-                0,
-                "-",
-                true,
-                r#"["id", "name", "pass", "pw"]"#,
-                &format!(
-                    r#"{id_cells}, "SECRET-1", "SECRET-1", "SECRET-1", "SECRET-2", "SECRET-3", {ann}"#
-                ),
-            ),
+            replaced.clone(),
         ),
     ];
     for (ddl, want) in off {
@@ -2620,7 +2606,7 @@ fn a_table_swap_of_a_captured_table_is_refused_under_the_policy_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_table_swap_without_the_policy_is_met_as_before_mysql() {
+fn a_table_swap_that_replaces_a_column_is_refused_without_the_policy_mysql() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let run = statements_in_the_backlog(
         "cg_swap_off",
@@ -2633,7 +2619,12 @@ fn a_table_swap_without_the_policy_is_met_as_before_mysql() {
             UPDATED_AFTER_AS_NM,
         ],
     );
-    assert_eq!(run.line(), BOTH_DELIVERED, "{}", run.said);
+    assert_eq!(
+        run.line(),
+        "exit=5 code=SOURCE_CDC_UNDECODABLE moved=false changes=[]",
+        "{}",
+        run.said
+    );
 }
 
 #[test]
