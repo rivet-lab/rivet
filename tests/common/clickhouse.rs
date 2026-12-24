@@ -26,8 +26,8 @@ use super::env::{CLICKHOUSE_DB, CLICKHOUSE_HTTP_URL, CLICKHOUSE_PASSWORD, CLICKH
 pub use super::env::live_container_path as clickhouse_container_path;
 pub use super::env::live_shared_workdir as clickhouse_shared_workdir;
 
-/// Run a ClickHouse query via HTTP and return its JSON body. Always uses
-/// `FORMAT JSONEachRow` so each result row is a self-contained object; this
+/// Run a ClickHouse query via HTTP and return its JSON body. Its default
+/// format is `JSONEachRow`, so each result row is a self-contained object; this
 /// keeps types stable across query shapes.
 pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
     clickhouse_run_sql_json_at(CLICKHOUSE_HTTP_URL.get(), sql)
@@ -40,20 +40,12 @@ pub fn clickhouse_run_sql_json_at(url: &str, sql: &str) -> Vec<serde_json::Value
     // macOS where Docker Desktop virtualises ownership).
     super::env::make_shared_world_readable();
 
-    // Append `FORMAT JSONEachRow` unless the caller already specified a format.
-    let lower = sql.to_lowercase();
-    let final_sql = if lower.contains(" format ") {
-        sql.to_string()
-    } else {
-        format!("{sql} FORMAT JSONEachRow")
-    };
-
     let resp = reqwest::blocking::Client::new()
         .post(format!(
-            "{url}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
+            "{url}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1&default_format=JSONEachRow"
         ))
         .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
-        .body(final_sql)
+        .body(sql.to_string())
         .send()
         .expect("post to clickhouse");
 

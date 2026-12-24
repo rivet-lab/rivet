@@ -1,6 +1,6 @@
 //! `rivet load` into a `Replicated` ClickHouse database: both replicas serve the source, and a table that keeps its rows on one replica is refused with a remedy that delivers the source to both.
 
-use crate::common::need::ClickHouseReplica;
+use crate::common::need::{ClickHouseReplica, needs};
 use crate::common::*;
 use crate::live_load_missing_part::{Pipeline, into_a_new_prefix};
 use crate::live_load_missing_table::{Feed, Served, run_beside};
@@ -113,6 +113,13 @@ fn a_log_on_one_replica_is_walked_out(served: Option<Served>) {
         &envs,
         CONFLICT,
         vec![
+            Remedy::wrong("runs the export again", Then::Refuses(CONFLICT), |rig| {
+                assert_eq!(held(), before, "two refused loads write nothing");
+                match resets {
+                    true => run_beside(&files, rig, false),
+                    false => rig.run_ok(),
+                }
+            }),
             Remedy::new(&sentence, Then::DeliversTheSource, |rig| {
                 assert_eq!(held(), before, "no refused load writes");
                 clickhouse_run_sql_json(&format!("DROP VIEW {db}.{view} SYNC"));
@@ -137,7 +144,12 @@ fn a_log_on_one_replica_is_walked_out(served: Option<Served>) {
 
 /// A `full` export of `kind`.
 fn full_export(kind: SourceType) -> Option<Served> {
-    Served::batch_export(kind, |e, rig| Pipeline::Full.stage(e, rig))
+    match LiveSource::of(kind) {
+        LiveSource::Sql(_) => {
+            Served::batch_export::<ClickHouseReplica>(kind, |e, rig| Pipeline::Full.stage(e, rig))
+        }
+        LiveSource::Mongo => Served::mongo_export::<ClickHouseReplica>("page_size: 10"),
+    }
 }
 
 /// A `full` export whose target database has two replicas.
@@ -147,34 +159,34 @@ fn a_full_load_into_a_replicated_database(kind: SourceType) {
 
 /// An incremental export whose target database has two replicas.
 fn an_incremental_load_into_a_replicated_database(kind: SourceType) {
-    both_replicas_serve(Served::incremental_export(kind));
+    both_replicas_serve(Served::incremental_export::<ClickHouseReplica>(kind));
 }
 
 /// A change stream whose target database has two replicas.
 fn a_stream_load_into_a_replicated_database(kind: SourceType) {
-    both_replicas_serve(Served::stream_export(kind));
+    both_replicas_serve(Served::stream_export::<ClickHouseReplica>(kind));
 }
 
 /// An incremental export over a change log that keeps its rows on one replica.
 fn an_incremental_load_over_a_log_on_one_replica(kind: SourceType) {
-    a_log_on_one_replica_is_walked_out(Served::incremental_export(kind));
+    a_log_on_one_replica_is_walked_out(Served::incremental_export::<ClickHouseReplica>(kind));
 }
 
 /// A change stream over a change log that keeps its rows on one replica.
 fn a_stream_load_over_a_log_on_one_replica(kind: SourceType) {
-    a_log_on_one_replica_is_walked_out(Served::stream_export(kind));
+    a_log_on_one_replica_is_walked_out(Served::stream_export::<ClickHouseReplica>(kind));
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_into_a_replicated_database() {
-    both_replicas_serve(Served::resume_export());
+    both_replicas_serve(Served::resume_export::<ClickHouseReplica>());
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_over_a_log_on_one_replica() {
-    a_log_on_one_replica_is_walked_out(Served::resume_export());
+    a_log_on_one_replica_is_walked_out(Served::resume_export::<ClickHouseReplica>());
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
