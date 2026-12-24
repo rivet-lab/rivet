@@ -58,6 +58,21 @@ fn a_reader_that_goes_away_keeps_the_exit_code() {
     }
 }
 
+#[test]
+fn a_refusal_is_read_on_stderr_when_stdout_is_closed() {
+    let dir = configured();
+    let (_, said) = rivet(
+        dir.path(),
+        &["run", "-c", "absent.yaml"],
+        unread(),
+        Stdio::piped(),
+    );
+    assert!(
+        said.contains("Error: ") && said.contains("absent.yaml"),
+        "{said}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_report_the_disk_refused_is_not_a_success() {

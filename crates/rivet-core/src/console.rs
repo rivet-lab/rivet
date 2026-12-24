@@ -7,10 +7,16 @@ use std::sync::OnceLock;
 static LOST: OnceLock<io::Error> = OnceLock::new();
 
 /// Stdout for reports: a write to it never fails, and [`finish`] tells what was lost.
-pub struct Stdout(io::StdoutLock<'static>);
+pub struct Stdout<W = io::StdoutLock<'static>> {
+    to: W,
+    lost: &'static OnceLock<io::Error>,
+}
 
 pub fn stdout() -> Stdout {
-    Stdout(io::stdout().lock())
+    Stdout {
+        to: io::stdout().lock(),
+        lost: &LOST,
+    }
 }
 
 /// `done`, or `all` once the failure is kept; an interrupted call is the caller's to repeat.
@@ -29,13 +35,13 @@ fn settle<T>(done: io::Result<T>, all: T, lost: &OnceLock<io::Error>) -> io::Res
     }
 }
 
-impl Write for Stdout {
+impl<W: Write> Write for Stdout<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        settle(self.0.write(buf), buf.len(), &LOST)
+        settle(self.to.write(buf), buf.len(), self.lost)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        settle(self.0.flush(), (), &LOST)
+        settle(self.to.flush(), (), self.lost)
     }
 }
 
@@ -91,6 +97,19 @@ macro_rules! eprintln {
 mod tests {
     use super::*;
 
+    /// A disk with no room left.
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     fn kept(kind: ErrorKind) -> (io::Result<usize>, Option<ErrorKind>) {
         let lost = OnceLock::new();
         let settled = settle(Err(io::Error::from(kind)), 7, &lost);
@@ -107,5 +126,38 @@ mod tests {
         assert!(matches!(kept(ErrorKind::Interrupted), (Err(_), None)));
         let lost = OnceLock::new();
         assert!(matches!(settle(Ok(3), 7, &lost), Ok(3)));
+    }
+
+    #[test]
+    fn a_report_the_disk_refuses_only_at_the_flush_is_kept() {
+        static KEPT: OnceLock<io::Error> = OnceLock::new();
+        let mut report = Stdout {
+            to: io::BufWriter::new(Full),
+            lost: &KEPT,
+        };
+        report.write_all(b"no line end").unwrap();
+        assert!(KEPT.get().is_none());
+        report.flush().unwrap();
+        assert_eq!(
+            KEPT.get().map(io::Error::kind),
+            Some(ErrorKind::StorageFull)
+        );
+    }
+
+    /// The child of [`both_outputs_are_written`]; alone it only prints.
+    #[test]
+    fn a_note_on_each_output() {
+        crate::println!("to stdout");
+        crate::eprintln!("to stderr");
+    }
+
+    #[test]
+    fn both_outputs_are_written() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "console::tests::a_note_on_each_output"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&child.stdout).contains("to stdout\n"));
+        assert_eq!(String::from_utf8_lossy(&child.stderr), "to stderr\n");
     }
 }
