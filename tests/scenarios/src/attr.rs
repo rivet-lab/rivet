@@ -7,6 +7,7 @@ use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::load::LoadMode;
+use rivet::types::target::ExportTarget;
 
 macro_rules! define_matrix {
     ($($variant:ident => { slug: $slug:literal, header: $header:literal };)+) => {
@@ -110,6 +111,10 @@ define_matrix! {
         slug: "load-spec",
         header: "# Load-spec matrix (ADR-0034): the partition, the clustering and the ownership of the table `rivet load` writes, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `PartitionBy::ALL`, `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `LoadTargetKind::ALL`. A `partition_*` row is a form of a `partition:` block (tests/scenarios/src/partition.rs), the column form once per kind of `CommonKind::ALL`.\n# One test resolves every form on every load target over every kind, `Granularity::ALL` and `LoadMode::ALL`, and compares the SQL with text written by hand or asks for the coded refusal\n# (src/load_tests/partition.rs): a new form, kind or granularity does not compile without its answer. It reads the SQL text; what lands is graded by the `*_lands_*` rows.\n# Every other row runs once: it opens with the warehouse it is about, names one test and claims only what it asserts. The BigQuery live tests skip without an account.\n\n"
     };
+    WarehouseLoad => {
+        slug: "warehouse-load",
+        header: "# Warehouse-load matrix: a warehouse reads a column off rivet's Parquet file as the type rivet says it reads, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `ExportTarget::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` and has a cell per warehouse whose `TargetOutcome` for it is not `Refused`\n# (tests/scenarios/src/kind.rs). One test per warehouse loads a PostgreSQL column of every such kind and compares the type the warehouse read with\n# `rivet check --target`; it goes red when a kind has no column. The BigQuery and Snowflake tests skip without an account.\n# Every other row runs once: it names one test and claims only what it asserts, so a new warehouse does not force a test for it.\n# This grades the plain load of each warehouse, not `rivet load`, which declares the schema (docs/type-capability-matrix.yaml).\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -120,6 +125,7 @@ pub enum Axis {
     Source,
     Command,
     LoadMode,
+    Target,
     CsvPromise,
     LoadTarget,
 }
@@ -131,6 +137,7 @@ pub enum Column {
     Source(SourceType),
     Command(Leaf),
     LoadMode(LoadMode),
+    Target(ExportTarget),
     Csv(CsvPromise),
     LoadTarget(LoadTargetKind),
 }
@@ -143,6 +150,7 @@ impl Column {
             Column::Source(s) => s.label(),
             Column::Command(l) => l.path(),
             Column::LoadMode(m) => m.ledger_str(),
+            Column::Target(t) => t.label(),
             Column::Csv(p) => p.label(),
             Column::LoadTarget(t) => t.label(),
         }
@@ -155,6 +163,7 @@ impl Column {
             Column::Source(_) => "Source",
             Column::Command(_) => "Command",
             Column::LoadMode(_) => "LoadMode",
+            Column::Target(_) => "Target",
             Column::Csv(_) => "Csv",
             Column::LoadTarget(_) => "LoadTarget",
         }
@@ -167,6 +176,7 @@ impl Column {
             Column::Source(s) => ("SourceType", format!("{s:?}")),
             Column::Command(l) => ("Leaf", format!("{l:?}")),
             Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
+            Column::Target(t) => ("ExportTarget", format!("{t:?}")),
             Column::Csv(p) => ("CsvPromise", format!("{p:?}")),
             Column::LoadTarget(t) => ("LoadTargetKind", format!("{t:?}")),
         }
@@ -182,6 +192,7 @@ impl Axis {
             | Axis::Source
             | Axis::Command
             | Axis::LoadMode
+            | Axis::Target
             | Axis::CsvPromise
             | Axis::LoadTarget => "columns",
         }
@@ -207,6 +218,7 @@ impl Axis {
                 .copied()
                 .map(Column::LoadMode)
                 .collect(),
+            Axis::Target => ExportTarget::ALL.into_iter().map(Column::Target).collect(),
             Axis::CsvPromise => CsvPromise::ALL.into_iter().map(Column::Csv).collect(),
             Axis::LoadTarget => LoadTargetKind::ALL.map(Column::LoadTarget).to_vec(),
         }
@@ -219,6 +231,7 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
         Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
+        Matrix::WarehouseLoad => ("ExportTarget", Axis::Target.columns()),
         Matrix::CsvFidelity => ("CsvPromise", Axis::CsvPromise.columns()),
         Matrix::LoadSpec => ("LoadTargetKind", Axis::LoadTarget.columns()),
         Matrix::FailLoud
@@ -419,6 +432,7 @@ impl Decl {
             | Axis::Destination
             | Axis::Command
             | Axis::LoadMode
+            | Axis::Target
             | Axis::CsvPromise
             | Axis::LoadTarget => self.needs.is_empty(),
         }
@@ -435,6 +449,7 @@ impl Decl {
                 Column::Destination(_)
                 | Column::Command(_)
                 | Column::LoadMode(_)
+                | Column::Target(_)
                 | Column::Csv(_)
                 | Column::LoadTarget(_) => false,
             })
@@ -9949,6 +9964,297 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
+        }),
+    };
+    WarehouseStandardScalarsBigquery => {
+        matrix: WarehouseLoad,
+        id: "standard_scalars_bigquery",
+        what: "BigQuery: bool, integers, floats, date, text, binary and enum resolve to their native type and a plain load reads that type",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_standard_scalars_ok",
+        }),
+    };
+    WarehouseUint64Bigquery => {
+        matrix: WarehouseLoad,
+        id: "uint64_bigquery",
+        what: "BigQuery: an unsigned 64-bit integer is declared NUMERIC, with a warning that a plain load reads INT64",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_uint64_recommends_numeric_warns_overflow",
+        }),
+    };
+    WarehouseUint64Snowflake => {
+        matrix: WarehouseLoad,
+        id: "uint64_snowflake",
+        what: "Snowflake: the largest unsigned 64-bit MySQL integer lands whole as NUMBER through the `decimal(20,0)` override",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/snowflake_load.rs",
+            test: "snowflake_validates_mysql_uint64_overflow_survives_via_decimal_override",
+        }),
+    };
+    WarehouseNativeOnClickhouse => {
+        matrix: WarehouseLoad,
+        id: "native_on_clickhouse",
+        what: "ClickHouse: an unsigned 64-bit integer and a naive timestamp need no recovery cast",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/tests/all_types_oracle.rs",
+            test: "clickhouse_holds_uint64_and_naive_timestamp_natively",
+        }),
+    };
+    WarehouseNativeOnDuckdb => {
+        matrix: WarehouseLoad,
+        id: "native_on_duckdb",
+        what: "DuckDB: JSON, uuid, unsigned 64-bit, naive timestamp and list columns are read as their native type",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "duckdb_reads_everything_natively",
+        }),
+    };
+    WarehouseNativeNamesDuckdb => {
+        matrix: WarehouseLoad,
+        id: "native_names_duckdb",
+        what: "DuckDB: JSON, uuid, unsigned 64-bit, decimal and list columns are named as DuckDB spells them",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "duckdb_native_type_names",
+        }),
+    };
+    WarehouseDecimalNumericBigquery => {
+        matrix: WarehouseLoad,
+        id: "decimal_numeric_bigquery",
+        what: "BigQuery: a decimal that fits NUMERIC is NUMERIC",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_decimal_within_numeric_is_numeric",
+        }),
+    };
+    WarehouseDecimalCeilingBigquery => {
+        matrix: WarehouseLoad,
+        id: "decimal_ceiling_bigquery",
+        what: "BigQuery: a decimal past BIGNUMERIC's precision, scale or whole digits is refused at the exact limit",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_decimal_limit_boundaries",
+        }),
+    };
+    WarehouseDecimalCeilingDuckdb => {
+        matrix: WarehouseLoad,
+        id: "decimal_ceiling_duckdb",
+        what: "DuckDB: a decimal past 38 digits is reported as read as DOUBLE, with no cast that claims to recover it",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "duckdb_decimal_over_38_autoloads_as_double_not_a_false_native_decimal",
+        }),
+    };
+    WarehouseDecimalCeilingSnowflake => {
+        matrix: WarehouseLoad,
+        id: "decimal_ceiling_snowflake",
+        what: "Snowflake: a decimal past 38 digits is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "snowflake_decimal_over_38_fails_not_falsely_ok",
+        }),
+    };
+    WarehouseDecimalCeilingClickhouse => {
+        matrix: WarehouseLoad,
+        id: "decimal_ceiling_clickhouse",
+        what: "ClickHouse: a decimal past 76 digits is refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "clickhouse_decimal_over_76_fails",
+        }),
+    };
+    WarehouseDecimalNegativeScale => {
+        matrix: WarehouseLoad,
+        id: "decimal_negative_scale",
+        what: "Every warehouse: a decimal with a negative scale is refused by BigQuery and widened with a warning by the others",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "decimal_negative_scale_is_handled_not_dropped_per_target",
+        }),
+    };
+    WarehouseRecoveryCastsSnowflake => {
+        matrix: WarehouseLoad,
+        id: "recovery_casts_snowflake",
+        what: "Snowflake: JSON, uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "snowflake_autoload_degradations_and_native_casts",
+        }),
+    };
+    WarehouseTimeClickhouse => {
+        matrix: WarehouseLoad,
+        id: "time_clickhouse",
+        what: "ClickHouse: a time of day is declared as decimal seconds, a plain load reads Int64",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "clickhouse_time_loads_as_decimal_seconds_of_day",
+        }),
+    };
+    WarehouseNaiveTimestampBigquery => {
+        matrix: WarehouseLoad,
+        id: "naive_timestamp_bigquery",
+        what: "BigQuery: a naive timestamp is declared DATETIME, a plain load reads TIMESTAMP",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_naive_timestamp_is_datetime_native_timestamp_autoload",
+        }),
+    };
+    WarehouseTzTimestampBigquery => {
+        matrix: WarehouseLoad,
+        id: "tz_timestamp_bigquery",
+        what: "BigQuery: a timestamp with a zone is TIMESTAMP both declared and in a plain load",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_tz_timestamp_is_timestamp_ok",
+        }),
+    };
+    WarehouseNanosecondDuckdb => {
+        matrix: WarehouseLoad,
+        id: "nanosecond_duckdb",
+        what: "DuckDB: a nanosecond timestamp is TIMESTAMP_NS",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "duckdb_nanosecond_timestamp_is_native_timestamp_ns",
+        }),
+    };
+    WarehouseNanosecondBigquery => {
+        matrix: WarehouseLoad,
+        id: "nanosecond_bigquery",
+        what: "BigQuery: a nanosecond timestamp is read as INT64",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_nanosecond_timestamp_autoloads_as_int64",
+        }),
+    };
+    WarehouseNanosecondSnowflake => {
+        matrix: WarehouseLoad,
+        id: "nanosecond_snowflake",
+        what: "Snowflake: a nanosecond timestamp is read as NUMBER and recovered at scale 9",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "snowflake_nanosecond_timestamp_recovers_losslessly_at_scale_9",
+        }),
+    };
+    WarehouseNanosecondClickhouse => {
+        matrix: WarehouseLoad,
+        id: "nanosecond_clickhouse",
+        what: "ClickHouse: a nanosecond timestamp is DateTime64(9)",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "clickhouse_nanosecond_timestamp_is_datetime64_9",
+        }),
+    };
+    WarehouseJsonBigquery => {
+        matrix: WarehouseLoad,
+        id: "json_bigquery",
+        what: "BigQuery: a JSON document is declared JSON, a plain load reads BYTES and PARSE_JSON recovers it",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_json_native_is_json_autoload_is_bytes",
+        }),
+    };
+    WarehouseUuidBigquery => {
+        matrix: WarehouseLoad,
+        id: "uuid_bigquery",
+        what: "BigQuery: a uuid lands as BYTES, with the TO_HEX hint",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_uuid_lands_as_the_bytes_it_autoloads_as",
+        }),
+    };
+    WarehouseListBigquery => {
+        matrix: WarehouseLoad,
+        id: "list_bigquery",
+        what: "BigQuery: a list is declared as the ARRAY<STRUCT<item T>> a load accepts, never as REPEATED",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_list_declares_loadable_array_struct_item_ddl",
+        }),
+    };
+    WarehouseEnumSnowflake => {
+        matrix: WarehouseLoad,
+        id: "enum_snowflake",
+        what: "Snowflake: an enum label is text both declared and in a plain load",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "snowflake_enum_autoloads_as_text",
+        }),
+    };
+    WarehouseEnumClickhouse => {
+        matrix: WarehouseLoad,
+        id: "enum_clickhouse",
+        what: "ClickHouse: an enum label is text both declared and in a plain load",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "clickhouse_enum_autoloads_as_text",
+        }),
+    };
+    WarehouseUnsupportedBigquery => {
+        matrix: WarehouseLoad,
+        id: "unsupported_bigquery",
+        what: "BigQuery: a source type with no mapping is a refused column, not a panic",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "bq_unsupported_is_fail_row_not_panic",
+        }),
+    };
+    WarehouseRecoveryIsNamedOrRefused => {
+        matrix: WarehouseLoad,
+        id: "recovery_is_named_or_refused",
+        what: "Every warehouse: a type a plain load degrades carries a cast or a note, a refused type advertises no cast",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/tests/all_types_oracle.rs",
+            test: "resolver_remediation_contract_holds_across_all_targets",
+        }),
+    };
+    WarehouseInterval => {
+        matrix: WarehouseLoad,
+        id: "interval",
+        what: "Every warehouse: an interval has a text or native type and is never refused",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "interval_resolves_to_a_text_or_native_type_per_target",
+        }),
+    };
+    WarehouseListOfUnsupported => {
+        matrix: WarehouseLoad,
+        id: "list_of_unsupported",
+        what: "Every warehouse: a list whose element has no mapping is a refused column",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-core/src/types/target.rs",
+            test: "list_of_unsupported_element_fails_on_every_target",
         }),
     };
     CdcTypeUint64 => {

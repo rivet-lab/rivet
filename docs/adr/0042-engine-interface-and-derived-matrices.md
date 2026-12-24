@@ -210,7 +210,7 @@ Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/m
 | type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 320 rows | stays hand, complete from code | the samples and expected deliveries are the oracle; that no native type lacks a row is derived (delivered 2026-12-24); ADR-0043 H12 generates the seed from it |
 | type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows are `CommonKind` (delivered 2026-12-24) |
 | url-safety | hand | `SourceType`, text | 57 / 0 / 33 / 0 | semi-generated | `na` say the driver owns the parse, not a capability |
-| warehouse-load | hand (type families) | `ExportTarget`, text | 64 / 0 / 0 / 0 | semi-generated | rows can become `CommonKind` |
+| warehouse-load | hand (type families) | `ExportTarget`, text | 64 / 0 / 0 / 0 | semi-generated | rows are `CommonKind` (delivered 2026-12-24) |
 | bench/matrix.yaml | none (benchmark set-up and results) | none | no cells | stays hand | no guard reads it; ADR-0043 H11 adds one |
 
 **The row type.** The rows of a matrix become a test-side enum declared with a compiler-checked `ALL` (`engine::enum_with_all!`). Each row has one test body. The single cell generator of ADR-0043 H9, which folds `runner_cells!`, `phase_cells!` and `state_cells!` into one, generates that body per engine (and per runner or phase where the matrix has the axis). An `na` cell whose reason is a capability is read from `SourceType::answer` (`src/config/capability.rs`), never typed. Then one of two:
@@ -328,7 +328,7 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 | type-capability | A | the rows stay hand, as the oracle; `EngineTypes::native_types`, read off each engine's type mapping, names the types that must have one, and `the_type_ledger_holds_every_native_type_<engine>` compares it with the seeded golden table | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | none |
 | type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand value tests and the MongoDB document tests as scenario rows | `SourceType::ALL` | no native type of that kind on the engine: `EngineTypes::common_kinds` does not list it | none |
 | url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
-| warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
+| warehouse-load | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand resolver tests as scenario rows | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
 | bench | R | `dev/bench/smoke.py` results | none | none | none |
 
 **Types to add.**

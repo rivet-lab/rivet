@@ -32,7 +32,10 @@
 use crate::common::need::{Mysql, Postgres, needs};
 use crate::common::*;
 
+use rivet::types::target::ExportTarget;
+
 use super::helpers::{PgCleanup, run_pg_matrix_export, setup_pg_matrix_table};
+use super::kind_load::assert_every_kind_is_read_as_reported;
 
 use std::path::Path;
 use std::process::Command;
@@ -242,6 +245,12 @@ fn snowflake_validates_postgres_type_matrix_parquet() {
     starts("created_at_tz", "TIMESTAMP_NTZ"); // tz timestamp lands NTZ holding the UTC instant
     starts("tags", "VARIANT"); // list degrades to VARIANT (the JSON array), not native ARRAY
     starts("nums", "VARIANT");
+    let read = inferred.as_array().expect("INFER_SCHEMA returns an array");
+    let read = read.iter().map(|row| {
+        let text = |key: &str| row[key].as_str().expect(key).to_string();
+        (text("COLUMN_NAME"), text("TYPE"))
+    });
+    assert_every_kind_is_read_as_reported(&pg_table, ExportTarget::Snowflake, &read.collect());
 
     // 4) Materialise the staging table and recover native values via the exact
     //    `cast_sql` expressions the resolver emits (INFER_SCHEMA names are
