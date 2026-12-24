@@ -660,17 +660,19 @@ impl MssqlChangeStream {
                 .into_row()
                 .await
         });
-        if matches!(row, Ok(None)) {
-            return Err(capture_instance_absent(
-                &cfg.capture_instance,
-                configured_tables,
-            ));
-        }
-        let meta: Option<(String, String)> = row.ok().flatten().and_then(|row| {
-            let s: Option<&str> = row.get(0);
-            let t: Option<&str> = row.get(1);
-            Some((s?.to_string(), t?.to_string()))
-        });
+        let meta: Option<(String, String)> = match row {
+            Ok(None) => {
+                return Err(capture_instance_absent(
+                    &cfg.capture_instance,
+                    configured_tables,
+                ));
+            }
+            Ok(Some(row)) => row
+                .get::<&str, _>(0)
+                .zip(row.get::<&str, _>(1))
+                .map(|(s, t)| (s.to_string(), t.to_string())),
+            Err(_) => None,
+        };
         let (schema, table) = meta.unwrap_or_else(|| {
             cfg.capture_instance
                 .split_once('_')

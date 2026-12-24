@@ -3534,7 +3534,7 @@ seeds:
       postgres:
         cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres]
       mysql:
-        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql, mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate]
+        cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql, mysql_cdc_a_dropped_captured_table_is_refused_by_code]
       mssql:
         cells: [a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql, mssql_cdc_a_dropped_captured_table_is_refused_by_code]
       mongo:
