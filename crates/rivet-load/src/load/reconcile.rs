@@ -158,8 +158,11 @@ fn lost_part_remedy(mode: LoadMode) -> &'static str {
              on `pk:` serves one row per key)"
         }
         LoadMode::Cdc => {
-            "the lost change events cannot be read again from the source, so start a fresh snapshot \
-             (`cdc.initial: snapshot`) into a new `destination.prefix`, then load that"
+            "the lost change events cannot be read again from the source, so take a new baseline: \
+             set a new `destination.prefix` for this export, not one inside the old prefix, and \
+             keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
+             `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
+             source, TRUNCATE `<table>__changes` before that load"
         }
     }
 }
@@ -1186,6 +1189,13 @@ mod tests {
             let said = missing_parts_refusal(&missing_parts(&new, &[]), "gs://b/base", mode);
             for remedy in [again, reset, snapshot] {
                 assert_eq!(said.contains(remedy), remedy == prints, "{mode:?}: {said}");
+            }
+            for part in ["keep its `cdc.backfill:`", "TRUNCATE `<table>__changes`"] {
+                assert_eq!(
+                    said.contains(part),
+                    mode == LoadMode::Cdc,
+                    "{mode:?}: {said}"
+                );
             }
         }
     }
