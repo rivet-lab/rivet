@@ -15,20 +15,20 @@ const MISSING: Refused = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
 const ROUND: i64 = 20;
 
 /// Where an export reads its rows from, and how it is told to deliver the whole table again.
-enum Feed {
+pub(crate) enum Feed {
     Batch(SqlEngine, Rig),
     Resume(MongoTest, Rig),
     Stream(CdcScenario),
 }
 
 /// The files the runs of a batch export staged, by object name.
-type Files = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
+pub(crate) type Files = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
 
 /// One export into ClickHouse whose later runs carry only what changed.
-struct Served {
-    w: Warehouse,
-    feed: Feed,
-    table: String,
+pub(crate) struct Served {
+    pub(crate) w: Warehouse,
+    pub(crate) feed: Feed,
+    pub(crate) table: String,
     last: i64,
     /// Whether the export reads by key pages, so a run can stop between two of them.
     paged: bool,
@@ -36,13 +36,13 @@ struct Served {
     stoppable: bool,
     /// Whether the next run stops after its first page and is run again.
     stops_once: bool,
-    files: Files,
+    pub(crate) files: Files,
     _source: Option<Box<dyn Any>>,
 }
 
 impl Served {
     /// An `incremental` export of `kind`.
-    fn incremental_export(kind: SourceType) -> Option<Served> {
+    pub(crate) fn incremental_export(kind: SourceType) -> Option<Served> {
         Served::batch_export(kind, |e, rig| Pipeline::Incremental.stage(e, rig))
     }
 
@@ -62,7 +62,10 @@ impl Served {
     }
 
     /// A batch export of `kind` staged by `stage`.
-    fn batch_export(kind: SourceType, stage: impl FnOnce(SqlEngine, Rig) -> Rig) -> Option<Served> {
+    pub(crate) fn batch_export(
+        kind: SourceType,
+        stage: impl FnOnce(SqlEngine, Rig) -> Rig,
+    ) -> Option<Served> {
         WarehouseKind::ClickHouse.needs_source::<()>(kind);
         ensure_gcs_bucket(BUCKET);
         let e = match LiveSource::of(kind) {
@@ -76,7 +79,7 @@ impl Served {
     }
 
     /// A MongoDB `resume: true` export, which reads only the documents past its last `_id`.
-    fn resume_export() -> Option<Served> {
+    pub(crate) fn resume_export() -> Option<Served> {
         WarehouseKind::ClickHouse.needs_source::<()>(SourceType::Mongo);
         ensure_gcs_bucket(BUCKET);
         let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
@@ -98,7 +101,7 @@ impl Served {
     }
 
     /// A change stream of `kind` with its baseline.
-    fn stream_export(kind: SourceType) -> Option<Served> {
+    pub(crate) fn stream_export(kind: SourceType) -> Option<Served> {
         WarehouseKind::ClickHouse.needs_stream::<()>(kind);
         ensure_gcs_bucket(BUCKET);
         let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
@@ -130,14 +133,14 @@ impl Served {
         served
     }
 
-    fn export_rig(&self) -> &Rig {
+    pub(crate) fn export_rig(&self) -> &Rig {
         match &self.feed {
             Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
             Feed::Stream(scn) => &scn.rig,
         }
     }
 
-    fn export_rig_mut(&mut self) -> &mut Rig {
+    pub(crate) fn export_rig_mut(&mut self) -> &mut Rig {
         match &mut self.feed {
             Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
             Feed::Stream(scn) => &mut scn.rig,
@@ -145,7 +148,7 @@ impl Served {
     }
 
     /// Add one round of rows at the source and export them; the first round of a paged export is one row, so the table's first key is also where that run ends.
-    fn export_a_round(&mut self) {
+    pub(crate) fn export_a_round(&mut self) {
         let rows = match self.paged && self.last == 0 {
             true => 1,
             false => ROUND,
@@ -170,7 +173,7 @@ impl Served {
     }
 
     /// The keys the source holds, sorted.
-    fn source_keys(&mut self) -> Vec<String> {
+    pub(crate) fn source_keys(&mut self) -> Vec<String> {
         match &mut self.feed {
             Feed::Batch(..) => (1..=self.last).map(|k| k.to_string()).collect(),
             Feed::Resume(m, _) => m.ids(&self.table),
@@ -182,7 +185,7 @@ impl Served {
     }
 
     /// The key column ClickHouse holds.
-    fn key_column(&self) -> &'static str {
+    pub(crate) fn key_column(&self) -> &'static str {
         match &self.feed {
             Feed::Batch(e, _) => key_of(*e),
             Feed::Resume(..) => "_id",
@@ -191,23 +194,29 @@ impl Served {
     }
 
     /// The keys the database `db` serves from the table, sorted, a key served twice standing twice.
-    fn served_by(&self, db: &str) -> Vec<String> {
+    pub(crate) fn served_by(&self, db: &str) -> Vec<String> {
+        self.served_at(CLICKHOUSE_HTTP_URL.get(), db)
+    }
+
+    /// [`Served::served_by`] as the ClickHouse at `url` answers it.
+    pub(crate) fn served_at(&self, url: &str, db: &str) -> Vec<String> {
         let key = self.key_column();
         let filter = match &self.feed {
             Feed::Batch(..) | Feed::Resume(..) => "",
             Feed::Stream(_) => "WHERE NOT __is_deleted",
         };
-        clickhouse_run_sql_json(&format!(
+        let sql = format!(
             "SELECT toString({key}) AS k FROM {db}.{} {filter} ORDER BY length(k), k",
             self.table
-        ))
-        .iter()
-        .map(|r| r["k"].as_str().expect("a key").to_string())
-        .collect()
+        );
+        clickhouse_run_sql_json_at(url, &sql)
+            .iter()
+            .map(|r| r["k"].as_str().expect("a key").to_string())
+            .collect()
     }
 
     /// Two rounds loaded into the cell's own database, each load removing the files it read.
-    fn two_rounds_loaded(&mut self) {
+    pub(crate) fn two_rounds_loaded(&mut self) {
         match self.last {
             0 => self.export_a_round(),
             _ => self.export_rig().run_ok(),
@@ -229,7 +238,7 @@ impl Served {
     }
 
     /// Point the export's `load:` back at the cell's own database.
-    fn load_home(&mut self) {
+    pub(crate) fn load_home(&mut self) {
         let key = self.key_column();
         let rig = match &mut self.feed {
             Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
@@ -319,7 +328,7 @@ impl Served {
 }
 
 /// Run `rig` with every file its earlier runs staged there while the oracle grades it: a cleaned-up file is put back for the run and gone after it. With `stops`, a run stopped after its first page comes before it.
-fn run_beside(files: &Files, rig: &Rig, stops: bool) {
+pub(crate) fn run_beside(files: &Files, rig: &Rig, stops: bool) {
     let (bucket, prefix) = rig.fake_gcs_destination();
     let there = fake_gcs_names(bucket, &prefix);
     let mut files = files.borrow_mut();
@@ -351,7 +360,7 @@ fn aim(rig: &mut Rig, w: &Warehouse, key: &str) {
 }
 
 /// The key column ClickHouse holds for a batch export of `e`.
-fn key_of(e: SqlEngine) -> &'static str {
+pub(crate) fn key_of(e: SqlEngine) -> &'static str {
     match e.folds_upper() {
         true => "ID",
         false => "id",

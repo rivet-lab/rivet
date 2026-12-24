@@ -220,6 +220,8 @@ mod live_load_missing_part;
 mod live_load_missing_table;
 #[path = "live/live_load_partition_batches.rs"]
 mod live_load_partition_batches;
+#[path = "live/live_load_replicated_database.rs"]
+mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]
 mod live_load_spec;
 #[path = "live/live_load_spec_pin.rs"]

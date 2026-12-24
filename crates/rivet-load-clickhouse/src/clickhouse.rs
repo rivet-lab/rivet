@@ -441,6 +441,7 @@ impl ClickhouseLoader {
         &self,
         table: &str,
         shape: &ChangelogShape<'_>,
+        replicated: bool,
         pk: &[String],
         full: &[TargetColumnSpec],
     ) -> Result<Option<String>> {
@@ -473,15 +474,45 @@ impl ClickhouseLoader {
         for warning in zone_less_columns(&TargetLoader::fqtn(self, &name), &existing, &wanted) {
             log::warn!(target: "rivet::load::clickhouse", "{warning}");
         }
+        let (changes, view) = (
+            TargetLoader::fqtn(self, &name),
+            TargetLoader::fqtn(self, table),
+        );
         Ok(changelog_conflict(
-            &TargetLoader::fqtn(self, &name),
-            &TargetLoader::fqtn(self, table),
+            &changes,
+            &view,
             shape,
             pk,
             (engine, sorting_key, partition_key),
             &existing,
             &wanted,
+        )
+        .or_else(|| {
+            on_one_replica(engine, replicated).then(|| {
+                format!(
+                    "{} Nothing was written. {}",
+                    one_replica_cause(&changes, engine),
+                    restart_log(&changes, &view)
+                )
+            })
+        }))
+    }
+
+    /// The engine `system.tables` names for `table`; empty when there is none.
+    fn engine(&self, table: &str) -> Result<String> {
+        self.query(&format!(
+            "SELECT engine FROM system.tables WHERE {} FORMAT TSV",
+            self.system_filter(table, "name")
         ))
+    }
+
+    /// Whether the loader's database is a `Replicated` one, which copies table definitions to every replica and rows only of `Replicated…` tables.
+    fn in_replicated_database(&self) -> Result<bool> {
+        let engine = self.query(&format!(
+            "SELECT engine FROM system.databases WHERE name = {} FORMAT TSV",
+            literal(&self.database)
+        ))?;
+        Ok(engine.trim() == "Replicated")
     }
 
     /// `name = 'x' AND database = 'y'` for a `system.*` lookup of `table`.
@@ -522,11 +553,12 @@ impl TargetLoader for ClickhouseLoader {
         ))?;
         let target = self.quoted(table);
         let swap = self.quoted(&format!("{table}__rivet_swap"));
+        let engine = table_engine("MergeTree", self.in_replicated_database()?);
         self.query(&create_table_sql(
             "CREATE OR REPLACE TABLE",
             &swap,
             &columns_ddl(specs, &[]),
-            "MergeTree",
+            &engine,
             self.partition_by.as_deref(),
             &order_by(&self.cluster_by),
         ))?;
@@ -571,7 +603,8 @@ impl TargetLoader for ClickhouseLoader {
             pk,
             self.partition_by.as_deref(),
         ))?;
-        if let Some(why) = self.existing_changelog_conflict(table, &shape, pk, &full)? {
+        let replicated = self.in_replicated_database()?;
+        if let Some(why) = self.existing_changelog_conflict(table, &shape, replicated, pk, &full)? {
             return Err(crate::load::refused(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 why,
@@ -582,7 +615,7 @@ impl TargetLoader for ClickhouseLoader {
             "CREATE TABLE IF NOT EXISTS",
             &changes,
             &ddl,
-            shape.engine,
+            &table_engine(shape.engine, replicated),
             shape.partition,
             &shape.order_by,
         ))?;
@@ -649,11 +682,7 @@ impl TargetLoader for ClickhouseLoader {
     }
 
     fn object_kind(&self, table: &str) -> Result<ObjectKind> {
-        let engine = self.query(&format!(
-            "SELECT engine FROM system.tables WHERE {} FORMAT TSV",
-            self.system_filter(table, "name")
-        ))?;
-        Ok(object_kind_of(&engine))
+        Ok(object_kind_of(&self.engine(table)?))
     }
 
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)> {
@@ -691,6 +720,18 @@ impl TargetLoader for ClickhouseLoader {
                  already anchored, so the snapshot overlaps it and no change falls between them",
                     TargetLoader::fqtn(self, table),
                     TargetLoader::fqtn(self, table)
+                ),
+            ));
+        }
+        let engine = self.engine(table)?;
+        if on_one_replica(engine.trim(), self.in_replicated_database()?) {
+            return Err(crate::load::refused(
+                crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+                format!(
+                    "{cause} Nothing was changed. Drop `{fqtn}`, then start the export over with \
+                     `rivet state reset`, `rivet run` and `rivet load`",
+                    cause = one_replica_cause(&TargetLoader::fqtn(self, table), engine.trim()),
+                    fqtn = TargetLoader::fqtn(self, table)
                 ),
             ));
         }
@@ -920,6 +961,37 @@ fn changelog_shape<'a>(
     })
 }
 
+/// `engine` as a load creates it: the replicated form in a `Replicated` database.
+fn table_engine(engine: &str, replicated: bool) -> String {
+    let prefix = match seeded!("clickhouse-rows-on-one-replica", false, replicated) {
+        true => "Replicated",
+        false => "",
+    };
+    format!("{prefix}{engine}")
+}
+
+/// Whether a table of `engine` keeps its rows on the one replica that took them.
+fn on_one_replica(engine: &str, replicated: bool) -> bool {
+    replicated && !engine.starts_with("Replicated") && !engine.starts_with("Shared")
+}
+
+/// What is wrong with a table that keeps its rows on one replica.
+fn one_replica_cause(table: &str, engine: &str) -> String {
+    format!(
+        "`{table}` is a {engine} in a Replicated database: its rows are only on the replica that \
+         took them, and the others serve it without them."
+    )
+}
+
+/// How to start the change log `changes` under `view` over.
+fn restart_log(changes: &str, view: &str) -> String {
+    format!(
+        "Drop `{changes}` and `{view}`, then start the log over: an incremental \
+         export with `rivet state reset`; a CDC stream with its re-baseline. {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
 /// Why an existing change log (`engine`, `sorting_key`, `partition_key`, column types) cannot take a load shaped `shape` over `wanted`, or `None`.
 fn changelog_conflict(
     changes: &str,
@@ -935,11 +1007,7 @@ fn changelog_conflict(
         .iter()
         .find_map(|p| engine.strip_prefix(p))
         .unwrap_or(engine);
-    let restart = format!(
-        "Drop `{changes}` and `{view}`, then start the log over: an incremental \
-         export with `rivet state reset`; a CDC stream with its re-baseline. {}",
-        crate::source::cdc::checkpoint_identity::RECOVER
-    );
+    let restart = restart_log(changes, view);
     if engine != want_engine {
         return Some(format!(
             "`{changes}` is a {engine}, but this load writes a {want_engine} change log \
@@ -3061,6 +3129,67 @@ J10BsZgn5wxFlM4=
                     Some("RIVET_LOAD_COUNT_MISMATCH"),
                     "a drop that fails hides nothing: {case}"
                 ),
+            }
+        }
+    }
+
+    /// In a `Replicated` database every table a load creates is a replicated one, and a plain table there is neither appended to nor renamed.
+    #[test]
+    fn a_replicated_database_takes_replicated_tables() {
+        crate::host_env::set("RIVET_CH_REPLICA_PASSWORD", "x");
+        for (database, existing, prefix, refused) in [
+            ("Atomic", "MergeTree", "", false),
+            ("Replicated", "MergeTree", "Replicated", true),
+            ("Replicated", "ReplicatedMergeTree", "Replicated", false),
+            ("Replicated", "SharedMergeTree", "Replicated", false),
+        ] {
+            let stand =
+                crate::test_stub::http::Stand::start(move |seen, _| match seen.text.as_str() {
+                    s if s.contains("system.databases") => (200, format!("{database}\n")),
+                    s if s.starts_with("SELECT engine, sorting_key") => {
+                        (200, format!("{existing}\t\t\n"))
+                    }
+                    s if s.starts_with("SELECT engine") => (200, format!("{existing}\n")),
+                    s if s.starts_with("SELECT count()") => (200, "0".into()),
+                    _ => (200, String::new()),
+                });
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_REPLICA_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let specs = [spec("id", RivetType::Int64)];
+            loader.materialize("t", &specs, &[], None).unwrap();
+            let appended = loader.append_changelog("t", &specs, &[], &[]);
+            let adopted = loader.adopt_as_changelog("t");
+            let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
+            let case = format!("{database} {existing}: {sent:#?}");
+            let created: Vec<&String> = sent.iter().filter(|s| s.starts_with("CREATE")).collect();
+            assert_eq!(created.len(), if refused { 1 } else { 2 }, "{case}");
+            let engine = format!("ENGINE = {prefix}MergeTree ");
+            assert!(created.iter().all(|s| s.contains(&engine)), "{case}");
+            let renamed = sent.iter().any(|s| s.starts_with("RENAME TABLE `d`.`t` "));
+            assert_eq!(renamed, !refused, "{case}");
+            for (result, said) in [
+                (appended.map(|_| ()), "then start the log over"),
+                (adopted, "then start the export over"),
+            ] {
+                let Err(e) = result else {
+                    assert!(!refused, "{case}");
+                    continue;
+                };
+                assert!(refused, "{e:#}: {case}");
+                assert_eq!(
+                    crate::error::error_code(&e),
+                    Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")
+                );
+                let text = format!("{e:#}");
+                assert!(
+                    text.contains(said) && text.contains("only on the replica"),
+                    "{text}"
+                );
             }
         }
     }

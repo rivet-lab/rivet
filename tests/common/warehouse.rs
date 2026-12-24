@@ -40,13 +40,20 @@ impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
     }
 }
 
-/// Drops the ClickHouse database a cell created.
-struct ChDatabase(String);
+/// Drops the ClickHouse database a cell created, on the server it created it on.
+struct ChDatabase(String, String);
+
+impl ChDatabase {
+    /// The database `name` of the server at `url`.
+    fn at(url: &str, name: &str) -> Self {
+        ChDatabase(name.to_string(), url.to_string())
+    }
+}
 
 impl Drop for ChDatabase {
     fn drop(&mut self) {
         let sql = format!("DROP DATABASE IF EXISTS {}", self.0);
-        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json(&sql));
+        let _ = std::panic::catch_unwind(|| clickhouse_run_sql_json_at(&self.1, &sql));
     }
 }
 
@@ -113,12 +120,32 @@ impl Warehouse {
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
                 clickhouse_run_sql_json(&format!("CREATE DATABASE {db}"));
-                w.ch = Some(ChDatabase(db));
+                w.ch = Some(ChDatabase::at(CLICKHOUSE_HTTP_URL.get(), &db));
             }
             WarehouseKind::BigQuery => w.bq = Some(BqLive::from_env(label)?),
             WarehouseKind::Snowflake => w.sf = Some(SfLive::from_env(label)?),
         }
         Some(w)
+    }
+
+    /// A ClickHouse database that the stand's server and the one at `replica_url` hold as two replicas of one `Replicated` database.
+    pub fn on_two_replicas(label: &str, replica_url: &str) -> Self {
+        ensure_gcs_bucket(CH_BUCKET);
+        let db = unique_name(label);
+        let create = format!(
+            "CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', '{{shard}}', '{{replica}}')"
+        );
+        clickhouse_run_sql_json(&create);
+        let here = ChDatabase::at(CLICKHOUSE_HTTP_URL.get(), &db);
+        let there = ChDatabase::at(replica_url, &db);
+        clickhouse_run_sql_json_at(replica_url, &create);
+        Warehouse {
+            kind: WarehouseKind::ClickHouse,
+            bq: None,
+            sf: None,
+            ch: Some(here),
+            guards: vec![Box::new(there)],
+        }
     }
 
     /// `(key, value)` integer pairs over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).

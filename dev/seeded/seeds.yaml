@@ -6006,6 +6006,20 @@ seeds:
         cells:
           - a_load_serves_every_row_of_equal_parts_postgres
 
+  - name: clickhouse-rows-on-one-replica
+    class: "a `Replicated` ClickHouse database copies the rows only of replicated tables, so a plain table loaded there is empty on every other replica, exit 0"
+    history: "found 2026-12-24 on two replicas: 12 rows on the loaded one, 0 on the other, `LOAD OK` (main 746411b9 and 515fda90)"
+    scope: target
+    switch: clickhouse-rows-on-one-replica
+    engines:
+      bigquery:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a BigQuery table has no replicas to choose"
+      snowflake:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; a Snowflake table has no replicas to choose"
+      clickhouse:
+        cells:
+          - "lib:a_replicated_database_takes_replicated_tables"
+
   - name: clickhouse-null-array-loads-as-empty
     class: "a ClickHouse Array cannot be NULL, so a NULL array column value loads as [] and is the same value as an empty array, exit 0"
     history: "owner decision 2026-11-22 (DEFECT_PG_NULL_LIST_EMPTY_CH): every PostgreSQL array type loaded a NULL as []; the load now refuses a part holding a NULL list before any write"

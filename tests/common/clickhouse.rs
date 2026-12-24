@@ -30,6 +30,11 @@ pub use super::env::live_shared_workdir as clickhouse_shared_workdir;
 /// `FORMAT JSONEachRow` so each result row is a self-contained object; this
 /// keeps types stable across query shapes.
 pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
+    clickhouse_run_sql_json_at(CLICKHOUSE_HTTP_URL.get(), sql)
+}
+
+/// [`clickhouse_run_sql_json`] on the server at `url`.
+pub fn clickhouse_run_sql_json_at(url: &str, sql: &str) -> Vec<serde_json::Value> {
     // rivet writes Parquet as 0600/owner-only; ClickHouse reads as uid 101 and
     // would hit EACCES on Linux. Relax the test-owned files first (no-op on
     // macOS where Docker Desktop virtualises ownership).
@@ -45,7 +50,7 @@ pub fn clickhouse_run_sql_json(sql: &str) -> Vec<serde_json::Value> {
 
     let resp = reqwest::blocking::Client::new()
         .post(format!(
-            "{CLICKHOUSE_HTTP_URL}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
+            "{url}/?database={CLICKHOUSE_DB}&output_format_json_quote_64bit_integers=1"
         ))
         .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
         .body(final_sql)

@@ -212,6 +212,16 @@ works the same way: name it in `named_collection:`.
   `RENAME` that swap a table in, are not: the load fails and the next `rivet load`
   starts that table over (a full load keeps serving the old table until its swap).
   ADR-0035 CH13 lists every statement.
+- **Replicas.** In a database with `ENGINE = Replicated` rivet creates replicated tables
+  (`ReplicatedMergeTree`, `ReplicatedReplacingMergeTree`), so every replica serves the rows.
+  In any other database it creates plain `MergeTree` tables, which ClickHouse Cloud turns
+  into shared ones itself. A change log an earlier release created as a plain table in a
+  `Replicated` database is refused before anything is written, with the way to start it over;
+  a `mode: full` load replaces its table by swap and needs no step. A load counts its rows
+  right after it inserts them: when `url:` is a balancer in front of the replicas, give the
+  load's user `insert_quorum = 'auto'` and `insert_quorum_parallel = 0`, or name one replica.
+  Without them the count can reach a replica that lags, and the load stops with
+  `RIVET_LOAD_COUNT_MISMATCH` and the table untouched.
 - **MySQL binlog renumbering.** The version orders MySQL changes by binlog file number,
   then offset, so it only holds while positions grow. A checkpoint is refused on another
   server and in a binlog that `RESET MASTER` renumbered back to its file name
