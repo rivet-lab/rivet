@@ -1642,7 +1642,19 @@ fn killed_at(engine: SqlEngine, shape: Shape, points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
+}
+
+/// A reader that takes every file of the prefix after the recovery reads what the success manifests declare, and no row of the crashed run twice.
+fn the_prefix_holds_each_declared_row_once(rig: &Rig, point: &str) {
+    let declared: usize = rig.read_declared_parts().iter().map(|b| b.num_rows()).sum();
+    let present = total_parquet_rows(&rig.out_dir());
+    assert!(declared > 0, "nothing was declared after a kill at {point}");
+    assert_eq!(
+        present, declared,
+        "after a kill at {point} the prefix holds {present} rows and its manifests declare {declared}"
+    );
 }
 
 /// [`killed_at`] for a `mode: full` MongoDB export.
@@ -1652,6 +1664,7 @@ fn killed_at_mongo(points: &[&str]) {
         crashed_at(&rig, point);
         state_answers(&rig, point);
         recovers(&rig, &[]);
+        the_prefix_holds_each_declared_row_once(&rig, point);
     }
 }
 

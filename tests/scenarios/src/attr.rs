@@ -8377,14 +8377,14 @@ define_scenarios! {
     SabotageKillFull => {
         matrix: Sabotage,
         id: "kill_full",
-        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: full`; points: after_source_read, after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_full_run_killed_at_each_point_recovers", stem: "a_full_run_killed_at_each_point_recovers" }),
     };
     SabotageKillIncremental => {
         matrix: Sabotage,
         id: "kill_incremental",
-        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_incremental_run_killed_at_each_point_recovers", stem: "a_incremental_run_killed_at_each_point_recovers" }),
@@ -8392,7 +8392,7 @@ define_scenarios! {
     SabotageKillRange => {
         matrix: Sabotage,
         id: "kill_range",
-        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_killed_at_each_point_recovers", stem: "a_range_run_killed_at_each_point_recovers" }),
@@ -8400,7 +8400,7 @@ define_scenarios! {
     SabotageKillRangeCheckpoint => {
         matrix: Sabotage,
         id: "kill_range_checkpoint",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8408,7 +8408,7 @@ define_scenarios! {
     SabotageKillRangeCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_range_checkpoint_parallel",
-        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_range_checkpoint_parallel_run_killed_at_each_point_recovers" }),
@@ -8416,7 +8416,7 @@ define_scenarios! {
     SabotageKillKeyset => {
         matrix: Sabotage,
         id: "kill_keyset",
-        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_killed_at_each_point_recovers", stem: "a_keyset_run_killed_at_each_point_recovers" }),
@@ -8424,7 +8424,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpoint => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_run_killed_at_each_point_recovers" }),
@@ -8432,7 +8432,7 @@ define_scenarios! {
     SabotageKillKeysetCheckpointParallel => {
         matrix: Sabotage,
         id: "kill_keyset_checkpoint_parallel",
-        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes",
+        what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source, `validate` passes and the prefix holds each row once",
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers", stem: "a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers" }),

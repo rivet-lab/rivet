@@ -1,4 +1,4 @@
-//! The parts a dead snapshot run left in the destination, removed only where no published manifest names them.
+//! The parts a dead run left in the destination, removed where the next run reads their rows again and no published manifest names them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -105,13 +105,19 @@ fn base(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
 }
 
+/// Whether `key` stands under the quarantine prefix, which no reader of the destination counts.
+pub(super) fn is_quarantined(key: &str) -> bool {
+    key.split_once('/')
+        .is_some_and(|(dir, _)| dir == crate::manifest::QUARANTINE_PREFIX)
+}
+
 /// The refusal for debris that cannot be listed or removed, naming what was left and how to clear it.
 fn unremovable(export: &str, what: &str, cause: &anyhow::Error) -> anyhow::Error {
     crate::error::coded_over(
         crate::error::codes::DEST_DEAD_RUN_PART_UNREMOVABLE,
         format!(
-            "export '{export}': {what} ({cause:#}); a snapshot re-reads every row, so a part a dead \
-             run left would be delivered twice. Nothing of this run was delivered."
+            "export '{export}': {what} ({cause:#}); this run reads the rows of a dead run again, so a \
+             part that run left would be delivered twice. Nothing of this run was delivered."
         ),
         cause,
     )
@@ -211,23 +217,26 @@ fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&Str
     evidence
 }
 
-/// The parts of `runs` listed at the destination, by the run-scoped prefix their file name starts with.
+/// Whether the part `name` was written by `run_id` of `export`, by the run its name carries.
+pub(super) fn written_by(name: &str, export: &str, run_id: &str) -> bool {
+    use super::commit::{chunk_part_of_run, run_mark};
+    use super::summary::{run_part_prefix, run_scoped_tag};
+    name.starts_with(&run_part_prefix(run_id, export))
+        || name.starts_with(&format!("{export}_{}_", run_scoped_tag(run_id, export)))
+        || chunk_part_of_run(name, export, run_mark(run_id))
+}
+
+/// The parts of `runs` listed at the destination.
 fn candidates<'r>(
     keys: &[String],
     export: &str,
     runs: &'r [RecordedRun],
 ) -> Vec<(&'r RecordedRun, String)> {
-    let prefixes: Vec<(String, &RecordedRun)> = runs
-        .iter()
-        .map(|run| (super::summary::run_part_prefix(&run.run_id, export), run))
-        .collect();
     keys.iter()
         .filter_map(|key| {
-            let name = base(key);
-            prefixes
-                .iter()
-                .find(|(p, _)| name.starts_with(p.as_str()))
-                .map(|(_, run)| (*run, key.clone()))
+            runs.iter()
+                .find(|run| written_by(base(key), export, &run.run_id))
+                .map(|run| (run, key.clone()))
         })
         .collect()
 }
@@ -271,6 +280,7 @@ impl Debris {
             })?
             .into_iter()
             .map(|o| o.key)
+            .filter(|key| !is_quarantined(key))
             .collect();
         let found = candidates(&keys, &plan.export_name, runs);
         if found.is_empty() {
@@ -358,16 +368,33 @@ impl Debris {
     }
 }
 
-/// Remove the unpublished parts of the dead snapshot runs, before this run's row closes theirs, so a refusal leaves them recorded as running.
-pub(super) fn remove_dead_snapshot_parts(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
-    plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
+/// Whether a run of `strategy` reads the rows of an unfinished earlier run again; a time window has moved on since, so what it read before is kept.
+fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
+    match strategy {
+        ExtractionStrategy::Snapshot => !seeded!("dead-snapshot-parts-kept", true, false),
+        ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Keyset(_) => !seeded!("dead-cursor-or-chunk-parts-kept", true, false),
+        ExtractionStrategy::TimeWindow { .. } => false,
+    }
 }
 
-/// The dead snapshot runs' parts to remove; removes nothing.
-fn plan_dead_snapshot_removal(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Debris> {
-    if !matches!(plan.strategy, ExtractionStrategy::Snapshot)
-        || seeded!("dead-snapshot-parts-kept", true, false)
-    {
+/// Remove the unpublished parts of the dead runs, before this run's row closes theirs, so a refusal leaves them recorded as running; the parts of `continued`, the run this one goes on with, stay.
+pub(super) fn remove_dead_parts(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    continued: Option<&str>,
+) -> Result<()> {
+    plan_dead_parts_removal(state, plan, continued)?.apply(state, plan)
+}
+
+/// The dead runs' parts to remove; removes nothing.
+fn plan_dead_parts_removal(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    continued: Option<&str>,
+) -> Result<Debris> {
+    if !reads_a_dead_runs_rows_again(&plan.strategy) {
         return Ok(Debris::default());
     }
     let dead = state
@@ -382,12 +409,16 @@ fn plan_dead_snapshot_removal(state: &StateStore, plan: &ResolvedRunPlan) -> Res
                 &e,
             )
         })?;
+    let dead: Vec<RecordedRun> = dead
+        .into_iter()
+        .filter(|run| Some(run.run_id.as_str()) != continued)
+        .collect();
     Debris::of_runs(plan, &dead, Recorded::StillRunning)
 }
 
-/// The parts a run that lost its lease wrote and never published, to remove.
+/// The parts a run that lost its lease wrote and never published, to remove; a checkpointed run's stay, because the run that took over goes on with them.
 pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Result<Debris> {
-    if !matches!(plan.strategy, ExtractionStrategy::Snapshot) {
+    if !reads_a_dead_runs_rows_again(&plan.strategy) || plan.strategy.is_resumable() {
         return Ok(Debris::default());
     }
     let own = RecordedRun {
@@ -395,6 +426,19 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
         on_lease_loss: OnLeaseLoss::Stops,
     };
     Debris::of_runs(plan, &[own], Recorded::Closed)
+}
+
+/// Remove the unpublished parts of `run_id`, an interrupted run this one does not go on with.
+pub(super) fn remove_abandoned_parts(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run_id: &str,
+) -> Result<()> {
+    let abandoned = RecordedRun {
+        run_id: run_id.to_string(),
+        on_lease_loss: OnLeaseLoss::Stops,
+    };
+    Debris::of_runs(plan, &[abandoned], Recorded::Closed)?.apply(state, plan)
 }
 
 /// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
@@ -510,7 +554,7 @@ mod tests {
     }
 
     fn start(state: &StateStore, plan: &ResolvedRunPlan, run_id: &str) -> Result<()> {
-        super::super::job::begin_batch_run(state, plan, "orders", run_id).map(|_| ())
+        super::super::job::begin_batch_run(state, plan, "orders", run_id, None).map(|_| ())
     }
 
     fn dead_ids(state: &StateStore, plan: &ResolvedRunPlan) -> Vec<String> {
@@ -523,7 +567,7 @@ mod tests {
     }
 
     fn remove(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
-        plan_dead_snapshot_removal(state, plan)?.apply(state, plan)
+        remove_dead_parts(state, plan, None)
     }
 
     fn manifest(run_id: &str, status: ManifestStatus, parts: &[&str]) -> Vec<u8> {
@@ -629,25 +673,107 @@ mod tests {
         );
     }
 
+    /// Every batch strategy whose next run reads from the start or from the stored cursor.
+    fn re_reading_strategies() -> [ExtractionStrategy; 3] {
+        [
+            ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
+                primary_column: "id".into(),
+                fallback_column: None,
+                mode: Default::default(),
+                settle: None,
+            }),
+            ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+                column: "id".into(),
+                chunk_size: 10,
+                chunk_count: None,
+                parallel: 1,
+                by_days: None,
+                checkpoint: false,
+                max_attempts: 1,
+            }),
+            ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+                key_column: "id".into(),
+                chunk_size: 10,
+                checkpoint: false,
+                incremental: false,
+                parallel: 1,
+                key_rest: Vec::new(),
+            }),
+        ]
+    }
+
+    /// The names a dead run's part can have, one per runner.
+    fn part_names(run_id: &str) -> [String; 3] {
+        let tag = super::super::summary::run_scoped_tag(run_id, "orders");
+        let mark = super::super::commit::run_mark(run_id);
+        [
+            format!("orders_{tag}_keyset_start.parquet"),
+            super::super::commit::chunk_part_filename(mark, "orders", 3, "parquet"),
+            format!(
+                "{}1a2b3c4d5e6f7a8b.parquet",
+                super::super::summary::run_part_prefix(run_id, "orders")
+            ),
+        ]
+    }
+
     #[test]
-    fn only_a_snapshot_export_removes_the_parts_of_a_dead_run() {
+    fn every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues() {
+        let dead = "orders_20260101T000000.123_4242";
+        for strategy in re_reading_strategies() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = plan_into(dir.path());
+            plan.strategy = strategy;
+            let state = StateStore::open_in_memory().unwrap();
+            begin(&state, &plan, dead);
+            let mut parts = part_names(dead).to_vec();
+            parts.sort();
+            let other = part_names("orders_20260101T000000.123_4343");
+            for name in parts.iter().chain(&other) {
+                std::fs::write(dir.path().join(name), b"x").unwrap();
+            }
+
+            remove_dead_parts(&state, &plan, Some(dead)).unwrap();
+            assert_eq!(
+                names(dir.path()).len(),
+                6,
+                "a continued run keeps its parts"
+            );
+
+            remove_dead_parts(&state, &plan, None).unwrap();
+            let mut left = other.to_vec();
+            left.sort();
+            assert_eq!(names(dir.path()), left, "{:?}", plan.strategy);
+        }
+    }
+
+    #[test]
+    fn a_time_window_keeps_the_parts_of_a_dead_run() {
         let dir = tempfile::tempdir().unwrap();
         let mut plan = plan_into(dir.path());
-        plan.strategy = ExtractionStrategy::Incremental(crate::plan::IncrementalCursorPlan {
-            primary_column: "id".into(),
-            fallback_column: None,
-            mode: Default::default(),
-            settle: None,
-        });
-        let state = StateStore::open_in_memory().unwrap();
-        let dead = "orders_20260101T000000.123_4242";
-        begin(&state, &plan, dead);
-        let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
-        std::fs::write(dir.path().join(&part), b"x").unwrap();
-
+        plan.strategy = ExtractionStrategy::TimeWindow {
+            column: "at".into(),
+            column_type: crate::config::TimeColumnType::Timestamp,
+            days_window: 7,
+        };
+        let (state, _, part) = dead_run_with_a_part(dir.path(), &plan);
         remove(&state, &plan).unwrap();
-
         assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    #[test]
+    fn a_key_under_the_quarantine_prefix_is_not_a_part() {
+        assert!(is_quarantined("_quarantine/r/orders_1.parquet"));
+        assert!(!is_quarantined("orders_1.parquet"));
+        assert!(!is_quarantined("region=eu/orders_1.parquet"));
+    }
+
+    #[test]
+    fn an_abandoned_runs_parts_are_removed_by_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_into(dir.path());
+        let (state, dead, _) = dead_run_with_a_part(dir.path(), &plan);
+        remove_abandoned_parts(&state, &plan, &dead).unwrap();
+        assert!(names(dir.path()).is_empty());
     }
 
     #[test]

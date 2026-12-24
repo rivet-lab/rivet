@@ -1029,6 +1029,7 @@ pub(crate) fn run_keyset_parallel(
     } else {
         None
     };
+    let interrupted = resume_run_id.clone();
     let resume_run_id = resume_anchor(
         state,
         &plan.export_name,
@@ -1038,6 +1039,7 @@ pub(crate) fn run_keyset_parallel(
         &key,
         kp.incremental,
     )?;
+    remove_a_dropped_runs_parts(state, plan, interrupted, resume_run_id.as_deref())?;
 
     let incremental = kp.incremental;
     let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
@@ -1421,11 +1423,26 @@ fn resume_anchor(
         "was a parallel keyset run, which a sequential one cannot continue"
     };
     log::warn!(
-        "export '{export_name}': interrupted run {rid} {why} — starting a fresh pass; its parts \
-         stay unmanifested and are not read"
+        "export '{export_name}': interrupted run {rid} {why} — starting a fresh pass, which \
+         removes the parts that run left"
     );
     st.clear_resume_run_id(export_name, scope)?;
     Ok(None)
+}
+
+/// Remove the parts of an `interrupted` run this run does not go on with: it reads their rows again.
+fn remove_a_dropped_runs_parts(
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+    interrupted: Option<String>,
+    continued: Option<&str>,
+) -> Result<()> {
+    match (state, interrupted, continued) {
+        (Some(st), Some(run_id), None) => {
+            crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, &run_id)
+        }
+        (None, _, _) | (_, None, _) | (_, _, Some(_)) => Ok(()),
+    }
 }
 
 /// Does a sequential keyset run seek from the persisted cursor (crash recovery, or `keyset_incremental`) rather than from the start of the key space?
@@ -1475,22 +1492,20 @@ pub(crate) fn run_keyset(
         kp.chunk_size
     );
 
-    let resume_run_id: Option<String> = if kp.checkpoint {
-        match state {
-            Some(st) => resume_anchor(
-                Some(st),
-                &plan.export_name,
-                &scope,
-                progress.resume_run_id()?,
-                false,
-                &kp.key_column,
-                kp.incremental,
-            )?,
-            None => None,
-        }
-    } else {
-        None
+    let interrupted: Option<String> = match (kp.checkpoint, state) {
+        (true, Some(_)) => progress.resume_run_id()?,
+        (true, None) | (false, _) => None,
     };
+    let resume_run_id = resume_anchor(
+        state,
+        &plan.export_name,
+        &scope,
+        interrupted.clone(),
+        false,
+        &kp.key_column,
+        kp.incremental,
+    )?;
+    remove_a_dropped_runs_parts(state, plan, interrupted, resume_run_id.as_deref())?;
     let recovering_crash = resume_run_id.is_some();
     summary.resumed = recovering_crash;
 
