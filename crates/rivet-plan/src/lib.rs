@@ -1,6 +1,6 @@
 //! Rivet's plan layer (ADR-0044): the resolved plan of a run, its artifacts and the diagnostics a plan reads.
 
-#![deny(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods, clippy::print_stdout, clippy::print_stderr)]
 
 #[macro_use]
 extern crate rivet_core;
