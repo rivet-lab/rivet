@@ -224,7 +224,13 @@ impl ClickhouseLoader {
         let resp = client
             .post(self.url.expose())
             .basic_auth(&self.user, Some(pass.expose()))
-            .query(&[("wait_end_of_query", "1")])
+            .query(&[
+                ("wait_end_of_query", "1"),
+                (
+                    "insert_deduplicate",
+                    seeded!("clickhouse-drops-an-equal-part", "1", "0"),
+                ),
+            ])
             .query(params)
             .body(body)
             .send()

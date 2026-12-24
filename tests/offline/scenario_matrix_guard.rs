@@ -5,13 +5,14 @@ use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::types::kind::CommonKind;
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
     codes_without_a_row, matrix_columns,
 };
 use rivet_scenarios::leftover::column_runner;
-use rivet_scenarios::{UnitPhase, crash, guarantees};
+use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -26,7 +27,7 @@ fn registry() -> serde_json::Value {
         .iter()
         .map(|matrix| {
             let (axis, columns) = matrix_columns(*matrix);
-            let rows: Vec<serde_json::Value> = Scenario::ALL
+            let scenarios: Vec<serde_json::Value> = Scenario::ALL
                 .iter()
                 .filter(|s| s.decl().listed_in(*matrix))
                 .map(|s| {
@@ -58,14 +59,35 @@ fn registry() -> serde_json::Value {
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
                     let (id, kind) = id_and_kind(*matrix, &d);
-                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "cells": cells })
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "oracle": d.oracle, "cells": cells })
                 })
                 .collect();
+            let rows = [kinds(*matrix), scenarios].concat();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "crashes": crashes(*matrix), "rows": rows })
         })
         .collect();
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
+}
+
+/// The derived kind rows of the type-fidelity matrix as the generator reads them; none for another matrix.
+fn kinds(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::TypeFidelity {
+        return Vec::new();
+    }
+    CommonKind::ALL
+        .into_iter()
+        .map(|k| {
+            let cells: Vec<serde_json::Value> = kind::engines(k)
+                .into_iter()
+                .map(|e| {
+                    let live = serde_json::json!({ "file": kind::FILE, "body": kind::BODY, "variant": format!("{e:?}"), "kind": format!("{k:?}") });
+                    serde_json::json!({ "column": e.label(), "test": kind::test(k, e), "wrapper": null, "live": live })
+                })
+                .collect();
+            serde_json::json!({ "id": kind::row_id(k), "what": kind::what(k), "axis": Axis::Source.kind(), "reads": k.label(), "oracle": "independent", "cells": cells })
+        })
+        .collect()
 }
 
 /// The derived crash rows of the resilience matrix as the generator reads them; none for another matrix.
@@ -173,7 +195,7 @@ fn the_scenario_matrices_are_the_generators_output() {
     let counts: serde_json::Value =
         serde_json::from_str(text.trim()).expect("the generator prints one JSON object");
     let listings: usize = Scenario::ALL.iter().map(|s| 1 + s.decl().also.len()).sum();
-    assert_eq!(counts["rows"], listings, "{counts}");
+    assert_eq!(counts["rows"], listings + CommonKind::ALL.len(), "{counts}");
     for matrix in Matrix::ALL {
         assert!(
             Scenario::ALL.iter().any(|s| s.decl().matrix == *matrix),
@@ -335,6 +357,7 @@ fn per_source_row(needs: &'static [Capability]) -> Decl {
         needs,
         gaps: &[],
         stands: &[],
+        oracle: None,
         body: Body::ExternalPerSource(ExternalPerSource {
             files: &["tests/live/chunking_stand.rs"],
             stem: "fixture_stem",
@@ -531,6 +554,7 @@ fn a_destination_body_takes_its_column_and_has_one_cell_per_destination_type() {
         needs: &[],
         gaps: &[],
         stands: &[],
+        oracle: None,
         body,
     };
     let per_column = row(Body::Destination(record_column));
@@ -575,6 +599,7 @@ fn a_source_body_takes_its_engine_and_has_one_cell_per_source_type() {
         needs: &[],
         gaps: &[],
         stands: &[],
+        oracle: None,
         body: Body::Source(record_engine),
     };
     let columns: Vec<_> = row.cells().iter().map(|c| c.column).collect();
