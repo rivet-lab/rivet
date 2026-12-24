@@ -2689,6 +2689,25 @@ seeds:
       oracle:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
 
+  - name: re-read-message-lowers-the-release-target
+    class: a PostgreSQL re-peek reads a logical message again and moves the release target back to it, so the slot and the checkpoint stop short of a transaction the run already read
+    history: "hosted gate 2026-12-24 (run 51552295968) red twice on `an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres`: a change, the barrier message of another run, then a transaction with no row; on main and on v0.34.0. No row lost or repeated, WAL retained until the next run"
+    scope: source
+    engines:
+      postgres:
+        switch: re-read-message-lowers-the-release-target
+        cells:
+          - an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres
+          - "lib:a_message_read_again_never_lowers_the_release_target"
+      mysql:
+        na: "one forward read of the binlog, never read twice in a run; the position saved is the last commit the sink flushed, so nothing can move it back"
+      mssql:
+        na: "the drained position is the open-time bound, taken only when it is past the cursor (drained_frontier); a run reads forward once"
+      mongo:
+        na: "one forward read of the change stream; the token saved is that of the last event the sink flushed"
+      oracle:
+        na: "the drained position is the frontier pinned at the open, taken only when it is past the cursor (frontier_is_due); nothing read later replaces it"
+
   - name: bounded-standby-refused-after-the-baseline
     class: the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline
     history: "known_red sweep 15 (standby twin): a bounded run on a PostgreSQL standby was refused after its slot, the snapshot baseline with `_SUCCESS` and a `cdc_snapshot` row were written; on main and on v0.31.0"
