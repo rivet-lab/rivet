@@ -103,7 +103,7 @@ impl ResolvedRunPlan {
             .filter(|name| !NOT_SHAPING.contains(name))
             .chain(SHAPING.iter().copied())
             .collect();
-        let found = crate::state::incarnation_of_tables(&self.found_tables)
+        let found = crate::state::picked_by_the_login(&self.found_tables)
             .map(|tables| ("source.url".to_string(), digest(Some(&Value::from(tables)))));
         RunShape::new(
             names
@@ -188,6 +188,7 @@ mod tests {
         assert_eq!(found_in(&[]), test_plan().run_shape());
         assert_eq!(found_in(&["mta.t"]), found_in(&["mta.t"]));
         assert_ne!(found_in(&["mta.t"]), found_in(&["mtb.t"]));
+        assert_eq!(found_in(&["=mta.t"]), test_plan().run_shape());
         assert!(found_in(&["mta.t"]).names().contains("source.url"));
     }
 

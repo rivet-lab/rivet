@@ -45,7 +45,11 @@ pub(crate) fn bound_to_schemas(
     let found_tables = tables
         .iter()
         .zip(schemas)
-        .filter_map(|(name, schema)| Some(format!("{}.{}", schema?, name.last()?.name)))
+        .filter_map(|(name, schema)| {
+            let (table, written) = name.split_last()?;
+            let written = written.last().map(|part| part.name.as_str());
+            Some(crate::state::found_table(&schema?, written, &table.name))
+        })
         .collect();
     Ok(Some(ResolvedRunPlan {
         found_tables,
@@ -325,9 +329,9 @@ mod tests {
     #[test]
     fn the_schemas_found_are_carried_by_the_plan() {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
-        let mut found = ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta", "ref"]));
+        let mut found = ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta", "S"]));
         let bound = bound_to_schemas(&plan, &mut found).unwrap().unwrap();
-        assert_eq!(bound.found_tables, ["mta.t", "ref.u"]);
+        assert_eq!(bound.found_tables, ["mta.t", "=S.u"]);
         assert_ne!(
             bound.progress_key().population,
             plan.progress_key().population

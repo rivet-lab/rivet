@@ -132,7 +132,7 @@ pub struct ResolvedRunPlan {
     /// The incarnation of the source collection the run reads, found before the progress claim.
     #[serde(skip)]
     pub collection_incarnation: Option<String>,
-    /// The query's tables as `schema.table`, each in the schema the server finds it in for the login the run reads as, found before the progress claim.
+    /// The query's tables, each as `state::found_table` records the schema the server finds it in for the login the run reads as, found before the progress claim.
     #[serde(skip)]
     pub found_tables: Vec<String>,
     pub strategy: ExtractionStrategy,

@@ -58,7 +58,18 @@ pub fn population_of(rows: String, incarnation: Option<&str>) -> String {
 /// What an incarnation starts with when it is the tables a query reads, each named with the schema it was found in.
 const FOUND: &str = "tables ";
 
-/// The incarnation of `tables`, each spelled `schema.table` and named once; `None` when none is known.
+/// What stands before a table whose schema the query itself writes, so no login picked it.
+const WRITTEN: char = '=';
+
+/// How a table of a query found in `schema` is recorded; `written` is the schema the query names it by.
+pub fn found_table(schema: &str, written: Option<&str>, table: &str) -> String {
+    match written.is_some_and(|w| w.eq_ignore_ascii_case(schema)) {
+        true => format!("{WRITTEN}{schema}.{table}"),
+        false => format!("{schema}.{table}"),
+    }
+}
+
+/// The incarnation of `tables`, each spelled as [`found_table`] does and named once; `None` when none is known.
 pub fn incarnation_of_tables(tables: &[String]) -> Option<String> {
     let mut seen: Vec<&str> = Vec::new();
     for table in tables {
@@ -69,22 +80,34 @@ pub fn incarnation_of_tables(tables: &[String]) -> Option<String> {
     (!seen.is_empty()).then(|| format!("{FOUND}{}", seen.join(", ")))
 }
 
-/// The schemas `table` was found in according to `found`, the text after [`FOUND`].
-fn schemas_of<'a>(found: &'a str, table: &str) -> Vec<&'a str> {
-    let named = found.split(", ").filter_map(|t| t.rsplit_once('.'));
-    named
-        .filter(|(_, name)| *name == table)
-        .map(|(schema, _)| schema)
-        .collect()
+/// The incarnation of those of `tables` whose schema the query does not write.
+pub fn picked_by_the_login(tables: &[String]) -> Option<String> {
+    let picked = tables.iter().filter(|t| !t.starts_with(WRITTEN));
+    incarnation_of_tables(&picked.cloned().collect::<Vec<_>>())
 }
 
-/// The schemas the tables two incarnations both name were found in then and are found in now, when those differ.
+/// The schemas a login picked for `table` according to `found`, the text after [`FOUND`]; when it picked none, the ones the query writes, and `true`.
+fn schemas_of<'a>(found: &'a str, table: &str) -> (Vec<&'a str>, bool) {
+    let named = found.split(", ").filter_map(|t| t.rsplit_once('.'));
+    let (written, picked): (Vec<&str>, Vec<&str>) = named
+        .filter(|(_, name)| *name == table)
+        .map(|(schema, _)| schema)
+        .partition(|schema| schema.starts_with(WRITTEN));
+    if !picked.is_empty() {
+        return (picked, false);
+    }
+    let bare = |s: &'a str| s.strip_prefix(WRITTEN).unwrap_or(s);
+    (written.into_iter().map(bare).collect(), true)
+}
+
+/// The schemas the tables two incarnations both name were found in then and are found in now, when those differ and the query did not write both.
 fn schemas_moved(was: &str, now: &str) -> Option<(String, String)> {
     let (was, now) = (was.strip_prefix(FOUND)?, now.strip_prefix(FOUND)?);
     let (mut then, mut since) = (Vec::new(), Vec::new());
     for (_, table) in was.split(", ").filter_map(|t| t.rsplit_once('.')) {
-        let (old, new) = (schemas_of(was, table), schemas_of(now, table));
-        if new.is_empty() || old == new {
+        let ((old, old_written), (new, new_written)) =
+            (schemas_of(was, table), schemas_of(now, table));
+        if new.is_empty() || old == new || (old_written && new_written) {
             continue;
         }
         for (all, some) in [(&mut then, old), (&mut since, new)] {
@@ -2882,6 +2905,14 @@ mod tests {
         assert_eq!(bound(&s), recorded);
     }
 
+    /// A schema is marked as written only when it is the one the query names, whatever its letter case.
+    #[test]
+    fn a_table_is_recorded_with_who_picked_its_schema() {
+        assert_eq!(found_table("mta", None, "t"), "mta.t");
+        assert_eq!(found_table("MTA", Some("mta"), "t"), "=MTA.t");
+        assert_eq!(found_table("ref", Some("mta"), "t"), "ref.t");
+    }
+
     /// Tables are compared one by one: a table only one of the two queries reads says nothing, the order they are read in says nothing, and only the schemas of the ones that moved are told.
     #[test]
     fn only_a_table_both_queries_read_can_have_moved() {
@@ -2903,6 +2934,12 @@ mod tests {
             ),
             ("mta.t, x.u", "mtb.t, y.u", Some("mta, x > mtb, y")),
             ("db.mta.t", "mta.t", Some("db.mta > mta")),
+            ("=mta.t", "=mtb.t", None),
+            ("=mta.t", "mta.t", None),
+            ("=mta.t", "mtb.t", Some("mta > mtb")),
+            ("mta.t", "=mtb.t", Some("mta > mtb")),
+            ("mta.t, =mta.t", "mta.t, =mtb.t", None),
+            ("mta.t, =mta.t", "mtb.t, =mta.t", Some("mta > mtb")),
         ] {
             assert_eq!(moved(was, now).as_deref(), want, "{was} / {now}");
         }
