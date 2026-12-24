@@ -250,7 +250,7 @@ fn render_table(report: &ExportTypeReport, target: Option<ExportTarget>) -> Stri
                 tgt_type,
                 status_label,
                 status_marker,
-                rest = fid_w - row.fidelity.label().len(),
+                rest = fid_w.saturating_sub(row.fidelity.label().len()),
             );
             if let Some(autoload) = &row.autoload_type {
                 ln!("  {:<col_w$}    autoload: {}", "", autoload);

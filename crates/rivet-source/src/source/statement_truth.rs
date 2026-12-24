@@ -79,7 +79,7 @@ impl Row {
             .step_by(2)
             .map(|i| {
                 self.sql
-                    .get(i..i + 2)
+                    .get(i..i.saturating_add(2))
                     .and_then(|pair| u8::from_str_radix(pair, 16).ok())
                     .unwrap_or_else(|| test_panic!("row {}: bad hex", self.id))
             })
@@ -262,10 +262,12 @@ pub(super) fn replay(corpus: &Corpus, read: impl Fn(&Row) -> Class) -> Tally {
     };
     for row in &corpus.rows {
         match Direction::of(row.owed(), read(row)) {
-            None => t.agree += 1,
+            None => t.agree = t.agree.saturating_add(1),
             Some(Direction::Missed) => t.missed.push(row.id.clone()),
             Some(Direction::Over) => {
-                t.over_unlogged += usize::from(row.src == "sent");
+                t.over_unlogged = t
+                    .over_unlogged
+                    .saturating_add(usize::from(row.src == "sent"));
                 t.over.push(row.id.clone());
             }
             Some(Direction::Wrong) => t.wrong.push(row.id.clone()),
@@ -313,15 +315,15 @@ pub(super) fn grade_ledger(corpus: &Corpus, t: &Tally, ledger: &[Known]) -> Resu
             {
                 Some(i) => {
                     if let Some(times) = used.get_mut(i) {
-                        *times += 1;
+                        *times = times.saturating_add(1);
                     }
                 }
                 None => {
                     let e = loose
                         .entry((direction, case))
                         .or_insert((0, 0, row.describe()));
-                    e.0 += 1;
-                    e.1 += usize::from(row.src == "event");
+                    e.0 = e.0.saturating_add(1);
+                    e.1 = e.1.saturating_add(usize::from(row.src == "event"));
                 }
             }
         }

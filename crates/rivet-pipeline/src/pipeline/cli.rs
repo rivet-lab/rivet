@@ -354,7 +354,7 @@ fn reset_family(
         children.iter().try_for_each(|n| claim(n, None).map(drop))?;
     }
     between();
-    let mut cleared = 0;
+    let mut cleared = 0usize;
     for batch in children.chunks(seeded!(
         "state-reset-holds-every-lease-at-once",
         children.len().max(1),
@@ -375,7 +375,7 @@ fn reset_family(
             Vec::new()
         };
         state.reset_all(batch, source)?;
-        cleared += batch.len();
+        cleared = cleared.saturating_add(batch.len());
     }
     state.reset(export, source)
 }

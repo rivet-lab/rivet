@@ -265,7 +265,7 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
         } else if by_days {
             let day = field.get(..10).unwrap_or(field);
             match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
-                Ok(d) => Key::Int((d - epoch).num_days()),
+                Ok(d) => Key::Int(d.signed_duration_since(epoch).num_days()),
                 Err(_) => return Ok(Keys::Unreadable(format!("a day key `{field}`"))),
             }
         } else if let Ok(v) = field.parse::<i64>() {

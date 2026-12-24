@@ -2,7 +2,12 @@
 
 #![cfg_attr(
     not(test),
-    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+    deny(
+        clippy::unreachable,
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
 )]
 
 pub mod facade;

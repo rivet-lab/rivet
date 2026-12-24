@@ -394,7 +394,7 @@ impl MongoSource {
         if n == 1 {
             return Ok(full_range());
         }
-        let sample_size = (n * 250).clamp(2000, 50_000);
+        let sample_size = n.saturating_mul(250).clamp(2000, 50_000);
         let coll = self
             .session
             .client()
@@ -422,7 +422,10 @@ impl MongoSource {
         }
         let mut bounds = vec![Bson::MinKey];
         for i in 1..n {
-            bounds.extend(ids.get(i * ids.len() / n).cloned());
+            bounds.extend(
+                ids.get(i.saturating_mul(ids.len()).checked_div(n).unwrap_or(0))
+                    .cloned(),
+            );
         }
         bounds.push(Bson::MaxKey);
         Ok(bounds
@@ -605,7 +608,7 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
     (0..s.len())
         .step_by(2)
         .map(|i| {
-            u8::from_str_radix(s.get(i..i + 2).unwrap_or_default(), 16).map_err(|e| {
+            u8::from_str_radix(s.get(i..i.saturating_add(2)).unwrap_or_default(), 16).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::STATE_CURSOR_INCOMPARABLE,
                     e.to_string(),
@@ -825,14 +828,14 @@ impl Source for MongoSource {
             while let Some(d) = cursor.try_next().await? {
                 let id = id_to_string(d.get("_id"));
                 let json = document_to_json(&d, canonical)?;
-                batch_bytes += id.len() + json.len();
+                batch_bytes = batch_bytes.saturating_add(id.len().saturating_add(json.len()));
                 ids.append_value(&id);
                 docs.append_value(&json);
                 if page_limit.is_some() {
                     max_id = d.get("_id").cloned();
                 }
-                in_batch += 1;
-                total += 1;
+                in_batch = in_batch.saturating_add(1);
+                total = total.saturating_add(1);
                 if in_batch >= batch_rows || batch_bytes >= batch_byte_cap {
                     flush(&schema, &mut ids, &mut docs, sink)?;
                     in_batch = 0;
@@ -911,7 +914,10 @@ impl Source for MongoSource {
 /// Pull the collection name out of the innermost `… FROM <ident>` of a SQL string.
 fn last_from_identifier(sql: &str) -> Option<&str> {
     const MARKER: &str = "from ";
-    let start = sql.to_ascii_lowercase().rfind(MARKER)? + MARKER.len();
+    let start = sql
+        .to_ascii_lowercase()
+        .rfind(MARKER)?
+        .saturating_add(MARKER.len());
     let ident = sql
         .get(start..)?
         .trim_start()

@@ -130,8 +130,8 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
             }
         }
         let (f, l, v) = check_order(&items);
-        parts += manifest.parts.len();
-        rows += items.len();
+        parts = parts.saturating_add(manifest.parts.len());
+        rows = rows.saturating_add(items.len());
         if first.is_none() {
             first = f;
         }

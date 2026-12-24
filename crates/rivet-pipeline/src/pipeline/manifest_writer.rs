@@ -271,7 +271,7 @@ pub(crate) fn record_committed_part_with_fingerprint(
         .iter()
         .map(|p| p.part_id)
         .max()
-        .map(|m| m + 1)
+        .map(|m| m.saturating_add(1))
         .unwrap_or(1);
     summary.manifest_parts.push(ManifestPart {
         part_id,

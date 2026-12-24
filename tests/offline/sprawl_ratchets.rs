@@ -144,7 +144,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/preflight/mod.rs::check#1", 186),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",
-        216,
+        213,
     ),
     (
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",

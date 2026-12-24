@@ -90,7 +90,7 @@ fn bc_year_text(
         return None;
     }
     let era = before_year_one_suffix(SqlEngine::try_from(source).ok()?)?;
-    let (y, m, d) = (1 - date.year(), date.month(), date.day());
+    let (y, m, d) = (1i32.saturating_sub(date.year()), date.month(), date.day());
     let clock = clock.map(|c| format!(" {c}")).unwrap_or_default();
     Some(format!("{y:04}-{m:02}-{d:02}{clock}{era}"))
 }
@@ -191,7 +191,7 @@ fn render_cursor_value(
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
             #[expect(clippy::as_conversions)]
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = micros.rem_euclid(1_000_000).saturating_mul(1_000) as u32;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
         }
@@ -212,8 +212,8 @@ fn render_cursor_value(
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
             #[expect(clippy::as_conversions)]
-            let date =
-                chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
+            let date = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?
+                .checked_add_signed(chrono::Duration::days(days as i64))?;
             Some(
                 seeded!(
                     "keyset-far-year-seek-literal",

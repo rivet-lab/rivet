@@ -9,7 +9,7 @@ const RESET_BATCH: usize = 100;
 
 /// `?from, ?from+1, ...` for `count` bound values.
 fn placeholders(from: usize, count: usize) -> String {
-    (from..from + count)
+    (from..from.saturating_add(count))
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(", ")

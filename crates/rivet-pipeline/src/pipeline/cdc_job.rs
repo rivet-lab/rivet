@@ -12,7 +12,7 @@ use crate::state::StateStore;
 
 /// The byte-rollover budget one export runs under.
 pub fn cdc_rollover_memory_bytes(mb: Option<usize>) -> Option<usize> {
-    mb.map(|mb| mb * 1024 * 1024)
+    mb.map(|mb| mb.saturating_mul(1024).saturating_mul(1024))
         .or(Some(DEFAULT_CDC_ROLLOVER_MEMORY_BYTES))
 }
 

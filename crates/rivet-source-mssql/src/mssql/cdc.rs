@@ -1078,8 +1078,10 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
 /// Microseconds since midnight, truncating sub-microsecond nanos.
 /// Nanoseconds since midnight: a `time(7)` keeps its 100ns tick, and the column's builder decides the unit.
 #[expect(clippy::as_conversions)]
-fn naive_time_to_nanos(t: NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000_000 + t.nanosecond() as i64
+pub(super) fn naive_time_to_nanos(t: NaiveTime) -> i64 {
+    (t.num_seconds_from_midnight() as i64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(t.nanosecond() as i64)
 }
 
 fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetValue> {

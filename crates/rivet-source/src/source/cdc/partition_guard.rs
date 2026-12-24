@@ -83,7 +83,7 @@ fn range_bucket(v: i64, unit: GuardUnit) -> i64 {
     } else if v >= end {
         i64::MAX
     } else {
-        (v - start).div_euclid(interval)
+        v.saturating_sub(start).div_euclid(interval)
     }
 }
 

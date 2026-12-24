@@ -229,8 +229,8 @@ fn write_leaf(
     buf.extend_from_slice(&0u32.to_le_bytes());
     let _ = write!(buf, "{}", fmt.value(row));
     #[expect(clippy::as_conversions)]
-    let len = (buf.len() - len_at - 4) as u32;
-    if let Some(slot) = buf.get_mut(len_at..len_at + 4) {
+    let len = buf.len().saturating_sub(len_at).saturating_sub(4) as u32;
+    if let Some(slot) = buf.get_mut(len_at..len_at.saturating_add(4)) {
         slot.copy_from_slice(&len.to_le_bytes());
     }
 }

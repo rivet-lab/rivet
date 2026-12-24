@@ -911,6 +911,13 @@ const MEMORY_CHUNK_MIN_ROWS: usize = 10_000;
 /// The rows per chunk `chunk_size_memory_mb` is clamped to, at the most.
 const MEMORY_CHUNK_MAX_ROWS: usize = 5_000_000;
 
+/// How many rows of `row_bytes` fit in `mb` megabytes, at least one.
+#[expect(clippy::as_conversions)]
+fn rows_of_memory(mb: u64, row_bytes: i64) -> i64 {
+    let budget = (mb as i64).saturating_mul(1024 * 1024);
+    budget.checked_div(row_bytes).unwrap_or(0).max(1)
+}
+
 fn chunked_strategy_from_introspection(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
@@ -928,8 +935,7 @@ fn chunked_strategy_from_introspection(
             );
             512
         });
-        #[expect(clippy::as_conversions)]
-        let computed = (mb as i64 * 1024 * 1024 / row_bytes).max(1);
+        let computed = rows_of_memory(mb, row_bytes);
         #[expect(clippy::as_conversions)]
         let clamped =
             computed.clamp(MEMORY_CHUNK_MIN_ROWS as i64, MEMORY_CHUNK_MAX_ROWS as i64) as usize;

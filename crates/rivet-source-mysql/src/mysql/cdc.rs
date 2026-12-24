@@ -1717,9 +1717,13 @@ fn table_name_at(toks: &[Tok<'_>], at: usize) -> Option<(Option<String>, String,
         quoted => quoted.identifier(),
     };
     let first = part(at)?;
-    match toks.get(at + 1) {
-        Some(Tok::Punct('.')) => Some((Some(first), part(at + 2)?, at + 3)),
-        _ => Some((None, first, at + 1)),
+    match toks.get(at.saturating_add(1)) {
+        Some(Tok::Punct('.')) => Some((
+            Some(first),
+            part(at.saturating_add(2))?,
+            at.saturating_add(3),
+        )),
+        _ => Some((None, first, at.saturating_add(1))),
     }
 }
 
@@ -1738,7 +1742,7 @@ pub(crate) fn truncate_target(
     if !word_is(&toks, 0, "truncate") {
         return None;
     }
-    let at = 1 + usize::from(word_is(&toks, 1, "table"));
+    let at = usize::from(word_is(&toks, 1, "table")).saturating_add(1);
     let (schema, table, end) = table_name_at(&toks, at)?;
     (end == toks.len()).then(|| qualified(schema, table, event_db))
 }
@@ -1789,27 +1793,30 @@ fn alter_table_name(
     event_db: &str,
 ) -> Option<((String, String), usize)> {
     let first = alter_name(tokens, at)?;
-    if tokens.get(at + 1) == Some(&AlterToken::Punct('.')) {
-        Some(((first, alter_name(tokens, at + 2)?), at + 3))
+    if tokens.get(at.saturating_add(1)) == Some(&AlterToken::Punct('.')) {
+        Some((
+            (first, alter_name(tokens, at.saturating_add(2))?),
+            at.saturating_add(3),
+        ))
     } else {
-        Some(((event_db.to_string(), first), at + 1))
+        Some(((event_db.to_string(), first), at.saturating_add(1)))
     }
 }
 
 /// The table `ALTER [IGNORE] TABLE name` alters and the index of its first specification.
 fn alter_header(tokens: &[AlterToken], event_db: &str) -> Option<((String, String), usize)> {
-    let mut at = 0;
+    let mut at = 0usize;
     if !alter_word(tokens, at, "alter") {
         return None;
     }
-    at += 1;
+    at = at.saturating_add(1);
     if alter_word(tokens, at, "ignore") {
-        at += 1;
+        at = at.saturating_add(1);
     }
     if !alter_word(tokens, at, "table") {
         return None;
     }
-    alter_table_name(tokens, at + 1, event_db)
+    alter_table_name(tokens, at.saturating_add(1), event_db)
 }
 
 /// The index at which each comma-separated specification of an `ALTER TABLE` starts, from `at` on.
@@ -1818,9 +1825,9 @@ fn alter_spec_starts(tokens: &[AlterToken], at: usize) -> Vec<usize> {
     for (i, tok) in tokens.iter().enumerate().skip(at) {
         #[expect(clippy::wildcard_enum_match_arm)]
         match tok {
-            AlterToken::Punct('(') => depth += 1,
+            AlterToken::Punct('(') => depth = depth.saturating_add(1),
             AlterToken::Punct(')') => depth = depth.saturating_sub(1),
-            AlterToken::Punct(',') if depth == 0 => starts.push(i + 1),
+            AlterToken::Punct(',') if depth == 0 => starts.push(i.saturating_add(1)),
             _ => {}
         }
     }
@@ -1845,11 +1852,22 @@ pub(crate) fn column_rename_target(
     alter_spec_starts(&tokens, at)
         .into_iter()
         .any(|start| {
-            if alter_word(&tokens, start, "rename") && alter_word(&tokens, start + 1, "column") {
+            if alter_word(&tokens, start, "rename")
+                && alter_word(&tokens, start.saturating_add(1), "column")
+            {
                 true
             } else if alter_word(&tokens, start, "change") {
-                let from = start + 1 + usize::from(alter_word(&tokens, start + 1, "column"));
-                match (alter_name(&tokens, from), alter_name(&tokens, from + 1)) {
+                let from = start
+                    .saturating_add(1)
+                    .saturating_add(usize::from(alter_word(
+                        &tokens,
+                        start.saturating_add(1),
+                        "column",
+                    )));
+                match (
+                    alter_name(&tokens, from),
+                    alter_name(&tokens, from.saturating_add(1)),
+                ) {
                     (Some(old), Some(new)) => !old.eq_ignore_ascii_case(&new),
                     _ => false,
                 }
@@ -1879,7 +1897,8 @@ pub(crate) fn renamed_tables(
                 out.push(None);
                 break;
             }
-            let Some((to, next)) = alter_table_name(&tokens, next + 1, event_db) else {
+            let Some((to, next)) = alter_table_name(&tokens, next.saturating_add(1), event_db)
+            else {
                 out.push(None);
                 break;
             };
@@ -1887,7 +1906,7 @@ pub(crate) fn renamed_tables(
             if tokens.get(next) != Some(&AlterToken::Punct(',')) {
                 break;
             }
-            at = next + 1;
+            at = next.saturating_add(1);
         }
         return Some(out);
     }
@@ -1897,9 +1916,9 @@ pub(crate) fn renamed_tables(
         if !alter_word(&tokens, start, "rename") {
             continue;
         }
-        let mut from = start + 1;
+        let mut from = start.saturating_add(1);
         if alter_word(&tokens, from, "to") || alter_word(&tokens, from, "as") {
-            from += 1;
+            from = from.saturating_add(1);
         } else if ["column", "index", "key"]
             .iter()
             .any(|k| alter_word(&tokens, from, k))
@@ -2203,7 +2222,9 @@ pub(crate) fn drop_table_targets(
     if !(word_is(&toks, 0, "drop") && word_is(&toks, 1, "table")) {
         return None;
     }
-    let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
+    let at = usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"))
+        .saturating_mul(2)
+        .saturating_add(2);
     Some(
         toks.get(at..)
             .unwrap_or_default()
@@ -2234,7 +2255,9 @@ pub(crate) fn drop_database_target(sql: &str, mode: SqlMode) -> Option<Option<St
     {
         return None;
     }
-    let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
+    let at = usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"))
+        .saturating_mul(2)
+        .saturating_add(2);
     Some(match table_name_at(&toks, at) {
         Some((None, name, end)) if end == toks.len() => Some(name),
         _ => None,
@@ -2251,16 +2274,16 @@ pub(crate) fn partition_rows_targets(
     let (table, at) = alter_header(&tokens, event_db)?;
     let mut out = Vec::new();
     for start in alter_spec_starts(&tokens, at) {
-        if !alter_word(&tokens, start + 1, "partition") {
+        if !alter_word(&tokens, start.saturating_add(1), "partition") {
             continue;
         }
         if alter_word(&tokens, start, "truncate") || alter_word(&tokens, start, "drop") {
             out.push(Some(table.clone()));
         } else if alter_word(&tokens, start, "exchange") {
             out.push(Some(table.clone()));
-            let other = (alter_word(&tokens, start + 3, "with")
-                && alter_word(&tokens, start + 4, "table"))
-            .then(|| alter_table_name(&tokens, start + 5, event_db))
+            let other = (alter_word(&tokens, start.saturating_add(3), "with")
+                && alter_word(&tokens, start.saturating_add(4), "table"))
+            .then(|| alter_table_name(&tokens, start.saturating_add(5), event_db))
             .flatten();
             out.push(other.map(|(t, _)| t));
         }
@@ -2363,13 +2386,14 @@ pub(crate) fn statement_dml_target(
         "load" => return Some(None),
         _ => return None,
     };
-    let at = 1 + toks
+    let at = toks
         .iter()
         .skip(1)
         .take_while(
             |t| matches!(t, Tok::Word(w) if skip.contains(&w.to_ascii_lowercase().as_str())),
         )
-        .count();
+        .count()
+        .saturating_add(1);
     if at >= toks.len() {
         return None;
     }

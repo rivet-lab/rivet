@@ -123,7 +123,7 @@ impl SourceTuning {
     pub fn max_value_bytes(&self) -> Option<usize> {
         self.max_value_mb
             .filter(|&mb| mb > 0)
-            .map(|mb| mb * 1024 * 1024)
+            .map(|mb| mb.saturating_mul(1024).saturating_mul(1024))
     }
 
     /// Build tuning with the legacy `Balanced` fallback.

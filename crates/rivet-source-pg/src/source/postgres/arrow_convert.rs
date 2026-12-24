@@ -693,7 +693,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
         #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch valid");
         #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32)
+        Some(d.signed_duration_since(epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         if *self.column_type(col)? == Type::TIMESTAMPTZ {
@@ -813,7 +813,9 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
 /// Microseconds since midnight, truncating sub-microsecond nanos.
 #[expect(clippy::as_conversions)]
 fn naive_time_to_micros(t: chrono::NaiveTime) -> i64 {
-    t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1_000
+    (t.num_seconds_from_midnight() as i64)
+        .saturating_mul(1_000_000)
+        .saturating_add(t.nanosecond() as i64 / 1_000)
 }
 
 fn build_array(
@@ -871,7 +873,7 @@ fn build_array(
         DataType::Decimal128(p, s) => pg_numeric_to_decimal128(*p, *s, col_idx, rows),
         DataType::Decimal256(p, s) => pg_numeric_to_decimal256(*p, *s, col_idx, rows),
         DataType::Binary => {
-            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len() * 64);
+            let mut b = BinaryBuilder::with_capacity(rows.len(), rows.len().saturating_mul(64));
             for row in rows {
                 match pg_cell::<Vec<u8>>(row, col_idx, "bytes")? {
                     Some(v) => {
@@ -895,7 +897,7 @@ fn build_array(
                         let epoch =
                             chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
                         #[expect(clippy::as_conversions)]
-                        b.append_value((d - epoch).num_days() as i32);
+                        b.append_value(d.signed_duration_since(epoch).num_days() as i32);
                     }
                     None => b.append_null(),
                 }
@@ -975,7 +977,7 @@ fn build_pg_text_array(
     column: &str,
     max_value_bytes: Option<usize>,
 ) -> Result<Arc<dyn Array>> {
-    let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 32);
+    let mut b = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(32));
     match *pg_type {
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => {
             for row in rows {
@@ -1250,7 +1252,7 @@ fn build_pg_list_array(
                 b,
                 d => {
                     let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                    b.append_value((d - epoch).num_days() as i32)
+                    b.append_value(d.signed_duration_since(epoch).num_days() as i32)
                 }
             )
         }

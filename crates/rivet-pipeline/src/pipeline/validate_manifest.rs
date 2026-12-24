@@ -699,13 +699,13 @@ fn verify_unredacted(
         for check in &rec.per_part {
             match &check.presence {
                 PartPresence::Present { md5_verified } => {
-                    out.parts_verified += 1;
+                    out.parts_verified = out.parts_verified.saturating_add(1);
                     if *md5_verified {
-                        out.parts_md5_verified += 1;
+                        out.parts_md5_verified = out.parts_md5_verified.saturating_add(1);
                     }
                 }
                 PartPresence::SizeMismatch { expected, actual } => {
-                    out.parts_failed += 1;
+                    out.parts_failed = out.parts_failed.saturating_add(1);
                     out.failures.push(Failure::PartSizeMismatch {
                         part_id: check.part_id,
                         path: check.path.clone(),
@@ -714,14 +714,14 @@ fn verify_unredacted(
                     });
                 }
                 PartPresence::Missing => {
-                    out.parts_failed += 1;
+                    out.parts_failed = out.parts_failed.saturating_add(1);
                     out.failures.push(Failure::PartMissing {
                         part_id: check.part_id,
                         path: check.path.clone(),
                     });
                 }
                 PartPresence::ChecksumMismatch { expected, actual } => {
-                    out.parts_failed += 1;
+                    out.parts_failed = out.parts_failed.saturating_add(1);
                     out.failures.push(Failure::PartChecksumMismatch {
                         part_id: check.part_id,
                         path: check.path.clone(),

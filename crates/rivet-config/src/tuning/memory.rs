@@ -8,7 +8,7 @@ pub fn estimate_row_bytes(schema: &SchemaRef) -> usize {
     let mut total: usize = 0;
     #[expect(clippy::wildcard_enum_match_arm)]
     for field in schema.fields() {
-        total += match field.data_type() {
+        total = total.saturating_add(match field.data_type() {
             DataType::Boolean | DataType::Int8 | DataType::UInt8 => 1,
             DataType::Int16 | DataType::UInt16 => 2,
             DataType::Int32 | DataType::UInt32 | DataType::Float32 | DataType::Date32 => 4,
@@ -24,17 +24,22 @@ pub fn estimate_row_bytes(schema: &SchemaRef) -> usize {
                 STRING_ESTIMATE
             }
             _ => 64,
-        };
-        total += 1;
+        });
+        total = total.saturating_add(1);
     }
     total.max(1)
 }
 
+/// How many rows of `row_bytes` fit in `mb` megabytes; none for a row of no bytes.
+pub(crate) fn rows_within(mb: usize, row_bytes: usize) -> usize {
+    mb.saturating_mul(1024 * 1024)
+        .checked_div(row_bytes)
+        .unwrap_or(0)
+}
+
 /// Compute batch_size from a memory target in MB and estimated row size, clamped to 1_000..=150_000 rows.
 pub(crate) fn compute_batch_size_from_memory(memory_mb: usize, schema: &SchemaRef) -> usize {
-    let row_bytes = estimate_row_bytes(schema);
-    let target = memory_mb * 1024 * 1024 / row_bytes;
-    target.clamp(1_000, 150_000)
+    rows_within(memory_mb, estimate_row_bytes(schema)).clamp(1_000, 150_000)
 }
 
 /// Default RSS budget (MB) shared by the scaffold's `parallel:` sizing and the UNSAFE/DEGRADED verdict of `preflight::check`.
@@ -50,14 +55,17 @@ pub fn per_worker_rss_mb(avg_row_bytes: i64) -> u64 {
     const CEIL_MB: u64 = 2 * DEFAULT_BATCH_TARGET_MB as u64;
     #[expect(clippy::as_conversions)]
     let b = avg_row_bytes.max(0) as u64;
-    (FLOOR_MB + b * 87 / 4096).clamp(FLOOR_MB, CEIL_MB)
+    FLOOR_MB
+        .saturating_add(b.saturating_mul(87) / 4096)
+        .clamp(FLOOR_MB, CEIL_MB)
 }
 
 /// Predicted peak process RSS (MB) for a chunked export: `16 + parallel * per_worker_rss_mb(width)`.
 #[expect(clippy::as_conversions)]
 pub fn estimate_peak_rss_mb(parallel: usize, avg_row_bytes: i64) -> u64 {
     const PROCESS_BASE_MB: u64 = 16;
-    PROCESS_BASE_MB + parallel as u64 * per_worker_rss_mb(avg_row_bytes)
+    PROCESS_BASE_MB
+        .saturating_add((parallel as u64).saturating_mul(per_worker_rss_mb(avg_row_bytes)))
 }
 
 #[cfg(test)]

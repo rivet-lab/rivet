@@ -169,8 +169,8 @@ impl Knob {
     pub fn key_span(min: i64, max: i64) -> u128 {
         seeded!(
             "key-span-read-in-i64",
-            (max - min).max(0) as u128 + 1,
-            (i128::from(max) - i128::from(min)).max(0) as u128 + 1
+            (max.wrapping_sub(min).max(0) as u128).saturating_add(1),
+            (i128::from(max).saturating_sub(i128::from(min)).max(0) as u128).saturating_add(1)
         )
     }
 
@@ -194,9 +194,8 @@ impl Knob {
     }
 
     /// The distance `min` to `max`, from 1 up to `i64::MAX`, for a sparsity estimate.
-    #[expect(clippy::as_conversions)]
     pub fn range_span(min: i64, max: i64) -> i64 {
-        (i128::from(max) - i128::from(min)).clamp(1, i128::from(i64::MAX)) as i64
+        max.saturating_sub(min).max(1)
     }
 
     /// How many windows of `chunk_size` keys cover `range_span`, 0 for a zero size.

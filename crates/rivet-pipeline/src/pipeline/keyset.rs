@@ -146,7 +146,10 @@ fn sampler_scalar(
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
 #[expect(clippy::as_conversions)]
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
-    total * i as i64 / parts as i64
+    i128::from(total)
+        .saturating_mul(i as i128)
+        .checked_div(parts as i128)
+        .unwrap_or(0) as i64
 }
 
 /// N−1 ROW-percentile boundaries of the keyset key: the key values at row offsets `total*i/N`, by one count and N−1 offset reads.
@@ -247,7 +250,7 @@ impl Span {
     /// Estimated rows in the range: its density times its key width.
     #[expect(clippy::as_conversions)]
     fn rows(&self) -> f64 {
-        self.density * (self.end - self.start).max(1) as f64
+        self.density * self.end.saturating_sub(self.start).max(1) as f64
     }
 }
 
@@ -260,7 +263,9 @@ fn refine_span(
     span: Span,
     out: &mut Vec<Span>,
 ) -> Result<()> {
-    let mid = span.start + (span.end - span.start) / 2;
+    let mid = span
+        .start
+        .saturating_add(span.end.saturating_sub(span.start) / 2);
     #[expect(clippy::as_conversions)]
     if mid <= span.start || span.rows() < PROBE_ROWS as f64 {
         out.push(span);
@@ -420,7 +425,7 @@ fn read_key_boundaries(
             log::info!(
                 "export '{}': parallel keyset path: seek+recut ({rounds} round(s), {} range(s))",
                 plan.export_name,
-                bounds.len() + 1
+                bounds.len().saturating_add(1)
             );
             Ok(bounds)
         }
@@ -526,17 +531,18 @@ fn probe_density(
     let landed = probe_at(src, plan, key, fence, (start, end), PROBE_ROWS)?;
     Ok(match landed.and_then(|v| key.1.ord(&v)) {
         #[expect(clippy::as_conversions)]
-        Some(at) => PROBE_ROWS as f64 / (at - start).max(1) as f64,
+        Some(at) => PROBE_ROWS as f64 / at.saturating_sub(start).max(1) as f64,
         #[expect(clippy::as_conversions)]
         None => {
-            window_rows(src, plan, key, fence, (start, end))? as f64 / (end - start).max(1) as f64
+            window_rows(src, plan, key, fence, (start, end))? as f64
+                / end.saturating_sub(start).max(1) as f64
         }
     })
 }
 
 /// The integer key ranges (start, end] that the cuts make, the first starting just below `lo`, densities unset.
 fn spans_from(lo: i128, hi: i128, cuts: &[i128]) -> Vec<Span> {
-    std::iter::once(lo - 1)
+    std::iter::once(lo.saturating_sub(1))
         .chain(cuts.iter().copied())
         .zip(cuts.iter().copied().chain(std::iter::once(hi)))
         .map(|(start, end)| Span {
@@ -558,7 +564,9 @@ fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
         for s in spans {
             if next <= seen + s.rows() {
                 #[expect(clippy::as_conversions)]
-                let at = s.start + ((next - seen) / s.density).round() as i128;
+                let at = s
+                    .start
+                    .saturating_add(((next - seen) / s.density).round() as i128);
                 if at > s.start && at < s.end && cuts.last().is_none_or(|c| *c < at) {
                     cuts.push(at);
                 }
@@ -649,7 +657,7 @@ fn snap_cuts(
         let mut edge = false;
         if b > c
             && let Some(p) = prior_key(src, plan, key, fence, prev, c)?
-            && c - p < b - c
+            && c.saturating_sub(p) < b.saturating_sub(c)
         {
             (b, edge) = (p, true);
         }
@@ -679,13 +687,13 @@ fn balance_by_density(
     if cuts.len() != bounds.len() || cuts.is_empty() {
         return Ok((bounds, Recut::Even));
     }
-    let m = cuts.len() + 1;
+    let m = cuts.len().saturating_add(1);
     let render = |cuts: &[i128]| -> Vec<String> { cuts.iter().map(|c| key.1.show(*c)).collect() };
     let mut spans = spans_from(lo, hi, &cuts);
     let points = m.min(PROBE_POINTS);
     let mut sampled = Vec::with_capacity(points);
     for j in 0..points {
-        let Some(s) = spans.get(j * m / points) else {
+        let Some(s) = spans.get(j.saturating_mul(m).checked_div(points).unwrap_or(0)) else {
             continue;
         };
         sampled.push(probe_density(src, plan, key, fence, s.start, s.end)?);
@@ -697,9 +705,9 @@ fn balance_by_density(
         return Ok((bounds, Recut::Even));
     }
     let mut known = (points == m).then_some(sampled);
-    let mut rounds = 0;
+    let mut rounds = 0usize;
     let mut best: Option<(f64, Vec<i128>, usize)> = None;
-    let mut worse = 0;
+    let mut worse = 0usize;
     loop {
         match known.take() {
             Some(densities) => spans
@@ -739,7 +747,7 @@ fn balance_by_density(
             best = Some((ratio, cuts.clone(), rounds));
             worse = 0;
         } else {
-            worse += 1;
+            worse = worse.saturating_add(1);
         }
         if worse == seeded!("keyset-recut-quits-early", 2, 3) || rounds == RECUT_ROUNDS {
             #[expect(clippy::unwrap_used)]
@@ -751,7 +759,7 @@ fn balance_by_density(
             plan,
             key,
             fence,
-            lo - 1,
+            lo.saturating_sub(1),
             hi,
             &equal_row_cuts(&spans, m),
         )?;
@@ -759,7 +767,7 @@ fn balance_by_density(
             return Ok((render(&cuts), Recut::Unbalanced { rounds, ratio }));
         }
         cuts = next;
-        rounds += 1;
+        rounds = rounds.saturating_add(1);
     }
 }
 
@@ -847,7 +855,9 @@ fn sample_parallel_ranges(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<(usize, Option<String>, Option<String>, bool)>> {
-    let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
+    let ranges = parallel
+        .saturating_mul(RANGES_PER_WORKER)
+        .clamp(parallel, MAX_RANGES.max(parallel));
     let bounds = sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?;
     Ok(partition_ranges(&bounds, floor, ceil))
 }
@@ -859,7 +869,7 @@ fn partition_ranges(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Vec<(usize, Option<String>, Option<String>, bool)> {
-    let mut ranges = Vec::with_capacity(bounds.len() + 1);
+    let mut ranges = Vec::with_capacity(bounds.len().saturating_add(1));
     let mut prev: Option<String> = floor.map(str::to_string);
     for (i, b) in bounds.iter().enumerate() {
         ranges.push((i, prev.clone(), Some(b.clone()), false));
@@ -1273,7 +1283,7 @@ pub(crate) fn run_keyset_parallel(
                         pages,
                         &format!("export '{}'", plan_r.export_name),
                     )?;
-                    pages += 1;
+                    pages = pages.saturating_add(1);
                     match next {
                         Some(n) => cursor = Some(n),
                         None => break,
@@ -1625,7 +1635,7 @@ pub(crate) fn run_keyset(
                 summary.cursor_high = l;
             }
         })?;
-        pages += 1;
+        pages = pages.saturating_add(1);
         match next.filter(|_| seeded!("keyset-export-stops-after-first-page", pages < 1, true)) {
             Some(v) => last = Some(v),
             None => {

@@ -116,7 +116,10 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
             let wall = parse_datetime(wall).ok_or_else(bad)?;
             let secs = parse_offset(offset).ok_or_else(bad)?;
-            RivetValue::DateTime(wall - chrono::Duration::seconds(secs))
+            RivetValue::DateTime(
+                wall.checked_sub_signed(chrono::Duration::seconds(secs))
+                    .ok_or_else(bad)?,
+            )
         }
         ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
         ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
@@ -137,7 +140,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
     }
     (0..text.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .map(|i| u8::from_str_radix(text.get(i..i.saturating_add(2))?, 16).ok())
         .collect()
 }
 
@@ -160,7 +163,7 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
     }
     let digits = format!("{int}{frac}");
     #[expect(clippy::as_conversions)]
-    let point = int.len() as i64 + exp;
+    let point = (int.len() as i64).saturating_add(exp);
     #[expect(clippy::as_conversions)]
     let (whole, fraction) = if point <= 0 {
         (
@@ -169,7 +172,10 @@ pub(crate) fn canonical_number(text: &str) -> Option<String> {
         )
     } else if point as usize >= digits.len() {
         (
-            format!("{digits}{}", "0".repeat(point as usize - digits.len())),
+            format!(
+                "{digits}{}",
+                "0".repeat((point as usize).saturating_sub(digits.len()))
+            ),
             String::new(),
         )
     } else {
@@ -211,7 +217,9 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
         .parse()
         .ok()?;
     let dt = if bc {
-        dt.with_year(super::arrow_convert::chrono_year(-dt.year()))?
+        dt.with_year(super::arrow_convert::chrono_year(
+            dt.year().saturating_neg(),
+        ))?
     } else {
         dt
     };
@@ -221,11 +229,18 @@ pub(crate) fn parse_datetime(text: &str) -> Option<NaiveDateTime> {
 /// `+HH:MM` / `-HH:MM` as seconds east of UTC.
 fn parse_offset(text: &str) -> Option<i64> {
     let (sign, rest) = match text.strip_prefix('-') {
-        Some(rest) => (-1, rest),
+        Some(rest) => (-1i64, rest),
         None => (1, text.strip_prefix('+')?),
     };
     let (h, m) = rest.split_once(':')?;
-    Some(sign * (h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60))
+    Some(
+        sign.saturating_mul(
+            h.parse::<i64>()
+                .ok()?
+                .saturating_mul(3600)
+                .saturating_add(m.parse::<i64>().ok()?.saturating_mul(60)),
+        ),
+    )
 }
 
 /// The database a checkpoint belongs to; the container fields are empty on a non-CDB.
@@ -415,11 +430,11 @@ pub(crate) fn plan_logs(
             )));
         }
         for [older, newer] in files.array_windows() {
-            if newer.sequence != older.sequence + 1 {
+            if newer.sequence != older.sequence.saturating_add(1) {
                 return Err(log_gap(format!(
                     "oracle cdc: redo sequence {} of thread {thread} is missing (have {} then {}) — \
                      the changes it held are LOST to this stream. Restore the archived log, or: {}",
-                    older.sequence + 1,
+                    older.sequence.saturating_add(1),
                     older.sequence,
                     newer.sequence,
                     crate::source::cdc::checkpoint_identity::RECOVER
@@ -454,7 +469,12 @@ pub(crate) fn names_a_log_set_change(rendered: &str) -> bool {
     !rendered.contains("oracle cdc:")
         && rendered
             .match_indices("ORA-")
-            .filter_map(|(i, _)| rendered.get(i + 4..i + 9)?.parse().ok())
+            .filter_map(|(i, _)| {
+                rendered
+                    .get(i.saturating_add(4)..i.saturating_add(9))?
+                    .parse()
+                    .ok()
+            })
             .any(log_set_changed)
 }
 
@@ -514,7 +534,7 @@ pub(crate) fn spend_remine(spent: &mut u32, e: anyhow::Error) -> Result<std::tim
     let Some(wait) = remine_backoff(&e, *spent) else {
         return Err(log_set_changed_error(e));
     };
-    *spent += 1;
+    *spent = spent.saturating_add(1);
     log::warn!(target: "rivet::source::oracle::cdc",
         "oracle cdc: re-planning the redo logs in {wait:?} (attempt {spent} of \
          {REMINE_ATTEMPTS}) after: {e:#}"
@@ -1068,16 +1088,15 @@ const FIXED_COLUMNS: [&str; 10] = [
 
 /// Select-list index of column `j`'s `COLUMN_PRESENT` bits.
 fn presence_slot(j: usize) -> usize {
-    FIXED_COLUMNS.len() + 3 * j
+    FIXED_COLUMNS.len().saturating_add(j.saturating_mul(3))
 }
 
 /// Select-list index of column `j`'s mined value from `side`.
 fn value_slot(j: usize, side: Side) -> usize {
-    presence_slot(j)
-        + match side {
-            Side::Redo => 1,
-            Side::Undo => 2,
-        }
+    presence_slot(j).saturating_add(match side {
+        Side::Redo => 1,
+        Side::Undo => 2,
+    })
 }
 
 /// The contents query's select list: the fixed columns, then three slots per column.
@@ -1675,7 +1694,7 @@ pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
     let mut held = None;
     for (xid, seq) in rows {
         if held.replace(xid).is_some_and(|before| before != xid) {
-            run += 1;
+            run = run.saturating_add(1);
         }
         keys.push((run, *seq));
     }

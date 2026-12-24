@@ -93,11 +93,13 @@ impl TargetFailTally {
                 && report.has_target_fail()
             {
                 self.any_fatal = true;
-                self.columns += report
-                    .columns
-                    .iter()
-                    .filter(|c| c.target_status == Some(TargetStatus::Fail))
-                    .count();
+                self.columns = self.columns.saturating_add(
+                    report
+                        .columns
+                        .iter()
+                        .filter(|c| c.target_status == Some(TargetStatus::Fail))
+                        .count(),
+                );
                 self.label.get_or_insert(t.label());
             }
         }
@@ -448,7 +450,7 @@ fn warn_unbuilt_report(
         return Err(err);
     }
     log::warn!("type report for '{name}' failed: {err:#}");
-    *failed += 1;
+    *failed = failed.saturating_add(1);
     write_unbuilt_diagnostic(&mut std::io::stdout(), by_export, name)
 }
 

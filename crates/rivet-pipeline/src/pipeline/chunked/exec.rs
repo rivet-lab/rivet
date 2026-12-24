@@ -33,17 +33,17 @@ fn wait_until_memory_fits(chunk_index: i64, fits: impl Fn() -> bool, pause: impl
         return 0;
     }
     log::warn!("memory threshold exceeded, waiting before chunk {chunk_index}");
-    let mut pauses = 0;
+    let mut pauses = 0usize;
     while !fits() {
         pause();
-        pauses += 1;
+        pauses = pauses.saturating_add(1);
     }
     pauses
 }
 
 /// Count one more finished chunk and return how many have finished, this one included.
 fn count_done(completed: &AtomicUsize) -> usize {
-    completed.fetch_add(1, Ordering::Relaxed) + 1
+    completed.fetch_add(1, Ordering::Relaxed).saturating_add(1)
 }
 
 pub(crate) fn run_chunked_sequential(
@@ -85,7 +85,7 @@ pub(crate) fn run_chunked_sequential(
         log::info!(
             "export '{}': chunk {}/{} ({}..{})",
             plan.export_name,
-            chunk_index + 1,
+            chunk_index.saturating_add(1),
             chunks.len(),
             start,
             end
@@ -111,11 +111,11 @@ pub(crate) fn run_chunked_sequential(
             (&pb.handle(), &streamed_rows),
             Fingerprint::Summary(summary),
         )?;
-        pb.inc(summary.total_rows + sealed.rows());
+        pb.inc(summary.total_rows.saturating_add(sealed.rows()));
         log::info!(
             "export '{}': chunk {} -- {} rows",
             plan.export_name,
-            chunk_index + 1,
+            chunk_index.saturating_add(1),
             sealed.rows()
         );
         sealed.commit_inline(plan, summary, state, chunk_index)?;

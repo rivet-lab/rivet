@@ -182,14 +182,16 @@ pub fn run_validate_command(
             verdict_fails_exit(&r.verification) && !r.verification.has_verified_wrong_failure()
         })
         .count();
+    let could_not_verify = hard_failures
+        .len()
+        .saturating_add(could_not_verify_verdicts);
     if verified_wrong > 0 {
         return Err(crate::error::DataIntegrityError::new(format!(
             "rivet validate: {} export(s) failed verification",
-            hard_failures.len() + verified_wrong + could_not_verify_verdicts
+            could_not_verify.saturating_add(verified_wrong)
         ))
         .into());
     }
-    let could_not_verify = hard_failures.len() + could_not_verify_verdicts;
     if could_not_verify > 0 {
         crate::rivet_bail!(
             crate::error::codes::VALIDATE_UNVERIFIED,

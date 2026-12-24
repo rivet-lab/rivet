@@ -294,13 +294,13 @@ fn copy_table(
         for (i, c) in columns.iter().enumerate() {
             batch.push(text_of(row.get_ref(i)?, &c.cast, table, &c.name)?);
         }
-        if batch.len() == BATCH * columns.len() {
-            copied += insert(tx, table, &list, &columns, &batch)?;
+        if batch.len() == BATCH.saturating_mul(columns.len()) {
+            copied = copied.saturating_add(insert(tx, table, &list, &columns, &batch)?);
             batch.clear();
         }
     }
     if !batch.is_empty() {
-        copied += insert(tx, table, &list, &columns, &batch)?;
+        copied = copied.saturating_add(insert(tx, table, &list, &columns, &batch)?);
     }
     let landed: i64 = tx
         .query_one(&format!("SELECT COUNT(*) FROM \"{table}\""), &[])
@@ -387,13 +387,16 @@ fn insert(
     values: &[Option<String>],
 ) -> Result<u64> {
     let width = columns.len();
-    let rows = values.len() / width;
+    let rows = values.len().checked_div(width).unwrap_or(0);
     let tuples = (0..rows)
         .map(|r| {
             let cells = columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| format!("${}::text::{}", r * width + i + 1, c.cast))
+                .map(|(i, c)| {
+                    let at = r.saturating_mul(width).saturating_add(i).saturating_add(1);
+                    format!("${at}::text::{}", c.cast)
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("({cells})")

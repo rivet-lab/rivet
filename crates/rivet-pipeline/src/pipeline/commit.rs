@@ -19,11 +19,11 @@ pub(in crate::pipeline) fn adopt_part(
     if summary.manifest_parts.iter().any(|p| p.path == part.path) {
         return false;
     }
-    summary.total_rows += part.rows;
-    summary.bytes_written += part.size_bytes;
-    summary.files_produced += 1;
-    summary.files_committed += 1;
-    summary.files_adopted += 1;
+    summary.total_rows = summary.total_rows.saturating_add(part.rows);
+    summary.bytes_written = summary.bytes_written.saturating_add(part.size_bytes);
+    summary.files_produced = summary.files_produced.saturating_add(1);
+    summary.files_committed = summary.files_committed.saturating_add(1);
+    summary.files_adopted = summary.files_adopted.saturating_add(1);
     summary.manifest_parts.push(part);
     true
 }
@@ -146,8 +146,10 @@ pub(in crate::pipeline) fn compute_coverage(
     let mut foreign_parts = 0usize;
     for p in parts {
         match integrity.part_units.get(&p.part_id) {
-            None => foreign_parts += 1,
-            Some(unit) if !integrity.covered_units.contains(unit) => uncovered_parts += 1,
+            None => foreign_parts = foreign_parts.saturating_add(1),
+            Some(unit) if !integrity.covered_units.contains(unit) => {
+                uncovered_parts = uncovered_parts.saturating_add(1)
+            }
             Some(_) => {}
         }
     }
@@ -390,10 +392,10 @@ pub(crate) fn record_part(
     );
     let deduped = recorded.deduped;
     if !deduped {
-        summary.total_rows += part.rows;
-        summary.bytes_written += part.bytes;
-        summary.files_produced += 1;
-        summary.files_committed += 1;
+        summary.total_rows = summary.total_rows.saturating_add(part.rows);
+        summary.bytes_written = summary.bytes_written.saturating_add(part.bytes);
+        summary.files_produced = summary.files_produced.saturating_add(1);
+        summary.files_committed = summary.files_committed.saturating_add(1);
     }
     summary.ledger.note_part(recorded.part_id, unit);
 

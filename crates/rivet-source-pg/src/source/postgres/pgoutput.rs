@@ -128,7 +128,7 @@ impl<'a> Reader<'a> {
                 "pgoutput: unterminated string at offset {start}"
             );
         };
-        self.i += text.len() + 1;
+        self.i = self.i.saturating_add(text.len().saturating_add(1));
         Ok(String::from_utf8_lossy(text).into_owned())
     }
     fn tuple(&mut self) -> Result<Vec<Cell>> {
@@ -548,7 +548,11 @@ impl Assembler {
         match msg {
             Message::Begin { final_lsn, .. } => {
                 self.poisoned = None;
-                let open = self.tx.head().len() + self.tx.spilled_rows().unwrap_or(0);
+                let open = self
+                    .tx
+                    .head()
+                    .len()
+                    .saturating_add(self.tx.spilled_rows().unwrap_or(0));
                 if open != 0 {
                     crate::rivet_bail!(
                         crate::error::codes::INTERNAL_SOURCE_INVARIANT,

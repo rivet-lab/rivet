@@ -53,7 +53,7 @@ pub(crate) fn parse_sas_expiry_status(token: &str, now: DateTime<Utc>) -> SasExp
                 if expires_at <= now {
                     return SasExpiryStatus::Expired { expires_at };
                 }
-                let remaining = expires_at - now;
+                let remaining = expires_at.signed_duration_since(now);
                 if remaining <= SAS_NEAR_EXPIRY_THRESHOLD {
                     return SasExpiryStatus::NearExpiry {
                         expires_at,

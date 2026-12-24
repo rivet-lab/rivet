@@ -240,7 +240,7 @@ fn parse_work_mem(raw: &str) -> Option<i64> {
             split = i;
             break;
         }
-        split = i + ch.len_utf8();
+        split = i.saturating_add(ch.len_utf8());
     }
     if split == 0 {
         return None;
@@ -288,7 +288,9 @@ fn pg_sample_checkpoints_req(client: &mut Client) -> Option<i64> {
 
 /// Probe `pg_class` and `pg_index` for the stats chunked-mode planning needs.
 fn avg_row_bytes(row_estimate: i64, rel_size_bytes: i64) -> Option<i64> {
-    (row_estimate > 0).then(|| rel_size_bytes / row_estimate)
+    rel_size_bytes
+        .checked_div(row_estimate)
+        .filter(|_| row_estimate > 0)
 }
 
 /// The delivered type of every column of `query`, read from the server's description of the statement.
@@ -365,7 +367,7 @@ fn nullable_through_views(
         client,
         sql.trim_end().trim_end_matches(';'),
         &name,
-        depth + 1,
+        depth.saturating_add(1),
     )
 }
 
@@ -555,7 +557,7 @@ fn pg_run_export(
         }
 
         let row_count = rows.len();
-        total_rows += row_count;
+        total_rows = total_rows.saturating_add(row_count);
 
         #[expect(clippy::expect_used)]
         let s = schema.as_ref().expect("schema set on first iteration");
@@ -744,7 +746,7 @@ impl super::Source for PostgresSource {
             "pg_deadlocks",
             crate::source::PG_TEMP_BYTES_KEY,
         ];
-        let mut out = Vec::with_capacity(names.len() + 3);
+        let mut out = Vec::with_capacity(names.len().saturating_add(3));
         for (i, name) in names.iter().enumerate() {
             if let Ok(v) = row.try_get::<_, i64>(i) {
                 out.push(((*name).to_string(), v));

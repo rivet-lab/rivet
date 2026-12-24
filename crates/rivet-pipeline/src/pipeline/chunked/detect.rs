@@ -155,9 +155,13 @@ fn log_chunk_boundaries_list(export_name: &str, chunks: &[(i64, i64)]) {
         log::info!(
             "export '{}':   ... {} windows omitted ...",
             export_name,
-            chunks.len() - HEAD - TAIL
+            chunks.len().saturating_sub(HEAD + TAIL)
         );
-        for (i, (a, b)) in chunks.iter().enumerate().skip(chunks.len() - TAIL) {
+        for (i, (a, b)) in chunks
+            .iter()
+            .enumerate()
+            .skip(chunks.len().saturating_sub(TAIL))
+        {
             log::info!("export '{}':   [{:>5}] {} .. {}", export_name, i, a, b);
         }
     }
@@ -242,7 +246,7 @@ fn sparse_chunk_action(
                 return None;
             }
             #[expect(clippy::as_conversions)]
-            let avg = (rows as usize) / chunk_count.max(1);
+            let avg = (rows as usize).checked_div(chunk_count.max(1)).unwrap_or(0);
             Some(SparseAction::Bail(format!(
                 "refusing to run a sparse range plan — {chunk_count} chunk windows for \
                  ~{rows} rows (~{avg} rows/window vs chunk_size {cs}). `chunk_size` divides \
@@ -316,9 +320,9 @@ pub(crate) fn detect_and_generate_chunks(
 
         #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-        let min_days = (min_date - epoch).num_days();
-        let max_days = (max_date - epoch).num_days();
-        let total_days = (max_days - min_days).max(0);
+        let min_days = min_date.signed_duration_since(epoch).num_days();
+        let max_days = max_date.signed_duration_since(epoch).num_days();
+        let total_days = max_days.saturating_sub(min_days).max(0);
         #[expect(clippy::as_conversions)]
         let chunks = generate_chunks(min_days, max_days, days_per_chunk as i64);
         log::info!(

@@ -100,7 +100,7 @@ pub(super) fn of(tme: &TableMapEvent<'_>, names: &[String]) -> Option<Arc<[WireL
                 (&enums, &mut next_enum)
             };
             let labels = list.as_ref().and_then(|l| l.get(*n)).cloned();
-            *n += 1;
+            *n = n.saturating_add(1);
             EnumSetColumn {
                 name: names.get(i).cloned().unwrap_or_default(),
                 charset: charsets.get(k).copied().flatten(),

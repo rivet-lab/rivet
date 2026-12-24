@@ -655,14 +655,14 @@ mod bigquery {
             BqType::Numeric
         } else if p <= BIGNUMERIC_MAX_P
             && s <= BIGNUMERIC_MAX_S
-            && i16::from(p) - i16::from(s) <= BIGNUMERIC_MAX_INT_DIGITS
+            && i16::from(p).saturating_sub(i16::from(s)) <= BIGNUMERIC_MAX_INT_DIGITS
         {
             BqType::BigNumeric
         } else {
             return Resolved::fail(format!(
                 "decimal({p},{s}) exceeds BigQuery BIGNUMERIC limits (max 76,38, and at most \
                  38 integer digits; this has {})",
-                i16::from(p) - i16::from(s)
+                i16::from(p).saturating_sub(i16::from(s))
             ));
         };
         Resolved::ok(native)
@@ -1011,7 +1011,8 @@ mod clickhouse {
             RivetType::Float64 => Resolved::ok(ChType::Float64),
             RivetType::Decimal { precision, scale } => {
                 if *scale < 0 {
-                    let width = u16::from(*precision) + u16::from(scale.unsigned_abs());
+                    let width =
+                        u16::from(*precision).saturating_add(u16::from(scale.unsigned_abs()));
                     if width > 76 {
                         Resolved::fail(format!(
                             "decimal({precision},{scale}) needs Decimal({width}, 0) to hold its \

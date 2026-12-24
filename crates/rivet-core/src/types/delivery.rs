@@ -76,13 +76,17 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
     let digits = unscaled.unsigned_abs().to_string();
     if scale <= 0 {
         #[expect(clippy::as_conversions)]
-        let zeros = if unscaled == 0 { 0 } else { -scale as usize };
+        let zeros = if unscaled == 0 {
+            0
+        } else {
+            scale.unsigned_abs() as usize
+        };
         return format!("{sign}{digits}{}", "0".repeat(zeros));
     }
     #[expect(clippy::as_conversions)]
     let scale = scale as usize;
-    let padded = format!("{digits:0>width$}", width = scale + 1);
-    let (int, frac) = padded.split_at(padded.len() - scale);
+    let padded = format!("{digits:0>width$}", width = scale.saturating_add(1));
+    let (int, frac) = padded.split_at(padded.len().saturating_sub(scale));
     format!("{sign}{int}.{frac}")
 }
 
@@ -126,7 +130,7 @@ pub fn iso8601_duration(months: i32, days: i32, micros: i64) -> String {
 pub fn oracle_timestamp_text(dt: NaiveDateTime) -> String {
     let y = dt.year();
     oracle_fields_text(
-        if y <= 0 { y - 1 } else { y },
+        if y <= 0 { y.saturating_sub(1) } else { y },
         [dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second()],
         dt.nanosecond(),
     )
@@ -135,7 +139,7 @@ pub fn oracle_timestamp_text(dt: NaiveDateTime) -> String {
 /// Oracle's `SYYYY-MM-DD"T"HH24:MI:SS.FF` text of plain fields: signed year (no year 0), six fraction digits, nine when finer than a microsecond.
 pub fn oracle_fields_text(year: i32, [mo, d, h, mi, s]: [u32; 5], ns: u32) -> String {
     let year = if year < 0 {
-        format!("-{:04}", -year)
+        format!("-{:04}", year.unsigned_abs())
     } else {
         format!("{year:04}")
     };
@@ -161,12 +165,12 @@ pub fn iso_timestamp_nanos(dt: NaiveDateTime, zoned: bool) -> String {
     let y = dt.year();
     let year = match y {
         0..=9999 => format!("{y:04}"),
-        i32::MIN..=-1 => format!("-{:04}", -y),
+        i32::MIN..=-1 => format!("-{:04}", y.unsigned_abs()),
         _ => format!("+{y}"),
     };
-    let (sec, nanos) = match dt.nanosecond() {
-        n if n >= 1_000_000_000 => (dt.second() + 1, n - 1_000_000_000),
-        n => (dt.second(), n),
+    let (sec, nanos) = match dt.nanosecond().checked_sub(1_000_000_000) {
+        Some(leap) => (dt.second().saturating_add(1), leap),
+        None => (dt.second(), dt.nanosecond()),
     };
     format!(
         "{year}-{:02}-{:02}T{:02}:{:02}:{sec:02}.{nanos:09}{}",

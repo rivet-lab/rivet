@@ -14,7 +14,7 @@ use crate::state::StateStore;
 
 /// The N half-open key windows `(lo, hi]` that partition the whole key span, given `n - 1` interior boundary values (ascending).
 fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
-    let mut out = Vec::with_capacity(bounds.len() + 1);
+    let mut out = Vec::with_capacity(bounds.len().saturating_add(1));
     let mut prev: Option<String> = None;
     for b in bounds {
         out.push((prev.clone(), Some(b.clone())));
@@ -324,7 +324,7 @@ fn reconstruct_units_from_manifests(
         if let Some(l) = &w.lo
             && seeded!("split-reconstruct-underflows-at-unit-zero", true, ord > 0)
         {
-            bmap.insert(ord - 1, l.clone());
+            bmap.insert(ord.saturating_sub(1), l.clone());
         }
     }
     let key = key?;
@@ -348,15 +348,15 @@ fn reconstruct_units_from_manifests(
         }
     }
     let boundaries: Vec<String> = boundaries.into_iter().flatten().collect();
-    debug_assert_eq!(boundaries.len(), max_pos + 1);
+    debug_assert_eq!(boundaries.len(), max_pos.saturating_add(1));
 
     let mut units = synthesize(giant, &key, &boundaries);
     for (i, unit) in units.iter_mut().enumerate() {
-        if (i > 0 && filled.contains(&(i - 1))) || filled.contains(&i) {
+        if (i > 0 && filled.contains(&i.saturating_sub(1))) || filled.contains(&i) {
             unit.chunk_checkpoint = false;
         }
     }
-    if !manifested.contains(&(max_pos + 1))
+    if !manifested.contains(&max_pos.saturating_add(1))
         && let Some(tail) = units.last_mut()
     {
         tail.chunk_checkpoint = false;

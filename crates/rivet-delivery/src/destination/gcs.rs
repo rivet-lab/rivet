@@ -148,7 +148,7 @@ impl GcsStore {
     /// `len` bytes of the object at the bucket-relative `path`, from offset `start`.
     pub fn read_range(&self, path: &str, start: u64, len: u64) -> Result<Vec<u8>> {
         let opts = opendal::options::ReadOptions {
-            range: (start..start + len).into(),
+            range: (start..start.saturating_add(len)).into(),
             ..Default::default()
         };
         Ok(self.op.read_options(path, opts)?.to_vec())

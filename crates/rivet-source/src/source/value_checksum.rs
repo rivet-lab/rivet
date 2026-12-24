@@ -90,7 +90,7 @@ pub enum ListElem {
 
 /// Canonical byte encoding of ONE list cell.
 pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(elems.len() * 8);
+    let mut out = Vec::with_capacity(elems.len().saturating_mul(8));
     let mut put = |tag: u8, bytes: &[u8]| {
         out.push(tag);
         #[expect(clippy::as_conversions)]

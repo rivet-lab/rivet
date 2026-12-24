@@ -107,7 +107,7 @@ fn number_kind(precision: u8, scale: i8) -> CommonKind {
 fn number_decimal(precision: u8, scale: i8) -> RivetType {
     if scale.is_negative() {
         RivetType::Decimal {
-            precision: precision + scale.unsigned_abs(),
+            precision: precision.saturating_add(scale.unsigned_abs()),
             scale: 0,
         }
     } else {
@@ -294,10 +294,8 @@ fn interval_ds_iso(
              exact text."
         );
     }
-    let us = i64::from(hours) * 3_600_000_000
-        + i64::from(minutes) * 60_000_000
-        + i64::from(seconds) * 1_000_000
-        + i64::from(nanos) / 1_000;
+    let clock = [hours, minutes, seconds].map(i64::from);
+    let us = crate::types::time_micros(false, 0, clock, i64::from(nanos) / 1_000);
     Ok(crate::source::interval_iso::pg_interval_to_iso8601(
         0, days, us,
     ))
@@ -316,7 +314,7 @@ fn interval_ym_iso(years: i32, months: i32) -> String {
 /// Oracle's signed year as chrono's proleptic one: Oracle has no year 0, so -1 (1 BC) is chrono 0.
 pub(super) fn chrono_year(oracle: i32) -> i32 {
     if oracle.is_negative() {
-        oracle + 1
+        oracle.saturating_add(1)
     } else {
         oracle
     }
@@ -555,7 +553,7 @@ fn timestamp_iso_column(
     name: &str,
     (zoned, ltz): (bool, bool),
 ) -> Result<ArrayRef> {
-    let mut b = StringBuilder::with_capacity(rows.len(), rows.len() * 32);
+    let mut b = StringBuilder::with_capacity(rows.len(), rows.len().saturating_mul(32));
     for r in rows {
         match timestamp_cell(r, idx, name, ltz)? {
             Some(t) => b.append_value(timestamp_iso_nanos(&t, zoned)?),

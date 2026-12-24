@@ -41,7 +41,9 @@ struct Part {
 
 /// The partitions a file or batch writes: its span's buckets, one more for the NULL partition, and never more than its rows.
 fn budgeted(key: &PartitionKey, span: Span, rows: i64, has_nulls: bool) -> i64 {
-    (partitions_touched(key, span) + i64::from(has_nulls)).min(rows)
+    partitions_touched(key, span)
+        .saturating_add(i64::from(has_nulls))
+        .min(rows)
 }
 
 /// Refuse a load one of whose files alone spans more partitions than one BigQuery job may write.
@@ -173,7 +175,7 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         );
     }
     let guess = size.min(guess.max(tail_len));
-    let end = store.read_range(key, size - guess, guess)?;
+    let end = store.read_range(key, size.saturating_sub(guess), guess)?;
     let tail: [u8; FOOTER_SIZE] = end
         .get(end.len().saturating_sub(FOOTER_SIZE)..)
         .unwrap_or_default()
@@ -181,16 +183,19 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         .context("the Parquet footer tail is not 8 bytes")?;
     #[expect(clippy::as_conversions)]
     let len = FooterTail::try_new(&tail)?.metadata_length() as u64;
-    if size < tail_len + len {
+    let Some(start) = size
+        .checked_sub(tail_len)
+        .and_then(|left| left.checked_sub(len))
+    else {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
             "{key} declares a {len}-byte footer but is {size} bytes long"
         );
-    }
+    };
     if let Some(metadata) = metadata_in(&end, len) {
         return Ok(ParquetMetaDataReader::decode_metadata(metadata)?);
     }
-    let bytes = store.read_range(key, size - tail_len - len, len)?;
+    let bytes = store.read_range(key, start, len)?;
     Ok(ParquetMetaDataReader::decode_metadata(&bytes)?)
 }
 
@@ -350,7 +355,7 @@ fn merge(a: Span, b: Span) -> Span {
 /// A stored value as Unix seconds.
 fn to_seconds(v: i64, unit: Unit) -> i64 {
     match unit {
-        Unit::Days => v * 86_400,
+        Unit::Days => v.saturating_mul(86_400),
         Unit::Millis => v.div_euclid(1_000),
         Unit::Micros => v.div_euclid(1_000_000),
         Unit::Nanos => v.div_euclid(1_000_000_000),
@@ -372,28 +377,33 @@ fn partitions_touched(key: &PartitionKey, span: Span) -> i64 {
             interval,
             ..
         } => {
-            let bucket = |v: i64| (v - start).div_euclid(*interval);
+            let bucket = |v: i64| v.saturating_sub(*start).div_euclid(*interval);
             let inside = |v: i64| v >= *start && v < *end;
-            let (lo, hi) = (span.lo.max(*start), span.hi.min(end - 1));
+            let (lo, hi) = (span.lo.max(*start), span.hi.min(end.saturating_sub(1)));
             let within = if lo <= hi {
-                bucket(hi) - bucket(lo) + 1
+                inclusive(bucket(lo), bucket(hi))
             } else {
                 0
             };
             let outside = i64::from(!inside(span.lo) || !inside(span.hi));
-            within + outside
+            within.saturating_add(outside)
         }
     }
+}
+
+/// How many whole numbers `lo..=hi` holds.
+fn inclusive(lo: i64, hi: i64) -> i64 {
+    hi.saturating_sub(lo).saturating_add(1)
 }
 
 /// The time partitions between two Unix seconds, inclusive.
 fn buckets_between(granularity: Granularity, lo: i64, hi: i64) -> i64 {
     let (lo, hi) = (lo.min(hi), lo.max(hi));
     match granularity {
-        Granularity::Hour => hi.div_euclid(3_600) - lo.div_euclid(3_600) + 1,
-        Granularity::Day => hi.div_euclid(86_400) - lo.div_euclid(86_400) + 1,
-        Granularity::Month => months_since_epoch(hi) - months_since_epoch(lo) + 1,
-        Granularity::Year => i64::from(year_of(hi)) - i64::from(year_of(lo)) + 1,
+        Granularity::Hour => inclusive(lo.div_euclid(3_600), hi.div_euclid(3_600)),
+        Granularity::Day => inclusive(lo.div_euclid(86_400), hi.div_euclid(86_400)),
+        Granularity::Month => inclusive(months_since_epoch(lo), months_since_epoch(hi)),
+        Granularity::Year => inclusive(year_of(lo).into(), year_of(hi).into()),
     }
 }
 
@@ -402,8 +412,11 @@ fn year_of(secs: i64) -> i32 {
 }
 
 fn months_since_epoch(secs: i64) -> i64 {
-    DateTime::from_timestamp(secs, 0)
-        .map_or(0, |t| i64::from(t.year()) * 12 + i64::from(t.month0()))
+    DateTime::from_timestamp(secs, 0).map_or(0, |t| {
+        i64::from(t.year())
+            .saturating_mul(12)
+            .saturating_add(i64::from(t.month0()))
+    })
 }
 
 /// `2026-09-01 10:00` for a time value, the plain number for a range one.

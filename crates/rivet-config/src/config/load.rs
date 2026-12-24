@@ -773,10 +773,14 @@ impl RawPartition {
                 ));
             }
             let (span, interval) = (
-                i128::from(r.end) - i128::from(r.start),
+                i128::from(r.end).saturating_sub(i128::from(r.start)),
                 i128::from(r.interval),
             );
-            let buckets = (span + interval - 1) / interval;
+            let buckets = span
+                .saturating_add(interval)
+                .saturating_sub(1)
+                .checked_div(interval)
+                .unwrap_or(i128::MAX);
             if buckets > i128::from(MAX_TABLE_PARTITIONS) {
                 return Err(format!(
                     "`range` makes {buckets} partitions; BigQuery allows {MAX_TABLE_PARTITIONS} \

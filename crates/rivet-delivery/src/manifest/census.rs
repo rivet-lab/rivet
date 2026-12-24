@@ -254,7 +254,7 @@ pub fn ensure_single_generation(selected: &[&CensusRun<'_>]) -> Result<()> {
     if split.is_empty() {
         return Ok(());
     }
-    let plain = selected.len() - split.len();
+    let plain = selected.len().saturating_sub(split.len());
     #[expect(clippy::unwrap_used)]
     let bottoms = split
         .iter()

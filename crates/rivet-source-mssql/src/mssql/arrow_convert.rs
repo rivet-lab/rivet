@@ -74,6 +74,12 @@ fn utf8_is_rendered(ct: ColumnType) -> bool {
         )
 }
 
+/// Nanoseconds since midnight of a legacy DATETIME's 1/300-second ticks, at the millisecond the server prints.
+fn datetime_nanos(ticks: u32) -> u64 {
+    let millis = u64::from(ticks).saturating_mul(10).saturating_add(1) / 3;
+    millis.saturating_mul(1_000_000)
+}
+
 /// A cell rendered as text (date and time with a space, exact decimals, lowercase hex bytes); `None` for SQL NULL.
 pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
     const DAYS_TO_1900: i64 = 693_595;
@@ -86,7 +92,7 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
         format!(".{all:.0$}", usize::from(digits.min(9)))
     };
     let date = |days_from_ce: i64| {
-        NaiveDate::from_num_days_from_ce_opt(i32::try_from(days_from_ce + 1).ok()?)
+        NaiveDate::from_num_days_from_ce_opt(i32::try_from(days_from_ce.saturating_add(1)).ok()?)
             .map(|d| d.format("%Y-%m-%d").to_string())
     };
     let clock = |nanos_of_day: u64, digits: u8| {
@@ -99,7 +105,10 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
             frac(nanos_of_day % 1_000_000_000, digits)
         )
     };
-    let nanos = |t: tiberius::time::Time| t.increments() * 10u64.pow(9 - u32::from(t.scale()));
+    let nanos = |t: tiberius::time::Time| {
+        let ticks = 10u64.pow(9u32.saturating_sub(u32::from(t.scale())));
+        t.increments().saturating_mul(ticks)
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     Some(match c {
         ColumnData::String(Some(s)) => s.to_string(),
@@ -125,9 +134,10 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
         ColumnData::DateTimeOffset(Some(dto)) => {
             let dt = dto.datetime2();
             let off = i64::from(dto.offset());
-            let local = i128::from(dt.date().days()) * NANOS_PER_DAY
-                + i128::from(nanos(dt.time()))
-                + i128::from(off) * 60_000_000_000;
+            let local = i128::from(dt.date().days())
+                .saturating_mul(NANOS_PER_DAY)
+                .saturating_add(i128::from(nanos(dt.time())))
+                .saturating_add(i128::from(off).saturating_mul(60_000_000_000));
             format!(
                 "{} {} {}{:02}:{:02}",
                 date(i64::try_from(local.div_euclid(NANOS_PER_DAY)).ok()?)?,
@@ -139,16 +149,16 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
         }
         ColumnData::DateTime(Some(dt)) => format!(
             "{} {}",
-            date(DAYS_TO_1900 + i64::from(dt.days()))?,
-            clock(
-                (u64::from(dt.seconds_fragments()) * 10 + 1) / 3 * 1_000_000,
-                3
-            )
+            date(DAYS_TO_1900.saturating_add(i64::from(dt.days())))?,
+            clock(datetime_nanos(dt.seconds_fragments()), 3)
         ),
         ColumnData::SmallDateTime(Some(dt)) => format!(
             "{} {}",
-            date(DAYS_TO_1900 + i64::from(dt.days()))?,
-            clock(u64::from(dt.seconds_fragments()) * 60_000_000_000, 0)
+            date(DAYS_TO_1900.saturating_add(i64::from(dt.days())))?,
+            clock(
+                u64::from(dt.seconds_fragments()).saturating_mul(60_000_000_000),
+                0
+            )
         ),
         _ => return None,
     })
@@ -163,12 +173,8 @@ pub(super) fn numeric_to_decimal_string(value: i128, scale: u8) -> String {
     }
     let neg = value < 0;
     let digits = value.unsigned_abs().to_string();
-    let digits = if digits.len() <= scale {
-        format!("{}{}", "0".repeat(scale + 1 - digits.len()), digits)
-    } else {
-        digits
-    };
-    let (int_part, frac) = digits.split_at(digits.len() - scale);
+    let digits = format!("{digits:0>width$}", width = scale.saturating_add(1));
+    let (int_part, frac) = digits.split_at(digits.len().saturating_sub(scale));
     format!("{}{}.{}", if neg { "-" } else { "" }, int_part, frac)
 }
 
@@ -625,8 +631,13 @@ fn naive_micros(dt: NaiveDateTime, legacy_datetime: bool) -> i64 {
 /// A legacy DATETIME value moved to its nearest microsecond — the one reading batch and CDC both give it.
 pub(super) fn nearest_micro(dt: NaiveDateTime) -> NaiveDateTime {
     let sub = i64::from(dt.nanosecond() % 1_000);
-    let shift = if sub >= 500 { 1_000 - sub } else { -sub };
-    dt + chrono::TimeDelta::nanoseconds(shift)
+    let shift = if sub >= 500 {
+        1_000i64.saturating_sub(sub)
+    } else {
+        sub.saturating_neg()
+    };
+    dt.checked_add_signed(chrono::TimeDelta::nanoseconds(shift))
+        .unwrap_or(dt)
 }
 
 fn cell(row: &Row, idx: usize) -> Option<&ColumnData<'static>> {
@@ -639,6 +650,13 @@ fn decimal_scale_from_rows(idx: usize, rows: &[Row]) -> Option<u8> {
         Some(ColumnData::Numeric(Some(n))) => Some(n.scale()),
         _ => None,
     })
+}
+
+/// `d` as days since the Unix epoch.
+#[expect(clippy::as_conversions, clippy::unwrap_used)]
+fn epoch_day(d: NaiveDate) -> i32 {
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+    (d.signed_duration_since(epoch).num_days() as i32).saturating_add(UNIX_EPOCH_DAY)
 }
 
 /// The wire type of column `idx`, read from the first of `rows`.
@@ -843,12 +861,7 @@ fn build_array(
             let mut b = Date32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.try_get::<NaiveDate, _>(idx) {
-                    #[expect(clippy::as_conversions)]
-                    #[expect(clippy::unwrap_used)]
-                    Ok(Some(d)) => b.append_value(
-                        (d - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
-                            + UNIX_EPOCH_DAY,
-                    ),
+                    Ok(Some(d)) => b.append_value(epoch_day(d)),
                     Ok(None) => b.append_null(),
                     Err(e) => {
                         return Err(cell_mismatch(
@@ -932,18 +945,16 @@ fn build_time64(
     column: &str,
     declared: Option<&RivetType>,
 ) -> Result<ArrayRef> {
-    let per_second: i64 = if matches!(unit, TimeUnit::Nanosecond) {
-        1_000_000_000
-    } else {
-        1_000_000
-    };
-    let divisor = 1_000_000_000 / per_second;
+    let nanos = matches!(unit, TimeUnit::Nanosecond);
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         values.push(match row.try_get::<chrono::NaiveTime, _>(idx) {
-            #[expect(clippy::as_conversions)]
             Ok(t) => t.map(|t| {
-                t.num_seconds_from_midnight() as i64 * per_second + t.nanosecond() as i64 / divisor
+                if nanos {
+                    super::cdc::naive_time_to_nanos(t)
+                } else {
+                    super::cdc::naive_time_to_nanos(t) / 1_000
+                }
             }),
             Err(e) => {
                 return Err(cell_mismatch(
@@ -1070,7 +1081,7 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
         Ordering::Equal => Ok(value),
         Ordering::Greater => {
             #[expect(clippy::as_conversions)]
-            let factor = 10i128.pow((to_scale - from_scale) as u32);
+            let factor = 10i128.pow(to_scale.abs_diff(from_scale) as u32);
             value.checked_mul(factor).ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -1083,8 +1094,9 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
         }
         Ordering::Less => {
             #[expect(clippy::as_conversions)]
-            let factor = 10i128.pow((from_scale - to_scale) as u32);
-            if value % factor != 0 {
+            let factor = 10i128.pow(from_scale.abs_diff(to_scale) as u32);
+            let (Some(rescaled), Some(0)) = (value.checked_div(factor), value.checked_rem(factor))
+            else {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                     "mssql decimal rescale is lossy: unscaled value {value} at scale \
@@ -1095,8 +1107,8 @@ fn rescale_i128(value: i128, from_scale: u8, to_scale: u8) -> Result<i128> {
                      scale with a column override, e.g. \
                      columns: <name>: decimal(38,{from_scale})"
                 );
-            }
-            Ok(value / factor)
+            };
+            Ok(rescaled)
         }
     }
 }
@@ -1211,10 +1223,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
         let r = self.rows.get(row)?;
         let d = r.try_get::<NaiveDate, _>(col).ok().flatten()?;
-        #[expect(clippy::unwrap_used)]
-        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32 + UNIX_EPOCH_DAY)
+        Some(epoch_day(d))
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let legacy = matches!(
@@ -1252,15 +1261,12 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
-        #[expect(clippy::as_conversions)]
         self.rows
             .get(row)?
             .try_get::<chrono::NaiveTime, _>(col)
             .ok()
             .flatten()
-            .map(|t| {
-                t.num_seconds_from_midnight() as i64 * 1_000_000 + t.nanosecond() as i64 / 1000
-            })
+            .map(|t| super::cdc::naive_time_to_nanos(t) / 1_000)
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
         match cell(self.rows.get(row)?, col) {

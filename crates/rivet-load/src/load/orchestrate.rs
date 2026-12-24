@@ -463,7 +463,7 @@ pub fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyho
         .join("; ");
     Some(primary.context(format!(
         "{} load(s) failed; representative error follows (also: {others})",
-        failures.len() + 1
+        failures.len().saturating_add(1)
     )))
 }
 
@@ -1317,7 +1317,10 @@ pub fn cdc_work(report: &load::CdcLoadReport) -> Work {
     ) {
         Some(base) => Work {
             buffer: (report.rows_appended > 0).then(|| report.changes_table.clone()),
-            ..Work::loaded(base.rows_loaded + report.rows_appended, &base.target_table)
+            ..Work::loaded(
+                base.rows_loaded.saturating_add(report.rows_appended),
+                &base.target_table,
+            )
         },
         None => Work::loaded(report.rows_appended, &report.changes_table),
     }
@@ -2104,7 +2107,7 @@ pub fn load_incremental_job(
                     load::run_load_incremental(append, cursor, rebuild_changelog)?
                 };
                 eprintln!("{}", cdc_done_line(&integrity, &r));
-                rows += r.rows_appended;
+                rows = rows.saturating_add(r.rows_appended);
                 report = Some(IncrementalReport::Changelog(r));
             }
             let report = report.ok_or_else(|| {

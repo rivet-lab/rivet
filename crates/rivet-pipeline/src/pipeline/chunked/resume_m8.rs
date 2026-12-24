@@ -89,7 +89,7 @@ pub(crate) fn prune_superseded_attempts(
             summary.export_name,
             p.path
         );
-        summary.total_rows -= p.rows;
+        summary.total_rows = summary.total_rows.saturating_sub(p.rows);
         summary.bytes_written = summary.bytes_written.saturating_sub(p.size_bytes);
         summary.files_produced = summary.files_produced.saturating_sub(1);
         summary.files_committed = summary.files_committed.saturating_sub(1);
@@ -209,7 +209,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
                 continue;
             }
         }
-        next_id += 1;
+        next_id = next_id.saturating_add(1);
         #[expect(clippy::as_conversions)]
         let (rows, bytes) = (f.row_count, f.bytes.max(0) as u64);
         let adopted = super::super::commit::adopt_part(
@@ -225,7 +225,7 @@ pub(crate) fn rehydrate_manifest_parts_probed(
             },
         );
         if adopted {
-            rehydrated += 1;
+            rehydrated = rehydrated.saturating_add(1);
         }
     }
     if rehydrated > 0 {
@@ -386,14 +386,14 @@ pub(crate) fn apply_m8_resume_decisions(
                 quarantine_move(&*dest, path, run_id, &plan.export_name, &mut stats);
             }
             ResumeDecision::Skip => {
-                stats.skipped += 1;
+                stats.skipped = stats.skipped.saturating_add(1);
                 if let Some(p) = manifest_part_by_path.get(path.as_str()) {
                     super::super::commit::adopt_part(summary, (*p).clone());
                 }
             }
             ResumeDecision::Rewrite => {
                 let Some(task) = by_file.get(path.as_str()) else {
-                    stats.orphan_parts += 1;
+                    stats.orphan_parts = stats.orphan_parts.saturating_add(1);
                     continue;
                 };
                 let n = state.reset_chunk_task_for_re_export(
@@ -402,12 +402,12 @@ pub(crate) fn apply_m8_resume_decisions(
                     "M8 reset: manifest part missing at destination",
                 )?;
                 if n > 0 {
-                    stats.reset_for_rewrite += 1;
+                    stats.reset_for_rewrite = stats.reset_for_rewrite.saturating_add(1);
                 }
             }
             ResumeDecision::Quarantine { reason } => {
                 let Some(task) = by_file.get(path.as_str()) else {
-                    stats.orphan_parts += 1;
+                    stats.orphan_parts = stats.orphan_parts.saturating_add(1);
                     continue;
                 };
                 let n = state.reset_chunk_task_for_re_export(
@@ -416,7 +416,7 @@ pub(crate) fn apply_m8_resume_decisions(
                     &format!("M8 reset: destination part diverged ({:?})", reason),
                 )?;
                 if n > 0 {
-                    stats.reset_for_quarantine += 1;
+                    stats.reset_for_quarantine = stats.reset_for_quarantine.saturating_add(1);
                 }
                 quarantine_move(&*dest, path, run_id, &plan.export_name, &mut stats);
             }
@@ -440,7 +440,7 @@ pub(crate) fn apply_m8_resume_decisions(
                 continue;
             }
         }
-        untracked_surplus += 1;
+        untracked_surplus = untracked_surplus.saturating_add(1);
         quarantine_move(&*dest, key, run_id, &plan.export_name, &mut stats);
     }
 
@@ -540,7 +540,7 @@ fn rehydrate_and_reset(
             "M8 reset: committed part missing at destination or from file_log",
         )?;
         if n > 0 {
-            stats.reset_for_rewrite += 1;
+            stats.reset_for_rewrite = stats.reset_for_rewrite.saturating_add(1);
             log::warn!(
                 "resume: committed part '{name}' is gone from the destination, is not the size \
                  the run committed, or was never logged in the state DB — its chunk is \
@@ -575,7 +575,7 @@ fn quarantine_move(
     let quarantine_key = format!("{}/{}/{}", QUARANTINE_PREFIX, run_id, src_key);
     match dest.r#move(src_key, &quarantine_key) {
         Ok(()) => {
-            stats.quarantined_moved += 1;
+            stats.quarantined_moved = stats.quarantined_moved.saturating_add(1);
             log::info!(
                 "M9 quarantine: export '{}' moved '{}' → '{}'",
                 export_name,
@@ -584,7 +584,7 @@ fn quarantine_move(
             );
         }
         Err(e) => {
-            stats.quarantine_move_failures += 1;
+            stats.quarantine_move_failures = stats.quarantine_move_failures.saturating_add(1);
             log::warn!(
                 "M9 quarantine: export '{}' could not move '{}' → '{}' (not fatal — \
                  next resume will re-trip M9 on this object): {:#}",

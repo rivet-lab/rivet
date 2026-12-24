@@ -198,7 +198,7 @@ pub fn runs_older_than<'a>(
     let start = newest_first
         .iter()
         .position(|(_, id)| id == pinned)
-        .map_or(newest_first.len(), |i| i + 1);
+        .map_or(newest_first.len(), |i| i.saturating_add(1));
     newest_first.get(start..).unwrap_or_default()
 }
 

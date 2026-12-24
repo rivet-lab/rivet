@@ -210,7 +210,7 @@ impl AdaptiveBatchController {
 
     /// Call after emitting each batch.
     pub fn after_batch(&mut self, sample: impl FnOnce() -> Option<u64>) -> Option<(usize, bool)> {
-        self.batch_count += 1;
+        self.batch_count = self.batch_count.saturating_add(1);
         if !self.adaptive || !self.batch_count.is_multiple_of(ADAPTIVE_SAMPLE_INTERVAL) {
             return None;
         }
@@ -241,9 +241,10 @@ fn throttle_sleep_us(throttle_ms: u64, rows: usize, configured: usize) -> u64 {
     if throttle_ms == 0 || rows == 0 {
         return 0;
     }
-    #[expect(clippy::as_conversions)]
-    let configured = configured.max(1) as u128;
-    ((throttle_ms as u128 * 1_000 * rows as u128) / configured) as u64
+    let sleep = (throttle_ms as u128)
+        .saturating_mul(1_000)
+        .saturating_mul(rows as u128);
+    sleep.checked_div(configured as u128).unwrap_or(sleep) as u64
 }
 
 #[cfg(test)]

@@ -151,7 +151,8 @@ impl QualityTracker {
             return Ok(());
         }
         for (i, name) in &self.null_indices {
-            *self.null_counts.entry(name.clone()).or_default() += batch.column(*i).null_count();
+            let nulls = self.null_counts.entry(name.clone()).or_default();
+            *nulls = nulls.saturating_add(batch.column(*i).null_count());
         }
         let cap = self.columns.as_ref().and_then(|q| q.unique_max_entries);
         let mut scratch = Vec::with_capacity(64);
@@ -176,7 +177,7 @@ impl QualityTracker {
                 scratch.clear();
                 canon.write(&mut scratch, row)?;
                 set.insert(xxh3_64(&scratch));
-                *non_null_count += 1;
+                *non_null_count = non_null_count.saturating_add(1);
             }
         }
         Ok(())
@@ -197,7 +198,8 @@ impl QualityTracker {
         }
         let cap = self.columns.as_ref().and_then(|q| q.unique_max_entries);
         for (col, n) in null_counts {
-            *self.null_counts.entry(col).or_default() += n;
+            let nulls = self.null_counts.entry(col).or_default();
+            *nulls = nulls.saturating_add(n);
         }
         self.unique_capped.extend(unique_capped);
         for (col, set) in unique_sets {
@@ -207,16 +209,17 @@ impl QualityTracker {
                 .unwrap_or(0)
                 .saturating_sub(set.len());
             let mine = self.unique_sets.entry(col.clone()).or_default();
-            let mut folded = 0;
+            let mut folded = own_dupes;
             for h in set {
                 if cap.is_some_and(|c| mine.len() >= c) {
                     self.unique_capped.insert(col.clone());
                     break;
                 }
                 mine.insert(h);
-                folded += 1;
+                folded = folded.saturating_add(1);
             }
-            *self.unique_non_null_counts.entry(col).or_default() += own_dupes + folded;
+            let non_null = self.unique_non_null_counts.entry(col).or_default();
+            *non_null = non_null.saturating_add(folded);
         }
     }
 

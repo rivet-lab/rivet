@@ -65,8 +65,15 @@ pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
     }
     #[expect(clippy::as_conversions)]
     if span <= w.saturating_mul(k as i64) {
-        let n = ((span + w - 1) / w).max(1);
-        return (0..n).map(|i| min + i * w).collect();
+        let n = span
+            .saturating_add(w)
+            .saturating_sub(1)
+            .checked_div(w)
+            .unwrap_or(0)
+            .max(1);
+        return (0..n)
+            .map(|i| min.saturating_add(i.saturating_mul(w)))
+            .collect();
     }
     #[expect(clippy::as_conversions)]
     let k_i = k as i64;
@@ -76,7 +83,10 @@ pub fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i64> {
             if k_i == 1 {
                 min
             } else {
-                min + ((span - w) as f64 * i as f64 / (k_i - 1) as f64).round() as i64
+                min.saturating_add(
+                    (span.saturating_sub(w) as f64 * i as f64 / k_i.saturating_sub(1) as f64)
+                        .round() as i64,
+                )
             }
         })
         .collect()

@@ -585,7 +585,7 @@ fn print_pool_estimate(
     let classified: Vec<super::pool::PredictedFrom> =
         predicted.iter().map(|(_, f)| f.clone()).collect();
     let (measured, attempt_n, placeholder_n) = super::pool::classification_counts(&classified);
-    let estimated = attempt_n + placeholder_n;
+    let estimated = attempt_n.saturating_add(placeholder_n);
     let total: f64 = items.iter().map(|i| i.predicted_secs).sum();
     println!(
         "\n  Pool scheduler ({measured} measured, {estimated} estimated of {} export(s)):",
@@ -714,7 +714,7 @@ fn repack_from_history(
         items.len(),
         waves.len(),
         measured_n,
-        items.len() - measured_n
+        items.len().saturating_sub(measured_n)
     );
     let mut wave_of: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for w in &waves {
@@ -744,7 +744,7 @@ fn history_pack_items(
             let tier = *rec_wave;
             let (from, peak_rss) = super::pool::predict_secs_and_rss(state, name);
             if matches!(from, super::pool::PredictedFrom::Measured(_)) {
-                measured_n += 1;
+                measured_n = measured_n.saturating_add(1);
             }
             let (secs, rss) = (from.secs(), peak_rss.unwrap_or(150));
             crate::plan::waves::PackItem {
@@ -915,7 +915,7 @@ fn apply_field_annotations(
     yaml: &str,
     fields: &ExportFields,
 ) -> (String, std::collections::HashSet<String>) {
-    let mut out = String::with_capacity(yaml.len() + 64);
+    let mut out = String::with_capacity(yaml.len().saturating_add(64));
     let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<(String, usize, usize)> = None;
 
@@ -924,7 +924,7 @@ fn apply_field_annotations(
 
         if let Some((dash_indent, name)) = parse_export_name(content) {
             out.push_str(line);
-            let field_indent = dash_indent + 2;
+            let field_indent = dash_indent.saturating_add(2);
             if let Some(items) = fields.get(&name) {
                 for (key, value) in items {
                     out.push_str(&" ".repeat(field_indent));
@@ -938,7 +938,7 @@ fn apply_field_annotations(
 
         if let Some((name, dash_indent, field_indent)) = current.as_ref() {
             let trimmed = content.trim_start();
-            let indent = content.len() - trimmed.len();
+            let indent = content.len().saturating_sub(trimmed.len());
             let blank_or_comment = trimmed.is_empty() || trimmed.starts_with('#');
             if !blank_or_comment && indent <= *dash_indent {
                 current = None;
@@ -959,7 +959,7 @@ fn apply_field_annotations(
 /// Parse a `<indent>- name: <name>` export list item → `(indent_of_dash, name)`.
 fn parse_export_name(line: &str) -> Option<(usize, String)> {
     let trimmed = line.trim_start();
-    let dash_indent = line.len() - trimmed.len();
+    let dash_indent = line.len().saturating_sub(trimmed.len());
     let rest = trimmed.strip_prefix("- ")?;
     let value = rest.trim_start().strip_prefix("name:")?;
     let value = value.split(" #").next().unwrap_or(value);

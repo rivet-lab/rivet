@@ -673,7 +673,7 @@ pub(crate) fn run_waves(
                 "apply: wave {} — {} parallel-safe export(s) in parallel, {} run alone",
                 label,
                 safe_n,
-                pending.len() - safe_n
+                pending.len().saturating_sub(safe_n)
             );
             let batches = cost_gate_batches(&pending);
             if !degenerate_parallel_warned
@@ -786,7 +786,7 @@ fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::erro
         .context(crate::error::PreclassifiedExit(class))
         .context(format!(
             "{} export(s) failed{}; representative error follows (also: {others})",
-            failures.len() + 1,
+            failures.len().saturating_add(1),
             context,
         )))
 }
@@ -926,7 +926,7 @@ fn wave_batch_modes(batches: &[Vec<&ExportConfig>]) -> Vec<(String, &'static str
 
 /// The widest overlap a pool of `slots` can reach over `safe` parallel-safe and `heavy` non-`parallel_safe` exports.
 fn pool_peak_concurrency(slots: usize, safe: usize, heavy: usize) -> usize {
-    slots.min(safe + heavy.min(1))
+    slots.min(safe.saturating_add(heavy.min(1)))
 }
 
 /// Did the pool actually OVERLAP any work?
@@ -936,7 +936,7 @@ fn pool_is_concurrent(slots: usize, safe: usize, heavy: usize) -> bool {
 
 /// The window a POOL run actually presented to the source.
 fn pool_harm_window(slots: usize, safe: usize, heavy: usize) -> Option<HarmWindow> {
-    let pending = safe + heavy;
+    let pending = safe.saturating_add(heavy);
     if pending == 0 {
         return None;
     }
@@ -1277,8 +1277,12 @@ fn pool_worker(w: &PoolWorker<'_>) {
             }
         };
         let window = (
-            (claimed_at - started_at).num_milliseconds(),
-            (chrono::Utc::now() - started_at).num_milliseconds(),
+            claimed_at
+                .signed_duration_since(started_at)
+                .num_milliseconds(),
+            chrono::Utc::now()
+                .signed_duration_since(started_at)
+                .num_milliseconds(),
         );
         let (res, summary) = pair;
         #[expect(clippy::unwrap_used)]
@@ -1345,7 +1349,7 @@ fn predict_and_announce_pool(
         predicted_secs / 60.0,
         floor_secs / 60.0,
         measured_n,
-        attempt_n + placeholder_n,
+        attempt_n.saturating_add(placeholder_n),
     );
     if seeded!("pool-lines-on-stdout", true, false) {
         println!("{pool_line}");
@@ -1513,7 +1517,9 @@ pub(crate) fn run_pool(
     eprintln!(
         "{}",
         makespan_graded(
-            (finished_at - started_at).num_milliseconds(),
+            finished_at
+                .signed_duration_since(started_at)
+                .num_milliseconds(),
             predicted_secs
         )
     );
@@ -1574,7 +1580,7 @@ fn is_parallel_safe(export: &ExportConfig) -> bool {
 /// The pool queue's `(safe, heavy)` census — the INPUT every pool concurrency claim is computed from ([`pool_is_concurrent`], [`pool_peak_concurrency`], [`pool_harm_window`], [`pool_mode_label`]).
 fn pool_safe_heavy_split(pending: &[&ExportConfig]) -> (usize, usize) {
     let heavy = pending.iter().filter(|e| !is_parallel_safe(e)).count();
-    (pending.len() - heavy, heavy)
+    (pending.len().saturating_sub(heavy), heavy)
 }
 
 /// Whether the pool skips completed work per split unit: only a `--split --resume` run has units to skip.

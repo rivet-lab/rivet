@@ -125,12 +125,13 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                     )));
                 }
             };
-            out.rows += batch.num_rows() as u64;
+            out.rows = out.rows.saturating_add(batch.num_rows() as u64);
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
                 #[expect(clippy::as_conversions)]
-                let n = (col.len() - col.null_count()) as u64;
-                *out.non_null.entry(f.name().clone()).or_insert(0) += n;
+                let n = col.len().saturating_sub(col.null_count()) as u64;
+                let non_null = out.non_null.entry(f.name().clone()).or_insert(0);
+                *non_null = non_null.saturating_add(n);
             }
         }
     }
@@ -193,7 +194,8 @@ fn recorded_nulls(manifests: &[RunManifest]) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     for m in manifests {
         for (col, n) in m.nulled_cells.iter().flatten() {
-            *out.entry(col.clone()).or_insert(0) += n;
+            let nulls: &mut u64 = out.entry(col.clone()).or_insert(0);
+            *nulls = nulls.saturating_add(*n);
         }
     }
     out

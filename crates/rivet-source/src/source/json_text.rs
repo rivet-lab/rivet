@@ -3,7 +3,7 @@
 /// Whether `text` is exactly one JSON value, with any whitespace around it.
 pub(crate) fn is_json_text(text: &str) -> bool {
     let b = text.as_bytes();
-    let mut i = 0;
+    let mut i = 0usize;
     let mut open: Vec<u8> = Vec::new();
     loop {
         match value_start(b, &mut i, &mut open) {
@@ -16,18 +16,18 @@ pub(crate) fn is_json_text(text: &str) -> bool {
             match (open.last().copied(), b.get(i).copied()) {
                 (None, None) => return true,
                 (Some(close), Some(c)) if c == close => {
-                    i += 1;
+                    i = i.saturating_add(1);
                     open.pop();
                 }
                 (Some(b'}'), Some(b',')) => {
-                    i += 1;
+                    i = i.saturating_add(1);
                     if !member_key(b, &mut i) {
                         return false;
                     }
                     break;
                 }
                 (Some(b']'), Some(b',')) => {
-                    i += 1;
+                    i = i.saturating_add(1);
                     break;
                 }
                 _ => return false,
@@ -56,11 +56,11 @@ fn value_start(b: &[u8], i: &mut usize, open: &mut Vec<u8>) -> Start {
     };
     match c {
         b'{' | b'[' => {
-            *i += 1;
+            *i = i.saturating_add(1);
             skip_ws(b, i);
             let close = if c == b'{' { b'}' } else { b']' };
             if b.get(*i) == Some(&close) {
-                *i += 1;
+                *i = i.saturating_add(1);
                 return Start::Done;
             }
             open.push(close);
@@ -87,14 +87,14 @@ impl Start {
 
 fn skip_ws(b: &[u8], i: &mut usize) {
     while matches!(b.get(*i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-        *i += 1;
+        *i = i.saturating_add(1);
     }
 }
 
 fn literal(b: &[u8], i: &mut usize, word: &[u8]) -> bool {
     let hit = b.get(*i..).is_some_and(|tail| tail.starts_with(word));
     if hit {
-        *i += word.len();
+        *i = i.saturating_add(word.len());
     }
     hit
 }
@@ -107,39 +107,39 @@ fn member_key(b: &[u8], i: &mut usize) -> bool {
     }
     skip_ws(b, i);
     let colon = b.get(*i) == Some(&b':');
-    *i += usize::from(colon);
+    *i = i.saturating_add(usize::from(colon));
     colon
 }
 
 fn digits(b: &[u8], i: &mut usize) -> usize {
     let start = *i;
     while matches!(b.get(*i), Some(b'0'..=b'9')) {
-        *i += 1;
+        *i = i.saturating_add(1);
     }
-    *i - start
+    (*i).saturating_sub(start)
 }
 
 fn number(b: &[u8], i: &mut usize) -> bool {
     if b.get(*i) == Some(&b'-') {
-        *i += 1;
+        *i = i.saturating_add(1);
     }
     match b.get(*i) {
-        Some(b'0') => *i += 1,
+        Some(b'0') => *i = i.saturating_add(1),
         Some(b'1'..=b'9') => {
             digits(b, i);
         }
         _ => return false,
     }
     if b.get(*i) == Some(&b'.') {
-        *i += 1;
+        *i = i.saturating_add(1);
         if digits(b, i) == 0 {
             return false;
         }
     }
     if matches!(b.get(*i), Some(b'e' | b'E')) {
-        *i += 1;
+        *i = i.saturating_add(1);
         if matches!(b.get(*i), Some(b'+' | b'-')) {
-            *i += 1;
+            *i = i.saturating_add(1);
         }
         if digits(b, i) == 0 {
             return false;
@@ -149,12 +149,12 @@ fn number(b: &[u8], i: &mut usize) -> bool {
 }
 
 fn hex4(b: &[u8], i: &mut usize) -> Option<u32> {
-    let h = b.get(*i..*i + 4)?;
+    let h = b.get(*i..(*i).saturating_add(4))?;
     if !h.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let n = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
-    *i += 4;
+    *i = i.saturating_add(4);
     Some(n)
 }
 
@@ -170,12 +170,12 @@ fn unicode_escape(b: &[u8], i: &mut usize) -> bool {
 }
 
 fn string(b: &[u8], i: &mut usize) -> bool {
-    *i += 1;
+    *i = i.saturating_add(1);
     loop {
         let Some(&c) = b.get(*i) else {
             return false;
         };
-        *i += 1;
+        *i = i.saturating_add(1);
         match c {
             b'"' => return true,
             0..=0x1f => return false,
@@ -183,7 +183,7 @@ fn string(b: &[u8], i: &mut usize) -> bool {
                 let Some(&e) = b.get(*i) else {
                     return false;
                 };
-                *i += 1;
+                *i = i.saturating_add(1);
                 let ok = match e {
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => true,
                     b'u' => unicode_escape(b, i),

@@ -220,7 +220,8 @@ pub mod types {
         iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
         overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
         plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
-        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        rivet_type_to_arrow, text_remedy, time_beyond_day, time_micros, timestamp_nanos_or_refuse,
+        uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {

@@ -1159,7 +1159,7 @@ async fn instance_state(client: &mut MssqlClient, ci: &str) -> Result<InstanceSt
             row.get::<i32, _>(1),
             row.get::<i32, _>(2),
         );
-        if state != InstanceState::Unscanned || ask + 1 == MIN_LSN_ASKS {
+        if state != InstanceState::Unscanned || ask.saturating_add(1) == MIN_LSN_ASKS {
             break;
         }
         tokio::time::sleep(MIN_LSN_ASK_GAP).await;
@@ -1227,8 +1227,8 @@ fn numeric_to_display(raw: i128, scale: usize) -> String {
     } else {
         let neg = raw < 0;
         let digits = raw.unsigned_abs().to_string();
-        let digits = format!("{digits:0>width$}", width = scale + 1);
-        let (int, frac) = digits.split_at(digits.len() - scale);
+        let digits = format!("{digits:0>width$}", width = scale.saturating_add(1));
+        let (int, frac) = digits.split_at(digits.len().saturating_sub(scale));
         format!("{}{int}.{frac}", if neg { "-" } else { "" })
     }
 }

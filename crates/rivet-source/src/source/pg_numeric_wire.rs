@@ -100,7 +100,10 @@ pub fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
     }
 
     #[expect(clippy::as_conversions)]
-    let scale = ((limbs.len() as i64) - i64::from(weight) - 1) * 4;
+    let scale = (limbs.len() as i64)
+        .saturating_sub(i64::from(weight))
+        .saturating_sub(1)
+        .saturating_mul(4);
     let mut cents = Vec::<u8>::with_capacity(limbs.len().saturating_mul(2));
     for limb in limbs {
         #[expect(clippy::as_conversions)]

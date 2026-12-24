@@ -304,7 +304,8 @@ impl TableSink<'_> {
             *e = e.wrapping_add(sum);
         }
         for (name, n) in nulled {
-            *self.nulled.entry(name).or_insert(0) += n;
+            let nulled = self.nulled.entry(name).or_insert(0);
+            *nulled = nulled.saturating_add(n);
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
         #[expect(clippy::as_conversions)]
@@ -327,7 +328,7 @@ impl TableSink<'_> {
             );
         }
         self.parts.push(part);
-        self.seq += 1;
+        self.seq = self.seq.saturating_add(1);
         self.buf.clear();
         self.moved.reset();
     }
@@ -477,7 +478,7 @@ pub(crate) fn run_to_files(
             let mut yielded_this_pass = 0usize;
             while let Some(ev) = stream.next_change() {
                 let mut ev = ev?;
-                yielded_this_pass += seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
+                yielded_this_pass |= seeded!("cdc-drain-pass-count-pinned-at-zero", 0, 1);
                 txn_seq.stamp(&mut ev);
                 let committed = ev.committed;
                 let commit_at = committed.then(|| ev.position.clone());
@@ -568,8 +569,8 @@ pub(crate) fn run_to_files(
                     for (ev, moved_in) in routed {
                         total_bytes.add(&ev);
                         sink.moved.push(&mut sink.buf, ev, &sink.out.key, moved_in);
-                        total_rows += 1;
-                        emitted += 1;
+                        total_rows = total_rows.saturating_add(1);
+                        emitted = emitted.saturating_add(1);
                     }
                     buffered = true;
                 }
@@ -1019,7 +1020,11 @@ fn upload_slices(
                 w.note(crate::plan::rollover::PARTITION_BUCKETS_KEY, note);
             }
             w.finish()?;
-            let file_name = format!("cdc-{run_token}-{:06}.{}", seq + k, format.label());
+            let file_name = format!(
+                "cdc-{run_token}-{:06}.{}",
+                seq.saturating_add(k),
+                format.label()
+            );
             let landed = std::sync::atomic::AtomicU64::new(0);
             #[expect(clippy::as_conversions)]
             let part = write_part_file(dest, tmp.path(), rows.len() as i64, file_name, &landed)?;
@@ -1039,7 +1044,9 @@ fn slice_column_sums(part: &RecordBatch, columns: &[TypeMapping]) -> Vec<(String
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let sum = crate::source::value_checksum::array_checksum(part.column(3 + i).as_ref());
+            let sum = crate::source::value_checksum::array_checksum(
+                part.column(i.saturating_add(3)).as_ref(),
+            );
             (m.column_name.clone(), sum)
         })
         .collect()
@@ -1073,7 +1080,7 @@ pub(crate) fn unbudgetable_partition_warning(
 /// Consecutive row ranges of `buckets`, each within `cap` distinct partitions, with the count it holds.
 fn budget_slices(buckets: &[i64], cap: usize) -> Vec<(std::ops::Range<usize>, usize)> {
     let mut out = Vec::new();
-    let mut start = 0;
+    let mut start = 0usize;
     let mut rest = buckets;
     while !rest.is_empty() {
         let fit =
@@ -1081,8 +1088,8 @@ fn budget_slices(buckets: &[i64], cap: usize) -> Vec<(std::ops::Range<usize>, us
                 .max(1);
         let (head, tail) = rest.split_at(fit);
         let held: std::collections::HashSet<i64> = head.iter().copied().collect();
-        out.push((start..start + fit, held.len()));
-        start += fit;
+        out.push((start..start.saturating_add(fit), held.len()));
+        start = start.saturating_add(fit);
         rest = tail;
     }
     out
@@ -1165,7 +1172,7 @@ fn build_manifest(
             .enumerate()
             .map(|(i, p)| ManifestPart {
                 #[expect(clippy::as_conversions)]
-                part_id: (i + 1) as u32,
+                part_id: i.saturating_add(1) as u32,
                 path: p.file_name.clone(),
                 rows: p.rows,
                 size_bytes: p.bytes,

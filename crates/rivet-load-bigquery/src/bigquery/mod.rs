@@ -940,7 +940,7 @@ fn sanitize_label(s: &str) -> String {
     let digest = format!("{:08x}", xxhash_rust::xxh3::xxh3_64(s.as_bytes()) as u32);
     let mut out: String = mapped
         .chars()
-        .take(MAX_LABEL_LEN - 1 - digest.len())
+        .take((MAX_LABEL_LEN - 1).saturating_sub(digest.len()))
         .collect();
     out.push('-');
     out.push_str(&digest);

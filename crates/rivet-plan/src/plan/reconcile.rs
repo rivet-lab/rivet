@@ -51,7 +51,7 @@ impl PartitionResult {
             (Some(s), Some(e)) if s == e => (PartitionStatus::Match, String::new()),
             (Some(s), Some(e)) => (
                 PartitionStatus::Mismatch,
-                format!("source={s}, exported={e}, diff={}", s - e),
+                format!("source={s}, exported={e}, diff={}", s.saturating_sub(e)),
             ),
             (None, Some(_)) => (
                 PartitionStatus::Unknown,
@@ -129,22 +129,22 @@ impl ReconcileReport {
 
 impl ReconcileSummary {
     fn from_partitions(partitions: &[PartitionResult]) -> Self {
-        let mut matches = 0;
-        let mut mismatches = 0;
-        let mut unknown = 0;
+        let mut matches = 0usize;
+        let mut mismatches = 0usize;
+        let mut unknown = 0usize;
         let mut total_source_rows: i64 = 0;
         let mut total_exported_rows: i64 = 0;
         for p in partitions {
             match p.status {
-                PartitionStatus::Match => matches += 1,
-                PartitionStatus::Mismatch => mismatches += 1,
-                PartitionStatus::Unknown => unknown += 1,
+                PartitionStatus::Match => matches = matches.saturating_add(1),
+                PartitionStatus::Mismatch => mismatches = mismatches.saturating_add(1),
+                PartitionStatus::Unknown => unknown = unknown.saturating_add(1),
             }
             if let Some(s) = p.source_count {
-                total_source_rows += s;
+                total_source_rows = total_source_rows.saturating_add(s);
             }
             if let Some(e) = p.exported_count {
-                total_exported_rows += e;
+                total_exported_rows = total_exported_rows.saturating_add(e);
             }
         }
         Self {

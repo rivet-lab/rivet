@@ -210,7 +210,7 @@ pub fn execute_repair(
         );
         match outcome {
             Ok(()) => {
-                let rows = summary.total_rows - rows_before;
+                let rows = summary.total_rows.saturating_sub(rows_before);
                 let mut chunk_parts: Vec<ManifestPart> = summary
                     .manifest_parts
                     .iter()
@@ -358,7 +358,13 @@ fn record_repair_parts_in_manifest(
         }
     }
 
-    let mut next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
+    let mut next_id = manifest
+        .parts
+        .iter()
+        .map(|p| p.part_id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
     for p in repaired.iter().flat_map(|(_, parts)| parts) {
         manifest.parts.push(ManifestPart {
             part_id: next_id,
@@ -369,7 +375,7 @@ fn record_repair_parts_in_manifest(
             content_md5: p.content_md5.clone(),
             status: PartStatus::Committed,
         });
-        next_id += 1;
+        next_id = next_id.saturating_add(1);
     }
 
     manifest.row_count = manifest.committed_rows();

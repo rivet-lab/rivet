@@ -846,14 +846,19 @@ fn format_block(name: &str, rows: &[(&str, String)]) -> String {
     let prefix = format!("── {} ", name);
     let prefix_chars = prefix.chars().count();
     let dashes = HEADER_WIDTH.saturating_sub(prefix_chars);
-    let mut out = String::with_capacity(HEADER_WIDTH * (rows.len() + 3));
+    let mut out = String::with_capacity(HEADER_WIDTH.saturating_mul(rows.len().saturating_add(3)));
     out.push('\n');
     out.push_str(&prefix);
     for _ in 0..dashes {
         out.push('─');
     }
     out.push('\n');
-    let value_indent = " ".repeat(2 + (label_w + 1) + 2);
+    let value_indent = " ".repeat(
+        label_w
+            .saturating_add(1)
+            .saturating_add(2)
+            .saturating_add(2),
+    );
     for (label, value) in rows {
         let mut lines = value.split('\n');
         let first = lines.next().unwrap_or("");
@@ -861,7 +866,7 @@ fn format_block(name: &str, rows: &[(&str, String)]) -> String {
             "  {:<width$}  {}\n",
             format!("{label}:"),
             first,
-            width = label_w + 1
+            width = label_w.saturating_add(1)
         ));
         for cont in lines {
             out.push_str(&value_indent);
@@ -896,12 +901,12 @@ fn fmt_thousands(n: i64) -> String {
     let abs = n.unsigned_abs();
     let s = abs.to_string();
     let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len() + s.len() / 3 + 1);
+    let mut out = String::with_capacity(s.len().saturating_add(s.len() / 3).saturating_add(1));
     if n < 0 {
         out.push('-');
     }
     for (i, b) in bytes.iter().enumerate() {
-        let from_end = bytes.len() - i;
+        let from_end = bytes.len().saturating_sub(i);
         if i > 0 && from_end.is_multiple_of(3) {
             out.push(',');
         }

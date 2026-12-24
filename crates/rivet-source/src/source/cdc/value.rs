@@ -19,7 +19,8 @@ use crate::source::value_checksum::ListElem;
 #[expect(clippy::as_conversions)]
 #[expect(clippy::expect_used)]
 fn epoch_days(d: NaiveDate) -> i32 {
-    (d - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days() as i32
+    d.signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch"))
+        .num_days() as i32
 }
 
 /// A typed, owned CDC cell value.
@@ -66,13 +67,15 @@ impl RivetValue {
                         RivetValue::DateTime,
                     )
             }
-            Value::Time(neg, days, h, mi, s, us) => {
+            Value::Time(neg, days, h, mi, s, us) =>
+            {
                 #[expect(clippy::as_conversions)]
-                let micros =
-                    ((*days as i64 * 86_400 + *h as i64 * 3_600 + *mi as i64 * 60 + *s as i64)
-                        * 1_000_000)
-                        + *us as i64;
-                RivetValue::TimeMicros(if *neg { -micros } else { micros })
+                RivetValue::TimeMicros(crate::types::time_micros(
+                    *neg,
+                    *days as i64,
+                    [*h, *mi, *s].map(i64::from),
+                    *us as i64,
+                ))
             }
             Value::Bytes(b) => RivetValue::Bytes(b.clone()),
         }
@@ -104,8 +107,10 @@ impl RivetValue {
             RivetValue::DateTime(_) => 12,
             RivetValue::Bytes(b) => b.capacity(),
             RivetValue::Array(v) => {
-                v.capacity() * std::mem::size_of::<RivetValue>()
-                    + v.iter().map(RivetValue::estimated_bytes).sum::<usize>()
+                let cells = v.iter().map(RivetValue::estimated_bytes).sum::<usize>();
+                v.capacity()
+                    .saturating_mul(std::mem::size_of::<RivetValue>())
+                    .saturating_add(cells)
             }
         }
     }
@@ -498,7 +503,7 @@ fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
         RivetValue::TimeNanos(_) => Err(FixRefusal::by_value(
             "is outside 00:00..24:00, which a Parquet TIME cannot hold",
         )),
-        RivetValue::TimeMicros(_) => time_value(v).map(|us| us * 1_000),
+        RivetValue::TimeMicros(_) => time_value(v).map(|us| us.saturating_mul(1_000)),
         _ => Err(NO_READING.into()),
     }
 }
@@ -1100,7 +1105,7 @@ fn parse_enum_labels(native: &str) -> Labels {
             }
         }
         if hex {
-            return Err(hex_refusal(labels.len() + 1, &label));
+            return Err(hex_refusal(labels.len().saturating_add(1), &label));
         }
         labels.push(label);
     }
@@ -1217,7 +1222,9 @@ impl MysqlCellFix {
             (_, V::Null) => V::Null,
             (MysqlCellFix::TimestampEpoch, V::Bytes(b)) => match epoch_text(b) {
                 Some((0, 0)) => V::Null,
-                Some((secs, micros)) => chrono::DateTime::from_timestamp(secs, micros * 1_000)
+                Some((secs, micros)) => micros
+                    .checked_mul(1_000)
+                    .and_then(|nanos| chrono::DateTime::from_timestamp(secs, nanos))
                     .map(|dt| V::DateTime(dt.naive_utc()))
                     .ok_or("is past the range of a timestamp")?,
                 None => return Err("is not a binlog TIMESTAMP (epoch seconds text)".into()),
@@ -1238,11 +1245,17 @@ impl MysqlCellFix {
                     .ok_or("is not a YEAR")?;
                 V::Int(if y == 1900 { 0 } else { y })
             }
-            (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => V::Int(*i - (1 << 24)),
+            (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => {
+                V::Int(i.saturating_sub(1 << 24))
+            }
             (MysqlCellFix::MediumIntSign, V::UInt(u)) => {
                 #[expect(clippy::as_conversions)]
                 let i = *u as i64;
-                V::Int(if i >= (1 << 23) { i - (1 << 24) } else { i })
+                V::Int(if i >= (1 << 23) {
+                    i.saturating_sub(1 << 24)
+                } else {
+                    i
+                })
             }
             (MysqlCellFix::EnumLabels(labels) | MysqlCellFix::SetLabels(labels), _) => {
                 self.apply_labels(labels.as_deref().map_err(String::as_str), v)?
@@ -1346,7 +1359,7 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
     }
     #[expect(clippy::as_conversions)]
     labels
-        .get(idx as usize - 1)
+        .get((idx as usize).saturating_sub(1))
         .map(|l| RivetValue::Bytes(l.clone().into_bytes()))
         .ok_or_else(|| label_refusal(format!("is past the column's {} ENUM labels", labels.len())))
 }
@@ -1357,7 +1370,7 @@ fn bytes_to_recoverable_string(b: &[u8]) -> String {
         Ok(s) => s.to_string(),
         Err(_) => {
             use std::fmt::Write as _;
-            let mut hex = String::with_capacity(2 + b.len() * 2);
+            let mut hex = String::with_capacity(b.len().saturating_mul(2).saturating_add(2));
             hex.push_str("\\x");
             for byte in b {
                 let _ = write!(hex, "{byte:02x}");

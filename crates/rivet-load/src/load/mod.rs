@@ -48,8 +48,8 @@ pub struct CompactReport {
 impl CompactReport {
     /// Adds a recovered leftover's merged rows and jobs; a recovery that ran counts as a buffer.
     pub fn with_recovered(mut self, rows: u64, jobs: usize) -> Self {
-        self.changes_rows += rows;
-        self.merge_jobs += jobs;
+        self.changes_rows = self.changes_rows.saturating_add(rows);
+        self.merge_jobs = self.merge_jobs.saturating_add(jobs);
         self.had_buffer |= jobs > 0;
         self
     }
@@ -494,7 +494,7 @@ pub fn probe_with(
     if seeded!("check-leaves-warehouse-target-unprobed", true, false) {
         return Ok(());
     }
-    let deadline = std::time::Instant::now() + budget;
+    let deadline = std::time::Instant::now().checked_add(budget);
     let mut asked: Vec<crate::config::DestinationCredential> = Vec::new();
     for export in exports {
         if !section
@@ -517,7 +517,9 @@ pub fn probe_with(
         if asked.contains(&credential) {
             continue;
         }
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline.map_or(budget, |d| {
+            d.saturating_duration_since(std::time::Instant::now())
+        });
         if left.is_zero() {
             log::warn!(
                 target: "rivet::load", "check: did not ask {} with the credential of export '{}': the {} s `rivet \

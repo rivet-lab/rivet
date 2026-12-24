@@ -99,11 +99,11 @@ fn with_snapshot_legs(
         .iter()
         .take(seeded!("cdc-entry-without-snapshot-legs", 0, legs.len()))
     {
-        entry.rows += leg.rows;
-        entry.snapshot_rows += leg.rows;
-        entry.files += leg.files;
-        entry.bytes += leg.bytes;
-        entry.bytes_read += leg.bytes_read;
+        entry.rows = entry.rows.saturating_add(leg.rows);
+        entry.snapshot_rows = entry.snapshot_rows.saturating_add(leg.rows);
+        entry.files = entry.files.saturating_add(leg.files);
+        entry.bytes = entry.bytes.saturating_add(leg.bytes);
+        entry.bytes_read = entry.bytes_read.saturating_add(leg.bytes_read);
     }
     entry
 }
@@ -189,7 +189,9 @@ pub(super) fn build(
         run_aggregate_id: id,
         started_at: started_at.to_rfc3339(),
         finished_at: finished_at.to_rfc3339(),
-        duration_ms: (finished_at - started_at).num_milliseconds(),
+        duration_ms: finished_at
+            .signed_duration_since(started_at)
+            .num_milliseconds(),
         config_path: config_path.map(|s| s.to_string()),
         parallel_mode: parallel_mode.to_string(),
         total_exports,
@@ -331,7 +333,7 @@ pub(super) fn warn_throughput_regressions(
 fn throughput_pair(e: &RunAggregateEntry, prev: &ExportMetric) -> ThroughputPair {
     ThroughputPair {
         export_name: e.export_name.clone(),
-        cur_rows: e.rows - e.snapshot_rows,
+        cur_rows: e.rows.saturating_sub(e.snapshot_rows),
         cur_ms: e.duration_ms,
         prev_rows: prev.total_rows,
         prev_ms: prev.duration_ms,

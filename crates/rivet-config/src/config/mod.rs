@@ -74,7 +74,7 @@ pub(crate) fn overlapping_table_pair(ts: &[String]) -> Option<(String, String)> 
             .map_or(t.to_string(), |(_, l)| l.to_string())
     };
     for (i, a) in ts.iter().enumerate() {
-        for b in ts.iter().skip(i + 1) {
+        for b in ts.iter().skip(i.saturating_add(1)) {
             let (qa, qb) = (a.contains('.'), b.contains('.'));
             if qa != qb && leaf(a) == leaf(b) {
                 return Some((a.clone(), b.clone()));
@@ -1438,11 +1438,15 @@ fn line_has_unquoted_brace_value(line: &str) -> bool {
         return false;
     }
     let bytes = line.as_bytes();
-    let ends_key = |i: usize| bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace);
+    let ends_key = |i: usize| {
+        bytes
+            .get(i.saturating_add(1))
+            .is_none_or(u8::is_ascii_whitespace)
+    };
     let Some((_, value)) = line
         .match_indices(':')
         .find(|(i, _)| ends_key(*i))
-        .and_then(|(i, _)| line.split_at_checked(i + 1))
+        .and_then(|(i, _)| line.split_at_checked(i.saturating_add(1)))
     else {
         return false;
     };

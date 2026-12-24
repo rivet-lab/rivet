@@ -47,7 +47,7 @@ pub fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
                 .total_cmp(&a.predicted_secs)
                 .then_with(|| a.name.cmp(&b.name))
         });
-        let mut i = 0;
+        let mut i = 0usize;
         while i < members.len() {
             let mut group: Vec<&PackItem> = Vec::new();
             let mut rss = 0i64;
@@ -58,18 +58,20 @@ pub fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
                     .chain(std::iter::once(k_for(m.cost_class)))
                     .min()
                     .unwrap_or(1);
-                if !group.is_empty() && (group.len() >= k || rss + m.peak_rss_mb > rss_budget_mb) {
+                if !group.is_empty()
+                    && (group.len() >= k || rss.saturating_add(m.peak_rss_mb) > rss_budget_mb)
+                {
                     break;
                 }
-                rss += m.peak_rss_mb;
+                rss = rss.saturating_add(m.peak_rss_mb);
                 group.push(m);
-                i += 1;
+                i = i.saturating_add(1);
             }
             waves.push(PackedWave {
                 number,
                 members: group.iter().map(|m| m.name.clone()).collect(),
             });
-            number += 1;
+            number = number.saturating_add(1);
         }
     }
     waves

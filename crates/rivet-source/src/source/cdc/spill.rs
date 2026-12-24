@@ -208,8 +208,8 @@ impl SpillFile {
         })?;
         w.write_all(&len.to_be_bytes())?;
         w.write_all(record)?;
-        self.records += 1;
-        self.bytes += 4 + u64::from(len);
+        self.records = self.records.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(u64::from(len).saturating_add(4));
         Ok(())
     }
 
@@ -274,7 +274,7 @@ impl SpillReader {
 
     /// Records not yet handed out.
     pub(crate) fn remaining(&self) -> usize {
-        self.total - self.read
+        self.total.saturating_sub(self.read)
     }
 
     /// The next record, or `None` once all `len()` of them have been read.
@@ -283,7 +283,7 @@ impl SpillReader {
             return None;
         }
         let i = self.read;
-        self.read += 1;
+        self.read = self.read.saturating_add(1);
         Some(self.read_one(i))
     }
 
@@ -872,7 +872,7 @@ impl SpooledTx {
             self.at,
             self.reader.len(),
         );
-        self.at += 1;
+        self.at = self.at.saturating_add(1);
         Ok(Some(ev))
     }
 }
@@ -933,7 +933,9 @@ impl SpooledGroups {
 
     /// Rows not yet handed out — the peeked one plus whatever is still on disk.
     pub(crate) fn remaining(&self) -> usize {
-        self.reader.remaining() + usize::from(self.peeked.is_some())
+        self.reader
+            .remaining()
+            .saturating_add(usize::from(self.peeked.is_some()))
     }
 }
 
@@ -1123,7 +1125,7 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
             let n = c.len()?;
             let mut items = Vec::with_capacity(n.min(4096));
             for _ in 0..n {
-                items.push(get_value_at(c, depth + 1)?);
+                items.push(get_value_at(c, depth.saturating_add(1))?);
             }
             RivetValue::Array(items)
         }
@@ -1302,7 +1304,7 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
             crate::error::codes::INTERNAL_SPILL,
             "cdc spill: {} trailing byte(s) after a complete event — the frame and \
              this build disagree about the layout",
-            rec.len() - c.at
+            rec.len().saturating_sub(c.at)
         );
     }
     Ok(ChangeEvent {

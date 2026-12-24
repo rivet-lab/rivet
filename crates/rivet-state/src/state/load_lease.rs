@@ -574,7 +574,7 @@ impl StateStore {
                 );
                 noted = Some(Instant::now());
             }
-            std::thread::sleep(WAIT_POLL.min(wait - waited));
+            std::thread::sleep(WAIT_POLL.min(wait.saturating_sub(waited)));
         }
     }
 

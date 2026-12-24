@@ -201,7 +201,7 @@ fn known_spans(text: &str, nfa: &NFA) -> Vec<(usize, usize)> {
     #[expect(clippy::expect_used)]
     let mut state = nfa.start_state(Anchored::No).expect("an unanchored start");
     let mut spans = Vec::new();
-    for (end, byte) in (1..).zip(text.bytes()) {
+    for (end, byte) in (1usize..).zip(text.bytes()) {
         state = nfa.next_state(Anchored::No, state, byte);
         let lens: Vec<usize> = if nfa.is_match(state) {
             (0..nfa.match_len(state))
@@ -210,7 +210,7 @@ fn known_spans(text: &str, nfa: &NFA) -> Vec<(usize, usize)> {
         } else {
             Vec::new()
         };
-        spans.extend(lens.into_iter().map(|len| (end - len, end)));
+        spans.extend(lens.into_iter().map(|len| (end.saturating_sub(len), end)));
     }
     merged(spans)
 }
@@ -221,8 +221,8 @@ type Edit = (usize, usize, &'static str);
 /// The edit replacing `part`, a slice of `whole`, by `token`.
 fn edit_of(whole: &str, part: &str, token: &'static str) -> Edit {
     #[expect(clippy::as_conversions)]
-    let start = part.as_ptr() as usize - whole.as_ptr() as usize;
-    (start, start + part.len(), token)
+    let start = (part.as_ptr() as usize).saturating_sub(whole.as_ptr() as usize);
+    (start, start.saturating_add(part.len()), token)
 }
 
 /// `text` with each of the ordered, disjoint `edits` applied.
@@ -258,7 +258,7 @@ fn scan_around(text: &str, spans: &[(usize, usize)]) -> String {
         ids.iter_mut()
             .take(end)
             .skip(start)
-            .for_each(|slot| *slot = id + 1);
+            .for_each(|slot| *slot = id.saturating_add(1));
     }
     let mut cut = std::collections::HashSet::<usize>::new();
     let mut held = text.to_string();
@@ -307,8 +307,8 @@ fn mask_formed(text: &str, nfa: &NFA) -> String {
             Vec::new()
         };
         if let Some(len) = lens.into_iter().max() {
-            out.truncate(out.len() - len);
-            states.truncate(out.len() + 1);
+            out.truncate(out.len().saturating_sub(len));
+            states.truncate(out.len().saturating_add(1));
             pending.extend(MASK.bytes().rev());
         }
     }
@@ -349,9 +349,9 @@ fn hidden_ranges(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut at = 0;
     for run in hidden.chunk_by(|a, b| a == b) {
         if run.first() == Some(&true) {
-            ranges.push((at, at + run.len()));
+            ranges.push((at, at.saturating_add(run.len())));
         }
-        at += run.len();
+        at = at.saturating_add(run.len());
     }
     merged(ranges)
 }
@@ -419,7 +419,7 @@ fn keyword_edits(s: &str) -> Vec<Edit> {
         }
         while stops.next_if(|(at, _)| *at < value_start).is_some() {}
         let stop = stops.peek().map_or(s.len(), |(at, _)| *at);
-        copied = value_start + keyword_value_len(s, key_start, value_start, stop);
+        copied = value_start.saturating_add(keyword_value_len(s, key_start, value_start, stop));
         edits.push((value_start, copied, MASK));
     }
     edits
@@ -456,16 +456,19 @@ fn password_pairs(s: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let is_blank = |b: &&u8| matches!(**b, b' ' | b'\t');
     s.match_indices('=').filter_map(move |(eq, _)| {
         let before = |at: usize| bytes.get(..at).unwrap_or_default();
-        let after = bytes.get(eq + 1..).unwrap_or_default();
-        let key_end = eq - before(eq).iter().rev().take_while(is_blank).count();
-        let key_start = key_end
-            - before(key_end)
+        let after = bytes.get(eq.saturating_add(1)..).unwrap_or_default();
+        let key_end = eq.saturating_sub(before(eq).iter().rev().take_while(is_blank).count());
+        let key_start = key_end.saturating_sub(
+            before(key_end)
                 .iter()
                 .rev()
                 .take_while(|b| is_keyword_byte(**b))
-                .count();
+                .count(),
+        );
         let in_query = matches!(before(key_start).last(), Some(b'?' | b'&'));
-        let value_start = eq + 1 + after.iter().take_while(is_blank).count();
+        let value_start = eq
+            .saturating_add(1)
+            .saturating_add(after.iter().take_while(is_blank).count());
         (!in_query && s.get(key_start..key_end).is_some_and(is_password_keyword))
             .then_some((key_start, value_start))
     })
@@ -483,7 +486,11 @@ fn keyword_value_len(s: &str, key_start: usize, value_start: usize, stop: usize)
     let after_semicolon = s
         .get(..key_start)
         .is_some_and(|head| head.trim_end_matches([' ', '\t']).ends_with(';'));
-    quoted.max(bare_value_len(rest, stop - value_start, after_semicolon))
+    quoted.max(bare_value_len(
+        rest,
+        stop.saturating_sub(value_start),
+        after_semicolon,
+    ))
 }
 
 /// Length of an unquoted value whose first `;` or line break is at `stop`: up to `stop` in a `;`-separated string, else to whichever of the libpq (whitespace) and ADO (`;`) terminators comes later, so neither grammar leaks a tail.
@@ -516,7 +523,7 @@ fn quoted_value_len(rest: &str, close: char) -> usize {
             if chars.peek().is_some_and(|(_, next)| *next == close) {
                 chars.next();
             } else {
-                return i + close.len_utf8();
+                return i.saturating_add(close.len_utf8());
             }
         }
     }
@@ -567,7 +574,7 @@ fn query_edits(s: &str) -> Vec<Edit> {
         if edits.last().is_some_and(|&(_, end, _)| q < end) {
             continue;
         }
-        let rest = s.get(q + 1..).unwrap_or_default();
+        let rest = s.get(q.saturating_add(1)..).unwrap_or_default();
         #[expect(clippy::as_conversions)]
         let key_end = rest
             .find(|c: char| {

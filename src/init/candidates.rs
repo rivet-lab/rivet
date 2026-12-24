@@ -18,31 +18,33 @@ pub(super) fn cursor_candidates(info: &TableInfo) -> Vec<CursorCandidate> {
         }
         if is_timestamp_type(&col.data_type) {
             reasons.push(CursorCandidateReason::TimestampType);
-            score += 40;
+            score = score.saturating_add(40);
         } else if is_integer_type(&col.data_type) && info.single_pk_column() == Some(&col.name) {
             reasons.push(CursorCandidateReason::IntegerMonotonic);
             reasons.push(CursorCandidateReason::PrimaryKey);
-            score += 25;
+            score = score.saturating_add(25);
         } else {
             continue;
         }
 
         if is_mutation_stamp(&col.name) {
             reasons.push(CursorCandidateReason::NameSuggestsUpdated);
-            score += 40;
+            score = score.saturating_add(40);
         } else if super::is_creation_stamp(&col.name) {
             reasons.push(CursorCandidateReason::NameSuggestsCreated);
-            score += 20;
+            score = score.saturating_add(20);
         }
 
         if col.is_nullable {
             reasons.push(CursorCandidateReason::Nullable);
-            score -= 10;
+            score = score.saturating_sub(10);
         }
 
         #[expect(clippy::as_conversions)]
-        let position_bonus = (info.columns.len() as i32 - idx as i32).clamp(0, 5);
-        score += position_bonus;
+        let position_bonus = (info.columns.len() as i32)
+            .saturating_sub(idx as i32)
+            .clamp(0, 5);
+        score = score.saturating_add(position_bonus);
 
         out.push(CursorCandidate {
             column: col.name.clone(),
@@ -86,9 +88,9 @@ pub(super) fn chunk_candidates(info: &TableInfo) -> Vec<ChunkCandidate> {
         .iter()
         .filter(|c| is_integer_type(&c.data_type))
         .map(|c| {
-            let mut score = 20;
+            let mut score = 20i32;
             if c.is_primary_key {
-                score += 40;
+                score = score.saturating_add(40);
             }
             ChunkCandidate {
                 column: c.name.clone(),
