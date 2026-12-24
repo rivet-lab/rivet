@@ -893,6 +893,10 @@ impl Catalog for MysqlSource {
             (&schema, &bare),
         )?)
     }
+
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl super::Source for MysqlSource {

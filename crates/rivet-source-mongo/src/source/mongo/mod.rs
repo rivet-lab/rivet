@@ -669,6 +669,10 @@ impl Catalog for MongoSource {
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
+
+    fn table_numbers(&mut self, _captured: &[String]) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl Source for MongoSource {

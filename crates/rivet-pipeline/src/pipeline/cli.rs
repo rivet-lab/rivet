@@ -430,10 +430,7 @@ pub fn accept_state(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
     if export.mode == crate::config::ExportMode::Cdc {
-        println!(
-            "Export '{export_name}' is a cdc export: it stores a log position, not a cursor, so `state accept` has nothing to keep for it; nothing changed."
-        );
-        return Ok(());
+        return accept_captured_tables(engines, &config, export, config_path);
     }
     let source = config.source.try_state_key().map_err(|e| {
         crate::error::recoded(
@@ -477,24 +474,55 @@ pub fn accept_state(
             "stored progress ({held}) held on source `{from}` is moved onto source `{source}` by `rivet state accept`"
         )),
     };
-    if let Some(message) = kept {
-        let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
-        let mut journal =
-            crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
-        journal.record(RunEvent::Warning {
-            context: ACCEPTED.into(),
-            message: message.clone(),
-        });
-        journal.record(RunEvent::RunCompleted {
-            status: ACCEPTED.into(),
-            error_message: None,
-            duration_ms: 0,
-        });
-        state.store_journal(&journal)?;
-        println!(
-            "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
-        );
+    match kept {
+        Some(message) => record_acceptance(&state, export_name, message),
+        None => Ok(()),
     }
+}
+
+/// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
+fn accept_captured_tables(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &crate::config::ExportConfig,
+    config_path: &str,
+) -> Result<()> {
+    let state = StateStore::open(config_path)?;
+    let source = config.source.state_key();
+    let what = "accept its replaced table";
+    let _held = super::chunked::claim_export_progress(&state, &export.name, &source, what)?;
+    let (was, tables) =
+        super::cdc_tables::CapturedNumbers::read(engines, config, export, &state, None)?;
+    match tables.accept(&was, config, export, &state, config_path)? {
+        Some(message) => record_acceptance(&state, &export.name, message),
+        None => {
+            println!(
+                "Export '{}' is a cdc export: it stores a log position, not a cursor, and its tables are the ones it read before, so `state accept` has nothing to keep for it; nothing changed.",
+                export.name
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Record that `message` was accepted for `export_name`, in the journal and on stdout.
+fn record_acceptance(state: &StateStore, export_name: &str, message: String) -> Result<()> {
+    let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
+    let mut journal =
+        crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
+    journal.record(RunEvent::Warning {
+        context: ACCEPTED.into(),
+        message: message.clone(),
+    });
+    journal.record(RunEvent::RunCompleted {
+        status: ACCEPTED.into(),
+        error_message: None,
+        duration_ms: 0,
+    });
+    state.store_journal(&journal)?;
+    println!(
+        "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
+    );
     Ok(())
 }
 

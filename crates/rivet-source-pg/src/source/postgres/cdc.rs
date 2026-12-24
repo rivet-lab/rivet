@@ -526,15 +526,13 @@ impl PgChangeStream {
             .collect()
     }
 
-    /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
-    pub(crate) fn check_configured_tables_are_routable(
+    /// The `(schema, table)` routing elects for the configured name `cfg`, or `None` when no relation answers to it.
+    fn elected_relation(
         client: &mut Client,
-        configured: &[String],
+        cfg: &str,
         say_note: bool,
-    ) -> Result<()> {
-        use anyhow::Context as _;
-        for cfg in configured {
-            let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
+    ) -> Result<Option<(String, String)>> {
+        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
                 .query(
                     "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
                             (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
@@ -549,7 +547,7 @@ impl PgChangeStream {
                             OR (position('.' in $1) > 0 \
                                 AND n.nspname = split_part($1, '.', 1) \
                                 AND c.relname = substr($1, position('.' in $1) + 1)))",
-                    &[&cfg.as_str()],
+                    &[&cfg],
                 )
                 .map_err(|e| {
                     if is_unresolvable_name_error(e.code()) {
@@ -572,20 +570,30 @@ impl PgChangeStream {
                     capturable: r.get::<_, bool>(3),
                 })
                 .collect();
-            let matches: Vec<_> = match search_path_schema(client, cfg)? {
-                Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
-                None => matches,
-            };
-            let resolved = if matches.is_empty() {
-                None
-            } else {
-                let elected: crate::source::cdc::identity::CapturedTable =
-                    crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
-                if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
-                    log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
-                }
-                Some((elected.schema, elected.table))
-            };
+        let matches: Vec<_> = match search_path_schema(client, cfg)? {
+            Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
+            None => matches,
+        };
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let elected: crate::source::cdc::identity::CapturedTable =
+            crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+        if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
+            log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
+        }
+        Ok(Some((elected.schema, elected.table)))
+    }
+
+    /// Live half of the routing guard: ask the CATALOG what each configured table actually is, and refuse a capture that could only ever drop everything.
+    pub(crate) fn check_configured_tables_are_routable(
+        client: &mut Client,
+        configured: &[String],
+        say_note: bool,
+    ) -> Result<()> {
+        use anyhow::Context as _;
+        for cfg in configured {
+            let resolved = Self::elected_relation(client, cfg, say_note)?;
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -1579,6 +1587,18 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
         Some([Some(schema), Some(table), ..]) => Some((schema.clone(), table.clone())),
         None | Some([] | [_] | [None, ..] | [Some(_), None, ..]) => None,
     }
+}
+
+/// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
+pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
+    let Some((schema, table)) = PgChangeStream::elected_relation(client, cfg, false)? else {
+        return Ok(None);
+    };
+    let row = client.query_one(
+        "SELECT to_regclass(format('%I.%I', $1::text, $2::text))::oid::pg_catalog.text",
+        &[&schema, &table],
+    )?;
+    Ok(row.get(0))
 }
 
 /// The type labels of a captured table's change that the session has not met, in the order they appear.

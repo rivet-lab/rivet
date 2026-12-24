@@ -642,6 +642,13 @@ impl Catalog for PostgresSource {
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
+
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+        captured
+            .iter()
+            .map(|cfg| cdc::table_number(&mut self.client, cfg))
+            .collect()
+    }
 }
 
 impl super::Source for PostgresSource {

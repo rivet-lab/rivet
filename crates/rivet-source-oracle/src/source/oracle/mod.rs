@@ -824,6 +824,15 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
+/// The query for the `OBJECT_ID` of the table a CDC stream names `cfg`; a TRUNCATE or a MOVE keeps the number.
+fn table_number_sql(cfg: &str) -> String {
+    let (owner, table) = crate::sql::oracle_catalog_preds(cfg);
+    format!(
+        "SELECT TO_CHAR(object_id) FROM all_objects \
+           WHERE owner = {owner} AND object_name = {table} AND object_type = 'TABLE'"
+    )
+}
+
 impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
@@ -881,6 +890,13 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn table_numbers(&mut self, captured: &[String]) -> Result<Vec<Option<String>>> {
+        captured
+            .iter()
+            .map(|cfg| self.query_scalar(&table_number_sql(cfg)))
+            .collect()
     }
 }
 
@@ -1152,6 +1168,15 @@ fn introspect_oracle_on(
 #[cfg(test)]
 mod tests {
     use super::{SeekBind, SeekKey, described_columns, seek_bind};
+
+    #[test]
+    fn the_number_of_a_captured_table_is_its_object_id_under_its_owner() {
+        let sql = super::table_number_sql("rivet.orders");
+        assert!(sql.starts_with("SELECT TO_CHAR(object_id) FROM all_objects"));
+        let (owner, table) = crate::sql::oracle_catalog_preds("rivet.orders");
+        assert!(sql.contains(&format!("owner = {owner} AND object_name = {table}")));
+        assert!(sql.ends_with("object_type = 'TABLE'"));
+    }
 
     #[test]
     fn a_describe_that_returns_fewer_columns_than_the_original_is_refused_by_code() {

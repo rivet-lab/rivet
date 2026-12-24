@@ -1342,6 +1342,69 @@ impl CdcScenario {
         );
     }
 
+    /// Put another table, holding only row `id`, under the captured name: swapped in by a rename, or created after the old one was dropped.
+    pub fn replace_table(&mut self, id: i64, recreated: bool) {
+        let (table, next) = (self.table.clone(), format!("{}_n", self.table));
+        let old = format!("{table}_o");
+        match &mut self.exec {
+            ScnExec::Mongo(m) => {
+                use mongodb::bson::doc;
+                if recreated {
+                    m.drop_collection(&table);
+                    return m.append_int_id(&table, id, 1);
+                }
+                m.append_int_id(&next, id, 1);
+                let db = m.name();
+                let swap = doc! {
+                    "renameCollection": format!("{db}.{next}"),
+                    "to": format!("{db}.{table}"), "dropTarget": true,
+                };
+                m.run_command_on("admin", swap).expect("swap a collection");
+            }
+            ScnExec::Mssql { ci, .. } => {
+                let ci = ci.clone();
+                self._guards.push(Box::new(MssqlCdcTable {
+                    table: old.clone(),
+                    ci,
+                }));
+                super::mssql::mssql_cdc_exec(&format!(
+                    "SELECT * INTO dbo.{next} FROM dbo.{table} WHERE 1 = 0; \
+                     EXEC sp_rename 'dbo.{table}', '{old}'; EXEC sp_rename 'dbo.{next}', '{table}'"
+                ));
+            }
+            ScnExec::MySql(_) | ScnExec::Pg(_) => {
+                self.sql(&format!("CREATE TABLE {next} (LIKE {table})"));
+                self.sql(&format!("INSERT INTO {next} (id, v) VALUES ({id}, {id})"));
+                self.swap_in(&next, &old, recreated);
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                self.sql(&format!(
+                    "CREATE TABLE {next} AS SELECT * FROM {table} WHERE 1 = 0"
+                ));
+                self.sql(&format!(
+                    "ALTER TABLE {next} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
+                ));
+                self.sql(&format!("GRANT SELECT ON {next} TO c##rivetcdc"));
+                self.sql(&format!("INSERT INTO {next} (id, v) VALUES ({id}, {id})"));
+                self.swap_in(&next, &old, recreated);
+            }
+        }
+    }
+
+    /// Give `next` the captured name after the captured table was renamed to `old` and dropped, or dropped at once.
+    fn swap_in(&mut self, next: &str, old: &str, dropped_first: bool) {
+        let table = self.table.clone();
+        let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+        if dropped_first {
+            self.sql(&format!("DROP TABLE {table}"));
+            return self.sql(&rename(next, &table));
+        }
+        self.sql(&rename(&table, old));
+        self.sql(&rename(next, &table));
+        self.sql(&format!("DROP TABLE {old}"));
+    }
+
     /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
     fn churn(
         &mut self,

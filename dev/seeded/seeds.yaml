@@ -5591,6 +5591,26 @@ seeds:
       mongo:
         na: "a MySQL mechanic (the grant reader, the binlog statement and row image): MongoDB reads a role-granted view, graded by live_cdc_column_grants_mongo.rs"
 
+  - name: cdc-replaced-table-read-on
+    class: "a CDC stream reads on after another table took a captured name (renamed onto it, or created after the old one was dropped): the log has no row change for the swap, so the old table's rows stay live and the rows the new one held are never delivered, exit 0"
+    history: "#1356; 2026-12-24 - reproduced on main 746411b: wrong rows with exit 0 on PostgreSQL and Oracle (rename, drop and create), MySQL and MongoDB (rename), through 0.34.0; MySQL and MongoDB now refuse the rename in their log, PostgreSQL and Oracle compare the catalog's number of the table with the last run's; this seed reads on"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_postgres, a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres]
+      mysql:
+        switch: mysql-cdc-table-replaced-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mysql, a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql]
+      mssql:
+        na: "the capture instance follows the old table object, so the run is refused with RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH before it reads; graded by a_replaced_cdc_table_is_refused_by_code_mssql"
+      oracle:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_oracle]
+      mongo:
+        switch: mongo-cdc-rename-onto-a-capture-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mongo]
+
   - name: cdc-sql-mode-not-read
     class: "the statement reader lexes a binlog statement in the default sql_mode whatever the QUERY event was logged under: under NO_BACKSLASH_ESCAPES a literal ending in a backslash, and under ANSI_QUOTES a double-quoted name ending in one, hide a following RENAME COLUMN or a name, so the rename is delivered with exit 0 and the column's later changes are lost"
     history: "PR #719 follow-up (2026-10-29); RED on main 2026-10-29 (the rig oracle: the renamed column's later values are absent from the destination, exit 0)"

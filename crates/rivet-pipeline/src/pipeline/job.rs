@@ -1840,6 +1840,18 @@ pub fn run_export_job_inner(
             crate::notify::maybe_send(config.notifications.as_ref(), &summary);
             return (Err(e), summary);
         }
+        let tables = match super::cdc_tables::refuse_replaced_tables(
+            opts.engines,
+            config,
+            export,
+            state,
+            config_path,
+            meta.as_deref_mut(),
+            &pending,
+        ) {
+            Ok(tables) => tables,
+            Err(e) => return stop_around_baseline(config, export, state, first_run, e),
+        };
         if !pending.is_empty()
             && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
         {
@@ -1873,6 +1885,7 @@ pub fn run_export_job_inner(
                 meta,
             );
             super::cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+            tables.keep(state, &outcome.0);
             outcome
         });
         if let Some(first) = first_run {

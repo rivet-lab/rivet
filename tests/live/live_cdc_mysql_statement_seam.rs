@@ -233,6 +233,11 @@ fn stops_then(
 
 /// The statements `steps` touch only tables the export does not capture: the run delivers the captured table's own change.
 fn passes(seam: &Seam, table: &str, steps: &[String]) {
+    delivers(seam, table, steps, &[1, 2]);
+}
+
+/// Rows 1 and 2 enter the captured table, `steps` run, and the next run delivers the rows `ids`.
+fn delivers(seam: &Seam, table: &str, steps: &[String], ids: &[i64]) {
     let d = tempfile::tempdir().unwrap();
     let rig = seam.rig(table, d.path());
     rig.run_ok();
@@ -245,7 +250,7 @@ fn passes(seam: &Seam, table: &str, steps: &[String]) {
     rig.run_ok();
     assert_eq!(
         delivered_ids(&rig),
-        vec![1, 2],
+        ids,
         "{steps:?}: the captured table's own rows are delivered"
     );
 }
@@ -428,6 +433,48 @@ fn a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql() 
         &["ALTER TABLE parts EXCHANGE PARTITION p0 WITH TABLE swap".to_string()],
         TRUNCATED,
     );
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
+fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql() {
+    declare::<MysqlCdc>();
+    let away = "RENAME TABLE kinds TO kinds_o";
+    for steps in [
+        vec!["RENAME TABLE kinds TO kinds_o, other TO kinds"],
+        vec!["ALTER TABLE kinds RENAME TO kinds_o", CREATE_KINDS],
+        vec![away, "RENAME TABLES other TO kinds"],
+        vec![away, "RENAME TABLE kinds_o TO kinds"],
+        vec![
+            "CREATE TABLE _other_gho LIKE kinds",
+            "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
+        ],
+    ] {
+        let s = Seam::new("seam_rn");
+        let steps: Vec<String> = steps.into_iter().map(str::to_string).collect();
+        stops(&s, "kinds", "(1,10),(2,20)", &steps, TRUNCATED);
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
+fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running_mysql() {
+    declare::<MysqlCdc>();
+    for (copy, old) in [
+        ("_kinds_gho", "_kinds_del"),
+        ("_kinds_new", "_kinds_old"),
+        ("__kinds_new", "__kinds_old"),
+    ] {
+        let s = Seam::new("seam_osc");
+        let steps = [
+            format!("CREATE TABLE {copy} LIKE kinds"),
+            format!("INSERT INTO {copy} SELECT * FROM kinds"),
+            format!("RENAME TABLE kinds TO {old}, {copy} TO kinds"),
+            format!("DROP TABLE {old}"),
+            "INSERT INTO kinds VALUES (3,30)".to_string(),
+        ];
+        delivers(&s, "kinds", &steps, &[1, 2, 3]);
+    }
 }
 
 #[test]
