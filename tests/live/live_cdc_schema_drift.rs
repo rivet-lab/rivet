@@ -6,6 +6,7 @@
 use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
+use rivet::config::SourceType;
 
 const DRIFT_FAIL: &str = "on_schema_drift: fail";
 const DRIFT_WARN: &str = "on_schema_drift: warn";
@@ -911,7 +912,7 @@ fn mssql_cdc_a_column_added_while_a_run_is_open_stops_by_code() {
 }
 
 /// DROP `b` and ADD `c` in one statement while the run is open: the image keeps the schema's
-/// arity under a new name, which `image_cell` alone would read as a rename of `b`. The catalog,
+/// arity under a new name, which the log alone cannot tell from a rename of `b`. The catalog,
 /// read again, says `c` is new: its values land under `c`, never under `b`.
 fn equal_arity_drop_and_add(mut scn: CdcScenario, exec: &dyn Fn(&str)) {
     let table = scn.table.clone();
@@ -1068,18 +1069,7 @@ fn mongo_cdc_delivers_a_column_added_to_the_source() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let docs: Vec<String> = read_all_parts(&rig.out_dir())
-        .iter()
-        .flat_map(|b| {
-            let d = b
-                .column_by_name("document")
-                .expect("the document column")
-                .clone();
-            (0..b.num_rows())
-                .map(|i| arrow::util::display::array_value_to_string(&d, i).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let docs = delivered_documents(&read_all_parts(&rig.out_dir()));
     assert!(
         docs.iter()
             .any(|d| d.contains("\"c\"") && d.contains("three")),
@@ -1120,3 +1110,299 @@ fn pg_cdc_stream_takes_an_added_column_without_an_arrow_type_without_drift() {
         "the row after the added column is delivered"
     );
 }
+
+/// Pin and baseline rows 1-2, then a run left open reads row 3 and parks; meanwhile `retype` makes `v` a text column and rows 4-5 are written into it.
+pub(crate) fn run_while_a_column_is_retyped(
+    scn: &mut CdcScenario,
+    exec: &dyn Fn(&str),
+    retype: &str,
+) -> (std::process::Output, String) {
+    let t = scn.table.clone();
+    let (child, _) = park_an_open_run(scn);
+    exec(retype);
+    exec(&insert_into(&t, "id, v", "4, '007'"));
+    exec(&insert_into(&t, "id, v", "5, 'five'"));
+    let out = child.wait_with_output().expect("reap the open run");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out, said)
+}
+
+/// `v` retyped from an integer to text while the run is open: what was written before keeps its type, what was written after lands as written.
+fn an_open_run_delivers_the_text_as_written(
+    mut scn: CdcScenario,
+    exec: &dyn Fn(&str),
+    retype: &str,
+) {
+    let retype = format!("ALTER TABLE {} {retype}", scn.table);
+    let (out, said) = run_while_a_column_is_retyped(&mut scn, exec, &retype);
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    let mut rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
+    rows.retain(|(id, _)| id != "1" && id != "2");
+    let want = [("3", "30"), ("4", "007"), ("5", "five")];
+    assert_eq!(
+        rows,
+        want.map(|(i, v)| (i.to_string(), v.to_string())),
+        "every value as it was written:\n{said}"
+    );
+    let types: std::collections::BTreeSet<String> = read_all_parts(&scn.rig.out_dir())
+        .iter()
+        .map(|b| b.column_by_name("v").expect("v").data_type().to_string())
+        .collect();
+    assert_eq!(types.len(), 2, "one type before, one after: {types:?}");
+}
+
+/// A field written as a number and then as text: each change's document holds the value as written.
+fn mongo_carries_each_value_as_written(label: &str) {
+    let mut scn = CdcScenario::mongo_with(label, |r, _| r);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.update(1);
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered_documents(&read_all_parts(&scn.rig.out_dir())),
+        [r#"{"_id":1,"v":1}"#, r#"{"_id":1,"v":"99"}"#]
+    );
+}
+
+/// The CDC row `cdc_column_retyped_while_a_run_is_open` on the source `kind`.
+fn a_column_retyped_while_a_run_is_open_lands_as_written(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::pg_with("hot_type_pg", COLS, |r, _| equal_arity_shape(r)),
+            &|q| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            },
+            "ALTER COLUMN v TYPE VARCHAR(16)",
+        ),
+        LiveSource::Sql(SqlEngine::Mysql) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::mysql_with("hot_type_my", COLS, |r, _| equal_arity_shape(r)),
+            &|q| cdc_conn().query_drop(q).expect(q),
+            "MODIFY COLUMN v VARCHAR(16)",
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => an_open_run_delivers_the_text_as_written(
+            CdcScenario::mssql_with("hot_type_ms", COLS, |r, _| {
+                equal_arity_shape(r.cdc("until_current: true"))
+            }),
+            &|q| mssql_cdc_exec(q),
+            "ALTER COLUMN v VARCHAR(16)",
+        ),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut scn = CdcScenario::oracle_with("hot_type_or", |r, _| r);
+            scn.rig
+                .replace_cdc_line("until_current", "until_current: false");
+            assert_refused(
+                &scn.rig.run(),
+                Refused::by_code("RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED", 1),
+            );
+        }
+        LiveSource::Mongo => {
+            mongo_carries_each_value_as_written("hot_type_mo");
+        }
+    }
+}
+
+/// One column of [`written_before_the_retype`]: its type at the write, its type at the run, the literal written, and the cell the part holds as Arrow prints it.
+type Retyped = (&'static str, &'static str, &'static str, &'static str);
+
+/// Row 1 is written, every column of `cols` is retyped by `alter`, and one bounded run reads the change: each value is the one written.
+fn written_before_the_retype(
+    build: impl FnOnce(&str) -> CdcScenario,
+    exec: &dyn Fn(&str),
+    alter: &str,
+    cols: &[Retyped],
+) {
+    let names: Vec<String> = (0..cols.len()).map(|i| format!("c{i}")).collect();
+    let spec: Vec<String> = names
+        .iter()
+        .zip(cols)
+        .map(|(n, c)| format!("{n} {} NULL", c.0))
+        .collect();
+    let mut scn = build(&format!("id BIGINT PRIMARY KEY, {}", spec.join(", ")));
+    let t = scn.table.clone();
+    let literals: Vec<&str> = cols.iter().map(|c| c.2).collect();
+    let cells = format!("1, {}", literals.join(", "));
+    scn.sql(&insert_into(
+        &t,
+        &format!("id, {}", names.join(", ")),
+        &cells,
+    ));
+    scn.settle();
+    for (n, c) in names.iter().zip(cols) {
+        exec(&format!(
+            "ALTER TABLE {t} {} {}",
+            alter.replace("{c}", n),
+            c.1
+        ));
+    }
+    scn.rig.run_ok();
+    let got: Vec<String> = names
+        .iter()
+        .zip(cols)
+        .map(|(n, c)| {
+            let rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), n);
+            assert_eq!(rows.len(), 1, "one change: {rows:?}");
+            format!("{} -> {}: {}", c.0, c.1, rows[0].1)
+        })
+        .collect();
+    let want: Vec<String> = cols
+        .iter()
+        .map(|c| format!("{} -> {}: {}", c.0, c.1, c.3))
+        .collect();
+    assert_eq!(got, want, "each value as it was written");
+}
+
+/// The CDC row `cdc_value_written_before_a_type_change` on the source `kind`.
+fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
+    needs_stream::<()>(kind);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => written_before_the_retype(
+            |cols| CdcScenario::pg("pre_type_pg", cols),
+            &|q| {
+                postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+                    .and_then(|mut c| c.batch_execute(q))
+                    .expect(q)
+            },
+            "ALTER COLUMN {c} TYPE",
+            &[
+                ("INT", "BIGINT", "-1", "-1"),
+                ("INT", "VARCHAR(16)", "-1", "-1"),
+                ("NUMERIC(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+                ("BOOLEAN", "VARCHAR(16)", "TRUE", "true"),
+            ],
+        ),
+        LiveSource::Sql(SqlEngine::Mysql) => written_before_the_retype(
+            |cols| CdcScenario::mysql("pre_type_my", cols),
+            &|q| cdc_conn().query_drop(q).expect(q),
+            "MODIFY COLUMN {c}",
+            &[
+                ("ENUM('on','off')", "ENUM('off','on')", "'off'", "off"),
+                ("SET('a','b')", "SET('b','a')", "'b'", "b"),
+                ("ENUM('on','off')", "VARCHAR(16)", "'off'", "off"),
+                ("SET('a','b')", "VARCHAR(16)", "'a,b'", "a,b"),
+                ("VARCHAR(16)", "SET('a','b')", "'a,b'", "a,b"),
+                ("MEDIUMINT", "BIGINT", "-1", "-1"),
+                ("MEDIUMINT", "VARCHAR(16)", "-1", "-1"),
+                ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
+                ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
+                (
+                    "TIMESTAMP",
+                    "DATETIME",
+                    "'2024-01-02 03:04:05'",
+                    "2024-01-02T03:04:05",
+                ),
+            ],
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => written_before_the_retype(
+            |cols| CdcScenario::mssql("pre_type_ms", cols),
+            &|q| mssql_cdc_exec(q),
+            "ALTER COLUMN {c}",
+            &[
+                ("SMALLINT", "BIGINT", "-1", "-1"),
+                ("INT", "VARCHAR(16)", "-1", "-1"),
+                ("DECIMAL(10,2)", "VARCHAR(16)", "1.50", "1.50"),
+            ],
+        ),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let mut scn = CdcScenario::oracle_with("pre_type_or", |r, _| r);
+            scn.rig.run_ok();
+            let t = scn.table.clone();
+            scn.insert(1);
+            scn.sql(&format!("ALTER TABLE {t} ADD (w VARCHAR2(16))"));
+            scn.sql(&format!("ALTER TABLE {t} DROP COLUMN v"));
+            scn.sql(&format!("ALTER TABLE {t} RENAME COLUMN w TO v"));
+            assert_refused(
+                &scn.rig.run(),
+                Refused::by_code("RIVET_SOURCE_CDC_UNDECODABLE", 5),
+            );
+        }
+        LiveSource::Mongo => {
+            mongo_carries_each_value_as_written("pre_type_mo");
+        }
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_is_open_lands_as_written_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_column_retyped_while_a_run_is_open_lands_as_written(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_written_before_a_type_change_lands_as_written_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_value_written_before_a_type_change_lands_as_written(SourceType::Mongo)
+}
+
+// @generated end

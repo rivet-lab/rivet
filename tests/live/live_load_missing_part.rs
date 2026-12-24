@@ -14,7 +14,7 @@ const ROWS: i64 = 600;
 
 /// The export pipeline a cell loses a part of.
 #[derive(Clone, Copy, Debug)]
-enum Pipeline {
+pub(crate) enum Pipeline {
     Full,
     Chunked,
     Incremental,
@@ -23,7 +23,7 @@ enum Pipeline {
 
 impl Pipeline {
     /// `rig` staged for this pipeline on `e`, every run in several parts.
-    fn stage(self, e: SqlEngine, rig: Rig) -> Rig {
+    pub(crate) fn stage(self, e: SqlEngine, rig: Rig) -> Rig {
         let small = ["max_file_size: 4KB", "tuning: {batch_size: 100}"];
         match self {
             Pipeline::Full => e.staged(rig, "full", &small),
@@ -188,7 +188,7 @@ fn run_and_shorten_a_part(rig: &Rig) -> usize {
 }
 
 /// Point `rig` at a `destination.prefix` nothing was written to.
-fn into_a_new_prefix(rig: &mut Rig) {
+pub(crate) fn into_a_new_prefix(rig: &mut Rig) {
     let bucket = rig.fake_gcs_destination().0.to_string();
     rig.rebuilt(|r| r.dest_gcs(&bucket, &unique_name("lostpart"), FAKE_GCS_ENDPOINT));
 }

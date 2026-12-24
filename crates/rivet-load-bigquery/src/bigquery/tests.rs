@@ -1629,7 +1629,11 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
         loader.changes_has_prior_changes("denied").unwrap_err()
     );
     assert!(denied.contains("Access Denied"), "{denied}");
-    assert!(statements(&stand)[0].contains("WHERE __op IS NOT NULL LIMIT 1"));
+    assert!(
+        statements(&stand)[0].contains("FROM `p.d.some__changes` LIMIT 1"),
+        "a row of a baseline counts too: {:?}",
+        statements(&stand)
+    );
 }
 
 /// A table's rows are its metadata count, with no job; a view's are counted by a query.
@@ -1848,6 +1852,15 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
         "the job id must reach the operator: {chain}"
     );
     assert!(chain.contains("Too many partitions"), "{chain}");
+}
+
+/// A table whose name holds the limit does not turn another partition failure into the quota advice.
+#[test]
+fn a_table_named_after_the_partition_limit_is_not_the_quota() {
+    let said =
+        "Cannot query over table 'p.d.events_4000' without a filter over the partition column";
+    let err = augment_partition_limit(test_anyhow!("{said}"));
+    assert_eq!(err.to_string(), said);
 }
 
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.
