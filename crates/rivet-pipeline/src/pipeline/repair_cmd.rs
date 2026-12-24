@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::manifest::{MANIFEST_FILENAME, ManifestPart, PartStatus, RunManifest};
+use crate::manifest::{MANIFEST_FILENAME, ManifestPart, ManifestStatus, PartStatus, RunManifest};
 use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
@@ -383,8 +383,31 @@ fn record_repair_parts_in_manifest(
         removed.as_ref(),
     );
 
+    clear_a_settled_reconcile_failure(&mut manifest);
     crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?;
     Ok(())
+}
+
+/// Turn a run failed by `--reconcile` into a success once its committed rows equal the count it failed on; only a run that read every row holds a count.
+fn clear_a_settled_reconcile_failure(manifest: &mut RunManifest) {
+    let counted = manifest
+        .source
+        .extraction
+        .as_ref()
+        .and_then(|x| x.source_row_count);
+    match (manifest.status, counted) {
+        (ManifestStatus::Failed, Some(count)) if count == manifest.committed_rows() => {
+            manifest.status = ManifestStatus::Success;
+        }
+        (ManifestStatus::Failed, _) => log::warn!(
+            "repair: run {} stays recorded failed, so `rivet load` does not read it: {} rows are committed and its \
+             `--reconcile` counted {}; run the export again",
+            manifest.run_id,
+            manifest.committed_rows(),
+            counted.map_or_else(|| "nothing".to_string(), |c| c.to_string())
+        ),
+        (ManifestStatus::Success | ManifestStatus::Interrupted | ManifestStatus::Running, _) => {}
+    }
 }
 
 /// Indexes of the committed manifest parts the repaired chunks replace.
@@ -1034,6 +1057,43 @@ mod tests {
         }
     }
 
+    /// Only a run failed by `--reconcile` whose rows now equal the count it failed on becomes a success.
+    #[test]
+    fn a_repair_clears_only_a_reconcile_failure_it_settled() {
+        let after = |status: ManifestStatus, count: Option<i64>| {
+            let mut m = formb_manifest(None, None);
+            m.status = status;
+            m.parts = vec![mpart(1, "a.parquet", 3), mpart(2, "b.parquet", 4)];
+            m.source.extraction = Some(crate::manifest::ExtractionMetadata {
+                strategy: "chunked".into(),
+                cursor_column: None,
+                cursor_type: None,
+                cursor_low: None,
+                cursor_high: None,
+                source_row_count: count,
+                from_first_key: None,
+            });
+            clear_a_settled_reconcile_failure(&mut m);
+            m.status
+        };
+        assert_eq!(
+            after(ManifestStatus::Failed, Some(7)),
+            ManifestStatus::Success
+        );
+        assert_eq!(
+            after(ManifestStatus::Failed, Some(8)),
+            ManifestStatus::Failed
+        );
+        assert_eq!(after(ManifestStatus::Failed, None), ManifestStatus::Failed);
+        for kept in [
+            ManifestStatus::Success,
+            ManifestStatus::Interrupted,
+            ManifestStatus::Running,
+        ] {
+            assert_eq!(after(kept, Some(7)), kept);
+        }
+    }
+
     #[test]
     fn repair_updates_the_run_unique_manifest_copy_not_just_the_canonical() {
         use crate::config::{DestinationConfig, DestinationType};
@@ -1423,20 +1483,25 @@ mod tests {
             std::fs::write(&path, serde_json::to_string(&r).unwrap()).unwrap();
             path.to_str().unwrap().to_string()
         };
-        let dry = |report: String| {
+        let repair = |report: String, execute: bool| {
             run_repair_command(
                 crate::pipeline::TEST_ENGINES,
                 cfg.to_str().unwrap(),
                 "orders",
                 None,
                 RepairReportSource::File(report),
-                false,
+                execute,
                 RepairOutputFormat::Pretty,
             )
         };
+        let dry = |report: String| repair(report, false);
         let err = dry(report(Some(9))).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
         dry(report(Some(10))).unwrap();
+        assert!(
+            repair(report(Some(10)), true).is_err(),
+            "a repair that writes asks the source which table it reads, a stored report or not"
+        );
         std::fs::write(prefix.join(MANIFEST_FILENAME), b"{}").unwrap();
         dry(report(Some(9))).unwrap();
     }

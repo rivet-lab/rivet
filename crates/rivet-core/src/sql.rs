@@ -1327,6 +1327,8 @@ mod tests {
                 "SELECT * FROM t GROUP BY a, b HAVING 1 > 0 LIMIT 5, 10",
                 "t",
             ),
+            ("SELECT \"from\" a, `join` b FROM t", "t"),
+            ("SELECT 2from a FROM t", "t"),
             ("SELECT 1", ""),
             ("SELECT * FROM", ""),
             ("SELECT * FROM t )) , u", "t"),

@@ -92,7 +92,8 @@ const HAND_CELL_CEILING: u64 = 181; // ratchet-pin: harness-hand-cells (review 2
 // 1332 -> 1322 (2026-12-22): the preflight probes live in the engine modules.
 // 1322 -> 1318 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; three parallel keyset tests and one Oracle rapid-run test are generated cells now.
 // 1318 -> 1276 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine hand tests of its rows call one body through generated cells.
-const ENGINE_NAMED_FN_CEILING: u64 = 1276; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1276 -> 1275 (2026-12-24): the PostgreSQL baseline text-check test went with the check.
+const ENGINE_NAMED_FN_CEILING: u64 = 1275; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

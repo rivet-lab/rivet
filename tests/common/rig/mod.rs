@@ -475,7 +475,7 @@ impl Rig {
     }
 
     /// The bucket and prefix of the primary export's fake-gcs destination.
-    fn fake_gcs_destination(&self) -> (&str, String) {
+    pub fn fake_gcs_destination(&self) -> (&str, String) {
         match &self.cloud_dest {
             Some(CloudDest::Gcs { bucket, prefix, .. }) => {
                 (bucket, format!("{prefix}/{}/", self.name))
@@ -1116,6 +1116,7 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
+        scn.settle();
         scn
     }
 

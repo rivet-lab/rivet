@@ -191,6 +191,16 @@ fn same_place(a: &str, b: &str) -> bool {
     a == b || fills(a, b) || fills(b, a) || anchors(a, b) || anchors(b, a)
 }
 
+/// The destination `written` with the tokens that stand for the export's name replaced by `name`.
+fn named_place(written: &str, name: &str) -> String {
+    use crate::config::destination::Placeholder;
+    [Placeholder::Export, Placeholder::Table]
+        .iter()
+        .fold(written.to_string(), |place, p| {
+            place.replace(p.token(), name)
+        })
+}
+
 /// Where the parts of an export land and in what format.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 pub struct Landing {
@@ -612,6 +622,87 @@ impl StateStore {
         Ok(())
     }
 
+    /// Whether the export holds a cursor or an interrupted run on `key`'s source.
+    fn holds_progress(&self, key: &ProgressKey) -> Result<bool> {
+        let held = self.query_opt(
+            "SELECT 1 FROM export_state WHERE export_name = ?1 AND prefix IN (?2, '') \
+             AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL)",
+            &[key.export_name.as_str().into(), key.source.as_str().into()],
+            |r| r.i64(0),
+        )?;
+        Ok(held.is_some())
+    }
+
+    /// The cursors other export names hold for the rows `key` reads from its source and delivered where `key` delivers, newest first, while its own name holds no progress there.
+    pub fn progress_under_other_names(&self, key: &ProgressKey) -> Result<Vec<(String, String)>> {
+        if !key.continues_high_water || key.landing.destination.is_empty() {
+            return Ok(vec![]);
+        }
+        self.adopt_respelled_source(&key.export_name, &key.source)?;
+        if self.holds_progress(key)? {
+            return Ok(vec![]);
+        }
+        let rows = self.query(
+            "SELECT export_name, last_cursor_value, prefix, destination, stream, source_schema, \
+             population FROM export_state WHERE export_name <> ?1 \
+             AND last_cursor_value IS NOT NULL AND destination IS NOT NULL \
+             AND stream IS NOT NULL AND population IS NOT NULL \
+             ORDER BY last_run_at DESC, export_name",
+            &[key.export_name.as_str().into()],
+            |r| {
+                let stored = StoredStream {
+                    stream: r.opt_text(4),
+                    schema: r.opt_text(5),
+                    population: r.opt_text(6),
+                };
+                ((r.text(0), r.text(1)), (r.text(2), r.text(3)), stored)
+            },
+        )?;
+        let here = named_place(&key.landing.destination, &key.export_name);
+        Ok(rows
+            .into_iter()
+            .filter(|((name, _), (source, landing), stored)| {
+                crate::config::canonical_source_key(source) == key.source
+                    && stored.another_than(key).is_none()
+                    && Landing::stored(landing).is_some_and(|was| {
+                        !was.destination.is_empty()
+                            && same_place(&named_place(&was.destination, name), &here)
+                    })
+            })
+            .map(|(held, ..)| held)
+            .collect())
+    }
+
+    /// Move the progress and the boundaries `from` holds on `key`'s source to `key`'s export, on the operator's word.
+    pub fn accept_renamed(&self, key: &ProgressKey, from: &str) -> Result<()> {
+        let (to, source) = (key.export_name.as_str(), key.source.as_str());
+        self.adopt_respelled_source(from, source)?;
+        self.reset(to, source)?;
+        self.transaction(|| {
+            self.execute(
+                "DELETE FROM keyset_range WHERE export_name = ?1 AND source = ?2",
+                &[to.into(), source.into()],
+            )?;
+            for (table, scope) in [
+                ("export_state", "prefix"),
+                ("chunk_run", "source"),
+                ("keyset_range", "source"),
+            ] {
+                self.execute(
+                    &format!(
+                        "UPDATE {table} SET export_name = ?2 WHERE export_name = ?1 AND {scope} = ?3"
+                    ),
+                    &[from.into(), to.into(), source.into()],
+                )?;
+            }
+            self.execute(
+                "UPDATE export_progression SET export_name = ?2 WHERE export_name = ?1",
+                &[from.into(), to.into()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// The cursors `key`'s export holds under other sources that deliver to the destination `key` delivers to, newest first, while it holds no progress under its own source.
     fn progress_elsewhere(&self, key: &ProgressKey) -> Result<Vec<(String, String)>> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
@@ -619,13 +710,7 @@ impl StateStore {
         if !key.continues_high_water || here.is_empty() {
             return Ok(vec![]);
         }
-        let holds_here = self.query_opt(
-            "SELECT 1 FROM export_state WHERE export_name = ?1 AND prefix IN (?2, '') \
-             AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL)",
-            &[export_name.into(), scope.into()],
-            |r| r.i64(0),
-        )?;
-        if holds_here.is_some() {
+        if self.holds_progress(key)? {
             return Ok(vec![]);
         }
         let rows = self.query(
@@ -1247,6 +1332,19 @@ impl StateStore {
         Ok(names.into_iter().collect())
     }
 
+    /// Whether the state holds a cursor, an interrupted run or a delivered part of `export_name`.
+    pub fn recorded_a_delivery(&self, export_name: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM export_state WHERE export_name = ?1 \
+                 AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
+                 UNION ALL SELECT 1 FROM file_log WHERE export_name = ?1 LIMIT 1",
+                &[export_name.into()],
+                |r| r.i64(0),
+            )?
+            .is_some())
+    }
+
     /// Whether the state holds anything under `export_name`.
     pub fn holds_export(&self, export_name: &str) -> Result<bool> {
         let sql = [
@@ -1433,6 +1531,35 @@ mod tests {
 
     const OWNER: &str = "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH";
     const UNKNOWN: &str = "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN";
+
+    /// Only the tables whose schema the query leaves to the login name the incarnation.
+    #[test]
+    fn a_table_whose_schema_the_query_writes_is_not_picked_by_the_login() {
+        let written = found_table("s", Some("S"), "u");
+        let (a, b) = (
+            found_table("mta", None, "t"),
+            found_table("x", Some("y"), "v"),
+        );
+        assert_eq!(picked_by_the_login(std::slice::from_ref(&written)), None);
+        assert_eq!(
+            picked_by_the_login(&[a.clone(), written, b.clone()]),
+            incarnation_of_tables(&[a, b])
+        );
+    }
+
+    /// Stored progress takes the incarnation found now only when it names none and reads the same rows.
+    #[test]
+    fn only_progress_of_the_same_rows_without_an_incarnation_lacks_one() {
+        let found = incarnation_of_tables(&[found_table("mta", None, "t")]);
+        let bound = |rows: &str| population_of(rows.into(), found.as_deref());
+        assert!(lacks_the_incarnation("select 1", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 2", &bound("select 1")));
+        assert!(!lacks_the_incarnation("select 1", "select 1"));
+        assert!(!lacks_the_incarnation(
+            &bound("select 1"),
+            &bound("select 1")
+        ));
+    }
 
     #[test]
     fn an_interrupted_keyset_run_is_refused_for_another_mode_every_time_until_it_is_abandoned() {
@@ -2406,6 +2533,121 @@ mod tests {
             );
         }
         assert_eq!(cursor_of(&s, LOOPBACK).as_deref(), Some("100"));
+    }
+
+    /// The key of the export `name` reading `orders where <filter>` into `destination`.
+    fn named(name: &str, filter: &str, destination: &str) -> ProgressKey {
+        ProgressKey {
+            export_name: name.into(),
+            population: format!("from ? where {filter}"),
+            ..delivering(LOCALHOST, destination)
+        }
+    }
+
+    #[test]
+    fn progress_of_another_name_is_found_only_for_the_same_rows_source_and_destination() {
+        let s = store();
+        let was = named("orders", "a = 1", LANDING);
+        s.update_with_column(&was, "100").unwrap();
+        s.claim(was.clone()).unwrap();
+        let found = |key: &ProgressKey| s.progress_under_other_names(key).unwrap();
+        let held = [("orders".to_string(), "100".to_string())];
+        let now = named("orders_v2", "a = 1", LANDING);
+        assert_eq!(found(&now), held);
+        for (key, why) in [
+            (was, "its own progress"),
+            (named("orders_v2", "a = 2", LANDING), "other rows"),
+            (
+                named("orders_v2", "a = 1", "file:///elsewhere"),
+                "another destination",
+            ),
+            (named("orders_v2", "a = 1", ""), "no destination"),
+            (
+                ProgressKey {
+                    source: "postgres://db.internal:5432/app".into(),
+                    ..now.clone()
+                },
+                "another source",
+            ),
+            (
+                ProgressKey {
+                    stream: "public.users".into(),
+                    ..now.clone()
+                },
+                "another table",
+            ),
+            (
+                ProgressKey {
+                    continues_high_water: false,
+                    ..now.clone()
+                },
+                "a mode that re-reads everything",
+            ),
+        ] {
+            assert_eq!(found(&key), [], "{why}");
+        }
+        s.set_resume_run_id(&now, "r1").unwrap();
+        assert_eq!(
+            found(&now),
+            [],
+            "the new name has an interrupted run of its own"
+        );
+    }
+
+    #[test]
+    fn a_destination_that_names_the_export_is_another_place_under_another_name() {
+        for (written, same) in [
+            ("s3://b/{export}/", false),
+            ("s3://b/{table}/x", false),
+            ("s3://b/{date}/", true),
+            ("s3://b/{date}/{export}/", false),
+        ] {
+            let s = store();
+            let was = named("orders", "a = 1", written);
+            s.update_with_column(&was, "100").unwrap();
+            s.claim(was).unwrap();
+            let found = s
+                .progress_under_other_names(&named("orders_v2", "a = 1", written))
+                .unwrap();
+            assert_eq!(!found.is_empty(), same, "{written}");
+        }
+    }
+
+    #[test]
+    fn accepting_a_rename_moves_the_cursor_the_checkpoints_and_the_boundary() {
+        let s = store();
+        let (was, now) = (
+            named("orders", "a = 1", LANDING),
+            named("orders_v2", "a = 1", LANDING),
+        );
+        s.update_with_column(&was, "100").unwrap();
+        s.claim(was).unwrap();
+        s.persist_keyset_ranges("orders", LOCALHOST, "k1", "id", &[(None, None)])
+            .unwrap();
+        s.persist_keyset_ranges("orders_v2", LOCALHOST, "k0", "id", &[(None, None)])
+            .unwrap();
+        s.create_chunk_run("c1", "orders", "plan", 3).unwrap();
+        s.execute("UPDATE chunk_run SET source = ?1", &[LOCALHOST.into()])
+            .unwrap();
+        s.record_committed_incremental("orders", "100", "r1")
+            .unwrap();
+        s.accept_renamed(&now, "orders").unwrap();
+        for table in [
+            "export_state",
+            "export_progression",
+            "chunk_run",
+            "keyset_range",
+        ] {
+            assert_eq!(
+                column(&s, &format!("SELECT export_name FROM {table}")),
+                ["orders_v2"],
+                "{table}"
+            );
+        }
+        assert_eq!(column(&s, "SELECT run_id FROM keyset_range"), ["k1"]);
+        assert_eq!(s.progress_under_other_names(&now).unwrap(), []);
+        let moved = s.get("orders_v2", LOCALHOST).unwrap();
+        assert_eq!(moved.last_cursor_value.as_deref(), Some("100"));
     }
 
     /// Another export's progress under another source is nothing of this export's.

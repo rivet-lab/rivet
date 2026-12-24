@@ -498,7 +498,7 @@ impl TargetLoader for ClickhouseLoader {
         table: &str,
         specs: &[TargetColumnSpec],
         uris: &[String],
-        _expected_rows: Option<u64>,
+        expected_rows: Option<u64>,
     ) -> Result<u64> {
         if let Some(c) = unsafe_column(&self.cluster_by) {
             return Err(crate::load::refused(
@@ -526,7 +526,15 @@ impl TargetLoader for ClickhouseLoader {
         ))?;
         crate::test_hook::maybe_panic_at("clickhouse_full_after_swap_created");
         let read = PartRead::of(specs, &[]);
-        let rows = self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
+        self.insert_uris(&swap, uris, &part_rows, Repeat::Undelivered, read.as_ref())?;
+        let rows = self.number(&format!(
+            "SELECT count() FROM {swap} SETTINGS select_sequential_consistency = 1"
+        ))?;
+        crate::load::check_staged_rows(&self.fqtn(table), rows, expected_rows, || {
+            if let Err(e) = self.query(&format!("DROP TABLE IF EXISTS {swap}")) {
+                log::warn!(target: "rivet::load::clickhouse", "could not drop the staged table {swap}: {e:#}; the next load of the table replaces it");
+            }
+        })?;
         crate::test_hook::maybe_panic_at("clickhouse_full_before_swap_in");
         for (sql, repeat, hook) in swap_in(self.object_kind(table)?, &swap, &target) {
             self.post(&[], bytes::Bytes::from(sql), repeat)?;
@@ -665,11 +673,11 @@ impl TargetLoader for ClickhouseLoader {
                 format!(
                     "`{}` is a table from an earlier whole-table load; a ClickHouse CDC change log is \
                  a ReplacingMergeTree, which a table cannot become in place (ADR-0035 CH11). \
-                 Drop or rename `{}` and re-run — nothing was changed. The change log holds only \
-                 changes from the stream's anchor on: to keep serving the table's existing rows, \
-                 also set `cdc.initial: snapshot` (or a `cdc.backfill:`) and `rivet run` again \
-                 before the load — the stream is already anchored, so the snapshot overlaps it \
-                 and no change falls between them",
+                 Drop or rename `{}`, set a new `destination.prefix`, then `rivet run` and \
+                 `rivet load` — nothing was changed. The change log holds only changes from the \
+                 stream's anchor on: to keep serving the table's existing rows, also set \
+                 `cdc.initial: snapshot` (or a `cdc.backfill:`) before that run — the stream is \
+                 already anchored, so the snapshot overlaps it and no change falls between them",
                     TargetLoader::fqtn(self, table),
                     TargetLoader::fqtn(self, table)
                 ),
@@ -2994,6 +3002,56 @@ J10BsZgn5wxFlM4=
             crate::error::error_code(&http_client(Some(&junk)).unwrap_err()),
             Some("RIVET_LOAD_TLS_CA_INVALID")
         );
+    }
+
+    /// A full load asks the server to count its swap table before any statement names the target: a wrong count drops the swap table and leaves the target.
+    #[test]
+    fn a_full_load_swaps_in_only_a_table_the_server_counted_right() {
+        const DROP: &str = "DROP TABLE IF EXISTS `d`.`t__rivet_swap`";
+        const COUNT: &str =
+            "SELECT count() FROM `d`.`t__rivet_swap` SETTINGS select_sequential_consistency = 1";
+        crate::host_env::set("RIVET_CH_SWAP_PASSWORD", "x");
+        for (expected, drop_status, swapped) in [
+            (Some(3), 200, false),
+            (Some(3), 500, false),
+            (Some(2), 200, true),
+            (None, 200, true),
+        ] {
+            let stand =
+                crate::test_stub::http::Stand::start(move |seen, _| match seen.text.as_str() {
+                    COUNT => (200, "2".into()),
+                    DROP => (drop_status, String::new()),
+                    s if s.starts_with("SELECT engine") => (200, "MergeTree".into()),
+                    _ => (200, String::new()),
+                });
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_SWAP_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let specs = [spec("id", RivetType::Int64)];
+            let got = loader.materialize("t", &specs, &[], expected);
+            let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
+            let case = format!("{expected:?} {drop_status}: {sent:#?}");
+            let counted = sent.iter().position(|s| s == COUNT);
+            let named = sent.iter().position(|s| s.contains("`d`.`t`"));
+            assert!(counted.is_some(), "{case}");
+            assert_eq!(named.is_some(), swapped, "{case}");
+            assert!(sent.iter().any(|s| s == DROP), "{case}");
+            match swapped {
+                true => {
+                    assert_eq!(got.unwrap(), 2, "the server's count: {case}");
+                    assert!(counted < named, "{case}");
+                }
+                false => assert_eq!(
+                    crate::error::error_code(&got.unwrap_err()),
+                    Some("RIVET_LOAD_COUNT_MISMATCH"),
+                    "a drop that fails hides nothing: {case}"
+                ),
+            }
+        }
     }
 
     /// The ClickHouse stops before any statement name their codes and stay refusals.

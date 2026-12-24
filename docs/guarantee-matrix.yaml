@@ -155,6 +155,32 @@ guarantees:
       oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
       a_filtered_query: { test: a_row_a_filter_hides_is_not_a_missing_one, asserts: "assert_eq!(said(&filtered, source(&[], Some(&[10]))), None);" }
 
+  - id: a_renamed_export_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "is refused (`RIVET_STATE_EXPORT_RENAMED`, exit 5): the export was renamed"
+    held_by:
+      postgres: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mysql: { test: a_renamed_export_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mssql: { test: a_renamed_export_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mongo: { test: a_renamed_export_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      oracle: { test: a_renamed_export_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      plan_and_apply: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "a refused plan writes no artifact" }
+      partitions: { test: apply_forms_partition_like_run_postgres, asserts: "said.contains(\"RIVET_STATE_EXPORT_RENAMED\")" }
+      a_loaded_query_export: { test: a_rename_that_renames_the_warehouse_table_is_not_accepted, asserts: "assert_eq!(accepted.is_ok(), moves" }
+
+  - id: an_export_whose_state_was_lost_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "the run is refused (`RIVET_STATE_PROGRESS_LOST`, exit 5): the state was lost or is another one"
+    held_by:
+      postgres: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mysql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mssql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      mongo: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      oracle: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      a_loaded_export: { test: accept_refuses_another_cursor_column_a_loaded_export_and_a_partition, asserts: "assert_eq!(code(&plan, \"id\", true), \"RIVET_STATE_PROGRESS_LOST\");" }
+
   - id: a_cursor_is_not_continued_under_another_source_key_of_the_same_destination
     stated:
       - file: docs/reference/config.md
@@ -469,6 +495,17 @@ guarantees:
       mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+
+  - id: a_run_that_failed_reconcile_is_a_failed_run
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "a run that does not pass `--reconcile` is recorded failed and leaves no `_SUCCESS`, an earlier run's included (a run that wrote no part leaves the prefix as it was, as any failed run does). Its parts stay, `rivet load` does not read them"
+    held_by:
+      postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres, asserts: "the failed run is not loaded" }
+      mysql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql, asserts: "the failed run is not loaded" }
+      mssql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql, asserts: "the failed run is not loaded" }
+      oracle: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle, asserts: "the failed run is not loaded" }
+      mongo: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo, asserts: "the failed run is not loaded" }
 
   - id: an_unmeetable_content_verify_is_refused_before_extraction
     stated:

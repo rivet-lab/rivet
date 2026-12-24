@@ -213,13 +213,17 @@ mod tests {
             .collect()
     }
 
-    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT) with the optional metadata `optional`.
+    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT, `'v'` VARCHAR) with the optional metadata `optional`.
     fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
         let mut types = Vec::new();
         let mut meta = Vec::new();
         for k in kinds.chars() {
             match k {
                 'i' => types.push(3),
+                'v' => {
+                    types.push(15);
+                    meta.extend([20, 0]);
+                }
                 'e' => {
                     types.push(254);
                     meta.extend([247, 1]);
@@ -297,6 +301,16 @@ mod tests {
         let tme = table_map("ee", optional);
         let got = of(&tme, &names(&["a", "b"]));
         assert_eq!(got.as_deref(), Some(&[wire("a", Some(&[GRIN]))][..]));
+    }
+
+    /// A text column is foreign unless its collation is of UTF-8 (45) or ASCII (11), and keeps its place among the table's columns.
+    #[test]
+    fn a_text_column_that_is_not_utf8_is_named_with_its_collation() {
+        let foreign = crate::mysql::column_charset::foreign_collations;
+        let tme = table_map("ivvevv", tlv(2, vec![8, 1, 45, 2, 11, 3, 28]));
+        assert_eq!(foreign(&tme), [(1, 8), (5, 28)]);
+        assert_eq!(foreign(&table_map("ie", tlv(10, vec![8]))), []);
+        assert_eq!(foreign(&table_map("iv", Vec::new())), []);
     }
 
     #[test]

@@ -363,6 +363,7 @@ fn write_run_manifest(
         );
     }
     builder.set_source_row_count(summary.source_count);
+    builder.set_from_first_key(summary.from_first_key);
     let manifest = builder.finalize(status);
 
     let dest = match crate::destination::create_destination(&plan.destination) {
@@ -516,6 +517,9 @@ pub(super) fn finalize_validate_manifest(
     match verify_at_destination(&*dest, "", ValidateDepth::Full) {
         Ok(mut v) => {
             v.enforce_content_policy(plan.verify.requires_content());
+            if summary.failed_by_reconcile {
+                v.disregard_the_run_status();
+            }
             if should_downgrade_validated(&v, summary.validated) {
                 summary.validated = Some(false);
             }
@@ -762,6 +766,28 @@ pub(super) fn last_success_cursor_high(
     let m: RunManifest = serde_json::from_slice(&bytes).ok()?;
     (m.status == ManifestStatus::Success && m.export_name == export)
         .then_some(m.source.extraction?.cursor_high?)
+}
+
+/// Every manifest of a successful run of `export` at `dest`; none when it cannot be read or keeps no objects.
+pub(super) fn success_manifests(
+    dest: &crate::config::DestinationConfig,
+    export: &str,
+) -> Vec<crate::manifest::RunManifest> {
+    use super::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
+    use crate::manifest::{ManifestStatus, RunManifest};
+    let Ok(d) = crate::destination::create_destination(dest) else {
+        return Vec::new();
+    };
+    if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
+        return Vec::new();
+    }
+    crate::manifest::manifest_keys(&*d)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| read_capped(&*d, key, MANIFEST_MAX_BYTES).ok())
+        .filter_map(|bytes| serde_json::from_slice::<RunManifest>(&bytes).ok())
+        .filter(|m| m.status == ManifestStatus::Success && m.export_name == export)
+        .collect()
 }
 
 /// Whether a prior `manifest.json` names a completed run with parts; unparseable counts as yes.
@@ -1557,6 +1583,7 @@ pub(crate) mod tests {
         s.checksum_key_column = Some("id".into());
         s.cursor_column = Some("updated_at".into());
         s.cursor_low = Some("2026-01-01".into());
+        s.from_first_key = Some(false);
         s.cursor_high = Some("2026-02-01".into());
         s.journal
             .record(crate::journal::RunEvent::PlanResolved(Box::new(
@@ -1674,6 +1701,7 @@ pub(crate) mod tests {
         assert_eq!(m.checksum_key_column.as_deref(), Some("id"));
         let ex = m.source.extraction.as_ref().expect("extraction section");
         assert_eq!(ex.cursor_low.as_deref(), Some("2026-01-01"));
+        assert_eq!(ex.from_first_key, Some(false));
         assert_eq!(ex.cursor_high.as_deref(), Some("2026-02-01"));
         assert_eq!(m.source.engine, "postgres");
         assert_eq!(m.source.schema.as_deref(), Some("public"));
@@ -1808,6 +1836,35 @@ pub(crate) mod tests {
             summary.validated,
             Some(false),
             "the manifest declares a part the destination does not hold"
+        );
+    }
+
+    /// `--validate` of a run that only `--reconcile` failed grades its parts: an intact one passes, a missing one is named.
+    #[test]
+    fn a_failed_reconcile_neither_fails_nor_hides_the_manifest_pass() {
+        let graded = |by_reconcile: bool, part: Option<&[u8]>| {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = fin_plan(dir.path());
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut summary = fin_summary(&plan, "failed");
+            summary.failed_by_reconcile = by_reconcile;
+            summary.validated = Some(true);
+            if let Some(bytes) = part {
+                std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
+            }
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            finalize_validate_manifest(&plan, &mut summary, "export");
+            let verdict = summary.manifest_verification.expect("a verdict");
+            let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
+            (summary.validated, fatal)
+        };
+        let whole: &[u8] = b"7 bytes";
+        assert_eq!(graded(true, Some(whole)), (Some(true), 0));
+        assert_eq!(graded(true, None), (Some(false), 1));
+        assert_eq!(
+            graded(false, Some(whole)),
+            (Some(false), 1),
+            "another failed run stays failed"
         );
     }
 
