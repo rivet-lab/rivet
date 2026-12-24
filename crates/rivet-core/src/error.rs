@@ -1591,11 +1591,11 @@ pub(crate) mod codes {
             "RIVET_CLI_REPORT_INVALID",
             "pass the report `rivet reconcile --format json --output <file>` wrote for this export",
         );
-        /// A plan, report or run artifact file the command writes beside the config could not be written.
+        /// A file the command writes for its caller, or its report on stdout, could not be written.
         pub const CLI_OUTPUT_UNWRITABLE: Code = environment(
             "RIVET_CLI_OUTPUT_UNWRITABLE",
             Retry::ByCause,
-            "check the output path and its directory's write permission",
+            "check the output path, its directory's write permission and the free disk space",
         );
         /// A file passed to the command could not be read.
         pub const CLI_INPUT_UNREADABLE: Code = environment(

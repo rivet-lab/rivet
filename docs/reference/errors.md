@@ -157,7 +157,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CLI_RUN_ID_EXPORT_MISMATCH` | usage | 1 | pass the `--export` the run id belongs to, or omit `--run-id` |
 | `RIVET_CLI_OPTION_UNSUPPORTED` | usage | 1 | drop the option, or give the command the config, export or mode it takes, as the message names |
 | `RIVET_CLI_REPORT_INVALID` | usage | 1 | pass the report `rivet reconcile --format json --output <file>` wrote for this export |
-| `RIVET_CLI_OUTPUT_UNWRITABLE` | environment | 2 if its cause is transient, else 1 | check the output path and its directory's write permission |
+| `RIVET_CLI_OUTPUT_UNWRITABLE` | environment | 2 if its cause is transient, else 1 | check the output path, its directory's write permission and the free disk space |
 | `RIVET_CLI_INPUT_UNREADABLE` | environment | 2 if its cause is transient, else 1 | check the path passed to the command and its read permission |
 | `RIVET_CLI_EXECUTABLE_UNRESOLVED` | environment | 1 | run rivet from a binary the OS can resolve: not deleted, unmounted or replaced while it runs |
 | `RIVET_CLI_TEST_FAULT_INJECTED` | environment | 2 if its cause is transient, else 1 | unset `RIVET_TEST_ERROR_AT` and `RIVET_TEST_TRANSIENT_ONCE`; the fault is rivet's own test hook, not the source |
