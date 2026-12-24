@@ -16,7 +16,7 @@
 <h3 align="center">Production database → your warehouse, without hurting either.</h3>
 
 <p align="center">
-One ~30 MB Rust binary. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> (preview) → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b> (preview).<br>
+One ~30 MB Rust binary. <b>PostgreSQL · MySQL · SQL Server · MongoDB · Oracle</b> → Parquet/CSV on <b>S3 · GCS · Azure · local</b> → <b>BigQuery · Snowflake · ClickHouse</b> (preview).<br>
 Batch snapshots or log-based change data capture. Resumable, verifiable, source-safe.
 </p>
 
@@ -48,7 +48,7 @@ rivet init --source-env DATABASE_URL -o rivet.yaml   # discovers tables, keys, c
 rivet run  -c rivet.yaml                             # typed Parquet in ./output/
 ```
 
-**Change data capture** — every INSERT / UPDATE / DELETE from the MySQL binlog, a PostgreSQL logical slot, SQL Server change tables, a MongoDB change stream or Oracle LogMiner (preview; bounded runs):
+**Change data capture** — every INSERT / UPDATE / DELETE from the MySQL binlog, a PostgreSQL logical slot, SQL Server change tables, a MongoDB change stream or Oracle LogMiner (bounded runs):
 
 ```bash
 rivet init --source-env DATABASE_URL --mode cdc -o cdc.yaml   # MySQL / PostgreSQL `public`: one stream (a single pageable table: one export + recipe); otherwise one export per table

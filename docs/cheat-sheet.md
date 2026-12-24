@@ -120,7 +120,7 @@ destination: { type: azure, bucket: my-container, account_name: acct, account_ke
 > `.rivet_state.db` (cursors, checkpoints, run history) is created next to the
 > config. Add it to `.gitignore`.
 
-> **Oracle** (preview): the URL path is the **service name** (`oracle://user:pass@host:1521/ORCLPDB1`),
+> **Oracle**: the URL path is the **service name** (`oracle://user:pass@host:1521/ORCLPDB1`),
 > not a SID. Unquoted names are upper-case (`table: orders` reads `ORDERS`). Types, modes
 > and limits: [reference/oracle.md](reference/oracle.md).
 
@@ -143,7 +143,7 @@ Source prerequisites:
 | **MySQL** | `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (required; MINIMAL is refused), binlog retention ≫ the run interval |
 | **SQL Server** | SQL Server Agent running; Enterprise / Standard / Developer (not Express/Web) |
 | **MongoDB** | Replica set required (`?directConnection=true` for a port-mapped single node) |
-| **Oracle** (preview) | `ARCHIVELOG` mode, minimal supplemental logging, and `ALL COLUMNS` supplemental logging on each captured table (key-only logging is refused). The URL path is the pluggable database's service name; rivet mines from `CDB$ROOT`. Archived-log retention is the DBA's: nothing pins logs for rivet |
+| **Oracle** | `ARCHIVELOG` mode, minimal supplemental logging, and `ALL COLUMNS` supplemental logging on each captured table (key-only logging is refused). The URL path is the pluggable database's service name; rivet mines from `CDB$ROOT`. Archived-log retention is the DBA's: nothing pins logs for rivet |
 
 Grants for the selected engine:
 

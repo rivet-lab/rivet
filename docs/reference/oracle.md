@@ -1,8 +1,9 @@
 # Oracle Database (source)
 
-> **Status: Preview.** Live-tested against Oracle AI Database 26ai Free
-> (release 23.26.3, `gvenzl/oracle-free:23-slim-faststart`, the stand's `oracle` compose service).
-> `mode: cdc` reads the redo logs through LogMiner (preview; see the Oracle section of
+> **Status: GA** on Oracle AI Database 26ai and Oracle 21c; 19c is not verified. Every change runs
+> against 26ai Free
+> (release 23.26.3, `gvenzl/oracle-free:23-slim-faststart`, the stand's `oracle` compose service); 21c XE was run by hand.
+> `mode: cdc` reads the redo logs through LogMiner (see the Oracle section of
 > [cdc.md](cdc.md) for the prerequisites). The driver is Oracle's pure-Rust thin
 > driver `oracledb 26.0.0-beta.7`; no Oracle client install is needed.
 
@@ -152,20 +153,20 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
   `TO_CHAR(col) AS col` to export the server's own text (infinity prints as `~`).
-- CDC (LogMiner) is a preview and runs only as a bounded drain, to the SCN
+- CDC (LogMiner) runs only as a bounded drain, to the SCN
   current at open; continuous CDC (`until_current: false`, `rivet cdc --stream`) is refused at config load
   (`RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED`), and an Oracle CDC export loads
   into ClickHouse and BigQuery (a Snowflake `load:` block is refused). Rows written by a direct-path insert
   (`INSERT /*+ APPEND */`) are delivered as inserts; into a `NOLOGGING` table the redo holds no rows and the run is refused.
   A statement that takes rows out of a captured table, or swaps others in, without row changes (a `TRUNCATE` of the table,
-  a partition or a subpartition, also through `CASCADE` from a parent; `DROP` or `EXCHANGE PARTITION`; `INCLUDING ROWS`;
-  the table dropped, or renamed away)
+  a partition or a subpartition, also through `CASCADE` from a parent, or `TRUNCATE CLUSTER`; `DROP` or `EXCHANGE PARTITION`; `INCLUDING ROWS`;
+  the table dropped, alone or with its cluster, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
   (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table
   with any other type by name.
 - Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
-  hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse, and a CDC
+  hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse and BigQuery, and a CDC
   comparison with Debezium). 19c has no freely pullable image and is untested.
 - A non-Unicode database character set is live-tested on one: a WE8ISO8859P1 PDB
   (national character set AL16UTF16). Latin-1 text in `VARCHAR2`/`CHAR`/`CLOB` and

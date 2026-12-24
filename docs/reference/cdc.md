@@ -295,7 +295,7 @@ Rivet normalises four different source mechanisms behind one `ChangeStream`:
 | **PostgreSQL** | logical replication slot (`test_decoding`) | poll the slot via `pg_logical_slot_peek_changes()` |
 | **SQL Server** | `cdc.*` change tables the capture Agent extracts | poll the change function by LSN window |
 | **MongoDB** | whole-database change stream (`db.watch()` over the oplog) | tailable stream; the resume token checkpoints the position (JSON-blob image — see [mongodb.md](mongodb.md)) |
-| **Oracle** (preview) | LogMiner over the redo logs, mined from `CDB$ROOT` | poll: each run mines `[checkpoint, SCN at open]` with `COMMITTED_DATA_ONLY` ([ADR-0037](../adr/0037-oracle-cdc-logminer.md)) |
+| **Oracle** | LogMiner over the redo logs, mined from `CDB$ROOT` | poll: each run mines `[checkpoint, SCN at open]` with `COMMITTED_DATA_ONLY` ([ADR-0037](../adr/0037-oracle-cdc-logminer.md)) |
 
 MySQL and PostgreSQL expose the log to the client; SQL Server does not — there a
 server-side Agent extracts the log into change tables that rivet polls.
@@ -675,7 +675,7 @@ Limits:
 - A grant change while a run is open is seen when rivet reads each batch of the change table, not when it happens: the run is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2) naming what changed, nothing of that batch is delivered, and the next run reads the grants as they are then (a revoked column makes the instance wider than the grants and that run is refused as above). A `REVOKE` undone before the next batch read is not seen. A denied read inside a run ends with the server's error (`RIVET_SOURCE_QUERY_FAILED`).
 - `rivet check` needs `VIEW DATABASE PERFORMANCE STATE` for its row-size probe on any account, with or without the policy.
 
-### Oracle — LogMiner (preview)
+### Oracle — LogMiner
 
 Oracle CDC reads the redo logs through LogMiner, which ships with every edition
 (Free included) and needs no GoldenGate licence. rivet never sets
@@ -705,7 +705,7 @@ Notes:
 - **ALL COLUMNS logging, not PRIMARY KEY.** With key logging an UPDATE's redo
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
-- **Tables the preview refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
+- **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
   INTERVAL, BOOLEAN, VECTOR, ROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
 - **Each run commits one empty transaction** (no table is written) and waits for the

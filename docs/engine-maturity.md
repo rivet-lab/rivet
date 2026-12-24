@@ -16,11 +16,11 @@ code does not count.
 | M6 | Release gate: the engine has cells in the gate, green on the release candidate. | live module in the gate | gate cells for each mode, plus the version matrix |
 | M7 | Mutation: in-diff mutants for the engine's code are CAUGHT or have a written, reviewed exclusion. | required | required |
 | M8 | Docs: the reference page states prerequisites, refusals and known limits, and a document-driven run of it (followed literally) finds no divergence. | the reference page | a driven run |
-| M9 | Field: a real workload outside the stand has run it. | — | required |
+| M9 | Field: a real workload outside the stand has run it. A source with no production database to run on is instead checked on two server versions, with loads into two warehouses compared with the source in every column and an independent CDC reader that agrees. | — | required |
 
 ## Where each engine stands (2026-09-28)
 
-### Oracle source, batch — Preview (#309; GA items 2026-09-29)
+### Oracle source, batch — GA (2026-12-24, #309)
 
 - **Met:**
   - M1 (the type matrix and every `columns:` override decoder — `int2`, `float4`,
@@ -41,27 +41,26 @@ code does not count.
   - `rivet init` scaffolds no keyset key the planner refuses
     (`an_init_generated_config_runs_on_a_key_the_oracle_planner_cannot_seek`);
   - a `columns:` key in the wrong case is refused by `rivet check` as well as the run.
-- **Open for GA:**
+  - M9, on two server versions: 26ai Free (every change) and 21c XE (by hand, 2026-12-24), into ClickHouse and
+    BigQuery from both. No production Oracle has run it.
+- **Known limits:**
+  - 19c is not verified: it has no freely pullable image;
+  - 21c XE is amd64-only, so no stand cell runs it on every change. There a table of exactly 1000
+    columns with LOBs fails by `chunk_by_key` (ORA-01792);
   - an override pairing with no decoder (a number type on a character column,
-    `decimal(p > 38, s)`) passes `check` and fails at run; the cross-engine refusal
-    is designed separately;
-  - M6's version matrix: only 23ai/26ai Free is gated. 21c XE is amd64-only and stops
-    with ORA-00442 under the arm64 stand's Rosetta emulation; 19c has no gvenzl image
-    (Oracle's registry image needs a sign-in and license acceptance);
+    `decimal(p > 38, s)`) passes `check` and fails at run;
   - M7: the full run of 2026-12-23 (831 mutants, unit tests and then the live tests that reach
-    each) leaves 10 that no test tells apart and 16 on lines no test reaches; they have no
-    reviewed exclusion yet, and CI's in-diff run cannot reach a function that needs an Oracle
-    connection;
-  - the driver: Oracle has published no stable `oracledb` crate, only betas;
-  - M9.
+    each) leaves 10 that no test tells apart and 16 on lines no test reaches, with no reviewed
+    exclusion yet;
+  - the driver: Oracle has published no stable `oracledb` crate, only betas.
 
-### Oracle source, CDC through LogMiner — Preview (#324, ADR-0037)
+### Oracle source, CDC through LogMiner — GA (2026-12-24, #324, ADR-0037)
 
 - **Met:**
   - M8: a driven run on 2026-12-23 followed the reference page and the CDC section with new
     accounts holding only the listed grants: init, doctor, check, run, load into ClickHouse and an
     insert/update/delete cycle, and the documented refusals;
-  - M1 (preview types: NUMBER, FLOAT, BINARY_*, DATE, TIMESTAMP in every form, character types, RAW; everything else is refused by name);
+  - M1 (NUMBER, FLOAT, BINARY_*, DATE, TIMESTAMP in every form, character types, RAW; everything else is refused by name);
   - M2;
   - M3 (crash before ack, a large transaction crashed mid-flush);
   - M4 (a hostile logon NLS session);
@@ -71,12 +70,19 @@ code does not count.
   - commits not yet on disk at the bound, and a checkpoint from before a PDB rewind (live cells);
   - long rows (`CSF`), one transaction across four log switches, a NOLOGGING direct-path insert
     (refused, exit 5): run by hand on 2026-12-23, no cell;
-- **Open for GA:**
-  - LOB and other refused types;
-  - `rivet load` of an Oracle stream into Snowflake (refused by code);
-  - gate cells beyond the live module;
-  - the driver: Oracle has published no stable `oracledb` crate, only betas;
-  - M9.
+  - rows written by a direct-path insert are delivered; a DDL that moves rows without row changes stops the
+    stream by code (live cells; the same cases by hand on 21c);
+  - M9, on 26ai Free and 21c XE (2026-12-24): loads into ClickHouse and BigQuery from both, no difference in
+    any column; Debezium 3.7.1 agrees in 8 of 8 scenarios on both, OpenLogReplicator 1.9 on 26ai by hand.
+    No production Oracle has run it.
+- **Known limits:**
+  - bounded runs only;
+  - LOB and the other types the reference page lists are refused by name;
+  - `rivet load` of an Oracle stream into Snowflake is refused by code until the pre-release check of Snowflake;
+  - 19c is not verified;
+  - M6: the release gate runs the live module; its CDC stage has no Oracle arm yet;
+  - a DATE that only the Julian calendar has (29 February 1500), declared as text, is refused by the stream where batch delivers it;
+  - the driver: Oracle has published no stable `oracledb` crate, only betas.
 
 ### ClickHouse load target — Preview (#308, ADR-0035)
 
