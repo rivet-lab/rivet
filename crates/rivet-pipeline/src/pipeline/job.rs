@@ -696,6 +696,13 @@ fn validate_then_publish_marker(
     if !plan.validate {
         return delivery;
     }
+    if delivery.marker_missing().is_some() {
+        log::warn!(
+            "{kind} '{}': --validate was not run: the prefix holds no manifest.json of this run",
+            summary.export_name
+        );
+        return delivery;
+    }
     finalize_validate_manifest(plan, summary, kind);
     let pass = validate_run_gate(summary).is_ok();
     super::finalize::release_held_marker(plan, summary, delivery, pass, kind)
@@ -1367,7 +1374,7 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
     }
 }
 
-/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one.
+/// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; `manifest.json` and `_SUCCESS` an earlier run left missing are written first, so the cursor is judged against the last delivery.
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
@@ -1384,11 +1391,16 @@ fn claim_export_run<'s>(
         })?;
     let progress = state.claim(plan.progress_key())?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
-    seeded!(
-        "cursor-past-manifest-continued",
-        (),
-        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
-    );
+    let marked =
+        super::finalize::mark_an_unmarked_prefix(state, &plan.export_name, &plan.destination);
+    match marked.marker_missing() {
+        Some(why) => log::warn!("export '{}': {why}", plan.export_name),
+        None => seeded!(
+            "cursor-past-manifest-continued",
+            (),
+            refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
+        ),
+    }
     Ok((progress, lease, recovered))
 }
 

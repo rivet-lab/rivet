@@ -1711,11 +1711,11 @@ pub(crate) mod codes {
             Retry::ByCause,
             "restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there",
         );
-        /// The run delivered: its parts and `manifest.json` are at the destination, and only the prefix-level `_SUCCESS` could not be written.
+        /// The run delivered: its parts and its own manifest copy (`manifest-<run id>.json`) are at the destination, and `_SUCCESS`, or `manifest.json` with it, could not be written.
         pub const DEST_SUCCESS_MARKER_NOT_WRITTEN: Code = environment(
             "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
             Retry::ByCause,
-            "restore write access to the destination prefix and run again: the data is delivered and `manifest.json` names it, so a rerun is safe and writes `_SUCCESS`",
+            "restore write access to the destination prefix and run again: the data is delivered and the run's `manifest-<run id>.json` names it, so a rerun is safe and writes `manifest.json` and `_SUCCESS`",
         );
         /// A control artifact the destination listed a moment earlier is gone.
         pub const DEST_OBJECT_NOT_FOUND: Code = environment(

@@ -322,11 +322,11 @@ impl StateStore {
         }
     }
 
-    /// The runs of `export_name` whose recorded error starts with `lead`.
-    pub fn runs_with_error(&self, export_name: &str, lead: &str) -> Result<Vec<String>> {
+    /// The runs of `export_name` that wrote something and whose recorded error starts with `lead`, newest first.
+    pub fn deliveries_with_error(&self, export_name: &str, lead: &str) -> Result<Vec<String>> {
         self.query(
             "SELECT run_id FROM export_metrics WHERE export_name = ?1 AND run_id IS NOT NULL \
-             AND substr(error_message, 1, length(?2)) = ?2",
+             AND status <> 'skipped' AND substr(error_message, 1, length(?2)) = ?2 ORDER BY id DESC",
             &[export_name.into(), lead.into()],
             |r| r.text(0),
         )

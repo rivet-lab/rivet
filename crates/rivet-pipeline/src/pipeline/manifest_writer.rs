@@ -300,7 +300,7 @@ pub enum Marker {
     Withheld,
     /// The body a `--validate` run publishes once its verdict passes.
     Held(String),
-    /// Only the `_SUCCESS` write failed; the operator text says what the prefix holds.
+    /// The run copy landed and `manifest.json` or `_SUCCESS` did not; the operator text says what the prefix holds.
     Missing(String),
 }
 
@@ -473,7 +473,7 @@ pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<
     write_manifest_as(dest, manifest, Commit::Plain)
 }
 
-/// The manifest write `how` says; `Err` when `manifest.json` or the run copy did not land.
+/// The manifest write `how` says: the run copy first, which delivers the run; `Err` when it did not land, or when a run that failed could not say so in `manifest.json`.
 pub fn write_manifest_as(
     dest: &dyn Destination,
     manifest: &RunManifest,
@@ -515,50 +515,34 @@ fn write_manifest_staged(
 
     let manifest_tmp = stage(staging, &bytes)?;
     let run_copy = run_unique_manifest_name(&manifest.run_id);
-    let put_run_copy = || -> Result<()> {
-        dest.write(manifest_tmp.path(), &run_copy)?;
-        Ok(())
+    let put_canonical = |retire_marker: bool| {
+        let put = || -> Result<()> {
+            if retire_marker {
+                dest.remove(SUCCESS_FILENAME)?;
+            }
+            dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
+            Ok(())
+        };
+        put().map_err(|e| ("manifest.json could not be written, nor its _SUCCESS", e))
     };
-    let put_canonical = |retire_marker: bool| -> Result<()> {
-        if retire_marker {
-            dest.remove(SUCCESS_FILENAME)?;
-        }
-        dest.write(manifest_tmp.path(), MANIFEST_FILENAME)?;
-        put_run_copy()
-    };
+    dest.write(manifest_tmp.path(), &run_copy)?;
 
     let body = success_marker_body(&bytes);
-    let marker = match how {
-        Commit::Plain => {
-            put_canonical(!success)?;
-            if success {
-                publish_marker(dest, &body, staging).map_or_else(
-                    |e| {
-                        let lead = "_SUCCESS could not be written";
-                        Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e))
-                    },
-                    |()| Marker::Written,
-                )
-            } else {
-                Marker::NotOwed
-            }
-        }
-        Commit::RunCopyOnly => {
-            put_run_copy()?;
-            Marker::NotOwed
-        }
-        Commit::SplitUnit => {
-            put_canonical(!success)?;
-            Marker::NotOwed
-        }
-        Commit::HoldMarker => {
-            put_canonical(true)?;
-            if success {
-                Marker::Held(body)
-            } else {
-                Marker::NotOwed
-            }
-        }
+    let settled = match how {
+        Commit::RunCopyOnly => Ok(Marker::NotOwed),
+        Commit::SplitUnit => put_canonical(!success).map(|()| Marker::NotOwed),
+        Commit::Plain if success => put_canonical(false).and_then(|()| {
+            publish_marker(dest, &body, staging)
+                .map(|()| Marker::Written)
+                .map_err(|e| ("_SUCCESS could not be written", e))
+        }),
+        Commit::HoldMarker if success => put_canonical(true).map(|()| Marker::Held(body)),
+        Commit::Plain | Commit::HoldMarker => put_canonical(true).map(|()| Marker::NotOwed),
+    };
+    let marker = match settled {
+        Ok(marker) => marker,
+        Err((lead, e)) if success => Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e)),
+        Err((_, e)) => return Err(e),
     };
     Ok(Delivery::Delivered { marker })
 }
@@ -576,7 +560,7 @@ pub(crate) const RERUN_REMEDY: &str = "A rerun into this prefix is safe and writ
 /// What the prefix holds when only `_SUCCESS` failed: `lead` says what failed, `remedy` what the operator does.
 pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -> String {
     format!(
-        "{lead}; the data is delivered: manifest.json names its durable parts and `rivet load` reads them. \
+        "{lead}; the data is delivered: `manifest-<run id>.json` names its durable parts and `rivet load` reads them. \
          {remedy}: {e:#}"
     )
 }
@@ -962,9 +946,9 @@ mod tests {
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
     }
 
-    /// A `_SUCCESS` that cannot be written leaves the manifest a success, and stops the run by its own code; a manifest that cannot be written is no delivery.
+    /// A `_SUCCESS` that cannot be written leaves the manifest a success, and stops the run by its own code; so does `manifest.json` once the run copy landed, and a run copy that cannot be written is no delivery and leaves `manifest.json` as it was.
     #[test]
-    fn only_the_marker_failing_is_a_delivery_with_its_own_stop() {
+    fn a_run_whose_copy_landed_is_a_delivery_with_the_markers_stop() {
         let m = build_manifest(ManifestStatus::Success);
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(SUCCESS_FILENAME)).unwrap();
@@ -982,10 +966,22 @@ mod tests {
         let written: RunManifest = serde_json::from_slice(&written).unwrap();
         assert_eq!(written.status, ManifestStatus::Success);
 
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(MANIFEST_FILENAME)).unwrap();
-        let unwritten = write_manifest(&local_dest(dir.path()), &m).map(|_| ());
-        assert!(!landed(&unwritten), "{unwritten:?}");
+        for how in [Commit::Plain, Commit::HoldMarker, Commit::SplitUnit] {
+            let left = |blocked: &str, m: &RunManifest| {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir(dir.path().join(blocked)).unwrap();
+                let end = write_manifest_as(&local_dest(dir.path()), m, how);
+                (
+                    end.is_ok_and(|d| d.marker_missing().is_some()),
+                    dir.path().join(MANIFEST_FILENAME).is_file(),
+                )
+            };
+            let failed = build_manifest(ManifestStatus::Failed);
+            let copy = run_unique_manifest_name(&m.run_id);
+            assert_eq!(left(MANIFEST_FILENAME, &m), (true, false));
+            assert_eq!(left(MANIFEST_FILENAME, &failed), (false, false));
+            assert_eq!(left(&copy, &m), (false, false), "nothing names the parts");
+        }
     }
 
     /// A manifest that did not land stops the run under its code, with the text of `why` as the message.

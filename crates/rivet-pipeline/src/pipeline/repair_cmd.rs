@@ -62,6 +62,9 @@ pub fn run_repair_command(
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
+    if execute {
+        super::finalize::mark_an_unmarked_prefix(&state, export_name, &plan.destination).stop()?;
+    }
     let reconcile_report =
         load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
     let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
@@ -80,8 +83,7 @@ pub fn run_repair_command(
             "repair: nothing to repair for '{}' (reconcile report is clean)",
             export_name
         );
-        return super::finalize::mark_an_unmarked_prefix(&state, export_name, &plan.destination)
-            .stop();
+        return Ok(());
     }
 
     let report = execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;

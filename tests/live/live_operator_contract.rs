@@ -2636,14 +2636,24 @@ fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(kind: Sour
     }
 }
 
-/// [`Rig::run`] with a directory standing where `prefix` takes its `_SUCCESS`; whether the run named the missing marker and its summary document counts it failed.
-fn run_without_its_marker(rig: &Rig, prefix: &std::path::Path) -> bool {
-    let blocker = prefix.join("_SUCCESS");
-    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `_SUCCESS`");
+/// [`Rig::run`] with a directory standing where `prefix` takes the file `blocked`; whether the run named the missing marker and its summary document counts it failed.
+fn run_without(rig: &Rig, prefix: &std::path::Path, blocked: &str) -> bool {
+    let blocker = prefix.join(blocked);
+    let kept = std::fs::read(&blocker).ok();
+    if kept.is_some() {
+        std::fs::remove_file(&blocker).expect("the earlier run's file is set aside");
+    }
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes the file");
     let doc = rig.config_path().with_file_name("unmarked.json");
     let out = rig.run_args(&["--summary-output", doc.to_str().expect("utf-8")]);
     std::fs::remove_dir(&blocker).expect("unblock the destination");
-    assert!(!out.status.success(), "fixture: the marker write fails");
+    if let Some(kept) = kept {
+        std::fs::write(&blocker, kept).expect("the earlier run's file is back");
+    }
+    assert!(
+        !out.status.success(),
+        "fixture: the write of {blocked} fails"
+    );
     let doc = std::fs::read_to_string(&doc).expect("a summary document");
     let doc: serde_json::Value = serde_json::from_str(&doc).expect("JSON");
     text(&out).contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]") && doc["failed_count"] == 1
@@ -2664,42 +2674,61 @@ fn integer_keys(dir: &std::path::Path, key: &str) -> Vec<i64> {
     keys
 }
 
-/// A run whose `_SUCCESS` cannot be written delivered its window: it exits by the marker's code and records the load spec, and the next run takes no row again and marks the prefix, `skip_empty` included.
+/// A run whose `_SUCCESS`, or `manifest.json` with it, cannot be written delivered its window: it exits by the marker's code and records the load spec, and the next run takes no row again and writes both, `skip_empty` included.
 fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
-    let (rig, key, _held): (Rig, &str, Box<dyn std::any::Any>) = match LiveSource::of(kind) {
+    type Fixture = (Rig, &'static str, Box<dyn Fn()>, Box<dyn std::any::Any>);
+    let (rig, key, one_more, _held): Fixture = match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (table, guard) = id_v_table(engine, "oc_unmarked", ROWS);
             let rig = engine
                 .rig(&table)
                 .mode("incremental")
                 .export_line("cursor_column: id");
-            (rig, "id", guard)
+            let one_more = move || insert_ids(engine, &table, ROWS + 1..=ROWS + 1);
+            (rig, "id", Box::new(one_more), guard)
         }
         LiveSource::Mongo => {
-            let (url, _, guard) = mongo_db("oc_unmarked", ROWS);
+            let (url, m, guard) = mongo_db("oc_unmarked", ROWS);
             let rig = Rig::mongo_batch("t").source_url(&url);
             let rig = rig.mongo("page_size: 10, resume: true");
-            (rig, "_id", Box::new(guard))
+            let one_more = move || m.append_int_id("t", ROWS + 1, 1);
+            (rig, "_id", Box::new(one_more), Box::new(guard))
         }
     };
     let rig = rig.export_line("skip_empty: true");
     let out = rig.out_dir();
-    let coded = run_without_its_marker(&rig, &out);
+    let coded = run_without(&rig, &out, "_SUCCESS");
     let specs =
         rig.state_count("SELECT COUNT(*) FROM export_load_spec_run WHERE export_name = '{export}'");
-    let empty_coded = run_without_its_marker(&rig, &out);
+    let empty_coded = run_without(&rig, &out, "_SUCCESS");
+    let marked = || out.join("_SUCCESS").is_file();
+    let first = (rig.run().status.code(), marked());
+    one_more();
+    let copy_coded = run_without(&rig, &out, "manifest.json");
     let next = rig.run();
     assert_eq!(
         (
-            [coded, empty_coded],
+            [coded, empty_coded, copy_coded],
             specs,
-            next.status.code(),
+            first,
+            (next.status.code(), marked()),
             integer_keys(&out, key),
-            out.join("_SUCCESS").is_file()
         ),
-        ([true, true], 1, Some(0), (1..=ROWS).collect(), true),
-        "([delivery, empty run] coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
+        (
+            [true; 3],
+            1,
+            (Some(0), true),
+            (Some(0), true),
+            (1..=ROWS + 1).collect()
+        ),
+        "([no marker, nor after an empty run, no manifest.json] coded, load specs, [exit, _SUCCESS] of the next run after each, delivered keys)\n{}",
         text(&next)
+    );
+    let held = std::fs::read(out.join("manifest.json")).expect("manifest.json");
+    let held: serde_json::Value = serde_json::from_slice(&held).expect("JSON");
+    assert_eq!(
+        held["row_count"], 1,
+        "the last delivery is in manifest.json"
     );
 }
 
@@ -2717,10 +2746,10 @@ fn a_cdc_run_without_its_success_marker_is_a_delivery(kind: SourceType) {
     s.settle();
     let out = s.rig.out_dir();
     let snap = out.join("snapshot");
-    let baseline = run_without_its_marker(&s.rig, &snap);
+    let baseline = run_without(&s.rig, &snap, "_SUCCESS");
     s.insert(5);
     s.settle();
-    let stream = run_without_its_marker(&s.rig, &out);
+    let stream = run_without(&s.rig, &out, "_SUCCESS");
     s.rig.run_ok();
     let mut changes = integer_keys(&out, key);
     changes.retain(|k| *k == 5);
