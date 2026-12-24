@@ -3811,6 +3811,7 @@ mod tests {
         }
         for (copy, table) in [
             ("orders_gho", "orders"),
+            ("_xorders_new", "orders"),
             ("orders_new", "orders"),
             ("__orders_gho", "orders"),
             ("___________orders_new", "orders"),

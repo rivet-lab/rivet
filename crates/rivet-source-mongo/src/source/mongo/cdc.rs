@@ -1054,6 +1054,10 @@ mod tests {
             !r(OperationType::Drop, Some("audit_log")),
             "another collection's drop is skipped"
         );
+        assert!(
+            r(OperationType::Drop, None) && r(OperationType::Rename, None),
+            "a removal that names no collection may be of a captured one"
+        );
         assert!(r(OperationType::DropDatabase, None));
         assert!(
             !r(OperationType::Insert, Some("orders")),
