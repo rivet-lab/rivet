@@ -171,26 +171,26 @@ fn read_into_sink(
         Feed::Whole => {
             if PipelinedSink::enabled() {
                 let mut psink = PipelinedSink::spawn(plan)?;
-                let export_result = src.export(request, &mut psink);
+                let export_result = source::read_export(src, request, &mut psink);
                 let sink = psink.finish()?;
                 export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
                 return Ok(sink);
             }
             let mut sink = ExportSink::new(plan)?;
-            let export_result = src.export(request, &mut sink);
+            let export_result = source::read_export(src, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
             Ok(sink)
         }
         Feed::Chunk((handle, streamed)) => {
             let mut sink =
                 ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
-            let export_result = src.export(request, &mut sink);
+            let export_result = source::read_export(src, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
             Ok(sink)
         }
         Feed::Page => {
             let mut sink = ExportSink::new(plan)?;
-            src.export(request, &mut sink)?;
+            source::read_export(src, request, &mut sink)?;
             Ok(sink)
         }
     }
