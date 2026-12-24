@@ -235,7 +235,7 @@ pub(super) fn column_names(tme: &TableMapEvent<'_>) -> Option<Arc<[String]>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use mysql_common::binlog::BinlogCtx;
     use mysql_common::binlog::consts::{BinlogVersion, EventType};
@@ -320,7 +320,7 @@ mod tests {
         vec![u8::try_from(n).unwrap()]
     }
 
-    fn tlv(ty: u8, value: Vec<u8>) -> Vec<u8> {
+    pub(in crate::mysql) fn tlv(ty: u8, value: Vec<u8>) -> Vec<u8> {
         [vec![ty], lenenc(value.len()), value].concat()
     }
 
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT, `'y'` YEAR, `'v'` VARCHAR, `'b'` BLOB) with the optional metadata `optional`.
-    fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
+    pub(in crate::mysql) fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
         let mut types = Vec::new();
         let mut meta = Vec::new();
         for k in kinds.chars() {

@@ -64,6 +64,14 @@ pub(super) enum HeldNow {
     Text(u16),
 }
 
+impl HeldNow {
+    /// What a column of the catalog's type `kind` and of `collation` is, `None` for one that is neither text nor binary.
+    fn of(kind: &str, collation: Option<u16>) -> Option<Self> {
+        let binary = kind.ends_with("binary") || kind.ends_with("blob");
+        collation.map(Self::Text).or(binary.then_some(Self::Bytes))
+    }
+}
+
 /// What each binary or text column of a table is now, by name.
 pub(super) fn held_now(
     conn: &mut mysql::Conn,
@@ -76,10 +84,8 @@ pub(super) fn held_now(
          WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?",
         (schema, table),
     )?;
-    let held = |(name, kind, collation): (String, String, Option<u16>)| {
-        let binary = kind.ends_with("binary") || kind.ends_with("blob");
-        let now = collation.map(HeldNow::Text);
-        Some((name, now.or(binary.then_some(HeldNow::Bytes))?))
+    let held = |(name, kind, collation): (String, String, _)| {
+        HeldNow::of(&kind, collation).map(|now| (name, now))
     };
     Ok(columns.into_iter().filter_map(held).collect())
 }
@@ -243,6 +249,23 @@ pub(super) fn into_utf8(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column with a collation is text, one of a binary type holds bytes, and a server that does not say what its columns are is an error.
+    #[test]
+    fn a_column_is_text_binary_or_neither() {
+        for (kind, collation, want) in [
+            ("varchar", Some(8), Some(HeldNow::Text(8))),
+            ("enum", Some(8), Some(HeldNow::Text(8))),
+            ("varbinary", None, Some(HeldNow::Bytes)),
+            ("mediumblob", None, Some(HeldNow::Bytes)),
+            ("int", None, None),
+        ] {
+            assert_eq!(HeldNow::of(kind, collation), want, "{kind}");
+        }
+        let url = crate::mysql::fake_server::answering_counts("1");
+        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+        assert!(held_now(&mut conn, "db", "t").is_err());
+    }
 
     /// Bytes read by the character set they were written in, by the one the column has now when they were written as binary, and as they are when the column is binary now.
     #[test]

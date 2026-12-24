@@ -6319,6 +6319,38 @@ mod quiet_end_tests {
         assert!(stream.refuse_changed_grants().is_err(), "a change met");
     }
 
+    /// A captured table whose text, labels or bytes may read by another character set is not passed over when the server cannot be asked; another table, or one of UTF-8 alone, asks nothing.
+    #[test]
+    fn a_table_in_another_character_set_stops_the_stream_when_the_server_cannot_be_asked() {
+        use crate::mysql::table_map_labels::tests::{table_map, tlv};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000007", "400"),
+            &[("binlog.000007", 60)],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            ("mysql://root@127.0.0.1:1/db".into(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            crate::source::cdc::DrainMode::BoundedAtOpen,
+            ("uuid".into(), String::new()),
+            vec!["db.t".into()],
+        )
+        .unwrap();
+        let name = tlv(4, vec![1, b'c']);
+        let text = |collation: u8| table_map("v", [tlv(2, vec![collation]), name.clone()].concat());
+        let label = [tlv(6, vec![1, 1, 0xE9]), tlv(10, vec![8]), name.clone()].concat();
+        assert!(stream.note_foreign_text(&text(45)).is_ok(), "utf8mb4");
+        assert!(stream.note_foreign_text(&text(8)).is_err(), "latin1");
+        assert!(stream.note_foreign_text(&text(63)).is_err(), "binary");
+        assert!(
+            stream.note_foreign_text(&table_map("e", label)).is_err(),
+            "a latin1 label"
+        );
+        stream.configured_tables = vec!["db.other".into()];
+        assert!(stream.note_foreign_text(&text(8)).is_ok(), "not captured");
+    }
+
     /// Only a commit that hands something out moves the held file.
     #[test]
     fn an_empty_transaction_holds_nothing() {
