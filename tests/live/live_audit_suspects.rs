@@ -459,15 +459,14 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
     }
     rig.run_ok();
 
-    // The load decides whether a run is writing just before it appends, then spends
-    // seconds in BigQuery jobs and deletes the prefix at the end. An extract that
-    // starts after that decision and commits before the delete is the race. The
-    // decision's moment is not observable from outside, so the extract's start is
-    // swept until one attempt lands after it (the load then prints no "a run is
-    // writing" note) and before the load ends.
+    // The load reads the prefix, decides whether a run is writing, spends seconds in
+    // BigQuery jobs and deletes at the end. An extract that commits after the read and
+    // before the load ends is the race. The read's moment is not observable from
+    // outside, so the extract's start is swept until one attempt lands: the load prints
+    // no "a run is writing" note, does not hold the extract's row, and ends after it.
     let mut next_id = 51;
     let mut raced = false;
-    for delay_s in [4u64, 7, 10, 13] {
+    for delay_s in [1u64, 2, 0, 3, 4] {
         let started = std::time::Instant::now();
         let load = rivet_command(&["load", "-c", cfg.to_str().unwrap()], &[])
             .stdout(std::process::Stdio::piped())
@@ -481,6 +480,7 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
         std::thread::sleep(std::time::Duration::from_secs(delay_s));
         c.query_drop(format!("INSERT INTO {tbl} VALUES ({next_id}, {next_id})"))
             .unwrap();
+        let raced_id = next_id;
         next_id += 1;
         rig.run_ok();
         let run_committed_at = started.elapsed();
@@ -491,11 +491,16 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
             "fixture: the racing load:\n{text}"
         );
         let saw_the_run = text.contains("a run is writing");
+        let held = bq.read_bq_rows(&format!(
+            "SELECT COUNT(*) AS n FROM `{}.{}.{tbl}` WHERE id = {raced_id}",
+            bq.project, bq.dataset
+        ));
+        let loaded_the_run = held[0]["n"].as_str() != Some("0");
         eprintln!(
             "delay {delay_s}s: extract committed at {run_committed_at:?}, load ended at \
-             {load_took:?}, load saw the run: {saw_the_run}"
+             {load_took:?}, load saw the run: {saw_the_run}, load holds its row: {loaded_the_run}"
         );
-        if !saw_the_run && run_committed_at < load_took {
+        if !saw_the_run && !loaded_the_run && run_committed_at < load_took {
             raced = true;
             break;
         }
