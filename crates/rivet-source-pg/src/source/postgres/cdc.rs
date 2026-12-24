@@ -2765,6 +2765,23 @@ mod tests {
         }
     }
 
+    /// The types whose typed form the stream would spell another way than the server are the ones kept as its text.
+    #[test]
+    fn only_a_respelled_type_keeps_the_servers_text() {
+        for (base, want) in [
+            ("date", true),
+            ("time", true),
+            ("time without time zone", true),
+            ("timestamp with time zone", true),
+            ("integer[]", true),
+            ("oidvector", true),
+            ("time with time zone", false),
+            ("numeric", false),
+        ] {
+            assert_eq!(declared_text_is_server_text(base), want, "{base}");
+        }
+    }
+
     /// A date or timestamp before year 1 or past year 9999 reads as the instant the batch export delivers.
     #[test]
     fn a_far_year_reads_as_its_instant() {

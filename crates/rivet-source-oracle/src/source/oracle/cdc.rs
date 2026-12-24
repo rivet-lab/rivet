@@ -239,7 +239,7 @@ impl StampFields {
         let moved = self.second_of_day - secs;
         let day = match moved.div_euclid(86_400) {
             0 => self,
-            d if d < 0 => self.day_before(),
+            ..0 => self.day_before(),
             _ => self.day_after(),
         };
         Self {
@@ -286,8 +286,8 @@ impl StampFields {
 
 /// The days of a month of Oracle's calendar, whose every fourth year is a leap year before 1582.
 fn days_in_month(year: i32, month: u32) -> u32 {
-    let gregorian = year > 1582;
-    let leap = year % 4 == 0 && (!gregorian || year % 100 != 0 || year % 400 == 0);
+    let julian = (..1583).contains(&year);
+    let leap = year % 4 == 0 && (julian || year % 100 != 0 || year % 400 == 0);
     match month {
         2 if leap => 29,
         2 => 28,
@@ -1385,6 +1385,15 @@ pub(crate) fn image_sides(op: ChangeOp, present: u8) -> Option<(Option<Side>, Op
     }
 }
 
+/// Turns the kind of each column of `text` into the one that reads it as the batch export's text.
+fn read_as_text(columns: &mut [(String, ColKind)], text: &std::collections::BTreeSet<String>) {
+    for (name, kind) in columns {
+        if text.contains(name) && seeded!("cdc-declared-text-reprinted", false, true) {
+            *kind = kind.declared_text();
+        }
+    }
+}
+
 impl OracleChangeStream {
     /// This stream with the columns of `declared` read as the text a batch export delivers.
     pub(crate) fn reading_declared_text(
@@ -1395,11 +1404,7 @@ impl OracleChangeStream {
             let Some(text) = declared.columns(&t.ev_table) else {
                 continue;
             };
-            for (name, kind) in &mut t.columns {
-                if text.contains(name) && seeded!("cdc-declared-text-reprinted", false, true) {
-                    *kind = kind.declared_text();
-                }
-            }
+            read_as_text(&mut t.columns, text);
         }
         self
     }
@@ -2575,6 +2580,14 @@ mod tests {
         assert!(decode(ColKind::Single, "one").is_err());
     }
 
+    /// Only the named columns of a table are read as text.
+    #[test]
+    fn only_a_column_declared_text_changes_its_kind() {
+        let mut columns = [("A", ColKind::Raw), ("B", ColKind::Raw)].map(|(n, k)| (n.into(), k));
+        read_as_text(&mut columns, &["B".to_string()].into());
+        assert_eq!(columns.map(|(_, k)| k), [ColKind::Raw, ColKind::RawText]);
+    }
+
     /// A column declared text is mined as Oracle's own text, on Oracle's calendar, so a day only that calendar holds is delivered.
     #[test]
     fn a_column_declared_text_decodes_to_the_batch_text() {
@@ -2716,6 +2729,7 @@ mod tests {
         );
         assert_eq!(ColKind::of("TIMESTAMP(6)"), Some(ColKind::Timestamp));
         assert_eq!(ColKind::of("NVARCHAR2"), Some(ColKind::Text));
+        assert_eq!(ColKind::of("BINARY_DOUBLE"), Some(ColKind::Float));
         for refused in [
             "CLOB",
             "BLOB",

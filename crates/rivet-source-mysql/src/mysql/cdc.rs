@@ -2807,6 +2807,20 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// Only a DATE or a DATETIME of any precision is a date type.
+    #[test]
+    fn a_date_type_is_a_date_or_a_datetime() {
+        for (native, want) in [
+            ("DATE", true),
+            ("datetime", true),
+            ("datetime(6)", true),
+            ("timestamp", false),
+            ("time", false),
+        ] {
+            assert_eq!(is_date_type(native), want, "{native}");
+        }
+    }
+
     /// A JSON double prints as MySQL prints it in a query, so the stream and the batch export hold one text.
     #[test]
     fn a_json_double_prints_as_mysql_prints_it() {
