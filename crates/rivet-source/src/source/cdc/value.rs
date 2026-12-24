@@ -42,8 +42,8 @@ pub enum RivetValue {
     Array(Vec<RivetValue>),
 }
 
-/// The marker a MySQL zero or partial date decodes to, so the cell fix can count it before writing NULL.
-pub const ZERO_DATE: &[u8] = b"0000-00-00";
+/// MySQL's text of the zero date, which a TIMESTAMP of epoch 0 stands for.
+pub const ZERO_DATE: &[u8] = b"0000-00-00 00:00:00.000000";
 
 impl RivetValue {
     /// Map a MySQL driver value to `RivetValue` — structurally, no string reparse.
@@ -56,13 +56,17 @@ impl RivetValue {
             #[expect(clippy::as_conversions)]
             Value::Float(f) => RivetValue::Float(*f as f64),
             Value::Double(d) => RivetValue::Float(*d),
-            Value::Date(y, mo, d, h, mi, s, us) =>
-            {
-                #[expect(clippy::as_conversions)]
-                NaiveDate::from_ymd_opt(*y as i32, *mo as u32, *d as u32)
-                    .and_then(|date| date.and_hms_micro_opt(*h as u32, *mi as u32, *s as u32, *us))
+            Value::Date(y, mo, d, h, mi, s, us) => {
+                let (y, mo, d) = (i32::from(*y), u32::from(*mo), u32::from(*d));
+                let (h, mi, s) = (u32::from(*h), u32::from(*mi), u32::from(*s));
+                NaiveDate::from_ymd_opt(y, mo, d)
+                    .and_then(|date| date.and_hms_micro_opt(h, mi, s, *us))
                     .map_or_else(
-                        || RivetValue::Bytes(ZERO_DATE.to_vec()),
+                        || {
+                            let text =
+                                crate::types::mysql_datetime_text((y, mo, d), (h, mi, s), *us);
+                            RivetValue::Bytes(text.into_bytes())
+                        },
                         RivetValue::DateTime,
                     )
             }
@@ -364,16 +368,34 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
     })
 }
 
+/// The refusal of an integer that a float column of type `kind`, exact up to `max`, would round.
+fn rounded_integer(kind: &str, max: i128, wider: &str) -> FixRefusal {
+    FixRefusal {
+        reason: format!(
+            "is an integer that a {kind} cannot hold exactly (exact up to {max}). Declare the \
+             column {wider} in `columns:` to keep the integer, or remove the override, then: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+        code: Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE),
+        by_value: false,
+    }
+}
+
 /// The value a Float64 column stores for `v`; decimal text is read by the shared parser and refused when a float8 would round it.
 fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
-    use crate::types::decimal::{DecimalAsF64, decimal_text_to_f64_exact};
+    use crate::types::decimal::{DecimalAsF64, decimal_text_to_f64_exact, exact_f64_of_int};
+    let rounded_f64 = || {
+        rounded_integer(
+            "float8",
+            crate::types::decimal::F64_EXACT_INT_MAX,
+            "`decimal(20,0)`",
+        )
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Float(f) => Ok(*f),
-        #[expect(clippy::as_conversions)]
-        RivetValue::Int(i) => Ok(*i as f64),
-        #[expect(clippy::as_conversions)]
-        RivetValue::UInt(u) => Ok(*u as f64),
+        RivetValue::Int(i) => exact_f64_of_int(i128::from(*i)).ok_or_else(rounded_f64),
+        RivetValue::UInt(u) => exact_f64_of_int(i128::from(*u)).ok_or_else(rounded_f64),
         RivetValue::Bytes(b) => match std::str::from_utf8(b).map(decimal_text_to_f64_exact) {
             Ok(DecimalAsF64::Exact(f)) => Ok(f),
             Ok(DecimalAsF64::Rounded) => Err(FixRefusal {
@@ -396,14 +418,20 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
 
 /// The value a Float32 column stores for `v`, cast directly (never through f64) so rounding matches batch.
 fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
+    use crate::types::decimal::exact_f32_of_int;
+    let rounded_f32 = || {
+        rounded_integer(
+            "float4",
+            crate::types::decimal::F32_EXACT_INT_MAX,
+            "`float8` (exact up to 9007199254740992) or `decimal(20,0)`",
+        )
+    };
     #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         #[expect(clippy::as_conversions)]
         RivetValue::Float(f) => Ok(*f as f32),
-        #[expect(clippy::as_conversions)]
-        RivetValue::Int(i) => Ok(*i as f32),
-        #[expect(clippy::as_conversions)]
-        RivetValue::UInt(u) => Ok(*u as f32),
+        RivetValue::Int(i) => exact_f32_of_int(i128::from(*i)).ok_or_else(rounded_f32),
+        RivetValue::UInt(u) => exact_f32_of_int(i128::from(*u)).ok_or_else(rounded_f32),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
             .ok()
             .and_then(crate::types::decimal::decimal_text_to_float)
@@ -772,8 +800,7 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         #[expect(clippy::as_conversions)]
         (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
-        #[expect(clippy::as_conversions)]
-        (DataType::Float64, V::Int(i)) => ListElem::F64(*i as f64),
+        (DataType::Float64, V::Int(_)) => ListElem::F64(f64_value(e)?),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
     })
@@ -958,8 +985,10 @@ fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
 /// MySQL binlog cell quirks, keyed by the column's NATIVE type (the binlog row image is type-blind at decode time).
 #[derive(Clone, Debug)]
 pub enum MysqlCellFix {
-    /// TIMESTAMP arrives as `"epoch[.micros]"` TEXT — parse to the UTC instant.
+    /// TIMESTAMP arrives as `"epoch[.micros]"` TEXT — parse to the UTC instant, the zero date to NULL.
     TimestampEpoch,
+    /// A TIMESTAMP under a text column: the UTC instant, the zero date as MySQL's own text of it.
+    TimestampEpochText,
     /// BIT(1) arrives as one raw byte — any set bit ⇒ true.
     BitBool,
     /// BIT(n>1) arrives as big-endian raw bytes — widen to u64.
@@ -974,8 +1003,10 @@ pub enum MysqlCellFix {
     SetLabels(Labels),
     /// BINARY(n): the driver right-trims trailing NULs.
     BinaryPad(usize),
-    /// DATE and DATETIME arrive as the zero-date marker when MySQL holds a zero or partial date; written as NULL.
+    /// DATE and DATETIME arrive as MySQL's text when it holds a zero or partial date; written as NULL.
     ZeroDate,
+    /// FLOAT is read as a double; a text column takes the shortest text of the single it holds, as the batch export does.
+    SingleText,
     /// TIME is a duration up to 838:59:59; one outside a day is refused with the batch's MySQL wording.
     TimeOfDay,
     /// A spatial column arrives as MySQL's internal bytes (SRID prefix, then WKB); delivered as the batch's `hex_wkb` text.
@@ -998,6 +1029,9 @@ pub fn mysql_cell_fix(native: &str) -> Option<MysqlCellFix> {
     }
     if n == "date" || n.starts_with("datetime") {
         return Some(MysqlCellFix::ZeroDate);
+    }
+    if n.starts_with("float") {
+        return Some(MysqlCellFix::SingleText);
     }
     if n == "bit(1)" {
         return Some(MysqlCellFix::BitBool);
@@ -1103,6 +1137,19 @@ fn hex_refusal(n: usize, digits: &str) -> String {
     )
 }
 
+/// Whether `text` is a MySQL date text (`YYYY-MM-DD…`) of a day no calendar has: a zero, partial or invalid date.
+fn is_no_calendar_day(text: &[u8]) -> bool {
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(|t| t.get(..10))
+        .is_some_and(|day| {
+            day.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                _ => b.is_ascii_digit(),
+            }) && NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err()
+        })
+}
+
 impl MysqlCellFix {
     /// The fix of a cell written under a type whose fix is `written` into a column whose catalog type has the fix `now`.
     fn by_written(written: Option<Self>, now: Option<&Self>) -> Option<Self> {
@@ -1130,6 +1177,8 @@ impl MysqlCellFix {
                     | F::BitUint
                     | F::MediumIntSign
                     | F::SetLabels(_)
+                    | F::TimestampEpochText
+                    | F::SingleText
                     | F::HexWkb,
                 )
                 | None,
@@ -1147,17 +1196,41 @@ impl MysqlCellFix {
         }
     }
 
-    /// Whether a column of `dt` needs the fix: an ENUM in an integer column is its index, as the server converts it.
-    pub fn applies_to(&self, dt: &DataType, delivery: &crate::types::Delivery) -> bool {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match self {
-            MysqlCellFix::TimeOfDay => matches!(dt, DataType::Time64(TimeUnit::Microsecond)),
-            MysqlCellFix::EnumLabels(_) => !dt.is_integer(),
+    /// The fix a column of type `dt` takes, or `None` where the wire value is already what a batch export delivers.
+    pub fn for_column(self, dt: &DataType, delivery: &crate::types::Delivery) -> Option<Self> {
+        let raw = is_text(dt) || *dt == DataType::Binary;
+        let applies = match &self {
+            MysqlCellFix::TimeOfDay => seeded!(
+                "mysql-cdc-time-remedy-names-the-batch-cast",
+                true,
+                matches!(dt, DataType::Time64(TimeUnit::Microsecond))
+            ),
             MysqlCellFix::HexWkb => {
                 *delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
             }
-            _ => true,
-        }
+            MysqlCellFix::SingleText => {
+                is_text(dt) && seeded!("mysql-cdc-float-text-is-the-double", false, true)
+            }
+            MysqlCellFix::BitBool | MysqlCellFix::BitUint => {
+                !raw || seeded!("mysql-cdc-bit-text-is-the-number", true, false)
+            }
+            MysqlCellFix::ZeroDate => {
+                !is_text(dt) || seeded!("mysql-cdc-zero-date-text-nulled", true, false)
+            }
+            MysqlCellFix::TimestampEpoch
+                if is_text(dt) && seeded!("mysql-cdc-zero-date-text-nulled", false, true) =>
+            {
+                return Some(MysqlCellFix::TimestampEpochText);
+            }
+            MysqlCellFix::TimestampEpoch
+            | MysqlCellFix::TimestampEpochText
+            | MysqlCellFix::YearText
+            | MysqlCellFix::MediumIntSign
+            | MysqlCellFix::EnumLabels(_)
+            | MysqlCellFix::SetLabels(_)
+            | MysqlCellFix::BinaryPad(_) => true,
+        };
+        applies.then_some(self)
     }
 
     /// Whether the fix wrote NULL over a held `input` date: the zero or partial date a MySQL column cannot hand on.
@@ -1244,18 +1317,28 @@ impl MysqlCellFix {
         self.apply_labels(Ok(listed), v)
     }
 
+    /// The value the typed column needs for wire value `v`, or why the wire value has no reading.
     pub(crate) fn apply(&self, v: &RivetValue) -> Result<RivetValue, FixRefusal> {
         use RivetValue as V;
         Ok(match (self, v) {
             (_, V::Null) => V::Null,
-            (MysqlCellFix::TimestampEpoch, V::Bytes(b)) => match epoch_text(b) {
-                Some((0, 0)) => V::Null,
-                Some((secs, micros)) => chrono::DateTime::from_timestamp(secs, micros * 1_000)
-                    .map(|dt| V::DateTime(dt.naive_utc()))
-                    .ok_or("is past the range of a timestamp")?,
-                None => return Err("is not a binlog TIMESTAMP (epoch seconds text)".into()),
-            },
-            (MysqlCellFix::ZeroDate, V::Bytes(b)) if b == ZERO_DATE => V::Null,
+            (MysqlCellFix::TimestampEpochText, V::Bytes(b)) if epoch_text(b) == Some((0, 0)) => {
+                V::Bytes(ZERO_DATE.to_vec())
+            }
+            (MysqlCellFix::TimestampEpoch | MysqlCellFix::TimestampEpochText, V::Bytes(b)) => {
+                match epoch_text(b) {
+                    Some((0, 0)) => V::Null,
+                    Some((secs, micros)) => chrono::DateTime::from_timestamp(secs, micros * 1_000)
+                        .map(|dt| V::DateTime(dt.naive_utc()))
+                        .ok_or("is past the range of a timestamp")?,
+                    None => return Err("is not a binlog TIMESTAMP (epoch seconds text)".into()),
+                }
+            }
+            (MysqlCellFix::ZeroDate, V::Bytes(b)) if is_no_calendar_day(b) => V::Null,
+            (MysqlCellFix::SingleText, V::Float(f)) => {
+                let single: f32 = f.to_string().parse().map_err(|_| "is not a FLOAT")?;
+                V::Bytes(single.to_string().into_bytes())
+            }
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),
             (MysqlCellFix::BitBool, V::UInt(u)) => V::Bool(*u != 0),
@@ -1430,6 +1513,26 @@ impl CellRules {
         }
     }
 
+    /// [`Self::fix_at`] for the column `m` built as `dt`: what a batch export of it takes, and for a BIT or an ENUM the column no longer is, what the server's own conversion gives: the number, and the index in an integer column.
+    pub fn column_fix(
+        &self,
+        ev: &super::ChangeEvent,
+        m: &crate::types::TypeMapping,
+        dt: &DataType,
+    ) -> Option<MysqlCellFix> {
+        let fix = self.fix_at(ev, &m.column_name, &m.source_native_type)?;
+        let kind = std::mem::discriminant(&fix);
+        let now = (self.fix)(&m.source_native_type);
+        let retyped = now.is_none_or(|now| std::mem::discriminant(&now) != kind);
+        if retyped && matches!(fix, MysqlCellFix::BitUint) {
+            return Some(fix);
+        }
+        if retyped && matches!(fix, MysqlCellFix::EnumLabels(_)) && dt.is_integer() {
+            return None;
+        }
+        fix.for_column(dt, &m.delivery)
+    }
+
     /// The rules of an engine whose cells are built as the stream read them.
     pub const AS_READ: Self = Self {
         fix: |_| None,
@@ -1465,7 +1568,7 @@ pub fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
     }
 }
 
-/// Whether a column of this native type, written into `dt`, needs `stamp_text` (a MySQL date column always carries its fix).
+/// Whether a column of this native type, written into `dt`, needs `stamp_text` where no cell fix applies.
 pub fn prints_stamp_text(rules: &CellRules, native: &str, dt: &DataType) -> bool {
     is_text(dt) && (rules.reprints)(native)
 }
@@ -1845,6 +1948,27 @@ mod tests {
         }
     }
 
+    /// An insert that names no column and no type.
+    fn change_event() -> super::super::ChangeEvent {
+        super::super::ChangeEvent {
+            op: super::super::ChangeOp::Insert,
+            schema: "s".into(),
+            table: "t".into(),
+            before: None,
+            after: None,
+            position: super::super::Position::new(serde_json::json!({})),
+            committed: true,
+            image_names: None,
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+            image_types: None,
+        }
+    }
+
     /// The written type is asked where the event names it for that column, the catalog's type where it does not.
     #[test]
     fn the_fix_of_a_cell_follows_the_type_its_event_names() {
@@ -1854,21 +1978,9 @@ mod tests {
             text: |v| v,
         };
         let ev = |types: Option<&[&str]>| super::super::ChangeEvent {
-            op: super::super::ChangeOp::Insert,
-            schema: "s".into(),
-            table: "t".into(),
-            before: None,
-            after: None,
-            position: super::super::Position::new(serde_json::json!({})),
-            committed: true,
             image_names: Some(vec!["a".to_string(), "b".to_string()].into()),
-            seq: 0,
-            poison: None,
-            row_id: None,
-            before_names: None,
-            before_poison: None,
-            image_labels: None,
             image_types: types.map(|t| t.iter().map(|t| t.to_string()).collect()),
+            ..change_event()
         };
         let signs = |ev: &super::super::ChangeEvent, column: &str, native: &str| {
             rules
@@ -1884,13 +1996,52 @@ mod tests {
         assert_eq!(signs(&ev(None), "a", "bigint"), None);
     }
 
-    /// An ENUM fix is for a column that holds the label; an integer column takes the index.
+    /// A cell of a BIT or an ENUM the column no longer is lands as the server converts it; a column that still is one takes what a batch export does.
     #[test]
-    fn an_enum_cell_in_an_integer_column_keeps_its_index() {
-        let fix = MysqlCellFix::EnumLabels(Ok(vec!["on".into()]));
-        let native = crate::types::Delivery::Native;
-        assert!(fix.applies_to(&DataType::Utf8, &native));
-        assert!(!fix.applies_to(&DataType::Int64, &native));
+    fn a_cell_of_a_retyped_bit_or_enum_lands_as_the_server_converts_it() {
+        let rules = CellRules {
+            fix: mysql_cell_fix,
+            ..CellRules::AS_READ
+        };
+        let fixes = |written: &str, now: &str, dt: DataType| {
+            let ev = super::super::ChangeEvent {
+                image_names: Some(vec!["c".to_string()].into()),
+                image_types: Some([written.to_string()].into_iter().collect()),
+                ..change_event()
+            };
+            let m = crate::types::TypeMapping {
+                column_name: "c".into(),
+                source_native_type: now.into(),
+                rivet_type: crate::types::RivetType::Text,
+                arrow_type: Some(dt.clone()),
+                fidelity: crate::types::TypeFidelity::Exact,
+                nullable: true,
+                warnings: Vec::new(),
+                delivery: crate::types::Delivery::Native,
+                refusal: None,
+            };
+            rules.column_fix(&ev, &m, &dt).is_some()
+        };
+        let on = "enum('on')";
+        for (written, now, dt, want) in [
+            ("bit(8)", "varchar(16)", DataType::Utf8, true),
+            ("bit(1)", "varchar(16)", DataType::Utf8, true),
+            ("bit(8)", "bit(8)", DataType::Utf8, false),
+            ("bit(1)", "bit(1)", DataType::Utf8, false),
+            ("bit(8)", "bit(8)", DataType::UInt64, true),
+            (on, "int", DataType::Int64, false),
+            (on, "varchar(16)", DataType::Utf8, true),
+            (on, on, DataType::Int64, true),
+            ("float", "varchar(16)", DataType::Utf8, true),
+            ("double", "float", DataType::Utf8, false),
+            ("datetime", "varchar(16)", DataType::Utf8, false),
+        ] {
+            assert_eq!(
+                fixes(written, now, dt.clone()),
+                want,
+                "{written} {now} {dt:?}"
+            );
+        }
     }
 
     /// A cell is fixed by the type it was written under, with the catalog's labels and widths only where the column still has a type of that kind.
@@ -2218,7 +2369,7 @@ mod tests {
                 DataType::Float32,
                 vec![
                     Some(V::Float(1.5)),
-                    Some(V::Int(i64::MAX)),
+                    Some(V::Int(-16_777_216)),
                     Some(V::Bytes(b"0.1".to_vec())),
                     None,
                 ],
@@ -2566,12 +2717,19 @@ mod tests {
             .and_hms_micro_opt(11, 58, 1, 500_000)
             .unwrap();
         assert_eq!(v, RivetValue::DateTime(expected));
-        for zero in [
-            mysql::Value::Date(0, 0, 0, 0, 0, 0, 0),
-            mysql::Value::Date(2026, 0, 0, 0, 0, 0, 0),
+        for (zero, text) in [
+            (mysql::Value::Date(0, 0, 0, 0, 0, 0, 0), ZERO_DATE),
+            (
+                mysql::Value::Date(2026, 0, 0, 1, 2, 3, 4),
+                b"2026-00-00 01:02:03.000004",
+            ),
+            (
+                mysql::Value::Date(2024, 2, 30, 0, 0, 0, 0),
+                b"2024-02-30 00:00:00.000000",
+            ),
         ] {
             let marker = RivetValue::from_mysql(&zero);
-            assert_eq!(marker, RivetValue::Bytes(ZERO_DATE.to_vec()));
+            assert_eq!(marker, RivetValue::Bytes(text.to_vec()));
             for native in ["date", "datetime", "datetime(6)"] {
                 let fix = mysql_cell_fix(native).expect(native);
                 assert_eq!(fix.apply(&marker).unwrap(), RivetValue::Null, "{native}");
@@ -3393,9 +3551,79 @@ mod tests {
         assert!(!err.reason.contains("export query"), "{err:?}");
         assert!(fix.apply(&V::Bytes(vec![1, 2])).is_err());
         let hex = crate::types::Delivery::Text(crate::types::TextForm::HexWkb);
-        assert!(fix.applies_to(&DataType::Utf8, &hex));
-        assert!(!fix.applies_to(&DataType::Utf8, &crate::types::Delivery::Native));
-        assert!(!fix.applies_to(&DataType::Binary, &crate::types::Delivery::Native));
+        let native = crate::types::Delivery::Native;
+        for (dt, delivery, applies) in [
+            (DataType::Utf8, &hex, true),
+            (DataType::Utf8, &native, false),
+            (DataType::Binary, &native, false),
+        ] {
+            let fix = mysql_cell_fix("point").unwrap();
+            assert_eq!(fix.for_column(&dt, delivery).is_some(), applies, "{dt:?}");
+        }
+    }
+
+    /// Under `text` or `binary` a MySQL cell is what the batch export reads: server text for a zero date, raw bytes for a BIT.
+    #[test]
+    fn a_mysql_cell_under_a_declared_type_is_the_batch_value() {
+        use RivetValue as V;
+        let native = crate::types::Delivery::Native;
+        let cell = |ty: &str, dt: DataType, wire: V| {
+            let fix = mysql_cell_fix(ty).and_then(|f| f.for_column(&dt, &native));
+            fix.map_or(wire.clone(), |f| f.apply(&wire).unwrap())
+        };
+        let bytes = |b: &[u8]| V::Bytes(b.to_vec());
+        let stamp = DataType::Timestamp(TimeUnit::Microsecond, None);
+        let zero = bytes(ZERO_DATE);
+        for (ty, dt, wire, want) in [
+            ("datetime(6)", DataType::Utf8, zero.clone(), zero.clone()),
+            ("datetime(6)", stamp.clone(), zero.clone(), V::Null),
+            (
+                "date",
+                DataType::Utf8,
+                bytes(b"2024-02-00"),
+                bytes(b"2024-02-00"),
+            ),
+            ("date", DataType::Date32, bytes(b"2024-02-00"), V::Null),
+            ("timestamp(6)", DataType::Utf8, bytes(b"0"), zero.clone()),
+            ("timestamp(6)", stamp, bytes(b"0"), V::Null),
+            ("bit(1)", DataType::Utf8, bytes(&[1]), bytes(&[1])),
+            ("bit(1)", DataType::Boolean, bytes(&[1]), V::Bool(true)),
+            ("bit(16)", DataType::Binary, bytes(&[1, 2]), bytes(&[1, 2])),
+            ("bit(16)", DataType::UInt64, bytes(&[1, 2]), V::UInt(258)),
+            (
+                "float",
+                DataType::Utf8,
+                V::Float(f64::from(0.1f32)),
+                bytes(b"0.1"),
+            ),
+            ("float", DataType::Float64, V::Float(0.5), V::Float(0.5)),
+        ] {
+            assert_eq!(cell(ty, dt.clone(), wire), want, "{ty} as {dt:?}");
+        }
+        let at = cell("timestamp", DataType::Utf8, bytes(b"1709212455.500000"));
+        assert_eq!(render_str(&at), "2024-02-29 13:14:15.500");
+    }
+
+    /// An integer a float column cannot hold is refused by the value code, the largest exact one is written.
+    #[test]
+    fn an_integer_a_float_column_would_round_is_refused() {
+        use RivetValue as V;
+        for (dt, last) in [
+            (DataType::Float64, 9_007_199_254_740_992u64),
+            (DataType::Float32, 16_777_216),
+        ] {
+            let signed = i64::try_from(last).unwrap();
+            for v in [V::Int(signed), V::Int(-signed), V::UInt(last)] {
+                assert!(build_column(&dt, &[Some(&v)]).is_ok(), "{dt:?} {v:?}");
+            }
+            for v in [V::Int(signed + 1), V::Int(-signed - 1), V::UInt(last + 1)] {
+                let refused = build_column(&dt, &[Some(&v)]).expect_err("rounded");
+                assert!(
+                    format!("{refused:?}").contains("cannot hold exactly"),
+                    "{dt:?} {v:?}: {refused:?}"
+                );
+            }
+        }
     }
 
     /// Every MySQL cell fix refuses a wire value it cannot read instead of returning NULL.
@@ -3437,17 +3665,18 @@ mod tests {
                 && !err.reason.contains("Cast it in a query"),
             "a stream names the remedies it has, not the batch cast: {err:?}"
         );
-        assert!(
-            t.applies_to(
-                &DataType::Time64(TimeUnit::Microsecond),
-                &crate::types::Delivery::Native
-            ) && !t.applies_to(&DataType::Utf8, &crate::types::Delivery::Native),
-            "the TIME check guards a Time64 column only"
-        );
         assert_eq!(
             t.apply(&V::TimeMicros(1)).unwrap(),
             V::TimeMicros(1),
             "a time of day passes through"
+        );
+        let checked = |dt: DataType| {
+            let native = crate::types::Delivery::Native;
+            fix("time(6)").for_column(&dt, &native).is_some()
+        };
+        assert!(
+            checked(DataType::Time64(TimeUnit::Microsecond)) && !checked(DataType::Utf8),
+            "the TIME check guards a Time64 column only"
         );
         assert_eq!(e.apply(&V::UInt(1)).unwrap(), V::Bytes(b"a".to_vec()));
     }

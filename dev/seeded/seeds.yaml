@@ -6558,22 +6558,6 @@ seeds:
         na: "an Oracle text override over a timestamp is read by its own table (oracle_reads) and is no part of this class"
       mongo:
         na: "a document source has no declared column wire type"
-  - name: cdc-leg-mssql-datetime-text
-    class: "a SQL Server CDC baseline leg declared `text` over a `datetime2`, `datetimeoffset`, `datetime` or `smalldatetime` column delivers the server's own text while the change stream renders the same cell in its own form (`.000000100` against `.0000001`, a UTC-shifted offset, `.996667` against `.997`), so one `__changes` log holds two spellings of a cell"
-    history: "ADR-0038 CP1, 2026-11-25 verifier of the SQL Server text declaration: the CDC baseline accepted the declaration the batch table now reads, and the stream's text differs"
-    scope: source
-    engines:
-      mssql:
-        switch: cdc-leg-mssql-datetime-text
-        cells: [a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers]
-      postgres:
-        na: "the PostgreSQL override table is a separate read, guarded for its CDC baseline leg by its own change"
-      mysql:
-        na: "this class is the SQL Server override table's text arm; the MySQL table is not changed by it"
-      oracle:
-        na: "this class is the SQL Server override table's text arm; the Oracle table is not changed by it"
-      mongo:
-        na: "a document source has no declared column wire type"
   - name: oracle-ltz-year-past-ceiling-delivered
     class: "an Oracle TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored a year past either end of its own 4712 BC to 9999 range (a session whose zone is ahead of or behind UTC wrote a value within its offset of an end) is delivered as the instant 10000-12-31 23:59:59 UTC, exit 0, fidelity exact, instead of being refused by code"
     history: "2026-11-22 probe of the type ledger (rows-156 report, HIGH finding 1): Parquet int64 253433923199000000 against 253402300799000000 for the TZ column with the same literal; the matrix recorded the shift as an accepted form since #1069"
@@ -6700,9 +6684,9 @@ seeds:
           - mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte
           - "lib:an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it"
       postgres:
-        na: "the PostgreSQL stream text stays chrono form while batch delivers the server's text, an open defect graded by open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream"
+        na: "the PostgreSQL stream keeps the server's own text of a date-time declared text, graded by the seed cdc-declared-text-reprinted"
       mssql:
-        na: "a datetime2 declared text is delivered as the server's text by batch and refused by code on a CDC baseline (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg), so the stream's own text never meets it in one log"
+        na: "the SQL Server stream reads a date-time declared text through the batch reader's own text, graded by the seed cdc-declared-text-reprinted"
       mongo:
         na: "a document source reads its document as plain text and refuses any other column retype, so no per-column text override over a date exists"
   - name: pg-temporal-uuid-bytea-array-refused
@@ -8818,22 +8802,6 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
-  - name: json-override-text-remedy-ignores-cdc-leg
-    class: "the refusal of a json override over a never-JSON column prints the `declare text` remedy for a column whose text a CDC baseline leg refuses or the change stream spells otherwise, so the printed remedy fails or splits one `__changes` log"
-    history: "2026-11-28: PR #1268 printed `declare v: text` for SQL Server datetime2 and datetimeoffset and for PostgreSQL date, time, timestamp, timestamptz and uuid on an export with `initial: snapshot`, where the baseline refuses text or the stream renders a uuid as hex bytes"
-    scope: source
-    switch: json-override-text-remedy-ignores-cdc-leg
-    engines:
-      postgres:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_postgres, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
-      mysql:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
-      mssql:
-        cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql, "lib:a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike"]
-      mongo:
-        na: "a MongoDB document is one JSON blob column and takes no `columns:` override"
-      oracle:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, "lib:the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently"]
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement; owner decision 2026-11-22: a value refusal belongs to run (ADR-0038 CP11, ADR-0040 I3) and the gate grades no split by it, whatever check reports for the column"
@@ -9005,45 +8973,222 @@ seeds:
       oracle:
         na: "the patched PostgreSQL text projection does not run on Oracle; a NUMBER of 1E125 is refused by number_text and a text declaration does not recover it (open question)"
 
-  - name: cdc-leg-text-declaration
-    class: "a CDC baseline leg that declares text over a PostgreSQL date, time, timestamp or array column delivers the server text while the change stream renders the same cell in its own form, so one `__changes` log holds two spellings"
-    history: "2026-11-25 - verifier on the group C text remedy: broadening the override table made the baseline leg accept a text declaration the stream renders differently; main refused it before any write"
+  - name: cdc-declared-text-reprinted
+    class: "a column declared `text` whose batch export delivers the server's own text (a PostgreSQL date, time, timestamp or array, a SQL Server date-time) or Oracle's own calendar (a DATE only the Julian calendar holds, a RAW as hex) is typed first on the change stream and printed again in another form, or refused, so one `__changes` log cannot hold the batch export's text"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: PostgreSQL and SQL Server refused the declaration on the stream (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH), Oracle refused DATE 1500-02-29 (RIVET_SOURCE_CDC_CELL_UNSUPPORTED); this seed replaces the seeds of the refusals"
     scope: source
-    switch: cdc-leg-text-declaration
+    switch: cdc-declared-text-reprinted
     engines:
       postgres:
         cells:
-          - a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres
+          - a_stream_value_is_the_batch_value_postgres
+          - a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream
+          - "lib:a_column_declared_text_keeps_the_servers_text"
       mysql:
-        na: "a MySQL baseline leg reads date and time as text already; the PostgreSQL text projection the guard names does not run"
+        na: "a MySQL date-time declared text is printed from its typed value by the engine's cell rule, whose own seeds are cdc-timestamp-text-is-the-batch-text and mysql-cdc-zero-date-text-nulled"
       mssql:
-        na: "the guard is PostgreSQL only; a SQL Server CDC baseline leg has no server text projection"
+        cells:
+          - a_stream_value_is_the_batch_value_mssql
+          - mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg
       mongo:
-        na: "a MongoDB export has no PostgreSQL text projection"
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
-        na: "the guard is PostgreSQL only; an Oracle CDC baseline leg has no server text projection"
-
-  - name: cdc-stream-text-declaration-admitted
-    class: "a stream-only CDC export that declares text over a PostgreSQL date, time, timestamp, timestamptz or non-numeric array column, or a SQL Server date, uniqueidentifier, datetime, datetime2, datetimeoffset or smalldatetime column, runs where the same declaration is refused on the baseline leg, so the stream writes its own form of a cell the batch reader delivers as the server's text"
-    history: "2026-11-30 issue 1275: text over those columns was refused on the CDC snapshot leg and accepted stream-only"
+        cells:
+          - a_stream_value_is_the_batch_value_oracle
+          - an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it
+  - name: integer-float-override-rounded
+    class: "an integer a declared `float4` or `float8` cannot hold is delivered as the nearest float at exit 0 instead of being refused by RIVET_SOURCE_VALUE_UNREPRESENTABLE"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: BIGINT 9007199254740993 under float8 streamed as 9007199254740992 on PostgreSQL, MySQL, SQL Server and Oracle (issue 995), while no batch export rounds it"
     scope: source
-    switch: cdc-stream-text-declaration-admitted
+    switch: integer-float-override-rounded
     engines:
       postgres:
         cells:
-          - a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres
-          - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
+          - a_stream_value_is_the_batch_value_postgres
+          - "lib:an_integer_a_float_column_would_round_is_refused"
       mysql:
-        na: "a MySQL date and datetime are read as text by batch and stream alike, so no declaration differs between the legs"
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:an_integer_a_float_column_would_round_is_refused"
       mssql:
         cells:
-          - a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers
-          - mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg
-          - "lib:a_stream_text_declaration_is_refused_over_the_columns_the_baseline_refuses"
+          - a_stream_value_is_the_batch_value_mssql
+          - "lib:an_integer_a_float_column_would_round_is_refused"
       mongo:
-        na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
-        na: "an Oracle date and timestamp declared text are printed as the batch prints them by stamp_text, so no declaration differs between the legs"
+        cells:
+          - a_stream_value_is_the_batch_value_oracle
+          - "lib:an_integer_a_float_column_would_round_is_refused"
+  - name: oracle-cdc-binary-float-read-as-double
+    class: "an Oracle BINARY_FLOAT, which LogMiner prints with a digit more than the single holds, is read as a double on the change stream, so under `text` or `float8` it is another value than the batch export's"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: 0.1f as text was batch 0.1, stream 0.100000001"
+    scope: source
+    switch: oracle-cdc-binary-float-read-as-double
+    engines:
+      postgres:
+        na: "PostgreSQL sends the shortest text of a real, so its single and its text are one value (a_stream_value_is_the_batch_value_postgres)"
+      mysql:
+        na: "the MySQL binlog holds the four bytes of the single; its text is graded by the seed mysql-cdc-float-text-is-the-double"
+      mssql:
+        na: "SQL Server refuses text over a real on every leg and sends the four bytes of the single"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        cells:
+          - a_stream_value_is_the_batch_value_oracle
+          - "lib:a_column_declared_text_decodes_to_the_batch_text"
+          - "lib:floats_raw_and_text_decode_as_mined"
+  - name: cdc-override-case-miss-ignored
+    class: "a `columns:` key that names a captured column in another case is ignored by the change stream, which delivers the column's own type at exit 0, where the batch export refuses it by RIVET_CONFIG_COLUMN_OVERRIDE_CASE"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: found while writing the live cell: `columns: {C2: text}` over a PostgreSQL column c2 ran the stream at exit 0 with the override unused"
+    scope: source
+    switch: cdc-override-case-miss-ignored
+    engines:
+      postgres:
+        cells:
+          - a_stream_value_is_the_batch_value_postgres
+          - "lib:a_stream_refuses_an_override_key_in_another_case"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:a_stream_refuses_an_override_key_in_another_case"
+      mssql:
+        cells:
+          - a_stream_value_is_the_batch_value_mssql
+          - "lib:a_stream_refuses_an_override_key_in_another_case"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        cells:
+          - a_stream_value_is_the_batch_value_oracle
+          - "lib:a_stream_refuses_an_override_key_in_another_case"
+  - name: mysql-cdc-zero-date-text-nulled
+    class: "a MySQL zero or partial DATE, DATETIME or TIMESTAMP declared `text` is NULL on the change stream where the batch export delivers MySQL's text of it"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: `0000-00-00 00:00:00` was batch 0000-00-00 00:00:00.000000, stream NULL"
+    scope: source
+    switch: mysql-cdc-zero-date-text-nulled
+    engines:
+      postgres:
+        na: "a zero or partial date is MySQL's alone; this engine stores none"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream
+          - "lib:a_mysql_cell_under_a_declared_type_is_the_batch_value"
+      mssql:
+        na: "a zero or partial date is MySQL's alone; this engine stores none"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "a zero or partial date is MySQL's alone; this engine stores none"
+  - name: mysql-cdc-bit-text-is-the-number
+    class: "a MySQL BIT declared `text` or `binary` is delivered as a flag or a number, or refused, on the change stream where the batch export delivers its bytes"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: BIT(1) as text was batch \\x01, stream true; BIT(16) as binary was refused by the stream"
+    scope: source
+    switch: mysql-cdc-bit-text-is-the-number
+    engines:
+      postgres:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:a_mysql_cell_under_a_declared_type_is_the_batch_value"
+      mssql:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+  - name: mysql-cdc-float-text-is-the-double
+    class: "a MySQL FLOAT declared `text` is printed from the double it was widened to on the change stream where the batch export prints the single it holds"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: 0.1 was batch 0.1, stream 0.10000000149011612"
+    scope: source
+    switch: mysql-cdc-float-text-is-the-double
+    engines:
+      postgres:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:a_mysql_cell_under_a_declared_type_is_the_batch_value"
+      mssql:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+  - name: mysql-cdc-json-double-respelled
+    class: "a double inside a MySQL JSON document is spelled by the serializer on the change stream (1e+19, 1e-7) where the batch export delivers MySQL's own text of the document (1e19, 0.0000001), so one document has two texts"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: no override needed: 18446744073709551616 was batch 1.8446744073709552e19, stream 1.8446744073709552e+19"
+    scope: source
+    switch: mysql-cdc-json-double-respelled
+    engines:
+      postgres:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:a_json_double_prints_as_mysql_prints_it"
+      mssql:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+  - name: pg-cdc-far-year-refused
+    class: "a PostgreSQL date or timestamp before year 1 or past year 9999 stops the change stream where the batch export delivers it"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: DATE 0044-03-15 BC and 12024-01-01 were delivered by batch and refused by the stream"
+    scope: source
+    switch: pg-cdc-far-year-refused
+    engines:
+      postgres:
+        cells:
+          - a_stream_value_is_the_batch_value_postgres
+          - "lib:a_far_year_reads_as_its_instant"
+      mysql:
+        na: "PostgreSQL's text of a far year is the seam; this engine's dates end at year 9999, and an Oracle year before 1 is read from its signed form"
+      mssql:
+        na: "PostgreSQL's text of a far year is the seam; this engine's dates end at year 9999, and an Oracle year before 1 is read from its signed form"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "PostgreSQL's text of a far year is the seam; this engine's dates end at year 9999, and an Oracle year before 1 is read from its signed form"
+  - name: pg-cdc-vector-refused
+    class: "a type the batch export delivers as a list stops the change stream, whose text of it is not an array literal"
+    history: "2026-12-24 the boundary-value run of the type matrix, on main 746411b9: an int2vector or oidvector column stopped a PostgreSQL stream with RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) while `check` passed and the batch export delivered the list"
+    scope: source
+    switch: pg-cdc-vector-refused
+    engines:
+      postgres:
+        cells:
+          - a_stream_value_is_the_batch_value_postgres
+          - "lib:a_vector_is_a_list_of_its_integers"
+      mysql:
+        na: "this engine has no catalog vector type"
+      mssql:
+        na: "this engine has no catalog vector type"
+      mongo:
+        na: "this engine has no catalog vector type"
+      oracle:
+        na: "this engine has no catalog vector type"
+  - name: pg-infinite-interval-printed-as-a-duration
+    class: "a PostgreSQL 17 infinite interval is delivered by the batch export as the largest finite duration where the change stream delivers `infinity`"
+    history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: found by code reading of the interval renderers of the batch export and the stream"
+    scope: source
+    switch: pg-infinite-interval-printed-as-a-duration
+    engines:
+      postgres:
+        cells:
+          - "lib:an_infinite_interval_is_named_as_the_server_names_it"
+      mysql:
+        na: "this engine has no infinite interval"
+      mssql:
+        na: "this engine has no infinite interval"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "this engine has no infinite interval"
   - name: cdc-uuid-text-one-spelling
     class: "a PostgreSQL uuid declared text is written by the change stream as the hex of its 16 bytes where the snapshot leg writes the canonical hyphenated text, so one `__changes` log holds two spellings of one value"
     history: "2026-11-30 issue 1275: the stream wrote \\x550e8400e29b41d4a716446655440000 where the snapshot wrote 550e8400-e29b-41d4-a716-446655440000"

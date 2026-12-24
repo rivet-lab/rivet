@@ -83,6 +83,7 @@ pub struct Domains {
     slot: String,
     /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
     says_types: bool,
+    declared_text: crate::source::cdc::DeclaredText,
 }
 
 impl Domains {
@@ -712,6 +713,15 @@ impl PgChangeStream {
             })?;
         }
         Ok(())
+    }
+
+    /// This stream with the columns of `declared` read as the server's own text.
+    pub(crate) fn reading_declared_text(
+        mut self,
+        declared: crate::source::cdc::DeclaredText,
+    ) -> Self {
+        self.domains.declared_text = declared;
+        self
     }
 
     /// Connect and ensure a `test_decoding` logical slot named `slot` exists (idempotent.
@@ -1781,8 +1791,16 @@ fn decode_line<'a>(
     } else {
         Vec::new()
     };
-    let mut named = map_columns(line.new, domains, current);
-    let mut old_named = line.old.map(|o| map_columns(o, domains, current));
+    let (new, old) = match domains.declared_text.columns(&table) {
+        Some(text) => (
+            as_declared_text(line.new, domains, current, text),
+            line.old
+                .map(|o| as_declared_text(o, domains, current, text)),
+        ),
+        None => (line.new, line.old),
+    };
+    let mut named = map_columns(new, domains, current);
+    let mut old_named = old.map(|o| map_columns(o, domains, current));
     let keep = keep.and_then(|of| of(&schema, &table));
     if let Some(keep) = keep {
         let readable = |c: &ParsedColumn| keep.contains(&c.name);
@@ -2349,11 +2367,9 @@ fn names_in_doubt(
         .chain(line.old.iter().flatten())
         .filter(|c| {
             let now = current.get(&c.name);
-            let (mapped, _) = read_by_label(domains, c, now);
             c.value != "unchanged-toast-datum"
-                && !domains.proven.contains_key(owned_name(&c.typ))
                 && unresolved_as_text(c, now).is_none()
-                && name_may_be_taken(domains, c, now, mapped.as_ref())
+                && name_in_doubt(domains, c, now)
         })
         .map(|c| owned_name(&c.typ).to_string())
         .collect()
@@ -2607,6 +2623,43 @@ fn left_array_elem<'a>(
         .then(|| domain_base(domains, elem))
 }
 
+/// Whether a batch export of a column of type `base` declared text delivers the server's own text, which the stream's typed form would respell.
+fn declared_text_is_server_text(base: &str) -> bool {
+    base == "date"
+        || base == "time"
+        || base == "time without time zone"
+        || base.starts_with("timestamp")
+        || base.ends_with("[]")
+        || is_vector(base)
+}
+
+/// The cells of a row with each date, time, timestamp and array column of `text` relabelled as text, so it keeps the server's own spelling; a name in doubt keeps its label.
+fn as_declared_text(
+    raw: Vec<td_line::RawColumn>,
+    domains: &Domains,
+    current: Option<&HashMap<String, ColumnNow>>,
+    text: &std::collections::BTreeSet<String>,
+) -> Vec<td_line::RawColumn> {
+    raw.into_iter()
+        .map(|mut c| {
+            let settled = || current.is_none_or(|m| !name_in_doubt(domains, &c, m.get(&c.name)));
+            if text.contains(&c.name)
+                && declared_text_is_server_text(domain_base(domains, &c.typ))
+                && settled()
+            {
+                c.typ = seeded!("cdc-declared-text-reprinted", c.typ, "text".to_string());
+            }
+            c
+        })
+        .collect()
+}
+
+/// Whether a cell stands under a type name that may have been taken since the write and is not proven.
+fn name_in_doubt(domains: &Domains, c: &td_line::RawColumn, now: Option<&ColumnNow>) -> bool {
+    !domains.proven.contains_key(owned_name(&c.typ))
+        && name_may_be_taken(domains, c, now, read_by_label(domains, c, now).0.as_ref())
+}
+
 /// Whether a value under a domain name its column does not hold now reads otherwise under the type the column holds: the name may since have been taken by another type, and the log cannot tell.
 fn name_may_be_taken(
     domains: &Domains,
@@ -2732,6 +2785,12 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
             RivetValue::Array,
         ));
     }
+    if is_vector(typ) && seeded!("pg-cdc-vector-refused", false, true) {
+        let items = val
+            .split_whitespace()
+            .map(|n| n.parse().ok().map(RivetValue::Int));
+        return items.collect::<Option<_>>().map(RivetValue::Array);
+    }
     let t = typ;
     if t == "integer" || t == "bigint" || t == "smallint" || t == "oid" {
         return val.parse::<i64>().ok().map(RivetValue::Int);
@@ -2765,7 +2824,7 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         );
     }
     if t == "date" {
-        return chrono::NaiveDate::parse_from_str(val, "%Y-%m-%d")
+        return chrono::NaiveDate::parse_from_str(&super::date_text::signed_year(val), "%Y-%m-%d")
             .ok()
             .and_then(|d| d.and_hms_opt(0, 0, 0))
             .map(RivetValue::DateTime);
@@ -2794,6 +2853,11 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         );
     }
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
+}
+
+/// Whether the type is one of the catalog's vectors, lists of integers the server prints with spaces between.
+fn is_vector(typ: &str) -> bool {
+    matches!(typ, "int2vector" | "oidvector")
 }
 
 /// Whether a type's cells are exactly the server's own text for it, so a cell that is not that text came from another type that bore the same name.
@@ -2951,9 +3015,10 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ]`).
+/// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ][ BC]`).
 fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
-    let v = val.trim_end();
+    let v = super::date_text::signed_year(val.trim_end());
+    let v = v.as_ref();
     for fmt in ["%Y-%m-%d %H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%#z"] {
         if let Ok(dt) = chrono::DateTime::parse_from_str(v, fmt) {
             return Some(RivetValue::DateTime(dt.naive_utc()));
@@ -3031,6 +3096,129 @@ mod tests {
             retry_drop(|| Ok(()), |_| noted += 1, || pauses += 1);
         assert_eq!(out, Ok(()));
         assert_eq!((pauses, noted), (0, 0));
+    }
+
+    /// Under `text` a date, time, timestamp or array keeps the server's own text, a domain over one too; the same table's other columns stay typed.
+    #[test]
+    fn a_column_declared_text_keeps_the_servers_text() {
+        let line = "table public.t: INSERT: id[integer]:1 d[date]:'2024-02-29' \
+                    z[timestamp with time zone]:'2024-02-29 13:14:15.5+00' \
+                    l[integer[]]:'{1,NULL}' v[int2vector]:'1 2' x[timestamp without time zone]:'2024-02-29 13:14:15.5'";
+        let cells = |declared: &[&str]| {
+            let overrides = declared
+                .iter()
+                .map(|c| (c.to_string(), crate::types::RivetType::String))
+                .collect();
+            let tables = ["public.t".to_string()];
+            let mut domains = Domains::new();
+            domains.declared_text = crate::source::cdc::DeclaredText::of(&tables, &overrides);
+            let event = parse_test_decoding("0/1", line, &domains).unwrap().unwrap();
+            event.after.unwrap()
+        };
+        let text = |s: &str| RivetValue::Bytes(s.as_bytes().to_vec());
+        assert_eq!(
+            cells(&["d", "z", "l", "v"])[..5],
+            [
+                RivetValue::Int(1),
+                text("2024-02-29"),
+                text("2024-02-29 13:14:15.5+00"),
+                text("{1,NULL}"),
+                text("1 2"),
+            ]
+        );
+        for declared in [&["d"][..], &[]] {
+            assert!(
+                matches!(cells(declared)[5], RivetValue::DateTime(_)),
+                "{declared:?}"
+            );
+        }
+    }
+
+    /// A declared text column keeps the server's text under a domain name it holds or one proven, and refuses it under a name another type may have taken.
+    #[test]
+    fn a_declared_text_column_refuses_a_name_another_type_may_have_taken() {
+        let read = |now: Option<ColumnNow>, proven: bool| {
+            let tables = ["public.t".to_string()];
+            let overrides = [("b".to_string(), crate::types::RivetType::String)].into();
+            let mut d: Domains = [("d".to_string(), "date".to_string())].into();
+            d.declared_text = crate::source::cdc::DeclaredText::of(&tables, &overrides);
+            d.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                now.map(|now| ("b".to_string(), now)).into_iter().collect(),
+            );
+            if proven {
+                d.proven.insert("d".to_string(), "date".to_string());
+            }
+            let line = "table public.t: INSERT: id[integer]:1 b[d]:'2024-01-02'";
+            let ev = parse_test_decoding("0/1", line, &d).unwrap().unwrap();
+            (ev.poison.is_some(), ev.after.unwrap().remove(1))
+        };
+        let kept = (false, RivetValue::Bytes(b"2024-01-02".to_vec()));
+        let refused = (true, RivetValue::Null);
+        let holds = column("d", false, false).map(|c| ColumnNow {
+            base: "date".to_string(),
+            ..c
+        });
+        let left = column("bigint", false, false);
+        for (now, proven, want) in [
+            (holds, false, &kept),
+            (left.clone(), true, &kept),
+            (left, false, &refused),
+            (None, false, &refused),
+        ] {
+            assert_eq!(&read(now.clone(), proven), want, "{proven} {now:?}");
+        }
+    }
+
+    /// The types whose typed form the stream would spell another way than the server are the ones kept as its text.
+    #[test]
+    fn only_a_respelled_type_keeps_the_servers_text() {
+        for (base, want) in [
+            ("date", true),
+            ("time", true),
+            ("time without time zone", true),
+            ("timestamp with time zone", true),
+            ("integer[]", true),
+            ("oidvector", true),
+            ("time with time zone", false),
+            ("numeric", false),
+        ] {
+            assert_eq!(declared_text_is_server_text(base), want, "{base}");
+        }
+    }
+
+    /// A date or timestamp before year 1 or past year 9999 reads as the instant the batch export delivers.
+    #[test]
+    fn a_far_year_reads_as_its_instant() {
+        let at = |y: i32, m: u32, d: u32| {
+            let day = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            Some(RivetValue::DateTime(day.and_hms_opt(0, 0, 0).unwrap()))
+        };
+        for (typ, text, want) in [
+            ("date", "0044-03-15 BC", at(-43, 3, 15)),
+            ("date", "0001-12-31 BC", at(0, 12, 31)),
+            ("date", "12024-02-29", at(12024, 2, 29)),
+            ("date", "2024-02-29", at(2024, 2, 29)),
+            (
+                "timestamp without time zone",
+                "0044-03-15 00:00:00 BC",
+                at(-43, 3, 15),
+            ),
+            (
+                "timestamp with time zone",
+                "0044-03-15 00:00:00+00 BC",
+                at(-43, 3, 15),
+            ),
+            (
+                "timestamp with time zone",
+                "12024-02-29 02:00:00+02",
+                at(12024, 2, 29),
+            ),
+            ("timestamp without time zone", "infinity", None),
+            ("date", "BC", None),
+        ] {
+            assert_eq!(map_pg_value(typ, text, true), want, "{typ} {text}");
+        }
     }
 
     /// A bare name routes only the schema the search_path resolved it to.
@@ -3225,8 +3413,8 @@ mod tests {
     #[test]
     fn a_value_the_decoder_cannot_read_is_unrepresentable_never_null() {
         for (typ, val) in [
-            ("date", "0044-03-15 BC"),
-            ("timestamp without time zone", "0044-03-15 00:00:00 BC"),
+            ("date", "300000-03-15 BC"),
+            ("timestamp without time zone", "300000-03-15 00:00:00"),
             ("timestamp with time zone", "1800-01-01 00:00:00+09:18:59"),
             ("time without time zone", "24:00:00"),
             ("integer", "12x"),
@@ -3235,7 +3423,7 @@ mod tests {
         }
         assert_eq!(map_pg_value("date", "null", false), Some(RivetValue::Null));
         let cols = map_columns(
-            td_line::columns("d[date]:'0044-03-15 BC' n[integer]:unchanged-toast-datum").0,
+            td_line::columns("d[date]:'300000-03-15 BC' n[integer]:unchanged-toast-datum").0,
             &Domains::new(),
             None,
         );
@@ -3824,6 +4012,30 @@ mod tests {
             why.contains("public.t_child") && why.contains('1'),
             "the warning must name the children and how many: {why}"
         );
+    }
+
+    /// A catalog vector is a list of integers, empty or not; under a declared text it stays the server's text.
+    #[test]
+    fn a_vector_is_a_list_of_its_integers() {
+        let ints = |v: &[i64]| {
+            Some(RivetValue::Array(
+                v.iter().map(|i| RivetValue::Int(*i)).collect(),
+            ))
+        };
+        assert_eq!(
+            map_pg_value("int2vector", "1 -2 32767", true),
+            ints(&[1, -2, 32767])
+        );
+        assert_eq!(
+            map_pg_value("oidvector", "4294967295", true),
+            ints(&[4_294_967_295])
+        );
+        assert_eq!(map_pg_value("oidvector", "", true), ints(&[]));
+        assert_eq!(
+            map_pg_value("int2vector", "null", false),
+            Some(RivetValue::Null)
+        );
+        assert_eq!(map_pg_value("int2vector", "1 x", true), None);
     }
 
     #[test]

@@ -918,7 +918,7 @@ fn fixes_of(
     events: &[ChangeEvent],
     m: &TypeMapping,
     rules: &value::CellRules,
-    keep: impl Fn(&value::MysqlCellFix) -> bool,
+    dt: &DataType,
 ) -> Vec<(usize, Option<value::MysqlCellFix>)> {
     let same = |a: &ChangeEvent, b: &ChangeEvent| match (&a.image_types, &b.image_types) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -929,10 +929,7 @@ fn fixes_of(
     let mut last: Option<&ChangeEvent> = None;
     for (row, e) in events.iter().enumerate() {
         if last.is_none_or(|l| !same(l, e)) {
-            let fix = rules
-                .fix_at(e, &m.column_name, &m.source_native_type)
-                .filter(&keep);
-            fixes.push((row, fix));
+            fixes.push((row, rules.column_fix(e, m, dt)));
         }
         last = Some(e);
     }
@@ -1047,13 +1044,7 @@ fn flush(
     let mut nulled_cells: Vec<(String, u64)> = Vec::new();
     for m in columns {
         let dt = schema.field(arrays.len()).data_type();
-        let fixes = fixes_of(events, m, rules, |f| {
-            seeded!(
-                "mysql-cdc-time-remedy-names-the-batch-cast",
-                true,
-                f.applies_to(dt, &m.delivery)
-            )
-        });
+        let fixes = fixes_of(events, m, rules, dt);
         let memo = image_name_memo(events, &m.column_name);
         let refuse = |r: value::CellRefusal| {
             r.into_error(&m.column_name, dt, overridden.contains(&m.column_name))
@@ -2610,8 +2601,8 @@ mod tests {
             let mut cols = vec![TypeMapping {
                 column_name: col.into(),
                 source_native_type: "date".into(),
-                rivet_type: crate::types::RivetType::String,
-                arrow_type: Some(DataType::Utf8),
+                rivet_type: crate::types::RivetType::Date,
+                arrow_type: Some(DataType::Date32),
                 ..int_col().remove(0)
             }];
             let mut schema = None;
@@ -2635,7 +2626,7 @@ mod tests {
             captured_warnings_mentioning(&format!("`{col}`"))
         };
         let zero = || RivetValue::Bytes(value::ZERO_DATE.to_vec());
-        let real = || RivetValue::Bytes(b"2026-01-02".to_vec());
+        let real = || RivetValue::DateTime(chrono::NaiveDateTime::default());
         assert_eq!(
             run(
                 "zd_nulled_col",
@@ -3120,19 +3111,20 @@ mod tests {
         let date = |name: &str| TypeMapping {
             column_name: name.into(),
             source_native_type: "date".into(),
-            rivet_type: crate::types::RivetType::String,
-            arrow_type: Some(DataType::Utf8),
+            rivet_type: crate::types::RivetType::Date,
+            arrow_type: Some(DataType::Date32),
             ..int_col().remove(0)
         };
+        let day = RivetValue::DateTime(chrono::NaiveDateTime::default());
         let cols = vec![date("d"), date("e")];
         let row = |zero: bool| ChangeEvent {
             after: Some(vec![
-                RivetValue::Bytes(if zero {
-                    value::ZERO_DATE.to_vec()
+                if zero {
+                    RivetValue::Bytes(value::ZERO_DATE.to_vec())
                 } else {
-                    b"2026-01-02".to_vec()
-                }),
-                RivetValue::Bytes(b"2026-01-02".to_vec()),
+                    day.clone()
+                },
+                day.clone(),
             ]),
             image_names: Some(Arc::from(vec!["d".to_string(), "e".to_string()])),
             ..insert(0)
@@ -5527,7 +5519,7 @@ mod tests {
             ..insert(0)
         };
         let events = [at(&int), at(&int), at(&bit), at(&bit), insert(0)];
-        let fixes = fixes_of(&events, &int_col().remove(0), &rules, |_| true);
+        let fixes = fixes_of(&events, &int_col().remove(0), &rules, &DataType::Int64);
         assert_eq!(
             fixes.iter().map(|(from, _)| *from).collect::<Vec<_>>(),
             [0, 2, 4]
