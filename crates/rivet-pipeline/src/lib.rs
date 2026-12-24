@@ -17,7 +17,7 @@ mod notify;
 mod pipeline;
 
 pub(crate) use rivet_config::facade::{config, enrich, journal, quality, tuning};
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::{
     error, redact, resource, scalar, secret, sql, test_hook, types, workers,
