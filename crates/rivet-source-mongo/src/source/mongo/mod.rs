@@ -678,6 +678,18 @@ impl Catalog for MongoSource {
     }
 }
 
+/// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
+fn paged_as(
+    page_limit: Option<usize>,
+    edge: Option<CursorEdge>,
+) -> (Option<usize>, &'static str, i32) {
+    match edge {
+        None => (page_limit, "$gt", 1),
+        Some(CursorEdge::AtOrPastCursor) => (Some(1), "$gte", 1),
+        Some(CursorEdge::Newest) => (Some(1), "$gte", -1),
+    }
+}
+
 impl Source for MongoSource {
     fn query_scalar_within(
         &mut self,
@@ -772,9 +784,7 @@ impl Source for MongoSource {
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
         let batch_byte_cap = mongo_batch_byte_cap(request.tuning.max_batch_memory_mb);
 
-        let page_limit = request.edge.map_or(request.page_limit, |_| Some(1));
-        let newest = request.edge == Some(CursorEdge::Newest);
-        let past = request.edge.map_or("$gt", |_| "$gte");
+        let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let after_id: Option<Bson> =
             match request.cursor.and_then(|c| c.last_cursor_value.as_deref()) {
                 Some(token) => Some(decode_id_cursor(token)?),
@@ -816,9 +826,7 @@ impl Source for MongoSource {
             let mut find = coll.find(filter);
             #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
-                find = find
-                    .sort(doc! { "_id": if newest { -1 } else { 1 } })
-                    .limit(page as i64);
+                find = find.sort(doc! { "_id": order }).limit(page as i64);
             }
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
@@ -1010,6 +1018,17 @@ mod fake_server;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page starts after its cursor; an edge read takes one document, at the cursor or the newest.
+    #[test]
+    fn an_edge_read_takes_one_document_and_the_newest_comes_first() {
+        assert_eq!(paged_as(Some(500), None), (Some(500), "$gt", 1));
+        assert_eq!(paged_as(None, None), (None, "$gt", 1));
+        let at = paged_as(Some(500), Some(CursorEdge::AtOrPastCursor));
+        assert_eq!(at, (Some(1), "$gte", 1));
+        let newest = paged_as(None, Some(CursorEdge::Newest));
+        assert_eq!(newest, (Some(1), "$gte", -1));
+    }
 
     #[test]
     fn bytes_of_hex_reads_hex_pairs_and_nothing_else() {
