@@ -62,6 +62,12 @@ scenarios:
     varies: none
     cell: { test: oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun }
 
+  - id: cdc_truncate_loud_not_a_silent_divergence__mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows
+    what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, with and without a partition number, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`."
+    code: [RIVET_SOURCE_CDC_TRUNCATED]
+    varies: none
+    cell: { test: mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows }
+
   - id: hostile_numeric_value_loud
     what: "a non-finite value (NaN/Inf) in a lossy fixed-point numeric → loud error, never a silent NULL / truncate-to-zero"
     code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
@@ -1048,6 +1054,15 @@ scenarios:
     mssql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql }
     oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
     mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_progress_lost
+    what: "RIVET_STATE_PROGRESS_LOST: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran twice, then its state database deleted and three new source rows; the state put back continues, `state accept` continues from the cursor of the manifest, an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
+    code: [RIVET_STATE_PROGRESS_LOST]
+    postgres: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_postgres }
+    mysql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mysql }
+    mssql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mssql }
+    oracle: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_oracle }
+    mongo: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mongo }
 
   - id: refusal_plan_cursor_nullable
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
