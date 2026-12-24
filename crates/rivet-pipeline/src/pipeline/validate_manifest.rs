@@ -425,6 +425,13 @@ impl ManifestVerification {
         }
     }
 
+    /// Grade the parts of a run that recorded itself failed for a reason `--validate` does not judge.
+    pub fn disregard_the_run_status(&mut self) {
+        self.failures
+            .retain(|f| !matches!(f, Failure::RunNotSuccessful { .. }));
+        self.recompute_passed();
+    }
+
     /// Apply the "a manifest must exist here" policy (finding #20).
     pub fn require_manifest_present(&mut self, prefix: &str) {
         self.require_manifest_with(Failure::ManifestRequiredButAbsent {

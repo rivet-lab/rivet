@@ -517,6 +517,9 @@ pub(super) fn finalize_validate_manifest(
     match verify_at_destination(&*dest, "", ValidateDepth::Full) {
         Ok(mut v) => {
             v.enforce_content_policy(plan.verify.requires_content());
+            if summary.failed_by_reconcile {
+                v.disregard_the_run_status();
+            }
             if should_downgrade_validated(&v, summary.validated) {
                 summary.validated = Some(false);
             }
@@ -1811,6 +1814,35 @@ pub(crate) mod tests {
             summary.validated,
             Some(false),
             "the manifest declares a part the destination does not hold"
+        );
+    }
+
+    /// `--validate` of a run that only `--reconcile` failed grades its parts: an intact one passes, a missing one is named.
+    #[test]
+    fn a_failed_reconcile_neither_fails_nor_hides_the_manifest_pass() {
+        let graded = |by_reconcile: bool, part: Option<&[u8]>| {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = fin_plan(dir.path());
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut summary = fin_summary(&plan, "failed");
+            summary.failed_by_reconcile = by_reconcile;
+            summary.validated = Some(true);
+            if let Some(bytes) = part {
+                std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
+            }
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            finalize_validate_manifest(&plan, &mut summary, "export");
+            let verdict = summary.manifest_verification.expect("a verdict");
+            let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
+            (summary.validated, fatal)
+        };
+        let whole: &[u8] = b"7 bytes";
+        assert_eq!(graded(true, Some(whole)), (Some(true), 0));
+        assert_eq!(graded(true, None), (Some(false), 1));
+        assert_eq!(
+            graded(false, Some(whole)),
+            (Some(false), 1),
+            "another failed run stays failed"
         );
     }
 

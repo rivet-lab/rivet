@@ -940,7 +940,7 @@ pub(crate) mod codes {
             "spell `cursor_column` exactly as the result set names the column",
         );
         /// A `columns:` override key matches a result-set column only when case is ignored, so it would not apply.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
@@ -1762,7 +1762,7 @@ pub(crate) mod codes {
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
             "RIVET_RUN_RECONCILE_UNVERIFIED",
             Retry::ByCause,
-            "run again to obtain the reconcile assurance, or drop `--reconcile`; the export completed",
+            "run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them",
         );
         /// A run invariant did not hold.
         pub const INTERNAL_RUN_INVARIANT: Code = internal(

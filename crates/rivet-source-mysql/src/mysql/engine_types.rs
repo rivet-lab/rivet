@@ -2,7 +2,7 @@
 
 use crate::config::SourceType;
 use crate::types::override_table::{Kind, is_bit_native};
-use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
+use crate::types::{EngineTypes, RivetType};
 
 use super::MysqlEngine;
 
@@ -62,20 +62,8 @@ impl EngineTypes for MysqlEngine {
         native
     }
 
-    fn cdc_text(&self, native: &str, _src: &RivetType) -> CdcText {
-        if is_bit_native(native) {
-            CdcText::Differs
-        } else {
-            CdcText::Alike
-        }
-    }
-
-    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
         false
-    }
-
-    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-        None
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -292,22 +280,12 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
     }
 
-    /// Only a `bit` is spelled otherwise by the MySQL change stream, and no leg refuses a text declaration.
+    /// The stream raises no refusal of its own for a text declaration.
     #[test]
-    fn only_a_mysql_bit_is_spelled_otherwise_on_the_change_stream() {
-        for native in ["bit", "bit(8)", "BIT(64)"] {
-            assert_eq!(
-                MysqlEngine.cdc_text(native, &RivetType::Int64),
-                CdcText::Differs,
-                "{native}"
-            );
+    fn a_mysql_stream_raises_no_text_refusal_of_its_own() {
+        for src in [RivetType::Date, RivetType::Uuid, RivetType::Int64] {
+            assert!(!MysqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
-        for (native, src) in [("bigint", RivetType::Int64), ("date", RivetType::Date)] {
-            assert_eq!(MysqlEngine.cdc_text(native, &src), CdcText::Alike);
-        }
-        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
-        assert!(!MysqlEngine.guards_cdc_baseline_text(&text));
-        assert_eq!(MysqlEngine.full_range_declaration("datetime"), None);
         assert!(MysqlEngine.unordered_text_cursor().is_none());
     }
 }

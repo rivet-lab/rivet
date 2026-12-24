@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 pub(crate) mod checkpoint_identity;
+mod declared_text;
+pub use declared_text::DeclaredText;
 pub(crate) mod identity;
 pub(crate) mod partition_guard;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
@@ -620,6 +622,8 @@ pub struct CdcOpts {
     pub keyed_tables: Vec<String>,
     /// The grants the run resolved before its anchor.
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
+    /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.
+    pub declared_text: DeclaredText,
 }
 
 impl CdcOpts {
@@ -634,6 +638,7 @@ impl CdcOpts {
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
+            declared_text: DeclaredText::default(),
         }
     }
 }
@@ -997,8 +1002,7 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.source_native_type = ct.to_string();
             }
         }
-        refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine.types(), &mappings, overrides)?;
+        refuse_overrides_before_a_change(self.source(), &select, &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1059,24 +1063,26 @@ pub fn stream_override_refusal(
     else {
         return Ok(());
     };
-    refuse_by_override_table(src, query, &mappings, overrides)?;
-    refuse_stream_text_declaration(src.types(), &mappings, overrides)?;
+    refuse_overrides_before_a_change(src, query, &mappings, overrides)?;
     mappings
         .into_iter()
         .try_for_each(|m| retype_for_stream(m, overrides).map(drop))
 }
 
-/// A `columns:` text declaration over a column the batch reader delivers as the server's own text, which the change stream renders in its own form, is refused on a stream export as on a baseline leg.
-pub(crate) fn refuse_stream_text_declaration(
-    types: &dyn crate::types::EngineTypes,
+/// Every refusal of a stream's `columns:` that needs no change to decide: a key in another case than its column, a pair the batch table decides, and text the engine does not read.
+fn refuse_overrides_before_a_change(
+    src: &mut dyn crate::source::Source,
+    query: &str,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::types::override_table as table;
-    if seeded!("cdc-stream-text-declaration-admitted", true, false) {
-        return Ok(());
+    let keys: Vec<String> = overrides.keys().cloned().collect();
+    let names: Vec<&str> = detected.iter().map(|m| m.column_name.as_str()).collect();
+    if seeded!("cdc-override-case-miss-ignored", false, true) {
+        crate::types::refuse_override_case_miss(&keys, &names)?;
     }
-    table::refuse_cdc_text_declaration(types, table::CdcLeg::Stream, detected, overrides)
+    refuse_by_override_table(src, query, detected, overrides)?;
+    crate::types::override_table::refuse_unread_stream_text(src.types(), detected, overrides)
 }
 
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
@@ -3205,6 +3211,21 @@ mod override_table_tests {
             .expect("a string override is not the table's pair");
         super::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
             .expect("no override is not the table's pair");
+    }
+
+    /// A stream refuses an override key that names its column in another case, as a batch export does; one that names no column of this table is another table's.
+    #[test]
+    fn a_stream_refuses_an_override_key_in_another_case() {
+        let mut src = table_source(vec![numeric()]);
+        let mut verdict = |key: &str| {
+            let all = ColumnOverrides::from([(key.to_string(), RivetType::String)]);
+            super::stream_override_refusal(&mut src, "q", &all)
+        };
+        verdict("v").expect("the column as it is spelled");
+        verdict("other").expect("a column of another table");
+        let err = verdict("V").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
+        assert!(format!("{err:#}").contains("Spell the key `v`"), "{err:#}");
     }
 
     fn column(native: &str, t: RivetType) -> TypeMapping {

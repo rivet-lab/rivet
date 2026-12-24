@@ -705,58 +705,43 @@ fn a_json_override_over_text_that_can_hold_json_is_read_where_main_read_it() {
     }
 }
 
+/// A json refusal names the `text` remedy for a type both CDC legs deliver as one text, and withholds it where the engine does not read the text.
 #[test]
-fn a_json_refusal_names_the_text_remedy_only_where_both_cdc_legs_spell_it_alike() {
+fn a_json_refusal_names_the_text_remedy_only_where_text_is_delivered() {
     let time = RivetType::Time {
         unit: TimeUnit::Microsecond,
     };
-    let named = |engine, native: &str, detected: &RivetType| {
-        refusal_message(engine, "v", native, detected, &RivetType::Json)
-            .contains("declare `v: text`")
-    };
-    for (native, src) in [
-        ("date", RivetType::Date),
-        ("time", time),
-        ("timestamp", us_stamp()),
-        ("timestamptz", ts(TimeUnit::Microsecond, true)),
-    ] {
-        assert!(
-            !named(SourceType::Postgres, native, &src),
-            "postgres {native}"
-        );
-    }
-    for (native, src) in [
-        ("datetime2", us_stamp()),
-        ("datetime2", ts(TimeUnit::Nanosecond, false)),
-        ("datetimeoffset", ts(TimeUnit::Microsecond, true)),
-        ("datetimeoffset", ts(TimeUnit::Nanosecond, true)),
-    ] {
-        assert!(!named(SourceType::Mssql, native, &src), "mssql {native}");
-    }
-    assert!(named(SourceType::Postgres, "uuid", &RivetType::Uuid));
-    assert!(named(
-        SourceType::Postgres,
-        "interval",
-        &RivetType::Interval
-    ));
-    assert!(named(SourceType::Mysql, "datetime", &us_stamp()));
-    assert!(named(SourceType::Oracle, "TIMESTAMP", &us_stamp()));
-}
-
-#[test]
-fn a_json_refusal_over_a_never_json_type_without_the_text_remedy_says_remove_the_override() {
     for (engine, native, src) in [
         (SourceType::Postgres, "date", RivetType::Date),
+        (SourceType::Postgres, "time", time),
+        (SourceType::Postgres, "timestamp", us_stamp()),
+        (
+            SourceType::Postgres,
+            "timestamptz",
+            ts(TimeUnit::Microsecond, true),
+        ),
+        (SourceType::Postgres, "uuid", RivetType::Uuid),
+        (SourceType::Postgres, "interval", RivetType::Interval),
         (SourceType::Mssql, "datetime2", us_stamp()),
         (
             SourceType::Mssql,
             "datetimeoffset",
             ts(TimeUnit::Microsecond, true),
         ),
+        (SourceType::Mysql, "datetime", us_stamp()),
+        (SourceType::Mysql, "date", RivetType::Date),
+        (SourceType::Mysql, "bit(1)", RivetType::Bool),
+        (SourceType::Mysql, "bit(8)", RivetType::Int64),
+        (SourceType::Mysql, "varbinary", RivetType::Binary),
+        (SourceType::Mysql, "blob", RivetType::Binary),
+        (SourceType::Oracle, "TIMESTAMP", us_stamp()),
+        (SourceType::Oracle, "RAW", RivetType::Binary),
+        (SourceType::Oracle, "BLOB", RivetType::Binary),
+        (SourceType::Oracle, "LONG RAW", RivetType::Binary),
     ] {
         let said = refusal_message(engine, "v", native, &src, &RivetType::Json);
         assert!(
-            said.ends_with("and its text is never JSON. Instead: remove the override."),
+            said.contains("declare `v: text` to deliver the column as text"),
             "{engine:?} {native}: {said}"
         );
         assert!(!said.contains("CAST"), "{engine:?} {native}: {said}");
@@ -827,23 +812,6 @@ fn a_json_override_over_bytes_or_a_bit_keeps_its_answer_where_main_gave_it() {
         &RivetType::String,
         &RivetType::Json
     ));
-}
-
-/// A text remedy is printed for the byte columns no CDC stream reaches or whose legs spell alike, and withheld for a MySQL BIT and an Oracle RAW.
-#[test]
-fn the_text_remedy_is_withheld_only_where_the_cdc_legs_spell_the_text_differently() {
-    let remedy = |engine: SourceType, native: &str, src: &RivetType| {
-        refusal_message(engine, "v", native, src, &RivetType::Json)
-            .contains("declare `v: text` to deliver the column as text")
-    };
-    assert!(!remedy(SourceType::Mysql, "bit(1)", &RivetType::Bool));
-    assert!(!remedy(SourceType::Mysql, "bit(8)", &RivetType::Int64));
-    assert!(remedy(SourceType::Mysql, "varbinary", &RivetType::Binary));
-    assert!(remedy(SourceType::Mysql, "blob", &RivetType::Binary));
-    assert!(!remedy(SourceType::Oracle, "RAW", &RivetType::Binary));
-    assert!(remedy(SourceType::Oracle, "BLOB", &RivetType::Binary));
-    assert!(remedy(SourceType::Oracle, "LONG RAW", &RivetType::Binary));
-    assert!(remedy(SourceType::Mysql, "date", &RivetType::Date));
 }
 
 /// The CDC routing names bytes on every engine and a bit on MySQL only.
