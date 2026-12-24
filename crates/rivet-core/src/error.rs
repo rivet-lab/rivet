@@ -57,7 +57,7 @@ macro_rules! test_ensure {
 pub(crate) mod retry;
 mod source_verdict;
 
-pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint};
+pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint, states_code};
 
 /// Machine-actionable exit-code taxonomy.
 ///
@@ -1437,7 +1437,7 @@ pub(crate) mod codes {
         /// `rivet compact` met a buffer whose base table does not exist.
         pub const LOAD_COMPACT_BASE_MISSING: Code = refusal(
             "RIVET_LOAD_COMPACT_BASE_MISSING",
-            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes",
+            "load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes",
         );
         /// A change log whose partitioning differs from the one the load declares.
         pub const LOAD_CHANGELOG_PARTITION_CHANGED: Code = refusal(
@@ -1453,6 +1453,11 @@ pub(crate) mod codes {
         pub const LOAD_REBASELINE_OVER_CHANGES: Code = refusal(
             "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             "TRUNCATE the change log the message names, then re-run the same `rivet load`",
+        );
+        /// A warehouse table that is gone while the runs to load carry only what changed since.
+        pub const LOAD_TARGET_MISSING: Code = refusal(
+            "RIVET_LOAD_TARGET_MISSING",
+            "put the table or the `load:` database back, or deliver the whole table again as the message names, then load",
         );
         /// A staged CDC part whose positions an older rivet wrote without the order the warehouse versions rows by.
         pub const LOAD_CDC_POSITION_UNORDERABLE: Code = refusal(

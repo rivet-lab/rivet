@@ -127,10 +127,11 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
 | `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
-| `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer to discard its changes |
+| `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes |
 | `RIVET_LOAD_CHANGELOG_PARTITION_CHANGED` | refusal | 5 | keep the change log's partitioning in the config, or rebuild it as the message names (`rivet load --rebuild-changelog`, or by hand where policies must be kept) |
 | `RIVET_LOAD_BUFFER_NOT_COMPACTED` | refusal | 5 | run `rivet compact` first if the buffer belongs to the current base, or drop the buffer, then re-run the load |
 | `RIVET_LOAD_REBASELINE_OVER_CHANGES` | refusal | 5 | TRUNCATE the change log the message names, then re-run the same `rivet load` |
+| `RIVET_LOAD_TARGET_MISSING` | refusal | 5 | put the table or the `load:` database back, or deliver the whole table again as the message names, then load |
 | `RIVET_LOAD_CDC_POSITION_UNORDERABLE` | refusal | 5 | re-baseline the stream as the message names (it starts with deleting the checkpoint), then run and load again; nothing was written |
 | `RIVET_LOAD_TABLE_BUSY` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again |
 | `RIVET_LOAD_MANIFEST_INCONSISTENT` | integrity | 3 | investigate the run's manifest and parts before loading; re-run the export to replace them |

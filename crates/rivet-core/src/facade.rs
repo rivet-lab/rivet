@@ -21,7 +21,8 @@ pub mod error {
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
         coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
-        source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
+        source_error_hint, states_code, unreachable_marker_kind, values_unread_note,
+        worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, test_error};
@@ -74,7 +75,7 @@ pub mod error {
             LOAD_RUN_LANDED_DURING_LOAD, LOAD_RUN_NOT_LOADABLE, LOAD_SOURCE_FILE_MISMATCH,
             LOAD_SOURCES_SHARED, LOAD_SPEC_MISSING, LOAD_SPEC_SOURCE_UNRESOLVED,
             LOAD_SPLIT_GENERATIONS_MIXED, LOAD_STAGING_OBJECT_UNSAFE, LOAD_STAGING_PREFIX_INVALID,
-            LOAD_TABLE_BUSY, LOAD_TARGET_COLLISION, LOAD_TARGET_NOT_RIVETS,
+            LOAD_TABLE_BUSY, LOAD_TARGET_COLLISION, LOAD_TARGET_MISSING, LOAD_TARGET_NOT_RIVETS,
             LOAD_TARGET_OBJECT_CONFLICT, LOAD_TLS_CA_INVALID, LOAD_VALUE_OUT_OF_TARGET_RANGE,
             LOAD_WAREHOUSE_ACCESS_DENIED, LOAD_WAREHOUSE_ANSWER_UNREADABLE,
             LOAD_WAREHOUSE_AUTH_FAILED, LOAD_WAREHOUSE_OBJECT_NOT_FOUND, LOAD_WAREHOUSE_REJECTED,
@@ -117,9 +118,10 @@ pub mod error {
         #[cfg(feature = "oracle")]
         pub use crate::error::retry::oracle_number_class;
         pub use crate::error::retry::{
-            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, TRANSIENT_RECONNECT,
-            classify_error, is_transient, is_transient_status, is_value_conversion, opendal_error,
-            should_back_off, should_retry, spent, wait_before,
+            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
+            TRANSIENT_RECONNECT, classify_error, is_transient, is_transient_status,
+            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
+            store_verdict, wait_before,
         };
     }
 }
