@@ -2,7 +2,7 @@
 name = "rivet-cli-core"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's lowest layer: errors, credentials and redaction, the type system, the SQL dialect and the engine identity. Internal to rivet-cli, no stable API (ADR-0044)."

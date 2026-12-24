@@ -353,10 +353,10 @@ fn record_repair_parts_in_manifest(
         manifest.parts[i].status = PartStatus::Superseded;
     }
 
-    let mut next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
-    for p in repaired.iter().flat_map(|(_, parts)| parts) {
+    let next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
+    for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
         manifest.parts.push(ManifestPart {
-            part_id: next_id,
+            part_id,
             path: p.path.clone(),
             rows: p.rows,
             size_bytes: p.size_bytes,
@@ -364,7 +364,6 @@ fn record_repair_parts_in_manifest(
             content_md5: p.content_md5.clone(),
             status: PartStatus::Committed,
         });
-        next_id += 1;
     }
 
     manifest.row_count = manifest.committed_rows();

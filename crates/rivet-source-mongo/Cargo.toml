@@ -2,7 +2,7 @@
 name = "rivet-cli-source-mongo"
 version.workspace = true
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
 description = "Rivet's MongoDB source engine: its driver session, document reader, catalog and change-stream reader. Internal to rivet-cli, no stable API (ADR-0044)."
