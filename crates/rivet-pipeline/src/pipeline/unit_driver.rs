@@ -569,16 +569,6 @@ fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> O
     (pi + 1 == n_parts).then(|| high_water.clone()).flatten()
 }
 
-/// The kind a drained part is journaled under; every chunked part belongs to a chunk unit.
-pub(super) fn chunk_part_kind(unit: UnitId) -> PartKind {
-    match unit {
-        UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
-        other @ (UnitId::Run | UnitId::Page(_) | UnitId::Range(_)) => {
-            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
-        }
-    }
-}
-
 /// A row count as the `i64` the state store and the progress bar carry; a count past `i64::MAX` is refused by code.
 fn rows_as_i64(rows: usize) -> Result<i64> {
     i64::try_from(rows).map_err(|_| {
@@ -1480,14 +1470,9 @@ mod tests {
             let fan = FanIn::default();
             landed.give_to_fan(&fan, 9);
             let _ = reached::take();
-            fan.finish(
-                &plan,
-                &mut summary,
-                None,
-                None,
-                |_, unit| chunk_part_kind(unit),
-                |errs| test_anyhow!("{errs:?}"),
-            )
+            fan.finish(&plan, &mut summary, None, None, PartKind::of_unit, |errs| {
+                test_anyhow!("{errs:?}")
+            })
             .unwrap();
             assert_eq!(
                 reached::take().contains(&UnitPhase::FileWrite),
@@ -1503,14 +1488,6 @@ mod tests {
                 recorded.then_some(&8u64)
             );
         }
-    }
-
-    #[test]
-    fn a_chunk_part_is_journaled_under_its_chunk() {
-        assert!(matches!(
-            chunk_part_kind(UnitId::Chunk(3)),
-            PartKind::Chunk { chunk_index: 3 }
-        ));
     }
 
     #[test]

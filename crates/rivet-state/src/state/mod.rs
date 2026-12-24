@@ -568,7 +568,8 @@ impl StateStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn exec_for_test(&self, sql: &str) {
         if let StateConn::Sqlite(c) = &self.conn {
-            c.execute_batch(sql).unwrap_or_else(|e| panic!("{e:?}"));
+            c.execute_batch(sql)
+                .unwrap_or_else(|e| test_panic!("{e:?}"));
         }
     }
 

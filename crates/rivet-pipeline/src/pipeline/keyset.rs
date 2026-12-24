@@ -78,11 +78,17 @@ pub(super) fn key_plan_of(kp: &KeysetPlan) -> IncrementalCursorPlan {
     }
 }
 
-pub(super) fn keyset_plan(plan: &ResolvedRunPlan) -> &KeysetPlan {
+/// The `KeysetPlan` of a `ResolvedRunPlan`.
+pub(super) fn keyset_plan(plan: &ResolvedRunPlan) -> Result<&KeysetPlan> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
-        ExtractionStrategy::Keyset(kp) => kp,
-        _ => unreachable!("keyset runner called with non-keyset plan"),
+        ExtractionStrategy::Keyset(kp) => Ok(kp),
+        _ => crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "export '{}': the keyset runner was given a {} plan",
+            plan.export_name,
+            plan.strategy.mode_label()
+        ),
     }
 }
 
@@ -1012,7 +1018,7 @@ pub(crate) fn run_keyset_parallel(
 ) -> Result<()> {
     use std::sync::Mutex;
 
-    let kp = keyset_plan(plan);
+    let kp = keyset_plan(plan)?;
     let key_plan = key_plan_of(kp);
     let parallel = kp.parallel;
     let scope = plan.source.state_key();
@@ -1459,7 +1465,7 @@ pub(crate) fn run_keyset(
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
-    let kp = keyset_plan(plan);
+    let kp = keyset_plan(plan)?;
     let scope = plan.source.state_key();
     let key_plan = key_plan_of(kp);
 
@@ -1703,8 +1709,11 @@ mod tests {
             parallel: 1,
             key_rest: Vec::new(),
         });
-        assert_eq!(keyset_plan(&plan).chunk_size, 3);
-        assert_eq!(key_plan_of(keyset_plan(&plan)).primary_column, "id");
+        assert_eq!(keyset_plan(&plan).unwrap().chunk_size, 3);
+        assert_eq!(
+            key_plan_of(keyset_plan(&plan).unwrap()).primary_column,
+            "id"
+        );
     }
 
     fn anchor_key() -> crate::state::ProgressKey {

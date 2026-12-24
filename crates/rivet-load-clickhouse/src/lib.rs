@@ -1,5 +1,6 @@
 //! Rivet's clickhouse load target (ADR-0044): its loader, SQL dialect and type and partition rules.
 
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]

@@ -142,9 +142,9 @@ fn check_engine(doc: &str, engine: SourceType, seen: &[CommonKind]) -> Result<()
 
 /// Fails unless the doc's column for `engine` matches the kinds the engine's own table reads.
 pub(super) fn assert_doc_column_matches(engine: SourceType, kinds: &[CommonKind]) {
-    check_kinds(DOC).unwrap_or_else(|e| panic!("docs/type-mapping.md `Types by kind`: {e}"));
+    check_kinds(DOC).unwrap_or_else(|e| test_panic!("docs/type-mapping.md `Types by kind`: {e}"));
     check_engine(DOC, engine, kinds)
-        .unwrap_or_else(|e| panic!("docs/type-mapping.md `Types by kind`: {e}"));
+        .unwrap_or_else(|e| test_panic!("docs/type-mapping.md `Types by kind`: {e}"));
 }
 
 /// The variant names of `CommonKind` as written in its source.

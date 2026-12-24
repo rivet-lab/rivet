@@ -5,11 +5,6 @@ use crate::error::Result;
 
 /// Build a `native_tls::TlsConnector` from a [`TlsConfig`] whose mode enforces TLS; the caller handles `TlsMode::Disable`.
 pub(crate) fn build_native_tls(cfg: &TlsConfig) -> Result<native_tls::TlsConnector> {
-    debug_assert!(
-        cfg.mode.is_enforced(),
-        "build_native_tls called with Disable mode"
-    );
-
     let mut builder = native_tls::TlsConnector::builder();
 
     match cfg.mode {
@@ -21,7 +16,10 @@ pub(crate) fn build_native_tls(cfg: &TlsConfig) -> Result<native_tls::TlsConnect
             builder.danger_accept_invalid_hostnames(true);
         }
         TlsMode::VerifyFull => {}
-        TlsMode::Disable => unreachable!(),
+        TlsMode::Disable => crate::rivet_bail!(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            "tls: a connector was asked for under `mode: disable`"
+        ),
     }
 
     if let Some(path) = &cfg.ca_file {

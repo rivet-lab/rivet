@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::super::commit::{PartRecord, UnitId};
-use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk};
+use super::super::commit::{PartKind, PartRecord, UnitId};
+use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk};
 use super::super::{RunSummary, progress::ChunkProgress};
 use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
@@ -25,7 +25,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
-    let cp = chunked_plan(plan);
+    let cp = chunked_plan(plan)?;
 
     let chunks = if plan.resume {
         super::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)?
@@ -265,9 +265,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let failures = fan.drain(plan, summary, None, Some(governor), |_, unit| {
-        chunk_part_kind(unit)
-    });
+    let failures = fan.drain(plan, summary, None, Some(governor), PartKind::of_unit);
     pb_cp.finish(summary.total_rows);
 
     let (pending, tasks, failures) =

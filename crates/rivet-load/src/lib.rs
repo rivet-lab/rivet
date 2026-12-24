@@ -1,5 +1,6 @@
 //! Rivet's shared load layer (ADR-0044): the warehouse target interface, the load driver, planning, the ledger and the type report.
 
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]

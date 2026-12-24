@@ -1,5 +1,6 @@
 //! Rivet's plan layer (ADR-0044): the resolved plan of a run, its artifacts and the diagnostics a plan reads.
 
+#![cfg_attr(not(test), deny(clippy::unreachable))]
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]

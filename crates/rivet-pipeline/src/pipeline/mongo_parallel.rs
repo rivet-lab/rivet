@@ -12,7 +12,7 @@ pub(crate) fn run_mongo_parallel(
     summary: &mut RunSummary,
     state: &StateStore,
 ) -> Result<()> {
-    let kp = super::keyset::keyset_plan(plan);
+    let kp = super::keyset::keyset_plan(plan)?;
     let parallel = kp.parallel.max(1);
     let url = plan.source.resolve_url()?;
     let collection = crate::sql::strip_select_star_from(&plan.base_query).ok_or_else(|| {
@@ -68,16 +68,12 @@ pub(crate) fn run_mongo_parallel(
             });
         }
     });
-    #[expect(clippy::wildcard_enum_match_arm)]
     let drained = fan.finish(
         plan,
         summary,
         Some(state),
         None,
-        |_, unit| match unit {
-            commit::UnitId::Chunk(chunk_index) => commit::PartKind::Chunk { chunk_index },
-            other => unreachable!("mongo parts are recorded under a chunk unit, not {other:?}"),
-        },
+        commit::PartKind::of_unit,
         |errs| {
             crate::error::coded(
                 crate::error::codes::RUN_UNITS_FAILED,

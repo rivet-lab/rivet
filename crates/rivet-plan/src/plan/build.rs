@@ -153,6 +153,18 @@ pub fn project_table_read(
     Ok(Some(out))
 }
 
+/// The refusal of a batch plan for a `mode: cdc` export.
+fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::PLAN_NOTHING_TO_PLAN,
+        format!(
+            "export '{export}': cdc mode has no batch plan — CDC exports stream changes continuously and \
+             are run with `rivet run` (or the `rivet cdc` subcommand), not `rivet plan` / `rivet \
+             apply`. Plan the batch exports separately, or run this one with `rivet run`."
+        ),
+    )
+}
+
 /// [`build_plan`], with the chunk planner's catalog probe asked on `probe` when the caller holds one.
 #[allow(clippy::too_many_arguments)]
 pub fn build_plan_on(
@@ -167,13 +179,7 @@ pub fn build_plan_on(
     params: Option<&HashMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     if export.mode == ExportMode::Cdc {
-        crate::rivet_bail!(
-            crate::error::codes::PLAN_NOTHING_TO_PLAN,
-            "export '{}': cdc mode has no batch plan — CDC exports stream changes continuously and \
-             are run with `rivet run` (or the `rivet cdc` subcommand), not `rivet plan` / `rivet \
-             apply`. Plan the batch exports separately, or run this one with `rivet run`.",
-            export.name
-        );
+        return Err(cdc_has_no_batch_plan(&export.name));
     }
     let mut probe = probe;
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
@@ -278,7 +284,7 @@ pub fn build_plan_on(
                 days_window,
             }
         }
-        ExportMode::Cdc => unreachable!("cdc mode is refused at build_plan entry"),
+        ExportMode::Cdc => return Err(cdc_has_no_batch_plan(&export.name)),
     };
 
     let (compression, compression_level) = export.effective_compression();

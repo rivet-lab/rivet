@@ -429,7 +429,8 @@ impl BigQueryApi {
     fn await_terminal(&self, job_ref: &JobRef, budget: Duration) -> Result<Value> {
         let url = self.job_url(job_ref);
         let started = std::time::Instant::now();
-        for attempt in 0.. {
+        let mut attempt = 0_u32;
+        loop {
             wait_before(attempt);
             let job = self.get_json(&url, "jobs.get")?;
             match job_outcome(&job) {
@@ -441,10 +442,9 @@ impl BigQueryApi {
                     )
                     .into());
                 }
-                JobOutcome::Running => continue,
+                JobOutcome::Running => attempt = attempt.saturating_add(1),
             }
         }
-        unreachable!("the poll loop only exits through a terminal state or the budget")
     }
 
     fn job_url(&self, job_ref: &JobRef) -> String {

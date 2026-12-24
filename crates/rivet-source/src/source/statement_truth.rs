@@ -31,7 +31,7 @@ impl Class {
             "statement_write" => Class::StatementWrite,
             "data_change" => Class::DataChange,
             "privilege" => Class::Privilege,
-            other => panic!("statement truth: unknown class `{other}` in the corpus"),
+            other => test_panic!("statement truth: unknown class `{other}` in the corpus"),
         }
     }
 }
@@ -81,7 +81,7 @@ impl Row {
                 self.sql
                     .get(i..i + 2)
                     .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                    .unwrap_or_else(|| panic!("row {}: bad hex", self.id))
+                    .unwrap_or_else(|| test_panic!("row {}: bad hex", self.id))
             })
             .collect()
     }
@@ -126,13 +126,13 @@ pub fn corpora(engine: &str) -> Vec<Corpus> {
     let dir = fixture_dir(engine);
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| {
-            panic!(
+            test_panic!(
                 "statement truth: no fixture directory {}: {e}",
                 dir.display()
             )
         })
         .map(|e| {
-            e.unwrap_or_else(|e| panic!("statement truth: bad fixture entry: {e}"))
+            e.unwrap_or_else(|e| test_panic!("statement truth: bad fixture entry: {e}"))
                 .path()
         })
         .filter(|p| p.to_string_lossy().ends_with(".jsonl.gz"))
@@ -161,18 +161,18 @@ pub fn corpora(engine: &str) -> Vec<Corpus> {
 /// One fixture read whole; the header must name the engine and the file, and count its rows.
 pub(super) fn load(engine: &str, path: &Path) -> Corpus {
     let file = std::fs::File::open(path)
-        .unwrap_or_else(|e| panic!("statement truth: cannot open {}: {e}", path.display()));
+        .unwrap_or_else(|e| test_panic!("statement truth: cannot open {}: {e}", path.display()));
     let mut text = String::new();
     flate2::read::GzDecoder::new(file)
         .read_to_string(&mut text)
-        .unwrap_or_else(|e| panic!("statement truth: cannot read {}: {e}", path.display()));
+        .unwrap_or_else(|e| test_panic!("statement truth: cannot read {}: {e}", path.display()));
     let mut lines = text.lines();
     let header: Header = serde_json::from_str(
         lines
             .next()
-            .unwrap_or_else(|| panic!("{}: no fixture header", path.display())),
+            .unwrap_or_else(|| test_panic!("{}: no fixture header", path.display())),
     )
-    .unwrap_or_else(|e| panic!("{}: bad header: {e}", path.display()));
+    .unwrap_or_else(|e| test_panic!("{}: bad header: {e}", path.display()));
     assert_eq!(
         header.schema,
         1,
@@ -181,7 +181,8 @@ pub(super) fn load(engine: &str, path: &Path) -> Corpus {
     );
     let rows: Vec<Row> = lines
         .map(|l| {
-            serde_json::from_str(l).unwrap_or_else(|e| panic!("{}: bad row: {e}", path.display()))
+            serde_json::from_str(l)
+                .unwrap_or_else(|e| test_panic!("{}: bad row: {e}", path.display()))
         })
         .collect();
     assert_eq!(header.engine, engine, "{}: wrong engine", path.display());

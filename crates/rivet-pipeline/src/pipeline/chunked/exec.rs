@@ -4,9 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::super::commit::UnitId;
-use super::super::unit_driver::{
-    ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk, read_chunk,
-};
+use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk, read_chunk};
 use super::super::{RunSummary, progress::ChunkProgress};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -55,7 +53,7 @@ pub(crate) fn run_chunked_sequential(
     state: Option<&StateStore>,
     chunk_source: super::ChunkSource,
 ) -> Result<()> {
-    let cp = super::chunked_plan(plan);
+    let cp = super::chunked_plan(plan)?;
 
     let chunks = match chunk_source {
         super::ChunkSource::Detect => super::prepare_chunk_plan(src, plan, state, summary)?,
@@ -137,7 +135,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     meta: &mut crate::pipeline::job::MetaConn<'_>,
 ) -> Result<()> {
     summary.state_backed = true;
-    let cp = super::chunked_plan(plan);
+    let cp = super::chunked_plan(plan)?;
 
     let chunks = match chunk_source {
         super::ChunkSource::Detect => {
@@ -260,7 +258,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         summary,
         Some(state),
         Some(governor),
-        |_, unit| chunk_part_kind(unit),
+        super::super::commit::PartKind::of_unit,
         |errs| {
             crate::error::coded(
                 crate::error::codes::RUN_UNITS_FAILED,

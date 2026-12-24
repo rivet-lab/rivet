@@ -24,7 +24,7 @@ pub mod error {
         source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::error::{assert_coded, test_error};
+    pub use crate::error::{assert_coded, test_error, test_failed};
     pub mod codes {
         pub use crate::error::codes::{
             ALL, CLI_CHECK_REPORTED_ERRORS, CLI_EXECUTABLE_UNRESOLVED, CLI_EXPORT_UNKNOWN,

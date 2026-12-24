@@ -215,6 +215,7 @@ pub(crate) struct PartRecord {
 }
 
 /// How a committed part is journaled.
+#[derive(Debug)]
 pub(crate) enum PartKind {
     File {
         part_index: usize,
@@ -227,6 +228,20 @@ pub(crate) enum PartKind {
         /// The page's high-water key — written into the SAME file_log row as the part, so a crash-recovery resume reconciles the cursor from committed parts and never re-reads a committed page (v25 cursor-atomic keyset checkpoint).
         cursor_high: Option<String>,
     },
+}
+
+impl PartKind {
+    /// The kind a drained part is journaled under: its own chunk or page, or its place in a run of one unit.
+    pub(crate) fn of_unit(part_index: usize, unit: UnitId) -> Self {
+        match unit {
+            UnitId::Run => PartKind::File { part_index },
+            UnitId::Chunk(chunk_index) => PartKind::Chunk { chunk_index },
+            UnitId::Page(page_index) | UnitId::Range(page_index) => PartKind::Page {
+                page_index,
+                cursor_high: None,
+            },
+        }
+    }
 }
 
 /// Seam 1 — ADR-0001 I1 + the destination-write boundary.
@@ -439,6 +454,22 @@ pub(crate) fn record_part(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A drained part is journaled under its own chunk or page, or its place in the run.
+    #[test]
+    fn a_drained_part_is_journaled_under_its_unit() {
+        for (unit, want) in [
+            (UnitId::Run, "File { part_index: 4 }"),
+            (UnitId::Chunk(3), "Chunk { chunk_index: 3 }"),
+            (UnitId::Page(5), "Page { page_index: 5, cursor_high: None }"),
+            (
+                UnitId::Range(6),
+                "Page { page_index: 6, cursor_high: None }",
+            ),
+        ] {
+            assert_eq!(format!("{:?}", PartKind::of_unit(4, unit)), want);
+        }
+    }
 
     /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
     #[test]

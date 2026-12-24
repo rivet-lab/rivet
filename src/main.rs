@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(clippy::disallowed_methods)]
 

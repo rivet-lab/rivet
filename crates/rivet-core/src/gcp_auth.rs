@@ -178,11 +178,11 @@ impl AdcCredentials {
     /// [`Self::user_for_test`] whose grant is POSTed to `token_uri`.
     #[cfg(any(test, feature = "testkit"))]
     pub fn user_at_for_test(token_uri: &str) -> Self {
-        let Self::User(mut u) = Self::user_for_test("cid", "csec", "rtoken") else {
-            unreachable!("user_for_test builds a user credential")
-        };
-        u.token_uri = token_uri.to_string();
-        Self::User(u)
+        let mut made = Self::user_for_test("cid", "csec", "rtoken");
+        if let Self::User(u) = &mut made {
+            u.token_uri = token_uri.to_string();
+        }
+        made
     }
 
     /// Which credential shape this is — for logs and `Debug`. Never a secret.

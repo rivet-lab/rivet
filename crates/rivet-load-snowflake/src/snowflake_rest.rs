@@ -318,7 +318,8 @@ impl SnowflakeApi {
     fn settle(&self, first: Reply, budget: Duration) -> Result<Value> {
         let started = std::time::Instant::now();
         let mut reply = first;
-        for attempt in 0.. {
+        let mut attempt = 0_u32;
+        loop {
             match reply.status {
                 200 => return parse_json(&reply.body),
                 202 => {
@@ -336,12 +337,12 @@ impl SnowflakeApi {
                         .into());
                     }
                     wait_before(attempt);
+                    attempt = attempt.saturating_add(1);
                     reply = self.get_statement(&handle, None)?;
                 }
                 status => return Err(statement_error(status, &reply.body)),
             }
         }
-        unreachable!("the poll loop only exits through an answer, an error or the budget")
     }
 
     /// One request, with the transient failures retried and a refused token minted again once.

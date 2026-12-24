@@ -25,6 +25,7 @@
 //! claude mcp add rivet -- rivet-mcp --stdio
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
