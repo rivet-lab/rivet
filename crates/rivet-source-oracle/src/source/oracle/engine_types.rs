@@ -1,6 +1,7 @@
 //! What Oracle knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native};
 use crate::types::{EngineTypes, RivetType};
 
@@ -9,6 +10,10 @@ use super::OracleEngine;
 impl EngineTypes for OracleEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Oracle
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        super::arrow_convert::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {

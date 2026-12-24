@@ -74,7 +74,8 @@ const INSERT_PIN: usize = 1461; // ratchet-pin: statement-insert (review 2027-02
 // 810 -> 804 (2026-12-23): the chunked crash twins, the parallel keyset crash tests and the rapid-run tests of the generated resilience matrix share seeded bodies.
 // 804 -> 803 (2026-12-24): the CDC differential writes its tables and rows through one helper each.
 // 803 -> 802 (2026-12-24): two cells take their schema from `ScratchSchema`.
-const DROP_PIN: usize = 802; // ratchet-pin: statement-drop (review 2027-02-01)
+// 802 -> 800 (2026-12-24): the four SQL Server table drops of tests/common spell one statement; the view a type cell reads has its own.
+const DROP_PIN: usize = 800; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)

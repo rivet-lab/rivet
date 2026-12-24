@@ -12,13 +12,13 @@ fn require_config(config_path: &str) -> Result<Config> {
 }
 
 /// Who owns a stored export name: a declared export, or the `partition_by` export whose child (`<parent>__<value>`) it is.
-enum Owner {
+pub(super) enum Owner {
     Declared(crate::config::ExportConfig),
     PartitionChild(crate::config::ExportConfig),
 }
 
 /// The owner of `name`: an exact declared name first, else the `partition_by` export whose child label (`<parent>__<label>` of any granularity, or `__null`) it carries.
-fn owner_of(config: &Config, name: &str) -> Option<Owner> {
+pub(super) fn owner_of(config: &Config, name: &str) -> Option<Owner> {
     if let Ok(found) = crate::config::declared_exports(config, Some(name)) {
         return found.into_iter().next().map(Owner::Declared);
     }
@@ -458,6 +458,9 @@ pub fn accept_state(
     )?;
     let bound = super::incarnation::bound_to_source(engines, &plan)?;
     let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    if let Some(message) = super::renamed::accept_renamed(&config, &state, &key)? {
+        return journal_acceptance(&state, export_name, message);
+    }
     if let Some(message) =
         super::lost_state::accept_from_the_manifest(&state, &plan, &key, config.load.is_some())?
     {

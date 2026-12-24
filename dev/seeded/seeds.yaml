@@ -5189,6 +5189,25 @@ seeds:
       lib:
         cells: ["lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
 
+  - name: renamed-export-read-from-the-start
+    class: an export whose name was edited finds no progress under the new name and reads the whole table again beside what the old name delivered, exit 0
+    history: "missed-scenario walk K07, 2026-12-23: only `name:` edited, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
+    scope: source
+    switch: renamed-export-read-from-the-start
+    engines:
+      postgres:
+        cells: [a_renamed_export_is_refused_and_walked_out_postgres, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mysql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mysql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mssql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mssql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mongo:
+        cells: [a_renamed_export_is_refused_and_walked_out_mongo, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      oracle:
+        cells: [a_renamed_export_is_refused_and_walked_out_oracle, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      lib:
+        cells: ["lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+
   - name: lost-state-reads-from-the-start
     class: an incremental export whose state database is gone reads the whole table again beside what its own manifests at the destination say was delivered, exit 0
     history: "missed-scenario walk K27, 2026-12-23: `.rivet_state.db` deleted, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
