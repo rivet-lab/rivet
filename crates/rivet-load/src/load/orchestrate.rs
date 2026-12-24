@@ -678,7 +678,7 @@ pub fn no_success_note(
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
             "  load [{table}]: {manifests_seen} manifest(s) under {prefix} and NOT ONE is Success — \
-             every run there aborted or is still writing, so nothing has been loaded. \
+             every run there aborted, failed `--reconcile` or is still writing, so nothing has been loaded. \
              This is not 'up to date': re-run the export, then load. A crashed run's \
              parts are deliberately left unread; the retry returns them under a new \
              run id."
