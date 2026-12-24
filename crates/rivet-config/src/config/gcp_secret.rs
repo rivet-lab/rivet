@@ -197,7 +197,7 @@ mod tests {
     fn a_secret_manager_host_that_cannot_resolve_is_a_reconnect_retry() {
         use crate::error::retry::{TRANSIENT_RECONNECT, classify_error};
         let err = fetch(
-            &reqwest::blocking::Client::new(),
+            &crate::test_stub::http::client(),
             "http://rivet-no-such-host.invalid",
             "projects/p/secrets/s/versions/latest",
             "tok",
@@ -230,7 +230,7 @@ mod tests {
             "/projects/p/secrets/denied/versions/latest:access" => json(403, "{}"),
             _ => json(404, "{}"),
         });
-        let http = reqwest::blocking::Client::new();
+        let http = crate::test_stub::http::client();
         let get = |n: &str| {
             fetch(
                 &http,

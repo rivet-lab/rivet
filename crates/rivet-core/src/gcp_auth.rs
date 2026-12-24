@@ -1654,7 +1654,7 @@ mod tests {
     // ── x-goog-user-project: per credential shape ────────────────────────────
 
     fn blocking_source(creds: AdcCredentials) -> BlockingAdcTokenSource {
-        BlockingAdcTokenSource::new(creds, reqwest::blocking::Client::new())
+        BlockingAdcTokenSource::new(creds, crate::test_stub::http::client())
     }
 
     /// A USER credential is not billable on its own, so the header is always
@@ -1808,7 +1808,9 @@ mod tests {
                 .iter()
                 .map(|l| {
                     let l = Arc::clone(l);
-                    tokio::spawn(async move { l.live_token(&reqwest::Client::new()).await })
+                    tokio::spawn(async move {
+                        l.live_token(&crate::http::shared_client().unwrap()).await
+                    })
                 })
                 .collect();
             let mut got = Vec::new();
@@ -1858,7 +1860,7 @@ mod tests {
             .unwrap();
         let src = Arc::new(BlockingAdcTokenSource::new(
             creds,
-            reqwest::blocking::Client::new(),
+            crate::test_stub::http::client(),
         ));
         const WORKERS: usize = 8;
         let start = Arc::new(Barrier::new(WORKERS));
@@ -1928,7 +1930,7 @@ mod token_endpoint_tests {
 
     fn mint_blocking(creds: AdcCredentials) -> Result<String> {
         within(move || {
-            let source = BlockingAdcTokenSource::new(creds, reqwest::blocking::Client::new());
+            let source = BlockingAdcTokenSource::new(creds, crate::test_stub::http::client());
             source.access_token().map(|t| t.expose().to_string())
         })
     }
@@ -1940,7 +1942,7 @@ mod token_endpoint_tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let token = rt.block_on(loader.live_token(&reqwest::Client::new()))?;
+            let token = rt.block_on(loader.live_token(&crate::http::shared_client().unwrap()))?;
             Ok(token.token.expose().to_string())
         })
     }
@@ -2132,7 +2134,8 @@ mod token_endpoint_tests {
     #[test]
     fn a_send_that_timed_out_alone_is_transient() {
         let url = silent_listener(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc");
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::http::blocking_client(Vec::new())
+            .unwrap()
             .timeout(Duration::from_millis(300))
             .build()
             .unwrap();
@@ -2143,7 +2146,7 @@ mod token_endpoint_tests {
 
     #[test]
     fn a_send_that_could_not_connect_alone_is_transient() {
-        let err = reqwest::blocking::Client::new()
+        let err = crate::test_stub::http::client()
             .get("http://127.0.0.1:1/")
             .send()
             .unwrap_err();
@@ -2154,7 +2157,7 @@ mod token_endpoint_tests {
     #[test]
     fn a_send_that_failed_as_a_request_alone_is_transient() {
         let url = silent_listener(b"");
-        let err = reqwest::blocking::Client::new()
+        let err = crate::test_stub::http::client()
             .get(url)
             .send()
             .unwrap_err();
@@ -2213,7 +2216,7 @@ mod token_endpoint_tests {
 
     #[test]
     fn an_unsendable_request_and_an_unreadable_reply_are_coded_without_the_reply_text() {
-        let err = reqwest::blocking::Client::new()
+        let err = crate::test_stub::http::client()
             .post("http://127.0.0.1:1/token?client_secret=URL-SECRET")
             .header("Bad\nHeader", "x")
             .send()
