@@ -93,7 +93,7 @@ seeds:
     switch: mysql-cdc-cell-read-by-the-catalog-type
     engines:
       mysql:
-        cells: [a_value_written_before_a_type_change_lands_as_written_mysql, "lib:a_cell_is_fixed_by_the_type_it_was_written_under"]
+        cells: [a_value_written_before_a_type_change_lands_as_written_mysql]
       postgres:
         na: "test_decoding prints a cell as text by the output function of the type it was written under, so the type the column has now decodes nothing (a_value_written_before_a_type_change_lands_as_written_postgres)"
       mssql:
