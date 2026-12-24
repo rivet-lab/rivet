@@ -1470,16 +1470,18 @@ impl CellRules {
 
 /// `v`, or the refusal of bytes no text column can carry.
 pub fn utf8_cell(row: usize, v: RivetValue) -> Result<RivetValue, CellRefusal> {
-    match &v {
-        RivetValue::Bytes(b) if std::str::from_utf8(b).is_err() => Err(CellRefusal::refused(
+    if let RivetValue::Bytes(b) = &v
+        && std::str::from_utf8(b).is_err()
+    {
+        return Err(CellRefusal::refused(
             row,
             &v,
             FixRefusal::by_value(
                 "is not valid UTF-8, which a text column cannot carry: declare the column `binary` to deliver its bytes",
             ),
-        )),
-        _ => Ok(v),
+        ));
     }
+    Ok(v)
 }
 
 /// Whether a column of `dt` holds text.

@@ -567,8 +567,7 @@ impl MysqlChangeStream {
             conn,
             (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity,
             configured_tables,
@@ -782,13 +781,11 @@ impl MysqlChangeStream {
     }
 
     /// Open the stream on `conn`: every question asked before the dump rides the connection that then dumps, so a bounded run costs the server ONE session.
-    #[allow(clippy::too_many_arguments)]
     fn open_on(
         mut conn: mysql::Conn,
         dial: (String, Option<TlsConfig>),
         server_id: u32,
-        file: String,
-        pos: u64,
+        (file, pos): (String, u64),
         mode: DrainMode,
         identity: (String, String),
         configured_tables: Vec<String>,
@@ -1049,8 +1046,7 @@ impl MysqlChangeStream {
                 conn,
                 (url.to_string(), tls.cloned()),
                 server_id,
-                file,
-                p,
+                (file, p),
                 mode,
                 identity,
                 configured_tables,
@@ -1086,8 +1082,7 @@ impl MysqlChangeStream {
             conn,
             (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity?,
             configured_tables,
@@ -1261,6 +1256,7 @@ impl MysqlChangeStream {
                 );
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
+                let all_names = image_names.clone();
                 let image_names: std::sync::Arc<[String]> = match &keep {
                     Some(k) => k.iter().map(|&i| image_names[i].clone()).collect(),
                     None => image_names,
@@ -1270,31 +1266,17 @@ impl MysqlChangeStream {
                     None => r,
                 };
                 let position = self.position_at(log_pos);
-                let foreign = self.foreign_text.get(&re.table_id()).cloned();
                 for row in re.rows(&tme) {
                     let (before, after) = row?;
-                    let mut before = before.map(render_row);
-                    let mut after = after.map(render_row);
-                    if let Some(charsets) = &foreign {
-                        for (values, _) in [&mut before, &mut after].into_iter().flatten() {
-                            into_utf8(values, charsets).map_err(|at| {
-                                let column = image_names.get(at).map_or("", String::as_str);
-                                no_text_refusal(&schema, &table, column)
-                            })?;
-                        }
-                    }
+                    let mut images = [before.map(render_row), after.map(render_row)];
                     if captured {
-                        for img in [before.as_ref(), after.as_ref()] {
-                            if grants::is_partial(full_arity, img) {
-                                let n = img.map_or(0, |(v, _)| v.len());
-                                return Err(crate::source::cdc::partial_image_refusal(
-                                    &schema, &table, n, full_arity,
-                                ));
-                            }
+                        let named = (schema.as_str(), table.as_str());
+                        refuse_partial_images(&images, full_arity, named)?;
+                        if let Some(charsets) = self.foreign_text.get(&re.table_id()) {
+                            images_into_utf8(&mut images, charsets, &all_names, named)?;
                         }
                     }
-                    let before = before.map(project);
-                    let after = after.map(project);
+                    let [before, after] = images.map(|image| image.map(project));
                     if grants::changes_only_hidden(captured, before.as_ref(), after.as_ref()) {
                         if seeded!(
                             "update-delivering-nothing-leaves-the-checkpoint-behind",
@@ -1376,6 +1358,41 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// One rendered row image: its values and the positions no decoder read.
+type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
+
+/// Refuses a row image that lacks columns of its table.
+fn refuse_partial_images(
+    images: &[RenderedImage; 2],
+    full_arity: usize,
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    for image in images.iter().map(Option::as_ref) {
+        if grants::is_partial(full_arity, image) {
+            let n = image.map_or(0, |(values, _)| values.len());
+            return Err(crate::source::cdc::partial_image_refusal(
+                schema, table, n, full_arity,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Turns the text of each column `charsets` names into UTF-8 in both images of a row, or refuses the value by its column in `names`.
+fn images_into_utf8(
+    images: &mut [RenderedImage; 2],
+    charsets: &ColumnCharsets,
+    names: &[String],
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    for (values, _) in images.iter_mut().flatten() {
+        into_utf8(values, charsets).map_err(|at| {
+            no_text_refusal(schema, table, names.get(at).map_or("", String::as_str))
+        })?;
+    }
+    Ok(())
 }
 
 /// The refusal of a value that is no text of its column's character set.

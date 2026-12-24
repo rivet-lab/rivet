@@ -113,12 +113,14 @@ impl Charset {
 
     /// The character set `name` when its codes are Unicode's own in units of a fixed width.
     fn of_units(name: &str) -> Option<Self> {
-        match name {
-            "ucs2" | "utf16" => Some(Self::Utf16(u16::from_be_bytes)),
-            "utf16le" => Some(Self::Utf16(u16::from_le_bytes)),
-            "utf32" => Some(Self::Utf32),
-            _ => None,
-        }
+        let sets = [
+            ("ucs2", Self::Utf16(u16::from_be_bytes)),
+            ("utf16", Self::Utf16(u16::from_be_bytes)),
+            ("utf16le", Self::Utf16(u16::from_le_bytes)),
+            ("utf32", Self::Utf32),
+        ];
+        sets.into_iter()
+            .find_map(|(n, set)| (n == name).then_some(set))
     }
 
     /// `bytes` as UTF-8, `None` where they are no text of this character set.
