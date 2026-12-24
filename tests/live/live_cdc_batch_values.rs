@@ -17,6 +17,9 @@ const KEY_CASE: Refused<'static> = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRID
 /// A source type, the type `columns:` declares over it (`""` for none), and the literals inserted.
 type Column = (&'static str, &'static str, &'static [&'static str]);
 
+/// An integer no `float8` holds: 2^53 + 1.
+const PAST_FLOAT8: Column = ("BIGINT", "float8", &["9007199254740993"]);
+
 /// The change a cell makes to its rig, given the table.
 type Shape<'a> = &'a dyn Fn(Rig, &str) -> Rig;
 
@@ -42,8 +45,8 @@ struct Engine {
     oracle_reads: bool,
     /// The columns whose every value both exports deliver.
     delivered: &'static [Column],
-    /// The integer types whose 2^53 + 1 no `float8` holds.
-    integers: &'static [&'static str],
+    /// The columns whose one value both exports refuse.
+    refused: &'static [Column],
 }
 
 #[cfg(feature = "oracle")]
@@ -58,27 +61,32 @@ fn oracle_scenario(_: &str, _: &str, _: Shape<'_>) -> CdcScenario {
 
 /// The comparison of a SQL engine, `None` for MongoDB, whose rows are documents and take no `columns:` override of a field.
 fn sql_engine(kind: SourceType) -> Option<Engine> {
-    let of = |scenario, setup, delivered, integers| Engine {
+    let of = |scenario, setup, delivered, refused| Engine {
         scenario,
         id: "BIGINT",
         column: 'c',
         setup,
         oracle_reads: false,
         delivered,
-        integers,
+        refused,
     };
     Some(match kind {
         SourceType::Postgres => of(
             |l, c, s| CdcScenario::pg_with(l, c, s),
             "",
             POSTGRES,
-            &["BIGINT"],
+            &[PAST_FLOAT8],
         ),
         SourceType::Mysql => of(
             |l, c, s| CdcScenario::mysql_with(l, c, s),
             "SET SESSION sql_mode=''",
             MYSQL,
-            &["BIGINT", "BIGINT UNSIGNED"],
+            &[
+                PAST_FLOAT8,
+                ("BIGINT UNSIGNED", "float8", &["9007199254740993"]),
+                ("VARBINARY(4)", "text", &["x'e9ff'"]),
+                ("BIT(16)", "text", &["b'1111111100000001'"]),
+            ],
         ),
         SourceType::Mssql => Engine {
             oracle_reads: true,
@@ -86,26 +94,31 @@ fn sql_engine(kind: SourceType) -> Option<Engine> {
                 |l, c, s| CdcScenario::mssql_with(l, c, s),
                 "",
                 MSSQL,
-                &["BIGINT"],
+                &[PAST_FLOAT8],
             )
         },
         SourceType::Oracle => Engine {
             id: "NUMBER(18)",
             column: 'C',
-            ..of(oracle_scenario, "", ORACLE, &["NUMBER(18)"])
+            ..of(
+                oracle_scenario,
+                "",
+                ORACLE,
+                &[("NUMBER(18)", "float8", &["9007199254740993"])],
+            )
         },
         SourceType::Mongo => return None,
     })
 }
 
-/// The change stream of `kind` delivers what its batch export delivers, refuses an integer a declared float would round and refuses an override key in another case.
+/// The change stream of `kind` delivers what its batch export delivers, refuses a value the declared type cannot hold and refuses an override key in another case.
 fn a_stream_value_is_the_batch_value(kind: SourceType) {
     needs_stream::<()>(kind);
     let Some(engine) = sql_engine(kind) else {
         return the_stream_delivers_the_batch_document();
     };
     the_stream_delivers_the_batch_value(&engine);
-    an_integer_the_float_would_round_is_refused(&engine);
+    a_value_the_declared_type_cannot_hold_is_refused(&engine);
     an_override_key_in_another_case_is_refused(&engine);
 }
 
@@ -221,11 +234,11 @@ fn the_stream_delivers_the_batch_value(engine: &Engine) {
     );
 }
 
-/// Each integer a declared float would round is refused by the value code on the stream, and the batch export refuses it too.
-fn an_integer_the_float_would_round_is_refused(engine: &Engine) {
+/// Each value its declared type cannot hold is refused by the value code on the stream, and the batch export refuses it too.
+fn a_value_the_declared_type_cannot_hold_is_refused(engine: &Engine) {
     let mut wrong = Vec::new();
-    for ty in engine.integers {
-        let columns = [(*ty, "float8", &["9007199254740993"][..])];
+    for column in engine.refused {
+        let (ty, columns) = (column.0, [*column]);
         let mut scn = anchored(engine, &columns);
         insert(&mut scn, 1, &columns);
         scn.settle();
@@ -240,7 +253,7 @@ fn an_integer_the_float_would_round_is_refused(engine: &Engine) {
             .rig
             .into_full_batch()
             .dest_path(out.path().to_path_buf());
-        assert!(!batch.run().status.success(), "{ty}: batch rounds it");
+        assert!(!batch.run().status.success(), "{ty}: batch delivers it");
     }
     assert!(wrong.is_empty(), "not refused by {NOT_EXACT}: {wrong:?}");
 }
@@ -350,6 +363,53 @@ const MYSQL: &[Column] = &[
         &["9007199254740992", "-9007199254740992"],
     ),
     ("INT", "float4", &["16777216", "-16777216"]),
+    (
+        "VARCHAR(20) CHARACTER SET latin1",
+        "",
+        &["'\u{e9}\u{20ac}'", "'plain'", "''"],
+    ),
+    (
+        "CHAR(9) CHARACTER SET latin1",
+        "text",
+        &["'\u{e9}'", "x'81'"],
+    ),
+    (
+        "TEXT CHARACTER SET cp1251",
+        "",
+        &["'\u{43f}\u{440} x'", "'\u{2116}'"],
+    ),
+    ("VARCHAR(9) CHARACTER SET swe7", "", &["'\u{c5}a'"]),
+    (
+        "VARCHAR(9) CHARACTER SET sjis",
+        "",
+        &["'\\\\ \u{ff71}\u{3042}\u{8868}'"],
+    ),
+    ("VARCHAR(9) CHARACTER SET gbk", "", &["'a\u{4e2d}\u{4e02}'"]),
+    (
+        "VARCHAR(9) CHARACTER SET ujis",
+        "",
+        &["'\u{2d8}\u{ff71}\u{3042}a'"],
+    ),
+    (
+        "VARCHAR(9) CHARACTER SET eucjpms",
+        "",
+        &["'a\u{2d8}\u{4e2d}'"],
+    ),
+    (
+        "VARCHAR(9) CHARACTER SET gb18030",
+        "",
+        &["'\u{80}\u{4e2d}a'", "'\u{1f600}\u{10ffff}'"],
+    ),
+    (
+        "VARCHAR(9) CHARACTER SET utf16",
+        "",
+        &["'a\u{1f600}'", "''"],
+    ),
+    ("CHAR(5) CHARACTER SET ucs2", "", &["'a\u{4e2d}'"]),
+    ("VARCHAR(9) CHARACTER SET utf16le", "", &["'a\u{1f600}'"]),
+    ("VARCHAR(9) CHARACTER SET utf32", "", &["'a\u{1f600}'"]),
+    ("ENUM('\u{e9}','b') CHARACTER SET latin1", "", &["'\u{e9}'"]),
+    ("VARBINARY(4)", "", &["x'e9ff'"]),
 ];
 
 const MSSQL: &[Column] = &[

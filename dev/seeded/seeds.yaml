@@ -3525,6 +3525,22 @@ seeds:
         cells: [a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name and no stored progress records an incarnation for it (reported as its own defect); the collection incarnation bound to progress is MongoDB's"
+  - name: progress-not-bound-to-the-schema-read
+    class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"
+    history: "2026-12-23 - found by the mode-transition matrix work: on PostgreSQL (`$user`), SQL Server (default schema) and Oracle (the user's schema) a run under another login delivered 3 of 13 rows with exit 0, through 0.34.0; the schemas the server names for the query's tables are now part of the stored population and of the run shape; this seed binds nothing"
+    scope: source
+    switch: progress-not-bound-to-the-schema-read
+    engines:
+      postgres:
+        cells: [incremental_login_picks_another_schema_postgres]
+      mysql:
+        na: "the database a bare name is read in is part of the MySQL URL and of the source key, so a login cannot pick another"
+      mssql:
+        cells: [incremental_login_picks_another_schema_mssql]
+      mongo:
+        na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
+      oracle:
+        cells: [incremental_login_picks_another_schema_oracle]
   - name: dropped-source-table-uncoded
     class: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     history: "2026-10-16 - found by hand on the pilot client's shape (MySQL -> GCS -> BigQuery, cron): an export whose source table was dropped failed as `MySqlError { ERROR 1146 (42S02): Table 'rivet.drop_probe_b' doesn't exist }` with no RIVET_* code (PostgreSQL too), RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, through 0.31.0; fixed by one `names_a_missing_relation` / `code_a_missing_relation` on every path that reads the table"
@@ -9089,6 +9105,41 @@ seeds:
         na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
         na: "the MySQL cell fixes read the binlog, which no other engine has; the class on this engine is graded by a_stream_value_is_the_batch_value over its own types"
+  - name: mysql-cdc-column-charset-unread
+    class: "the text of a column in a character set other than UTF-8 is delivered by the change stream as its stored bytes, not as the UTF-8 the batch export delivers"
+    history: "2026-12-24 class check of batch against the change stream on main 746411b9: a MySQL latin1, cp1251, gbk, sjis, utf16 or ucs2 column streamed as the text of its hex (\\xe9) with no override at all, at exit 0"
+    scope: source
+    switch: mysql-cdc-column-charset-unread
+    engines:
+      postgres:
+        na: "the server converts every value it decodes to the client encoding, UTF-8; one database holds one encoding"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+      mssql:
+        na: "the capture of a column in another code page than the database's is refused with RIVET_SOURCE_CDC_PREREQUISITE, since the change table holds '?' in place of its characters"
+      mongo:
+        na: "a BSON string is UTF-8 by the format, on the change stream as in a read"
+      oracle:
+        na: "the server converts every value it mines to the client character set, UTF-8"
+  - name: mysql-cdc-bytes-under-text-delivered
+    class: "bytes that are not UTF-8 in a column declared `text` are delivered by the change stream as the text of their hex, where the batch export refuses them with RIVET_SOURCE_VALUE_UNREPRESENTABLE"
+    history: "2026-12-24 class check of batch against the change stream on main 746411b9: VARBINARY x'deadbeef' under `text` was refused by batch and streamed as \\xdeadbeef at exit 0"
+    scope: source
+    switch: mysql-cdc-bytes-under-text-delivered
+    engines:
+      postgres:
+        na: "a bytea under `text` is the server's own hex text on both exports"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - "lib:a_text_cell_that_is_not_utf8_is_refused_by_value"
+      mssql:
+        na: "the batch export refuses `text` over a binary column by its type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "a RAW under `text` is the server's own hex text on both exports"
   - name: mysql-cdc-json-double-respelled
     class: "a double inside a MySQL JSON document is spelled by the serializer on the change stream (1e+19, 1e-7) where the batch export delivers MySQL's own text of the document (1e19, 0.0000001), so one document has two texts"
     history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: no override needed: 18446744073709551616 was batch 1.8446744073709552e19, stream 1.8446744073709552e+19"
