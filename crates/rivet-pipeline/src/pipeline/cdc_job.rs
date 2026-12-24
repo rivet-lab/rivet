@@ -795,6 +795,7 @@ fn cdc_opts(
     cdc: &crate::config::CdcExportConfig,
     configured_tables: Vec<String>,
     resolved_grants: Option<RunGrants>,
+    overrides: &crate::types::ColumnOverrides,
 ) -> CdcOpts {
     let engine = config.source.source_type;
     let defaults = CdcOpts::of(engine, configured_tables);
@@ -809,6 +810,7 @@ fn cdc_opts(
             .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
+        declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
     }
@@ -943,6 +945,7 @@ fn run_cdc_inner(
                     &cdc,
                     wired.iter().map(|(t, _, _)| t.clone()).collect(),
                     grants,
+                    &all_overrides,
                 ),
             },
             outputs,

@@ -796,6 +796,7 @@ fn column_cells(
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
     let iso = value::iso_nanos_zone(m);
+    let grades = cells.grades_text(dt, declared);
     let cut = declared
         && matches!(
             dt,
@@ -804,6 +805,7 @@ fn column_cells(
     if !cut
         && fix.is_none()
         && iso.is_none()
+        && !grades
         && !value::prints_stamp_text(cells, &m.source_native_type, dt)
     {
         return Ok(None);
@@ -820,11 +822,16 @@ fn column_cells(
                         }
                         None => v.clone(),
                     };
-                    Ok(match iso {
+                    let cell = match iso {
                         Some(zoned) => value::stamp_iso_nanos(zoned, fixed),
                         None if cut => cut_to_micros(fixed),
                         None => value::stamp_text(cells, dt, fixed),
-                    })
+                    };
+                    if grades {
+                        value::utf8_cell(row, cell)
+                    } else {
+                        Ok(cell)
+                    }
                 })
                 .transpose()
         })
@@ -878,13 +885,7 @@ fn flush(
     let mut nulled_cells: Vec<(String, u64)> = Vec::new();
     for (i, m) in columns.iter().enumerate() {
         let dt = schema.field(arrays.len()).data_type();
-        let fix = (rules.fix)(&m.source_native_type).filter(|f| {
-            seeded!(
-                "mysql-cdc-time-remedy-names-the-batch-cast",
-                true,
-                f.applies_to(dt, &m.delivery)
-            )
-        });
+        let fix = (rules.fix)(&m.source_native_type).and_then(|f| f.for_column(dt, &m.delivery));
         let memo = image_name_memo(events, &m.column_name);
         let refuse = |r: value::CellRefusal| {
             r.into_error(&m.column_name, dt, overridden.contains(&m.column_name))
@@ -2385,8 +2386,8 @@ mod tests {
             let mut cols = vec![TypeMapping {
                 column_name: col.into(),
                 source_native_type: "date".into(),
-                rivet_type: crate::types::RivetType::String,
-                arrow_type: Some(DataType::Utf8),
+                rivet_type: crate::types::RivetType::Date,
+                arrow_type: Some(DataType::Date32),
                 ..int_col().remove(0)
             }];
             let mut schema = None;
@@ -2410,7 +2411,7 @@ mod tests {
             captured_warnings_mentioning(&format!("`{col}`"))
         };
         let zero = || RivetValue::Bytes(value::ZERO_DATE.to_vec());
-        let real = || RivetValue::Bytes(b"2026-01-02".to_vec());
+        let real = || RivetValue::DateTime(chrono::NaiveDateTime::default());
         assert_eq!(
             run(
                 "zd_nulled_col",
@@ -2893,19 +2894,20 @@ mod tests {
         let date = |name: &str| TypeMapping {
             column_name: name.into(),
             source_native_type: "date".into(),
-            rivet_type: crate::types::RivetType::String,
-            arrow_type: Some(DataType::Utf8),
+            rivet_type: crate::types::RivetType::Date,
+            arrow_type: Some(DataType::Date32),
             ..int_col().remove(0)
         };
+        let day = RivetValue::DateTime(chrono::NaiveDateTime::default());
         let cols = vec![date("d"), date("e")];
         let row = |zero: bool| ChangeEvent {
             after: Some(vec![
-                RivetValue::Bytes(if zero {
-                    value::ZERO_DATE.to_vec()
+                if zero {
+                    RivetValue::Bytes(value::ZERO_DATE.to_vec())
                 } else {
-                    b"2026-01-02".to_vec()
-                }),
-                RivetValue::Bytes(b"2026-01-02".to_vec()),
+                    day.clone()
+                },
+                day.clone(),
             ]),
             image_names: Some(Arc::from(vec!["d".to_string(), "e".to_string()])),
             ..insert(0)

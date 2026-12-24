@@ -18,6 +18,8 @@ pub struct ScriptedCatalog {
     finer_columns: Vec<String>,
     finer_in_query: Vec<String>,
     finer_in_query_error: Option<String>,
+    schemas: Vec<Option<String>>,
+    schemas_error: Option<String>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
     /// Every query `type_mappings` was asked, in order.
@@ -36,6 +38,8 @@ impl Default for ScriptedCatalog {
             finer_columns: Vec::new(),
             finer_in_query: Vec::new(),
             finer_in_query_error: None,
+            schemas: Vec::new(),
+            schemas_error: None,
             finer_in_query_reads: 0,
             seen_queries: Vec::new(),
         }
@@ -43,6 +47,19 @@ impl Default for ScriptedCatalog {
 }
 
 impl ScriptedCatalog {
+    /// Answer `schemas_of` with `schemas` whatever is asked, an empty one as no relation.
+    pub fn schemas(mut self, schemas: &[&str]) -> Self {
+        let found = |s: &&str| (!s.is_empty()).then(|| s.to_string());
+        self.schemas = schemas.iter().map(found).collect();
+        self
+    }
+
+    /// Fail every `schemas_of` with `text`.
+    pub fn schemas_fail(mut self, text: &str) -> Self {
+        self.schemas_error = Some(text.into());
+        self
+    }
+
     /// Answer every `type_mappings` with the given function.
     pub fn mapping_with(
         mut self,
@@ -174,6 +191,14 @@ impl Catalog for ScriptedCatalog {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn schemas_of(
+        &mut self,
+        _relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<String>>> {
+        failure(&self.schemas_error)?;
+        Ok(self.schemas.clone())
     }
 }
 type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;

@@ -1487,11 +1487,11 @@ fn stand_non_integer_chunk_column_bail_mssql() {
 fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
     let pg = needs::<Postgres>();
     let pg_url = pg.url();
-    let schema = unique_name("nd_schema");
+    let held = ScratchSchema::new("nd_schema");
+    let schema = &held.name;
     let mut c = pg_connect();
     c.batch_execute(&format!(
-        "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
-         CREATE TABLE {schema}.t (id BIGINT PRIMARY KEY, v text); \
+        "CREATE TABLE {schema}.t (id BIGINT PRIMARY KEY, v text); \
          INSERT INTO {schema}.t SELECT g, 'r'||g FROM generate_series(1, 40) g;"
     ))
     .unwrap();
@@ -1509,8 +1509,6 @@ fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
         &[("RUST_LOG", "warn")],
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // Clean up the schema before asserting, so a failed assert never leaks it.
-    let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"));
     assert!(
         out.status.success(),
         "a probe-unreachable table with an explicit chunk_column must DEGRADE, not \

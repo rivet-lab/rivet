@@ -148,6 +148,8 @@ Amendment 2026-12-23 (type step T2): the CDC text questions of the type step are
 
 Amendment 2026-12-23 (slice D part 2, CDC value text and identity): what one engine's change stream does to a captured cell is a `CellRules` value (`crates/rivet-source/src/source/cdc/value.rs`): the wire fix of a native type, whether a text column of a native type is reprinted, and the reprinted cell. The MySQL, PostgreSQL and Oracle crates each state theirs beside their reader; the SQL Server and MongoDB engines answer `CellRules::AS_READ`, and so does a build without the `oracle` feature, which opens no Oracle stream. `EngineInterface::cdc_cell_rules()` hands it out; the file sink and the partition guard take it instead of asking which engine it is, and `stamp_text`, `prints_stamp_text` and `mysql_cell_fix` name no engine. `table_matches` reads `table_names()`: a literal name is the whole collection name. 9 rows of `tests/offline/ledgers/engine-branches.txt` are gone.
 
+Amendment 2026-12-24 (one text on every CDC leg): the change stream reads a column declared `text` as the batch export delivers it, so the two legs have no spelling to tell apart. `CdcText`, `cdc_text`, `guards_cdc_baseline_text` and `full_range_declaration` are gone from `EngineTypes`; `stream_refuses_unread_text` stays for the pairs the override table does not read (a SQL Server date or uniqueidentifier). The columns a run declares `text` reach a stream as `DeclaredText` in `CdcOpts`, and each engine's stream reads them through its own text in its own crate.
+
 ### D8 - Matrices are derived from the code, and a refactor step pairs with its axis
 
 Every matrix axis comes from a type in the code, never from a hand list (ADR-0040 D2). Three axes are derived:

@@ -124,6 +124,7 @@ impl EngineInterface for MssqlEngine {
                 spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
                 opts.resolved_grants.clone(),
             )
+            .map(|s| s.reading_declared_text(opts.declared_text.clone()))
             .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
         ))
     }

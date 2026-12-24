@@ -294,29 +294,14 @@ pub fn resolve_column(
     }
 }
 
-/// The CDC leg that raises a text-declaration refusal: the baseline leg of the named export, or the change stream.
-#[derive(Clone, Copy)]
-pub enum CdcLeg<'a> {
-    Baseline(&'a str),
-    Stream,
-}
-
-/// The coded refusal when `overrides` declares text over a column of `detected` that the two CDC legs of the engine spell differently; the one text the baseline guards and the stream share.
-pub fn refuse_cdc_text_declaration(
+/// The override table's refusal of text over a column the engine's batch reader does not convert, raised for a change stream whose shared builder would write it.
+pub fn refuse_unread_stream_text(
     types: &dyn EngineTypes,
-    leg: CdcLeg<'_>,
     detected: &[TypeMapping],
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    let cdc_text = |m: &TypeMapping| types.cdc_text(&m.source_native_type, &m.rivet_type);
-    if let Some(m) = first_declared_text(detected, overrides, |m| cdc_text(m).is_refused()) {
-        return Err(crate::error::coded(
-            codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
-            two_spellings_message(types, leg, m),
-        ));
-    }
     let unread = |m: &TypeMapping| {
-        cdc_text(m).is_refused_if_unread()
+        types.stream_refuses_unread_text(&m.rivet_type)
             && !override_is_read(
                 types,
                 &m.source_native_type,
@@ -324,8 +309,8 @@ pub fn refuse_cdc_text_declaration(
                 &RivetType::Text,
             )
     };
-    match (leg, first_declared_text(detected, overrides, unread)) {
-        (CdcLeg::Stream, Some(m)) => Err(crate::error::coded(
+    match first_declared_text(detected, overrides, unread) {
+        Some(m) => Err(crate::error::coded(
             codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
             refusal_message(
                 types,
@@ -335,38 +320,17 @@ pub fn refuse_cdc_text_declaration(
                 &RivetType::Text,
             ),
         )),
-        (CdcLeg::Stream, None) | (CdcLeg::Baseline(_), _) => Ok(()),
+        None => Ok(()),
     }
 }
 
-/// The refusal text for a text declaration over a column the two CDC legs write in two spellings: the column, its native type, the leg and the remedy.
-fn two_spellings_message(types: &dyn EngineTypes, leg: CdcLeg<'_>, m: &TypeMapping) -> String {
-    let column = &m.column_name;
-    let native = types.native_label(&m.source_native_type);
-    let who = match leg {
-        CdcLeg::Baseline(parent) => format!(
-            "export '{parent}': column '{column}' is declared text over a `{native}` column, which the baseline leg would deliver"
-        ),
-        CdcLeg::Stream => format!(
-            "cdc: column '{column}' is declared text over a `{native}` column, which a batch export delivers"
-        ),
-    };
-    let range = types
-        .full_range_declaration(&m.source_native_type)
-        .map_or_else(String::new, |us| {
-            format!(
-                "; if the column holds a value outside {}, declare `{column}: {us}` instead, which delivers the full range at microseconds on both",
-                crate::types::NANOSECOND_RANGE,
-            )
-        });
-    format!(
-        "{who} as the server's own text while the change stream renders the same cell in its own form, so one `__changes` log would hold two spellings of it; no row was delivered. Remove `{column}` from `columns:` and the baseline and the stream both deliver the `{native}` column's own type{range}."
-    )
-}
-
-/// Whether `overrides` declares any column text, the only declaration a server-rendered column can conflict with.
-pub fn declares_text(overrides: &ColumnOverrides) -> bool {
-    overrides.values().any(|target| kind_of(target) == Text)
+/// The names of the columns `overrides` declares text.
+pub fn columns_declared_text(overrides: &ColumnOverrides) -> std::collections::BTreeSet<String> {
+    overrides
+        .iter()
+        .filter(|(_, target)| kind_of(target) == Text)
+        .map(|(column, _)| column.clone())
+        .collect()
 }
 
 /// The first of `detected` that `overrides` declares text and `picks` holds for.
@@ -440,12 +404,7 @@ fn shared_refusal(
         }
         RivetType::Json
             if is_never_json_column(types, native, detected)
-                && override_is_read(types, native, detected, &RivetType::Text)
-                && seeded!(
-                    "json-override-text-remedy-ignores-cdc-leg",
-                    true,
-                    !types.cdc_text(native, detected).legs_differ()
-                ) =>
+                && override_is_read(types, native, detected, &RivetType::Text) =>
         {
             format!(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
@@ -470,19 +429,17 @@ mod tests {
     use super::super::engine_types::UnreadTypes;
     use super::*;
     use crate::engine::SourceType;
-    use crate::types::engine_types::CdcText;
 
-    /// `declares_text` is true only for an override whose target is text.
+    /// Only the columns whose target is text are named.
     #[test]
-    fn declares_text_is_true_only_for_a_text_target() {
-        assert!(!declares_text(&ColumnOverrides::new()));
-        assert!(!declares_text(&one("c", RivetType::Int64)));
-        assert!(declares_text(&one("c", RivetType::String)));
-        let mixed = ColumnOverrides::from([
+    fn columns_declared_text_names_only_a_text_target() {
+        let all = ColumnOverrides::from([
             ("a".to_string(), RivetType::Int64),
             ("b".to_string(), RivetType::String),
+            ("c".to_string(), RivetType::Text),
         ]);
-        assert!(declares_text(&mixed));
+        assert!(columns_declared_text(&all).iter().eq(["b", "c"]));
+        assert!(columns_declared_text(&ColumnOverrides::new()).is_empty());
     }
 
     fn one(column: &str, t: RivetType) -> ColumnOverrides {
@@ -617,16 +574,8 @@ mod tests {
             native
         }
 
-        fn cdc_text(&self, _native: &str, _src: &RivetType) -> CdcText {
-            CdcText::Alike
-        }
-
-        fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+        fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
             false
-        }
-
-        fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-            None
         }
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -634,11 +583,11 @@ mod tests {
         }
     }
 
-    /// An engine that spells a column's text on the CDC legs as its native name says, and reads no override.
+    /// An engine that reads a column whose native name says so and refuses an unread date under text on its stream.
     #[derive(Debug)]
-    struct Respells;
+    struct RefusesDates;
 
-    impl EngineTypes for Respells {
+    impl EngineTypes for RefusesDates {
         fn engine_name(&self) -> &dyn std::fmt::Debug {
             self
         }
@@ -677,24 +626,11 @@ mod tests {
         }
 
         fn native_label<'a>(&self, native: &'a str) -> &'a str {
-            native.split('-').next().unwrap_or(native)
+            native
         }
 
-        fn cdc_text(&self, native: &str, _src: &RivetType) -> CdcText {
-            match native.split('-').next() {
-                Some("refused") => CdcText::Refused,
-                Some("stream") => CdcText::RefusedIfUnread,
-                Some("differs") => CdcText::Differs,
-                Some(_) | None => CdcText::Alike,
-            }
-        }
-
-        fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
-            true
-        }
-
-        fn full_range_declaration(&self, native: &str) -> Option<&'static str> {
-            native.ends_with("wide").then_some("timestamp")
+        fn stream_refuses_unread_text(&self, src: &RivetType) -> bool {
+            matches!(src, RivetType::Date)
         }
 
         fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -729,53 +665,39 @@ mod tests {
         assert_eq!(named(&ColumnOverrides::new()), None);
     }
 
-    /// The refusal text of a text declaration over a column `native` on `leg`, `None` when the leg admits it.
-    fn cdc_refusal(leg: CdcLeg<'_>, native: &str) -> Option<String> {
-        let detected = [mapping("v", native, RivetType::Date)];
-        let err =
-            refuse_cdc_text_declaration(&Respells, leg, &detected, &one("v", RivetType::String))
-                .err()?;
-        crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        Some(format!("{err:#}"))
+    /// A stream refuses text by the table's code and sentence only over a type the engine names and only where the table does not read it.
+    #[test]
+    fn a_stream_refuses_text_over_an_unread_column_the_engine_names() {
+        let refusal = |native: &str, src: RivetType, target: RivetType| {
+            let detected = [mapping("v", native, src)];
+            refuse_unread_stream_text(&RefusesDates, &detected, &one("v", target))
+                .err()
+                .map(|e| {
+                    crate::error::assert_coded(&e, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+                    format!("{e:#}")
+                })
+        };
+        let said = refusal("date", RivetType::Date, RivetType::String).unwrap();
+        assert!(
+            said.contains("RefusesDates does not convert that pair"),
+            "{said}"
+        );
+        assert_eq!(refusal("read", RivetType::Date, RivetType::Text), None);
+        assert_eq!(refusal("int", RivetType::Int32, RivetType::Text), None);
+        assert_eq!(refusal("date", RivetType::Date, RivetType::Int64), None);
     }
 
-    /// A refused spelling is refused on both legs in the two-spellings sentence; one the stream refuses unread is refused on a stream only, and only where the table does not read it.
+    /// A json refusal over a never-JSON column offers `declare text` where the table reads the column as text.
     #[test]
-    fn each_cdc_text_answer_is_refused_on_the_legs_it_names() {
-        for native in ["alike", "differs", "stream-read"] {
-            assert_eq!(cdc_refusal(CdcLeg::Baseline("p"), native), None, "{native}");
-            assert_eq!(cdc_refusal(CdcLeg::Stream, native), None, "{native}");
-        }
-        let said = cdc_refusal(CdcLeg::Baseline("p"), "refused").unwrap();
-        assert!(
-            said.contains("export 'p': column 'v' is declared text over a `refused` column, which the baseline leg would deliver as"),
-            "{said}"
-        );
-        assert!(said.ends_with("column's own type."), "{said}");
-        let said = cdc_refusal(CdcLeg::Stream, "refused-wide").unwrap();
-        assert!(
-            said.contains("cdc: column 'v' is declared text over a `refused` column, which a batch export delivers as")
-                && said.contains("column's own type; if the column holds a value outside 1677-09-21..2262-04-11, declare `v: timestamp` instead, which delivers the full range at microseconds on both."),
-            "{said}"
-        );
-        assert_eq!(cdc_refusal(CdcLeg::Baseline("p"), "stream"), None);
-        let said = cdc_refusal(CdcLeg::Stream, "stream").unwrap();
-        assert!(
-            said.contains("Respells does not convert that pair"),
-            "{said}"
-        );
-    }
-
-    /// A json refusal over a never-JSON column offers `declare text` only where the two CDC legs write that text alike.
-    #[test]
-    fn the_text_remedy_follows_the_cdc_text_answer() {
-        for (native, offered) in [
-            ("alike-read", true),
-            ("stream-read", true),
-            ("differs-read", false),
-            ("refused-read", false),
-        ] {
-            let said = refusal_message(&Respells, "v", native, &RivetType::Date, &RivetType::Json);
+    fn the_text_remedy_follows_what_the_table_reads() {
+        for (native, offered) in [("read", true), ("unread-not", false)] {
+            let said = refusal_message(
+                &RefusesDates,
+                "v",
+                native,
+                &RivetType::Date,
+                &RivetType::Json,
+            );
             assert_eq!(
                 said.contains("declare `v: text` to deliver"),
                 offered,

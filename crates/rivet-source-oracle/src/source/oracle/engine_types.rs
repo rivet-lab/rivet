@@ -1,8 +1,8 @@
 //! What Oracle knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
-use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
-use crate::types::{CdcText, ColumnOverrides, EngineTypes, RivetType};
+use crate::types::override_table::{Kind, TEXTS, is_xml_native};
+use crate::types::{EngineTypes, RivetType};
 
 use super::OracleEngine;
 
@@ -48,20 +48,8 @@ impl EngineTypes for OracleEngine {
         native
     }
 
-    fn cdc_text(&self, native: &str, src: &RivetType) -> CdcText {
-        if kind_of(src) == Kind::Binary && native.eq_ignore_ascii_case("raw") {
-            CdcText::Differs
-        } else {
-            CdcText::Alike
-        }
-    }
-
-    fn guards_cdc_baseline_text(&self, _overrides: &ColumnOverrides) -> bool {
+    fn stream_refuses_unread_text(&self, _src: &RivetType) -> bool {
         false
-    }
-
-    fn full_range_declaration(&self, _native: &str) -> Option<&'static str> {
-        None
     }
 
     fn unordered_text_cursor(&self) -> Option<fn(&RivetType) -> bool> {
@@ -118,23 +106,12 @@ mod tests {
         assert_eq!(types.native_label("datetimen"), "datetimen");
     }
 
-    /// Only a `RAW` is spelled otherwise by the Oracle change stream, and no leg refuses a text declaration.
+    /// The stream raises no refusal of its own for a text declaration.
     #[test]
-    fn only_an_oracle_raw_is_spelled_otherwise_on_the_change_stream() {
-        let types = OracleEngine;
-        for native in ["raw", "RAW"] {
-            assert_eq!(
-                types.cdc_text(native, &RivetType::Binary),
-                CdcText::Differs,
-                "{native}"
-            );
+    fn an_oracle_stream_raises_no_text_refusal_of_its_own() {
+        for src in [RivetType::Date, RivetType::Uuid, RivetType::Binary] {
+            assert!(!OracleEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
-        for (native, src) in [("BLOB", RivetType::Binary), ("RAW", RivetType::String)] {
-            assert_eq!(types.cdc_text(native, &src), CdcText::Alike, "{native}");
-        }
-        let text = ColumnOverrides::from([("c".to_string(), RivetType::Text)]);
-        assert!(!types.guards_cdc_baseline_text(&text));
-        assert_eq!(types.full_range_declaration("TIMESTAMP(9)"), None);
-        assert!(types.unordered_text_cursor().is_none());
+        assert!(OracleEngine.unordered_text_cursor().is_none());
     }
 }
