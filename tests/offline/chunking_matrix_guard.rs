@@ -385,9 +385,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
     // Lowered 1 -> 0 (2026-12-24): the stream delivers the server's text of a PostgreSQL timestamp declared text, as batch does.
     ("docs/cdc-type-fidelity-matrix.yaml", 0),
-    // Load spec (ADR-0034) — `load.partition` form × granularity × warehouse target. The
-    // BigQuery form cells are live (run + load + tables.get per cell); Snowflake cells are
-    // SQL-text proofs (no live Snowflake from this stand); duckdb/clickhouse are `na`. 0 gaps.
+    // Generated from `PartitionBy::ALL`, `CommonKind::ALL` and the scenario registry; columns are the load targets.
     ("docs/load-spec-matrix.yaml", 0),
     // The same config three times (whole, unchanged, delta) per mode x warehouse x engine.
     // Lowered 3 -> 0 (2026-10-14): the Oracle CDC-into-a-warehouse cells grade the ADR-0037 refusal by code.

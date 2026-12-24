@@ -3,6 +3,7 @@
 use super::chunking_matrix_guard::{all_fn_names, test_fns_of};
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
+use rivet::config::load::{LoadTargetKind, PartitionForm};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 use rivet::types::kind::CommonKind;
@@ -13,6 +14,7 @@ use rivet_scenarios::attr::{
 };
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::leftover::column_runner;
+use rivet_scenarios::partition::{self, PartitionBy};
 use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashSet};
@@ -64,12 +66,33 @@ fn registry() -> serde_json::Value {
                     serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "oracle": d.oracle, "cells": cells })
                 })
                 .collect();
-            let rows = [kinds(*matrix), scenarios].concat();
+            let rows = [kinds(*matrix), partitions(*matrix), scenarios].concat();
             let labels: Vec<&str> = columns.iter().map(|c| c.label()).collect();
             serde_json::json!({ "slug": matrix.slug(), "header": matrix.header(), "axis": axis, "columns": labels, "crashes": crashes(*matrix), "rows": rows })
         })
         .collect();
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
+}
+
+/// The derived partition rows of the load-spec matrix, each with a cell per warehouse; none for another matrix.
+fn partitions(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::LoadSpec {
+        return Vec::new();
+    }
+    let cells = LoadTargetKind::ALL.map(|t| serde_json::json!({ "column": t.label(), "test": partition::TEST, "wrapper": null, "live": null }));
+    PartitionBy::ALL
+        .into_iter()
+        .flat_map(PartitionBy::rows)
+        .map(|(id, what)| serde_json::json!({ "id": id, "what": what, "axis": Axis::LoadTarget.kind(), "cells": cells }))
+        .collect()
+}
+
+/// The partition rows name every form the product's `partition:` block has, and their test is in its file.
+#[test]
+fn the_partition_rows_name_every_form_of_the_product() {
+    let named = PartitionBy::ALL.map(|by| format!("{by:?}"));
+    assert_eq!(named, PartitionForm::VARIANT_NAMES);
+    assert!(holds_test(partition::FILE, partition::TEST));
 }
 
 /// What a row of a kind promises and its cells.
@@ -322,7 +345,10 @@ fn the_scenario_matrices_are_the_generators_output() {
     let counts: serde_json::Value =
         serde_json::from_str(text.trim()).expect("the generator prints one JSON object");
     let listings: usize = Scenario::ALL.iter().map(|s| 1 + s.decl().also.len()).sum();
-    let derived: usize = Matrix::ALL.iter().map(|m| kinds(*m).len()).sum();
+    let derived: usize = Matrix::ALL
+        .iter()
+        .map(|m| kinds(*m).len() + partitions(*m).len())
+        .sum();
     assert_eq!(counts["rows"], listings + derived, "{counts}");
     for matrix in Matrix::ALL {
         assert!(
