@@ -90,6 +90,15 @@ impl Domains {
         Self::default()
     }
 
+    /// The same knowledge for a run over `slot`: its refusals name the slot, and an unbounded run's changes name their types.
+    fn on_slot(self, slot: &str, mode: DrainMode) -> Self {
+        Self {
+            slot: slot.to_string(),
+            says_types: !mode.is_bounded(),
+            ..self
+        }
+    }
+
     fn get(&self, label: &str) -> Option<&String> {
         self.base.get(label)
     }
@@ -811,14 +820,9 @@ impl PgChangeStream {
             known: known_labels,
             decided: decided_oids,
         } = load_domains(&mut client, configured_tables, &bare_schema)?;
-        let domains = Domains {
-            slot: slot.to_string(),
-            says_types: !mode.is_bounded(),
-            ..domains
-        };
         Ok(Self {
             client,
-            domains,
+            domains: domains.on_slot(slot, mode),
             known_labels,
             written_names: None,
             asked_names: std::collections::HashSet::new(),
@@ -967,11 +971,7 @@ impl PgChangeStream {
         if kept {
             return;
         }
-        self.domains = Domains {
-            slot: std::mem::take(&mut self.domains.slot),
-            says_types: self.domains.says_types,
-            ..Domains::default()
-        };
+        self.domains = Domains::default().on_slot(&self.slot, DrainMode::Continuous);
         self.known_labels.clear();
         self.decided_oids.clear();
     }
@@ -3934,6 +3934,17 @@ mod tests {
         k
     }
 
+    /// A type someone created is kept as a name another type can take; a built-in one is not.
+    #[test]
+    fn only_a_created_type_is_a_name_another_type_can_take() {
+        let k = absorbed(vec![
+            reached(FIRST_USER_OID, "mood", None, None),
+            reached(FIRST_USER_OID - 1, "built_in", None, None),
+        ]);
+        assert!(k.domains.names_user_type("mood"));
+        assert!(!k.domains.names_user_type("built_in"));
+    }
+
     /// The map holds each domain at its base label, each server-text array at `text`, and nothing for a mapped array or a plain type.
     #[test]
     fn the_domain_map_holds_domains_and_server_text_arrays_only() {
@@ -5043,6 +5054,150 @@ mod tests {
         );
         assert!(open.is_err(), "the recorder answers no prepared statement");
         assert_eq!(sent(queries), ["SHOW wal_level"]);
+    }
+
+    /// The scripted answer of the untouched-types statement: `base` per found name.
+    fn untouched_script(rows: &[(&str, bool)]) -> crate::connect::postgres::wire_recorder::Script {
+        use postgres::types::Type;
+        crate::connect::postgres::wire_recorder::Script {
+            statement: "AS untouched",
+            params: vec![Type::TEXT.oid(), Type::TEXT_ARRAY.oid()],
+            columns: vec![Type::TEXT.oid(), Type::BOOL.oid()],
+            rows: rows
+                .iter()
+                .map(|(base, untouched)| {
+                    vec![
+                        Some(base.as_bytes().to_vec()),
+                        Some(vec![u8::from(*untouched)]),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// A stream over a server answering `scripts`, and the statements it was sent.
+    fn scripted_stream(
+        scripts: Vec<crate::connect::postgres::wire_recorder::Script>,
+    ) -> (PgChangeStream, std::sync::mpsc::Receiver<Vec<String>>) {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, queries) = answering_server(Answer::Scripted(scripts));
+        let client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        (stream_on(client), queries)
+    }
+
+    /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.
+    #[test]
+    fn a_name_in_doubt_is_asked_of_the_batch_and_the_catalog_once() {
+        use crate::connect::postgres::wire_recorder::{Script, sent};
+        use postgres::types::Type;
+        let line = "table public.t: INSERT: id[integer]:1 b[d]:'2024-01-02'";
+        let batch = "table public.t: INSERT: id[integer]:1 b[public.d]:'2024-01-02'";
+        for (untouched, want) in [(true, Some("date")), (false, None)] {
+            let (mut stream, queries) = scripted_stream(vec![
+                Script {
+                    statement: "pg_logical_slot_peek_changes",
+                    params: vec![Type::NAME.oid(), Type::INT4.oid()],
+                    columns: vec![Type::TEXT.oid()],
+                    rows: ["BEGIN 7", batch, "COMMIT 7"]
+                        .map(|l| vec![Some(l.as_bytes().to_vec())])
+                        .to_vec(),
+                },
+                untouched_script(&[("date", untouched)]),
+            ]);
+            stream.configured_tables = vec!["public.t".into()];
+            stream.domains.insert("d".into(), "date".into());
+            stream.domains.columns.insert(
+                ("public".to_string(), "t".to_string()),
+                HashMap::from([("b".to_string(), column("integer", false, false).unwrap())]),
+            );
+            stream.prove_names(&tokenized(line)).unwrap();
+            assert_eq!(
+                stream.domains.proven.get("d").map(String::as_str),
+                want,
+                "untouched: {untouched}"
+            );
+            stream.prove_names(&tokenized(line)).unwrap();
+            let names = ["integer", "public.d"].map(String::from);
+            assert_eq!(
+                stream.written_names,
+                Some(std::collections::HashSet::from(names))
+            );
+            drop(stream);
+            let asked =
+                |part: &str, all: &[String]| all.iter().filter(|q| q.contains(part)).count();
+            let all = sent(queries);
+            assert_eq!(asked("pg_logical_slot_peek_changes", &all), 1, "{all:?}");
+            assert_eq!(asked("AS untouched", &all), 1, "{all:?}");
+        }
+    }
+
+    /// A column under a domain keeps the domain as its label and the type below it as its base.
+    #[test]
+    fn a_columns_type_now_holds_its_label_and_its_base() {
+        use crate::connect::postgres::wire_recorder::Script;
+        use postgres::types::Type;
+        let (mut stream, _queries) = scripted_stream(vec![Script {
+            statement: "WITH RECURSIVE col",
+            params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
+            columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT, Type::TEXT]
+                .map(|t| t.oid())
+                .to_vec(),
+            rows: vec![vec![
+                Some(b"b".to_vec()),
+                Some(b"d".to_vec()),
+                Some(Type::DATE.oid().to_be_bytes().to_vec()),
+                None,
+                Some(b"date".to_vec()),
+            ]],
+        }]);
+        let now = read_column_types(&mut stream.client, "public", "t").unwrap();
+        let b = &now["b"];
+        assert_eq!((b.label.as_str(), b.base.as_str()), ("d", "date"));
+    }
+
+    /// Only an unbounded drain past its first batch forgets, only what a user's type taught it, and it still names its slot.
+    #[test]
+    fn an_unbounded_drain_forgets_user_types_after_its_first_batch() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        let taught = |how: &str| {
+            let mut d = Domains::default().on_slot("s", DrainMode::Continuous);
+            match how {
+                "domain" => d.insert("d".into(), "date".into()),
+                "enum" => drop(d.non_domains.insert("d".into())),
+                "gone" => drop(d.unresolved.insert("d".into())),
+                _ => {}
+            }
+            d
+        };
+        for (how, bound, frontier, forgotten) in [
+            ("domain", None, 9, true),
+            ("enum", None, 9, true),
+            ("gone", None, 9, true),
+            ("nothing", None, 9, false),
+            ("domain", Some(99), 9, false),
+            ("domain", None, 0, false),
+        ] {
+            let (url, _queries) = recording_server();
+            let client = crate::connect::postgres::connect_client(&url, None).unwrap();
+            let mut stream = PgChangeStream {
+                domains: taught(how),
+                known_labels: std::collections::HashSet::from(["d".to_string()]),
+                bound,
+                frontier,
+                ..stream_on(client)
+            };
+            assert_eq!(stream.domains.holds_user_types(), how != "nothing", "{how}");
+            stream.forget_user_types();
+            let at = format!("{how} bound {bound:?} frontier {frontier}");
+            assert_eq!(stream.known_labels.is_empty(), forgotten, "{at}");
+            assert_eq!(
+                stream.domains.holds_user_types(),
+                !forgotten && how != "nothing",
+                "{at}"
+            );
+            assert_eq!(stream.domains.slot, "s", "{at}");
+            assert!(stream.domains.says_types, "{at}");
+        }
     }
 
     /// A stream whose own slot pins WAL at the bar returns that slot's warning and nothing else.
