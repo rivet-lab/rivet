@@ -322,6 +322,25 @@ impl StateStore {
         }
     }
 
+    /// The runs of `export_name` that wrote something and whose recorded error starts with `lead`, newest first.
+    pub fn deliveries_with_error(&self, export_name: &str, lead: &str) -> Result<Vec<String>> {
+        self.query(
+            "SELECT run_id FROM export_metrics WHERE export_name = ?1 AND run_id IS NOT NULL \
+             AND status <> 'skipped' AND substr(error_message, 1, length(?2)) = ?2 ORDER BY id DESC",
+            &[export_name.into(), lead.into()],
+            |r| r.text(0),
+        )
+    }
+
+    /// Replace what the row of `run_id` says went wrong.
+    pub fn set_run_error(&self, run_id: &str, error: Option<&str>) -> Result<()> {
+        self.execute(
+            "UPDATE export_metrics SET error_message = ?2 WHERE run_id = ?1",
+            &[run_id.into(), error.into()],
+        )?;
+        Ok(())
+    }
+
     /// The newest `export_metrics` row of one run, by its run id.
     pub fn get_metric_by_run_id(&self, run_id: &str) -> Result<Option<ExportMetric>> {
         Ok(self

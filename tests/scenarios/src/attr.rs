@@ -5384,6 +5384,30 @@ define_scenarios! {
             stem: "run_validate_fails_the_run_over_a_failed_validation",
         }),
     };
+    ContractMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "missing_success_marker_is_a_delivery",
+        what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_missing_success_marker_is_a_delivery",
+            stem: "a_missing_success_marker_is_a_delivery",
+        }),
+    };
+    ContractCdcMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "cdc_missing_success_marker_is_a_delivery",
+        what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_run_without_its_success_marker_is_a_delivery",
+            stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
