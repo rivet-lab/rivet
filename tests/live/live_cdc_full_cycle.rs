@@ -231,8 +231,7 @@ fn full_cdc_cycle_mssql() {
     let Some(bq) = BqLive::from_env("cycle_ms") else {
         return;
     };
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let scn = CdcScenario::mssql_with("cycle_ms", "id INT PRIMARY KEY, v INT", |r, t| {
         shaped(r, t, "id", &bq)
     });

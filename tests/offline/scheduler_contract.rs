@@ -972,7 +972,7 @@ fn the_adr_and_the_fixtures_spell_every_vocabulary_word() {
 
 #[test]
 fn a_killed_childs_entry_is_the_target_shape_until_the_parent_fills_it() {
-    let aggregate = source("src/pipeline/aggregate.rs");
+    let aggregate = source("crates/rivet-pipeline/src/pipeline/aggregate.rs");
     let fallback = aggregate
         .split("out.push(entry.unwrap_or_else(")
         .nth(1)
@@ -1110,7 +1110,7 @@ fn the_binary_prints_the_integer_exit_class_and_only_contract_keys() {
 
 #[test]
 fn the_fixture_texts_are_the_products_own() {
-    let run = source("src/pipeline/run.rs");
+    let run = source("crates/rivet-pipeline/src/pipeline/run.rs");
     assert!(
         run.contains(r#""{} export(s) failed{}; representative error follows (also: {others})""#),
         "fold_failures changed its text: update json_errors.json and folded_text"
@@ -1124,7 +1124,7 @@ fn the_fixture_texts_are_the_products_own() {
         source("crates/rivet-core/src/error.rs").contains(r#"write!(f, "exit class {}", self.0)"#),
         "the preclassified-exit context changed its text"
     );
-    let children = source("src/pipeline/parallel_children.rs");
+    let children = source("crates/rivet-pipeline/src/pipeline/parallel_children.rs");
     assert!(
         children.contains(r#"unwrap_or_else(|| "signal".to_string())"#)
             && children.contains(r#"format!("export '{name}' {msg}")"#)

@@ -22,6 +22,55 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
 use crate::source::column_grants as grants;
 
+/// How a MySQL transaction buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "mysql",
+        subject: "a single transaction",
+        unit: "transaction",
+        label: "mysql-tx",
+        repeats: "",
+    };
+
+/// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: crate::source::cdc::value::mysql_cell_fix,
+        reprints: |_| false,
+        text: batch_text,
+    };
+
+/// A date or datetime as the batch export's text of it, every other cell untouched.
+fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    use chrono::{Datelike, Timelike};
+    match v {
+        RivetValue::DateTime(d) => {
+            seeded!(
+                "cdc-timestamp-text-is-the-batch-text",
+                RivetValue::DateTime(d),
+                RivetValue::Bytes(
+                    crate::types::mysql_datetime_text(
+                        (d.year(), d.month(), d.day()),
+                        (d.hour(), d.minute(), d.second()),
+                        d.nanosecond() / 1_000,
+                    )
+                    .into_bytes()
+                )
+            )
+        }
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
+    }
+}
+
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,
@@ -35,7 +84,7 @@ const DUMP_WRITE_TIMEOUT_SECS: u32 = 3600;
 #[cfg(feature = "seeded")]
 static GRANTS_SESSION: std::sync::Mutex<Option<Conn>> = std::sync::Mutex::new(None);
 
-pub struct MysqlChangeStream {
+pub(crate) struct MysqlChangeStream {
     stream: BinlogStream,
     /// TABLE_MAP cache: the event (Arc — rows-event decode borrows it) plus the column names parsed from its optional metadata ONCE.
     tables: HashMap<u64, CachedTableMap>,
@@ -144,7 +193,7 @@ impl MysqlChangeStream {
         }
     }
 
-    pub fn resume_from_checkpoint(
+    pub(crate) fn resume_from_checkpoint(
         pos: Option<&crate::source::cdc::Position>,
         path: &str,
     ) -> Result<Option<(String, u64)>> {
@@ -263,7 +312,7 @@ impl MysqlChangeStream {
     }
 
     /// The relation each configured name reads for its baseline.
-    pub fn baseline_reads(
+    pub(crate) fn baseline_reads(
         url: &str,
         tls: Option<&TlsConfig>,
         configured: &[String],
@@ -286,7 +335,7 @@ impl MysqlChangeStream {
     }
 
     /// Refusal text unless `@@global.binlog_row_metadata` is FULL (`None`: the server has no such variable).
-    pub fn row_metadata_refusal(metadata: Option<&str>) -> Option<String> {
+    pub(crate) fn row_metadata_refusal(metadata: Option<&str>) -> Option<String> {
         let setting = match metadata {
             Some(m) if m.eq_ignore_ascii_case("FULL") => return None,
             Some(m) => format!("the server has binlog_row_metadata = {m}"),
@@ -327,7 +376,7 @@ impl MysqlChangeStream {
     }
 
     /// The open's refusals (row metadata, compression, replica re-log, routing, row image), asked before any anchor or snapshot part is written.
-    pub fn refuse_unmet_prerequisites(
+    pub(crate) fn refuse_unmet_prerequisites(
         url: &str,
         tls: Option<&TlsConfig>,
         configured_tables: &[String],
@@ -488,7 +537,7 @@ impl MysqlChangeStream {
         Ok(())
     }
 
-    pub fn open(
+    pub(crate) fn open(
         url: &str,
         server_id: u32,
         file: String,
@@ -514,7 +563,7 @@ impl MysqlChangeStream {
     }
 
     /// The readable columns of each configured table when the run takes them from grants.
-    pub fn readable_on(
+    pub(crate) fn readable_on(
         conn: &mut mysql::Conn,
         configured: &[String],
         columns_from_grants: bool,
@@ -548,7 +597,7 @@ impl MysqlChangeStream {
     }
 
     /// The grants of a `columns_from: grants` run, read once on one connection before the anchor.
-    pub fn resolve_grants(
+    pub(crate) fn resolve_grants(
         url: &str,
         tls: Option<&TlsConfig>,
         configured: &[String],
@@ -665,7 +714,7 @@ impl MysqlChangeStream {
     }
 
     /// The readable columns of `tables` on a fresh connection: the snapshot legs' read, asked before the anchor.
-    pub fn readable_columns_at(
+    pub(crate) fn readable_columns_at(
         url: &str,
         tls: Option<&TlsConfig>,
         tables: &[String],
@@ -735,10 +784,7 @@ impl MysqlChangeStream {
             pending: VecDeque::new(),
             spooled: None,
             spill_error: None,
-            tx: crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::config::SourceType::Mysql,
-                None,
-            ),
+            tx: crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, None),
             file,
             bound,
             past_bound: false,
@@ -883,7 +929,7 @@ impl MysqlChangeStream {
 
     /// Open a stream from the source's *current* position (`SHOW MASTER STATUS`).
     #[cfg(test)]
-    pub fn open_from_current(
+    pub(crate) fn open_from_current(
         url: &str,
         server_id: u32,
         mode: DrainMode,
@@ -918,10 +964,7 @@ impl MysqlChangeStream {
         let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
-            s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::config::SourceType::Mysql,
-                spill_dir.clone(),
-            );
+            s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, spill_dir.clone());
             s.readable = readable;
             s.grants_source = grants_source;
             s
@@ -2561,8 +2604,8 @@ fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> boo
         return false;
     };
     let (Some(cur), Some(bnd)) = (
-        crate::source::cdc::order::binlog_ordinal(file),
-        crate::source::cdc::order::binlog_ordinal(bound_file),
+        rivet_core::facade::change_order::binlog_ordinal(file),
+        rivet_core::facade::change_order::binlog_ordinal(bound_file),
     ) else {
         return false;
     };
@@ -2728,6 +2771,22 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "mysql",
+                "a single transaction",
+                "transaction",
+                "mysql-tx",
+                "",
+            ]
+        );
+    }
+
     /// Every arm of the checkpoint-identity verdict.
     #[test]
     fn the_xa_spill_refusal_names_the_stop_the_loop_and_the_ladder() {
@@ -5944,11 +6003,7 @@ mod engine_interface_tests {
             checkpoint: Some(ckpt),
             drain: DrainMode::BoundedAtOpen,
             tls: None,
-            engine: CdcEngineOpts::Mysql {
-                server_id: 4321,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
+            opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
         };
         let err = match create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) {
             Ok(_) => panic!("a corrupt checkpoint must error, not open a stream"),
@@ -5977,11 +6032,7 @@ mod engine_interface_tests {
                 checkpoint: Some(ckpt.clone()),
                 drain: DrainMode::BoundedAtOpen,
                 tls: None,
-                engine: CdcEngineOpts::Mysql {
-                    server_id: 4321,
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
+                opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
             };
             let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
                 panic!("a hollow checkpoint must be refused, not open a stream");

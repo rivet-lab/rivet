@@ -1,5 +1,6 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
 #[cfg(test)]
@@ -750,7 +751,25 @@ pub fn prepare_load(
         {
             eprintln!("{note}");
         }
-        return Ok(None);
+        return Ok(seeded!(
+            "empty-staging-empties-the-table",
+            (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                integrity: load::reconcile::LoadIntegrity {
+                    source_rows: Some(0),
+                    file_rows: 0,
+                    manifests: 0,
+                },
+                uris: Vec::new(),
+                source_run_ids: Vec::new(),
+                source_ident: String::new(),
+                active_at_fetch,
+                marker_active,
+                runs: new,
+                cleanable: Vec::new(),
+                ownership: ownership_of(state, target_fqtn, "load"),
+            }),
+            None
+        ));
     }
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
     if let Some(s) = state
@@ -1562,9 +1581,9 @@ fn rebaseline_refusal_text(quoted_changes: &str) -> String {
 
 /// The source engine a CDC plan loads under, or the coded invariant error when none was resolved.
 fn cdc_engine(
-    engine: Option<load::cdc::SourceEngine>,
+    engine: Option<crate::config::SourceType>,
     plan: &load::plan::LoadPlan,
-) -> Result<load::cdc::SourceEngine> {
+) -> Result<crate::config::SourceType> {
     engine.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::INTERNAL_LOAD_INVARIANT,
@@ -1591,7 +1610,7 @@ struct TableRun<'a> {
 fn load_one_cdc(
     run: TableRun<'_>,
     pk: &[String],
-    engine: load::cdc::SourceEngine,
+    engine: crate::config::SourceType,
     ledger_errored: bool,
 ) -> Result<Option<load::CdcLoadReport>> {
     let TableRun {
@@ -1620,10 +1639,10 @@ fn load_one_cdc(
         job,
         |inputs| {
             eprintln!(
-                "  cdc load {} → {} | engine={:?} pk={} manifests={} parquet_files={} expected_delta={}",
+                "  cdc load {} → {} | engine={} pk={} manifests={} parquet_files={} expected_delta={}",
                 plan.table,
                 plan.load.target.name(),
-                engine,
+                engine.change_order().name,
                 pk.join(","),
                 inputs.integrity.manifests,
                 inputs.uris.len(),

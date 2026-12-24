@@ -44,7 +44,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 /// (PG 17 moved `checkpoints_req` to `pg_stat_checkpointer.num_requested`; a
 /// login losing `VIEW SERVER STATE` does it on MSSQL; a missing
 /// `Innodb_log_waits` does it on MySQL). The product emits a distinct line per
-/// state (`src/pipeline/governor.rs`), so the canaries assert on all three
+/// state (`crates/rivet-pipeline/src/pipeline/governor.rs`), so the canaries assert on all three
 /// rather than on the shed count alone (bughunt 2026-08-13, finding "all four
 /// canaries pass identically when the governor is DEAF").
 fn assert_governor_awake(stderr: &str, engine: &str) {
@@ -196,7 +196,7 @@ fn governor_activates_and_run_completes() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn governor_backs_off_under_concurrent_write_pressure() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (_pg, _duckdb) = needs::<(Alone<Postgres>, DuckDb)>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -360,7 +360,7 @@ fn governor_does_not_deadlock_when_chunks_fail() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn keyset_governor_backs_off_under_concurrent_write_pressure() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (_pg, _duckdb) = needs::<(Alone<Postgres>, DuckDb)>();
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
     // pressure, and its own rivet runs are a sibling canary's CPU noise.
     let _quiet = quiet_window_guard();
@@ -453,18 +453,14 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// spiller is legal there without introspection.
 ///
 /// RED against the old shared-signal bridge: re-point
-/// `impl PressureSource for MonitorPressure` (src/pipeline/governor.rs) back at `sample_pressure` and
+/// `impl PressureSource for MonitorPressure` (crates/rivet-pipeline/src/pipeline/governor.rs) back at `sample_pressure` and
 /// this fails on the `backed off` assertion.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     use mysql::prelude::Queryable;
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
-    // Quiet window FIRST, then the mysql-globals lock (this test flips
-    // server-wide tmp-table globals; a sibling restoring them mid-run could
-    // deflate the spill delta below the activation guard).
+    let (_mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     let _quiet = quiet_window_guard();
-    let _globals_lock = mysql_globals_guard();
 
     const ROWS: i64 = 20_000;
     // Wide payload so the DISTINCT materialization overflows tmp_table_size.
@@ -553,11 +549,8 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     // The guard's job is "this fixture still spills" — otherwise the no-shed
     // assertion below is vacuous. The first version read GLOBAL
     // `Created_tmp_disk_tables` around the run, which cannot do that job on
-    // this stand: the tmp-table globals were just shrunk SERVER-WIDE and only
-    // the two tests that take `mysql_globals_guard` are excluded, so every
-    // other concurrent MySQL live test now spills at a 16 KB threshold into
-    // the same counter — an inert fixture stays "proven" by sibling noise
-    // (bughunt 2026-08-13).
+    // this stand: any other client of the server spills into the same counter,
+    // so an inert fixture stays "proven" by its noise (bughunt 2026-08-13).
     //
     // `SHOW SESSION STATUS` is per-connection, so it is noise-immune by
     // construction. The probe replays the EXACT SQL rivet's chunked runner
@@ -666,11 +659,10 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
 #[ignore = "live: requires docker compose stand"]
 fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     use mysql::prelude::Queryable;
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
+    let (_mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     // Quiet window FIRST (cross-engine CPU/pressure exclusion), then the
     // narrower mysql-globals lock — consistent order, no deadlock.
     let _quiet = quiet_window_guard();
-    let _globals_lock = mysql_globals_guard();
 
     const ROWS: i64 = 60_000;
     let name = unique_name("rivet_qa_ab_canary");
@@ -753,7 +745,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
 #[test]
 #[ignore = "live: requires docker-compose postgres"]
 fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (_pg, _duckdb) = needs::<(Alone<Postgres>, DuckDb)>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -812,7 +804,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // Reproduced 2026-08-16: alone it passes in 12.98s; under a concurrent
     // commit driver it fails with CI's exact message and shed pattern
     // (4 -> 3 -> 2 -> 1). The governor was RIGHT both times; the fixture was not.
-    let (_governor, _duckdb) = needs::<(MssqlGovernor, DuckDb)>();
+    let (_governor, _duckdb) = needs::<(Alone<MssqlGovernor>, DuckDb)>();
     // Quiet window: the no-shed and ratio gates need no sibling pressure/CPU.
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
@@ -1129,12 +1121,9 @@ fn pg_modern_exec(sql: &str) {
 /// status variables ignore `SHOW SESSION STATUS`), so unlike the spill test's
 /// session probe the delta in (3) is NOT isolated to this test: it is server-
 /// wide, and this test has just shrunk `innodb_log_buffer_size` server-wide, so
-/// any concurrent write anywhere on the instance contributes to it. The two
-/// cross-process locks do NOT close that: `quiet_window_guard` and
-/// `mysql_globals_guard` are taken only by the tests in this file (verified —
-/// no other live file references either), so they serialise the governor
-/// tests against each other and exclude nothing else on the shared server.
-/// Hence the split. (2) counts SUCCESSFUL statements from this test's own
+/// any concurrent write anywhere on the instance contributes to it. The cell
+/// holds the server alone, which excludes every declared cell but no client
+/// outside the harness. Hence the split. (2) counts SUCCESSFUL statements from this test's own
 /// writer — state only this fixture can produce, and the only assertion that
 /// goes RED on the silent-return paths below (a bad root password, a revoked
 /// grant, an exhausted `max_connections`). (3) is a floor calibrated against
@@ -1148,9 +1137,8 @@ fn pg_modern_exec(sql: &str) {
 fn mysql_governor_backs_off_under_real_redo_pressure() {
     use mysql::prelude::Queryable;
 
-    let (_mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
+    let (_mysql, _duckdb) = needs::<(Alone<Mysql>, DuckDb)>();
     let _quiet = quiet_window_guard();
-    let _globals = mysql_globals_guard();
 
     // Globals need SYSTEM_VARIABLES_ADMIN — the app user deliberately lacks it,
     // so the flip runs as root (compose: MYSQL_ROOT_PASSWORD=rivet).
@@ -1253,8 +1241,7 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
     // one seam). `run_with_envs_bounded` IS the watchdog: it polls the child
     // under a wall-clock ceiling with stdout/stderr to files, so a governor
     // hang fails THIS test instead of wedging the suite behind
-    // `quiet_window_guard` + `mysql_globals_guard` with a writer thread still
-    // hammering the shared server.
+    // the server's exclusive stand lock with a writer thread still hammering it.
     let rig = Rig::mysql_batch(table.name())
         .query(&format!("SELECT id, name, amount FROM {}", table.name()))
         .mode("chunked")
@@ -1495,7 +1482,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     // writer to be the thing moving the counter. On the shared server it failed
     // by going inert — "committed 3 40-transaction batches (needs >= 5)" — a
     // loaded runner starving the fixture rather than the product misbehaving.
-    let (_governor, _duckdb) = needs::<(MssqlGovernor, DuckDb)>();
+    let (_governor, _duckdb) = needs::<(Alone<MssqlGovernor>, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     // The exact counter `MssqlSource::sample_governor_pressure` reads — the
@@ -1671,7 +1658,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (_pg, _duckdb) = needs::<(Alone<Postgres>, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;
@@ -1774,7 +1761,7 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let (_pg, _duckdb) = needs::<(Alone<Postgres>, DuckDb)>();
     let _quiet = quiet_window_guard();
 
     const ROWS: i64 = 20_000;

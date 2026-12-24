@@ -1,6 +1,8 @@
 //! Snowflake loader.
 
 use super::snowflake_rest::SnowflakeApi;
+use crate::config::capability::EngineCapabilities as _;
+use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
@@ -926,10 +928,10 @@ impl crate::load::target::Warehouse for Snowflake {
         col.to_string()
     }
 
-    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String> {
+    fn position_order(&self, engine: crate::config::SourceType) -> Vec<String> {
         engine
-            .order_row()
-            .sql(crate::source::cdc::order::Dialect::Snowflake)
+            .change_order()
+            .sql(rivet_core::facade::change_order::Dialect::Snowflake)
     }
 
     fn sorts_null_first_descending(&self) -> bool {
@@ -997,20 +999,20 @@ impl crate::load::target::Warehouse for Snowflake {
 
 /// A Snowflake loader signed in with the configured login, each of which RIVET_SNOWFLAKE_ACCOUNT, _USER, _KEY and _ROLE overrides when set and not blank.
 pub fn snowflake_login(
-    from_env: &dyn Fn(&str) -> Option<String>,
+    from_env: &dyn Fn(EnvVar) -> Option<String>,
     account: &str,
     user: &str,
     private_key_path: &str,
     role: Option<&str>,
 ) -> SnowflakeLoader {
-    let set = |var: &str| from_env(var).filter(|v| !v.trim().is_empty());
-    let pick = |var: &str, configured: &str| set(var).unwrap_or_else(|| configured.to_string());
+    let set = |var: EnvVar| from_env(var).filter(|v| !v.trim().is_empty());
+    let pick = |var: EnvVar, configured: &str| set(var).unwrap_or_else(|| configured.to_string());
     let mut l = SnowflakeLoader::new(
-        &pick("RIVET_SNOWFLAKE_ACCOUNT", account),
-        &pick("RIVET_SNOWFLAKE_USER", user),
-        &pick("RIVET_SNOWFLAKE_KEY", private_key_path),
+        &pick(EnvVar::SnowflakeAccount, account),
+        &pick(EnvVar::SnowflakeUser, user),
+        &pick(EnvVar::SnowflakeKey, private_key_path),
     );
-    l.role = set("RIVET_SNOWFLAKE_ROLE").or_else(|| role.map(str::to_string));
+    l.role = set(EnvVar::SnowflakeRole).or_else(|| role.map(str::to_string));
     l
 }
 
@@ -1947,19 +1949,19 @@ mod tests {
     #[ignore = "live: requires RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER and RIVET_SNOWFLAKE_KEY"]
     fn snowflake_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         let (Ok(account), Ok(user), Ok(key)) = (
-            std::env::var("RIVET_SNOWFLAKE_ACCOUNT"),
-            std::env::var("RIVET_SNOWFLAKE_USER"),
-            std::env::var("RIVET_SNOWFLAKE_KEY"),
+            crate::host_env::EnvVar::SnowflakeAccount.var(),
+            crate::host_env::EnvVar::SnowflakeUser.var(),
+            crate::host_env::EnvVar::SnowflakeKey.var(),
         ) else {
             return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };
-        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+        let env = |k: EnvVar, d: &str| k.var().unwrap_or_else(|_| d.to_string());
         let mut loader = SnowflakeLoader::new(&account, &user, &key);
-        loader.warehouse = env("RIVET_SF_TEST_WAREHOUSE", "RIVET_LOAD_TEST");
-        loader.database = env("RIVET_SF_TEST_DATABASE", "RIVET_LOAD_TEST");
-        loader.schema = env("RIVET_SF_TEST_SCHEMA", "PUBLIC");
+        loader.warehouse = env(EnvVar::SfTestWarehouse, "RIVET_LOAD_TEST");
+        loader.database = env(EnvVar::SfTestDatabase, "RIVET_LOAD_TEST");
+        loader.schema = env(EnvVar::SfTestSchema, "PUBLIC");
         let table = format!("RIVET_SF_LIVE_ADOPT_{}", std::process::id());
         let changes = format!("{table}__changes");
         let (fq, changes_fq) = (loader.fqtn(&table), loader.fqtn(&changes));
@@ -2028,7 +2030,7 @@ mod tests {
     }
 
     fn order() -> crate::load::cdc::CompactOrder {
-        crate::load::cdc::CompactOrder::Cdc(crate::load::cdc::SourceEngine::MySql)
+        crate::load::cdc::CompactOrder::Cdc(crate::config::SourceType::Mysql)
     }
 
     fn pos(sql: &str, needle: &str) -> usize {
@@ -2310,20 +2312,20 @@ mod tests {
     #[ignore = "live: requires RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER and RIVET_SNOWFLAKE_KEY"]
     fn snowflake_live_a_multi_statement_request_is_one_transaction_and_a_failure_stops_the_rest() {
         let (Ok(account), Ok(user), Ok(key)) = (
-            std::env::var("RIVET_SNOWFLAKE_ACCOUNT"),
-            std::env::var("RIVET_SNOWFLAKE_USER"),
-            std::env::var("RIVET_SNOWFLAKE_KEY"),
+            crate::host_env::EnvVar::SnowflakeAccount.var(),
+            crate::host_env::EnvVar::SnowflakeUser.var(),
+            crate::host_env::EnvVar::SnowflakeKey.var(),
         ) else {
             return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };
-        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+        let env = |k: EnvVar, d: &str| k.var().unwrap_or_else(|_| d.to_string());
         let make = || {
             let mut l = SnowflakeLoader::new(&account, &user, &key);
-            l.warehouse = env("RIVET_SF_TEST_WAREHOUSE", "RIVET_LOAD_TEST");
-            l.database = env("RIVET_SF_TEST_DATABASE", "RIVET_LOAD_TEST");
-            l.schema = env("RIVET_SF_TEST_SCHEMA", "PUBLIC");
+            l.warehouse = env(EnvVar::SfTestWarehouse, "RIVET_LOAD_TEST");
+            l.database = env(EnvVar::SfTestDatabase, "RIVET_LOAD_TEST");
+            l.schema = env(EnvVar::SfTestSchema, "PUBLIC");
             l
         };
         let (writer, reader) = (make(), make());

@@ -1,0 +1,829 @@
+//! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::config::{Config, ExportConfig, ExportMode};
+use crate::error::Result;
+use crate::plan::ResolvedRunPlan;
+use crate::plan::validate::Diagnostic;
+use crate::source::Source;
+use crate::state::StateStore;
+
+use super::job::{
+    log_plan_diagnostics, plan_open_columns, settle_columns_are_temporal,
+    unexpanded_partition_error, unsettled_timestamp_cursor_warning,
+};
+use super::run_set::RunSet;
+
+/// The run-only switches that change what a plan decides.
+#[derive(Clone, Copy, Default)]
+pub struct PlanFlags {
+    pub validate: bool,
+    pub reconcile: bool,
+    pub resume: bool,
+    pub strict: bool,
+}
+
+impl PlanFlags {
+    /// The flags of a `run`: its validate, reconcile, resume and strict switches.
+    pub(crate) fn of_run(opts: &super::RunOptions<'_>) -> Self {
+        Self {
+            validate: opts.validate,
+            reconcile: opts.reconcile,
+            resume: opts.resume,
+            strict: opts.strict,
+        }
+    }
+}
+
+/// One batch export as run would plan it: its plan and the non-refusing diagnostics.
+pub struct PlannedExport {
+    pub plan: ResolvedRunPlan,
+    pub diags: Vec<Diagnostic>,
+}
+
+/// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
+pub(crate) fn plan_batch_export(
+    engines: crate::source::engine_interface::Engines,
+    probe: Option<&mut dyn Source>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    flags: PlanFlags,
+    params: Option<&HashMap<String, String>>,
+) -> Result<PlannedExport> {
+    if flags.validate || flags.reconcile {
+        refuse_unvalidatable_export(export)?;
+    }
+    let mut probe = probe;
+    #[expect(clippy::as_conversions)]
+    let plan = crate::plan::build::build_plan_on(
+        probe.as_deref_mut().map(|s| s as &mut dyn Source),
+        engines.of,
+        config,
+        export,
+        config_dir,
+        flags.validate,
+        flags.reconcile,
+        flags.resume,
+        params,
+    )
+    .map_err(missing_relation_of(export))?;
+    refuse_text_the_stream_renders_otherwise(engines, config, export, &plan, probe, |source| {
+        crate::plan::build::connect_source(engines.of, source)
+    })?;
+    let diags = crate::plan::validate_plan(&plan);
+    if let Some(err) = log_plan_diagnostics(&plan.export_name, &diags) {
+        return Err(err);
+    }
+    Ok(PlannedExport { plan, diags })
+}
+
+/// The refusal `run --validate` / `--reconcile` raises for an export its destination can never validate.
+pub(crate) fn refuse_unvalidatable_export(export: &ExportConfig) -> Result<()> {
+    crate::pipeline::validate_manifest::refuse_unmeetable_content_verify(
+        &export.name,
+        export.verify,
+        export.destination.destination_type,
+        "run without `--validate` / `--reconcile`, or set `verify: size` on the export.",
+    )
+}
+
+/// Refuses a CDC baseline leg that declares `text` over a column the server renders as text, which the change stream renders in its own form into the same `__changes` log; a source it cannot read leaves the guard with a warning and no refusal.
+fn refuse_text_the_stream_renders_otherwise(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+    plan: &ResolvedRunPlan,
+    probe: Option<&mut dyn Source>,
+    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+) -> Result<()> {
+    use crate::types::override_table::{CdcLeg, refuse_cdc_text_declaration};
+    let Some(parent) = export.snapshot_parent.as_deref() else {
+        return Ok(());
+    };
+    let types = (engines.of)(config.source.source_type).types();
+    if !types.guards_cdc_baseline_text(&plan.column_overrides) {
+        return Ok(());
+    }
+    let Some(detected) =
+        catalog_for_text_check(parent, &config.source, &plan.base_query, probe, connect)
+    else {
+        return Ok(());
+    };
+    refuse_cdc_text_declaration(
+        types,
+        CdcLeg::Baseline(parent),
+        &detected,
+        &plan.column_overrides,
+    )
+}
+
+/// The catalog a baseline leg's text check reads, on the caller's probe or on a connection opened for it; a source it cannot connect to or describe draws the unchecked warning and no catalog.
+fn catalog_for_text_check(
+    parent: &str,
+    source: &crate::config::SourceConfig,
+    base_query: &str,
+    probe: Option<&mut dyn Source>,
+    connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn Source>>,
+) -> Option<Vec<crate::types::TypeMapping>> {
+    let mut own;
+    let src: &mut dyn Source = match probe {
+        Some(probe) => probe,
+        None => match connect(source) {
+            Ok(connected) => {
+                own = connected;
+                own.as_mut()
+            }
+            Err(e) => {
+                warn_text_declaration_unchecked(parent, "connect", &e);
+                return None;
+            }
+        },
+    };
+    match src
+        .catalog()
+        .type_mappings(base_query, &crate::types::ColumnOverrides::new())
+    {
+        Ok(detected) => Some(detected),
+        Err(e) => {
+            warn_text_declaration_unchecked(parent, "describe", &e);
+            None
+        }
+    }
+}
+
+/// The warning that the text-declaration check of a baseline leg did not run because the source could not be read.
+fn warn_text_declaration_unchecked(parent: &str, step: &str, cause: &anyhow::Error) {
+    log::warn!(
+        "export '{parent}': the check of its `columns:` text declarations against the source did not run, the {step} failed: {}; a date, time, timestamp or array column declared `text` there was not checked against the change stream's rendering",
+        crate::redact::redact_error(cause)
+    );
+}
+
+/// The refusals the source's own catalog decides before a write: an override the wire type cannot take, a missing relation, a strict or settle column.
+pub(crate) fn admit_columns(
+    src: &mut dyn Source,
+    config: &Config,
+    plan: &ResolvedRunPlan,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+    strict: bool,
+) -> Result<()> {
+    crate::plan::type_probe::refuse_override_wire_mismatch_on(
+        src,
+        config,
+        export,
+        &plan.column_overrides,
+        config_dir,
+        params,
+    )?;
+    let mappings = match crate::plan::type_probe::probe_mappings(
+        src,
+        crate::plan::type_probe::is_stream(export),
+        &plan.base_query,
+        &plan.column_overrides,
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            let e = crate::source::code_a_missing_relation(
+                e,
+                &export.name,
+                export.table.as_deref(),
+                export.query.as_deref(),
+            );
+            return match crate::error::error_code(&e) {
+                Some(_) => Err(e),
+                None => Ok(()),
+            };
+        }
+    };
+    settle_columns_are_temporal(plan, Some(&mappings))?;
+    if let Some(w) = unsettled_timestamp_cursor_warning(plan, Some(&mappings)) {
+        log::warn!("{w}");
+    }
+    plan_open_columns(plan, &mut Some(mappings), strict)
+}
+
+/// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
+pub(crate) fn select_exports(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export_name: Option<&str>,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<Vec<ExportConfig>> {
+    RunSet::select(config, export_name)?.in_process(engines, &config.source, config_dir, params)
+}
+
+/// The engine assembly and the shared source connection (or why it failed) one export is planned and admitted against.
+pub struct Probe<'a> {
+    pub engines: crate::source::engine_interface::Engines,
+    pub src: &'a mut std::result::Result<Box<dyn Source>, String>,
+}
+
+/// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
+pub fn plan_and_admit(
+    Probe { engines, src }: Probe<'_>,
+    state: Option<&StateStore>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    flags: PlanFlags,
+    params: Option<&HashMap<String, String>>,
+) -> Result<PlannedExport> {
+    #[expect(clippy::as_conversions)]
+    plan_batch_export(
+        engines,
+        src.as_deref_mut().ok().map(|s| s as &mut dyn Source),
+        config,
+        export,
+        config_dir,
+        flags,
+        params,
+    )
+    .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
+    .and_then(|p| match src.as_deref_mut() {
+        Ok(s) => {
+            admit_columns(s, config, &p.plan, export, config_dir, params, flags.strict).map(|()| p)
+        }
+        Err(_)
+            if p.plan.column_overrides.is_empty()
+                || seeded!("check-unreachable-override-admitted", true, false) =>
+        {
+            Ok(p)
+        }
+        Err(cause) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_CONNECT_FAILED,
+            format!(
+                "export '{}' was not admitted: the source could not be reached, so its `columns:` overrides were not checked against the catalog: {cause}",
+                export.name
+            ),
+        )),
+    })
+}
+
+/// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
+fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) -> Result<()> {
+    let Some(state) = state else {
+        return Ok(());
+    };
+    if !seeded!("check-skips-stored-progress", false, true) {
+        return Ok(());
+    }
+    state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
+}
+
+/// The recorded-unit refusal `run` meets, read from the state beside the config.
+fn refuse_recorded_unit(
+    engines: crate::source::engine_interface::Engines,
+    state: Option<&StateStore>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &Path,
+    params: Option<&HashMap<String, String>>,
+) -> Result<()> {
+    let Some(state) = state else {
+        return Ok(());
+    };
+    let overrides = super::load_spec::declared_overrides(config, export)?;
+    super::load_spec::refuse_recorded_microseconds(
+        engines, config, export, state, config_dir, params, &overrides,
+    )
+}
+
+/// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
+pub fn plan_run(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    config_dir: &Path,
+    export_name: Option<&str>,
+    params: Option<&HashMap<String, String>>,
+    flags: PlanFlags,
+    cdc_baseline: bool,
+) -> Result<Vec<(String, Result<PlannedExport>)>> {
+    let exports = select_exports(engines, config, export_name, config_dir, params)?;
+    let state = seeded!(
+        "setup-green-over-dead-state-postgres",
+        StateStore::open_beside_if_present(config_dir)
+            .ok()
+            .flatten(),
+        StateStore::open_beside_if_present(config_dir)?
+    );
+    let mut src = match engines.create_source(&config.source) {
+        Ok(src) => Ok(src),
+        Err(e) if config.source.columns_from_grants() => {
+            return Err(super::attach_connect_hint(e, &config.source));
+        }
+        Err(e) => Err(format!("{e:#}")),
+    };
+    let mut planned = Vec::new();
+    for export in &exports {
+        if export.mode != ExportMode::Cdc {
+            let one = plan_and_admit(
+                Probe {
+                    engines,
+                    src: &mut src,
+                },
+                state.as_ref(),
+                config,
+                export,
+                config_dir,
+                flags,
+                params,
+            );
+            planned.push((export.name.clone(), one));
+            continue;
+        }
+        if !cdc_baseline || seeded!("check-skips-cdc-baseline-leg", true, false) {
+            continue;
+        }
+        if !seeded!("doctor-green-where-the-run-refuses", true, false)
+            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(engines, config, export)
+        {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
+        if let Err(e) =
+            refuse_recorded_unit(engines, state.as_ref(), config, export, config_dir, params)
+        {
+            planned.push((export.name.clone(), Err(e)));
+            continue;
+        }
+        match super::cdc_job::pending_snapshot_legs(engines, config, export) {
+            Ok(legs) => {
+                for leg in legs {
+                    let one = plan_and_admit(
+                        Probe {
+                            engines,
+                            src: &mut src,
+                        },
+                        state.as_ref(),
+                        config,
+                        &leg,
+                        config_dir,
+                        flags,
+                        params,
+                    );
+                    planned.push((leg.name.clone(), one));
+                }
+            }
+            Err(e) => planned.push((export.name.clone(), Err(e))),
+        }
+    }
+    Ok(planned)
+}
+
+/// The stream-side verdict of each CDC export, with any baseline leg it still has pending: the refusal `check` raises and `run` raises when its stream opens.
+pub fn stream_verdicts(
+    config: &Config,
+    refuse: impl Fn(&ExportConfig, &crate::types::ColumnOverrides) -> Result<()>,
+) -> Vec<(String, Result<()>)> {
+    config
+        .exports
+        .iter()
+        .filter(|e| e.mode == ExportMode::Cdc)
+        .map(|export| {
+            let verdict = crate::plan::parse_column_overrides_pub(&export.columns, &export.name)
+                .and_then(|overrides| refuse(export, &overrides));
+            (export.name.clone(), verdict)
+        })
+        .collect()
+}
+
+/// The refusal `rivet plan` raises for an export that cannot be sealed: a plan holding the `{partition}` token.
+pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
+    unexpanded_partition_error(plan).map_or(Ok(()), Err)
+}
+
+/// `build_plan` without the run's validate, reconcile or resume, its error coded as every caller codes it.
+pub(crate) fn build_plan_coded(
+    engines: crate::source::engine_interface::Engines,
+    config: &crate::config::Config,
+    export: &crate::config::ExportConfig,
+    config_dir: &std::path::Path,
+    params: Option<&std::collections::HashMap<String, String>>,
+) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
+    crate::plan::build_plan(engines.of, config, export, config_dir, params)
+        .map_err(missing_relation_of(export))
+}
+
+/// The coder every caller of `build_plan` maps its error through, so a relation the source does not hold is SOURCE_TABLE_NOT_FOUND on every command.
+pub fn missing_relation_of(
+    export: &crate::config::ExportConfig,
+) -> impl Fn(anyhow::Error) -> anyhow::Error + '_ {
+    move |e| {
+        crate::source::code_a_missing_relation(
+            e,
+            &export.name,
+            export.table.as_deref(),
+            export.query.as_deref(),
+        )
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+/// Fixtures the planning tests share with the tests that grade planning over the real engines.
+pub mod test_support {
+    use crate::config::{Config, ExportConfig};
+    use crate::error::Result;
+
+    pub fn one_export_config(source_type: &str, extra: &str) -> Result<Config> {
+        Config::from_yaml(&format!(
+            "source: {{ type: {source_type}, url: \"{source_type}://u:p@127.0.0.1:1/db\"{extra} }}\n\
+             exports:\n\
+             \x20 - name: e\n    table: t\n    mode: full\n    format: parquet\n\
+             \x20   destination: {{ type: local, path: ./out }}\n"
+        ))
+    }
+
+    pub fn stream_leg(config: &Config) -> ExportConfig {
+        let mut export = config.exports[0].clone();
+        export.snapshot_parent = Some("parent".into());
+        export
+    }
+
+    /// A stream leg of `config` that names `parent` as its snapshot parent.
+    pub fn named_leg(config: &Config, parent: &str) -> ExportConfig {
+        let mut export = stream_leg(config);
+        export.snapshot_parent = Some(parent.into());
+        export
+    }
+
+    /// The captured WARN lines that mention the export `parent`.
+    pub fn warnings_of(parent: &str) -> Vec<String> {
+        crate::test_stub::warn_log::install_warn_capture();
+        crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
+    }
+
+    /// A nullable microsecond timestamp column `v` of the native type `native`.
+    pub fn dated(native: &str) -> crate::types::TypeMapping {
+        use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+        TypeMapping::from_source(
+            &SourceColumn::simple("v", native, true),
+            RivetType::Timestamp {
+                unit: TimeUnit::Microsecond,
+                timezone: None,
+            },
+        )
+    }
+
+    /// The overrides that declare `v` as `ty`.
+    pub fn declare(ty: crate::types::RivetType) -> crate::types::ColumnOverrides {
+        crate::types::ColumnOverrides::from([("v".to_string(), ty)])
+    }
+
+    /// The CDC baseline text guard of planning, for the tests over the real engine types.
+    pub fn baseline_text_guard(
+        engines: crate::source::engine_interface::Engines,
+        config: &Config,
+        export: &ExportConfig,
+        plan: &crate::plan::ResolvedRunPlan,
+        probe: Option<&mut dyn crate::source::Source>,
+        connect: impl FnOnce(&crate::config::SourceConfig) -> Result<Box<dyn crate::source::Source>>,
+    ) -> Result<()> {
+        super::refuse_text_the_stream_renders_otherwise(
+            engines, config, export, plan, probe, connect,
+        )
+    }
+
+    /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
+    pub fn declared_text_leg(parent: &str) -> Result<(Config, ExportConfig)> {
+        let mut config = one_export_config("postgres", "")?;
+        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
+        let leg = named_leg(&config, parent);
+        Ok((config, leg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+
+    /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
+    #[test]
+    fn plan_flags_of_a_run_carry_each_switch() {
+        let base = crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, true, false);
+        let flags = |opts: &crate::pipeline::RunOptions<'_>| {
+            let f = PlanFlags::of_run(opts);
+            (f.validate, f.reconcile, f.resume, f.strict)
+        };
+        assert_eq!(flags(&base), (false, false, false, false));
+        let on = |set: fn(&mut crate::pipeline::RunOptions<'_>)| {
+            let mut opts = base;
+            set(&mut opts);
+            flags(&opts)
+        };
+        assert_eq!(on(|o| o.validate = true), (true, false, false, false));
+        assert_eq!(on(|o| o.reconcile = true), (false, true, false, false));
+        assert_eq!(on(|o| o.resume = true), (false, false, true, false));
+        assert_eq!(on(|o| o.strict = true), (false, false, false, true));
+    }
+
+    use super::*;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+
+    /// A source that answers the column probe with one Lossy column.
+    fn lossy_source() -> ScriptedSource {
+        use crate::types::{RivetType, SourceColumn, TypeFidelity, TypeMapping};
+        let mut m = TypeMapping::from_source(
+            &SourceColumn::simple("ts", "timestamp(9)", true),
+            RivetType::String,
+        );
+        m.fidelity = TypeFidelity::Lossy;
+        probing(vec![m])
+    }
+
+    /// A source that answers the column probe with the mappings it was given.
+    fn probing(mappings: Vec<crate::types::TypeMapping>) -> ScriptedSource {
+        ScriptedSource::over(ScriptedCatalog::default().mapping(mappings)).exports_nothing()
+    }
+
+    /// A recorded microsecond column makes the planning guard read the source; without a state there is nothing to read.
+    #[test]
+    fn planning_meets_the_recorded_unit_guard_through_the_state() {
+        let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
+        let guard = |state| {
+            refuse_recorded_unit(
+                crate::pipeline::TEST_ENGINES,
+                state,
+                &config,
+                &config.exports[0],
+                Path::new("."),
+                None,
+            )
+        };
+        guard(Some(&state)).expect_err("the source is read");
+        guard(None).unwrap();
+    }
+
+    /// The batch plan refuses an unmeetable `verify: content` under `--validate` alone and `--reconcile` alone.
+    #[test]
+    fn either_validation_flag_makes_the_batch_plan_refuse_an_unmeetable_content_verify() {
+        let mut config = one_export_config("postgres", "").unwrap();
+        config.exports[0].verify = crate::config::VerifyMode::Content;
+        for (validate, reconcile) in [(true, false), (false, true)] {
+            let flags = PlanFlags {
+                validate,
+                reconcile,
+                ..PlanFlags::default()
+            };
+            let export = &config.exports[0];
+            let err = plan_batch_export(
+                crate::pipeline::TEST_ENGINES,
+                None,
+                &config,
+                export,
+                Path::new("."),
+                flags,
+                None,
+            )
+            .err()
+            .expect("a validated export `content` cannot pass");
+            crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
+        }
+    }
+
+    /// The catalog admission refuses a Lossy column under `--strict` and admits it otherwise.
+    #[test]
+    fn admit_columns_refuses_a_lossy_column_only_under_strict() {
+        let config = one_export_config("postgres", "").unwrap();
+        let plan = crate::plan::test_support::test_plan();
+        let admit = |strict: bool| {
+            admit_columns(
+                &mut lossy_source(),
+                &config,
+                &plan,
+                &config.exports[0],
+                Path::new("."),
+                None,
+                strict,
+            )
+        };
+        assert!(admit(false).is_ok());
+        let err = admit(true).unwrap_err();
+        assert!(format!("{err:#}").contains("ts"), "{err:#}");
+    }
+
+    /// The admission refuses, before any read, what `run` refuses by code: a column no Arrow type carries and a column the format cannot write; and admits the same columns where the run writes them.
+    #[test]
+    fn admit_columns_refuses_unmapped_and_unwritable_columns_and_admits_the_rest() {
+        use crate::config::FormatType;
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let col = |name: &str, t: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(name, "native", true), t)
+        };
+        let unmapped = || {
+            col(
+                "net",
+                RivetType::Unsupported {
+                    native_type: "cidr".into(),
+                    reason: "no arrow type".into(),
+                },
+            )
+        };
+        let wide = || {
+            col(
+                "n",
+                RivetType::List {
+                    inner: Box::new(RivetType::List {
+                        inner: Box::new(RivetType::String),
+                    }),
+                },
+            )
+        };
+        let config = one_export_config("postgres", "").unwrap();
+        let admit = |m: TypeMapping, format: FormatType, strict: bool| {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.format = format;
+            admit_columns(
+                &mut probing(vec![m]),
+                &config,
+                &plan,
+                &config.exports[0],
+                Path::new("."),
+                None,
+                strict,
+            )
+        };
+        for strict in [false, true] {
+            for format in [FormatType::Parquet, FormatType::Csv] {
+                let err = admit(unmapped(), format, strict).unwrap_err();
+                assert_eq!(
+                    crate::error::error_code(&err),
+                    Some("RIVET_TYPE_UNSAFE_MAPPING")
+                );
+                assert!(
+                    format!("{err:#}").contains("1 column(s) need a `columns:` declaration"),
+                    "{err:#}"
+                );
+            }
+            let err = admit(wide(), FormatType::Csv, strict).unwrap_err();
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some("RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED")
+            );
+            assert!(admit(wide(), FormatType::Parquet, strict).is_ok());
+            assert!(admit(col("id", RivetType::Int64), FormatType::Csv, strict).is_ok());
+        }
+    }
+
+    /// Sealing refuses a destination holding `{partition}` by code and passes an expanded one.
+    #[test]
+    fn refuse_to_seal_refuses_the_partition_token_and_passes_an_expanded_plan() {
+        let plan = crate::plan::test_support::test_plan();
+        assert!(refuse_to_seal(&plan).is_ok());
+        for in_prefix in [false, true] {
+            let mut p = plan.clone();
+            if in_prefix {
+                p.destination.prefix = Some("x/{partition}".into());
+            } else {
+                p.destination.path = Some("./out/{partition}".into());
+            }
+            let err = refuse_to_seal(&p).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED", 1);
+        }
+    }
+
+    /// A config of one incremental export `orders` progressing on `cursor` and delivering to `out`, written beside its state.
+    fn incremental_config(dir: &Path, cursor: &str, out: &str) -> Config {
+        let path = dir.join("rivet.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: incremental\n\
+                 \x20   cursor_column: {cursor}\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: \"{}\" }}\n",
+                dir.join(out).display()
+            ),
+        )
+        .unwrap();
+        Config::load_with_params(path.to_str().unwrap(), None).unwrap()
+    }
+
+    /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
+    fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
+        let engines = crate::pipeline::TEST_ENGINES;
+        let mut planned = plan_run(
+            engines,
+            config,
+            dir,
+            None,
+            None,
+            PlanFlags::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(planned.len(), 1);
+        planned.remove(0).1
+    }
+
+    /// The columns of every `export_state` row, in a fixed order, read from the SQLite file in `dir`.
+    fn stored_rows(dir: &Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(dir.join(".rivet_state.db")).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT export_name || '|' || prefix || '|' || COALESCE(last_cursor_value, '-') \
+                 || '|' || COALESCE(cursor_column, '-') || '|' || COALESCE(stream, '-') \
+                 || '|' || COALESCE(destination, '-') FROM export_state ORDER BY 1",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// `plan_run` refuses what `run` refuses over the stored cursor (another column, another destination), leaves the state rows as they were, and does not create a state that is not there.
+    #[test]
+    fn plan_run_refuses_the_stored_progress_run_refuses_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
+        let wrote = incremental_config(dir, "updated_at", "out");
+        assert!(
+            verdict_of_orders(&wrote, dir).is_ok(),
+            "no state: nothing to refuse"
+        );
+        assert!(
+            !dir.join(".rivet_state.db").exists(),
+            "planning created a state"
+        );
+
+        let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
+        let key = crate::plan::build_plan(
+            crate::pipeline::TEST_ENGINES.of,
+            &wrote,
+            &wrote.exports[0],
+            dir,
+            None,
+        )
+        .unwrap()
+        .progress_key();
+        state.update_with_column(&key, "10").unwrap();
+        let before = stored_rows(dir);
+        assert_eq!(before.len(), 1, "{before:?}");
+
+        assert!(
+            verdict_of_orders(&wrote, dir).is_ok(),
+            "the config that wrote the cursor continues from it"
+        );
+        let switched = incremental_config(dir, "id", "out");
+        let err = verdict_of_orders(&switched, dir)
+            .err()
+            .expect("another cursor column");
+        crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_OWNER_MISMATCH", 5);
+        let moved = incremental_config(dir, "updated_at", "out2");
+        let err = verdict_of_orders(&moved, dir)
+            .err()
+            .expect("another destination");
+        crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
+        assert_eq!(stored_rows(dir), before, "planning wrote to the state");
+    }
+
+    /// A legacy row `claim` would complete is left incomplete, and a `mode: full` export over a cursor another column wrote is no refusal.
+    #[test]
+    fn plan_run_leaves_a_legacy_row_incomplete_and_passes_a_full_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, config_path) = (dir.path(), dir.path().join("rivet.yaml"));
+        let config = incremental_config(dir, "updated_at", "out");
+        let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
+        state.update_legacy("orders", "10").unwrap();
+        let before = stored_rows(dir);
+        assert!(
+            verdict_of_orders(&config, dir).is_ok(),
+            "a legacy cursor without an owner is adopted by run"
+        );
+        assert_eq!(
+            stored_rows(dir),
+            before,
+            "planning completed the legacy row"
+        );
+        let key = crate::plan::build_plan(
+            crate::pipeline::TEST_ENGINES.of,
+            &config,
+            &config.exports[0],
+            dir,
+            None,
+        )
+        .unwrap()
+        .progress_key();
+        state.claim(key).unwrap();
+        assert_ne!(stored_rows(dir), before, "run's claim does complete it");
+
+        let full = std::fs::read_to_string(dir.join("rivet.yaml"))
+            .unwrap()
+            .replace("mode: incremental", "mode: full")
+            .replace("    cursor_column: updated_at\n", "");
+        std::fs::write(dir.join("rivet.yaml"), full).unwrap();
+        let full =
+            Config::load_with_params(dir.join("rivet.yaml").to_str().unwrap(), None).unwrap();
+        assert!(
+            verdict_of_orders(&full, dir).is_ok(),
+            "a full export reads no cursor"
+        );
+    }
+}

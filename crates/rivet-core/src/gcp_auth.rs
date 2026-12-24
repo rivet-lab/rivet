@@ -624,10 +624,6 @@ fn send_failed(e: reqwest::Error) -> GrantFailure {
 }
 
 /// `Ok` for a success status; a transient status or a refused grant otherwise. The body is never surfaced: Google's OAuth errors can echo the submitted `client_secret`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a transient token-endpoint status has no Code"
-)]
 fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
     if status.is_success() {
         return Ok(());
@@ -637,9 +633,13 @@ fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
         false,
         token_status_is_transient(status.as_u16())
     ) {
-        return Err(GrantFailure::Transient(anyhow::Error::msg(format!(
-            "HTTP {status}"
-        ))));
+        let text = format!("HTTP {status}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a transient token-endpoint status has no Code"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        return Err(GrantFailure::Transient(uncoded));
     }
     Err(GrantFailure::Final(crate::error::coded(
         crate::error::codes::DEST_CREDENTIALS_INVALID,
@@ -787,7 +787,7 @@ pub fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
     // file is an ERROR, not "no credentials": the old Ok(None) fell through to
     // a hint telling the operator to set the very variable they had just set,
     // never mentioning the missing file (round-6 hostile-input probe).
-    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS")
+    if let Ok(p) = crate::host_env::EnvVar::GoogleApplicationCredentials.var()
         && !std::path::Path::new(&p).exists()
     {
         crate::rivet_bail!(
@@ -823,15 +823,15 @@ fn urlenc(s: &str) -> String {
 }
 
 pub(crate) fn adc_path() -> Option<PathBuf> {
-    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS") {
+    if let Ok(p) = crate::host_env::EnvVar::GoogleApplicationCredentials.var() {
         return Some(PathBuf::from(p));
     }
 
-    let config_dir = if let Ok(v) = std::env::var("APPDATA") {
+    let config_dir = if let Ok(v) = crate::host_env::EnvVar::AppData.var() {
         PathBuf::from(v)
-    } else if let Ok(v) = std::env::var("XDG_CONFIG_HOME") {
+    } else if let Ok(v) = crate::host_env::EnvVar::XdgConfigHome.var() {
         PathBuf::from(v)
-    } else if let Ok(v) = std::env::var("HOME") {
+    } else if let Ok(v) = crate::host_env::EnvVar::Home.var() {
         PathBuf::from(v).join(".config")
     } else {
         return None;
@@ -1103,7 +1103,7 @@ mod tests {
         let p = adc_path();
         // On a dev machine HOME is almost always set; just verify the function doesn't panic.
         // The path should end with the well-known gcloud file or come from GOOGLE_APPLICATION_CREDENTIALS.
-        assert!(p.is_some() || std::env::var("HOME").is_err());
+        assert!(p.is_some() || crate::host_env::EnvVar::Home.var().is_err());
     }
 
     /// The `authorized_user` arm, unwrapped — panics on any other shape, so a

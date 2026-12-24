@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::SourceType;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
+use crate::types::{EngineTypes, UnreadTypes};
 use std::collections::HashMap;
 
 type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
@@ -57,12 +58,15 @@ impl ScriptedCatalog {
     }
 
     /// Refuse every `type_mappings` with `message`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the scripted test catalog fails with text"
-    )]
     pub fn mapping_fails(self, message: &'static str) -> Self {
-        self.mapping_with(move |_, _| Err(anyhow::Error::msg(message)))
+        self.mapping_with(move |_, _| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the scripted test catalog fails with text"
+            )]
+            let uncoded = anyhow::Error::msg(message);
+            Err(uncoded)
+        })
     }
 
     /// Answer every `primary_key` with `f`.
@@ -119,14 +123,16 @@ impl ScriptedCatalog {
 }
 
 /// `Ok` when no failure is scripted, else the scripted message as an error.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the scripted test catalog fails with text"
-)]
 fn failure(message: &Option<String>) -> Result<()> {
-    message
-        .as_deref()
-        .map_or(Ok(()), |m| Err(anyhow::Error::msg(m.to_string())))
+    message.as_deref().map_or(Ok(()), |m| {
+        let text = m.to_string();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the scripted test catalog fails with text"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        Err(uncoded)
+    })
 }
 
 impl Catalog for ScriptedCatalog {
@@ -181,7 +187,7 @@ type HarmFn = Box<dyn FnMut() -> Option<Vec<(String, i64)>> + Send>;
 /// The one scriptable `Source` of the offline tests: a catalog and a closure for each other step.
 pub struct ScriptedSource {
     pub catalog: ScriptedCatalog,
-    engine: Option<SourceType>,
+    types: &'static dyn EngineTypes,
     export: ExportFn,
     scalar: ScalarFn,
     introspect: Option<IntrospectFn>,
@@ -198,15 +204,19 @@ pub struct ScriptedSource {
 }
 
 impl Default for ScriptedSource {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the scripted test catalog fails with text"
-    )]
     fn default() -> Self {
         Self {
             catalog: ScriptedCatalog::default(),
-            engine: None,
-            export: Box::new(|_, _| Err(anyhow::Error::msg("the scripted source has no export"))),
+            types: &UnreadTypes(SourceType::Mongo),
+            export: Box::new(|_, _| {
+                let text = "the scripted source has no export";
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the scripted test catalog fails with text"
+                )]
+                let uncoded = anyhow::Error::msg(text);
+                Err(uncoded)
+            }),
             scalar: Box::new(|_| Ok(None)),
             introspect: None,
             slot: None,
@@ -230,9 +240,9 @@ impl ScriptedSource {
         }
     }
 
-    /// The engine the source reports.
-    pub fn engine(mut self, engine: SourceType) -> Self {
-        self.engine = Some(engine);
+    /// The engine type facts the source reports.
+    pub fn typed(mut self, types: &'static dyn EngineTypes) -> Self {
+        self.types = types;
         self
     }
 
@@ -311,8 +321,8 @@ impl ScriptedSource {
 impl Source for ScriptedSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
-    fn source_type(&self) -> Option<SourceType> {
-        self.engine
+    fn types(&self) -> &'static dyn EngineTypes {
+        self.types
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {
@@ -333,7 +343,7 @@ impl Source for ScriptedSource {
         let nth = self.seen_timeouts.len();
         self.seen_timeouts.push(Some(seconds));
         if self.expire_at == Some(nth) {
-            return Err(crate::source::StatementDurationTimeout::mssql(seconds).into());
+            return Err(crate::error::StatementDurationTimeout::mssql(seconds).into());
         }
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)

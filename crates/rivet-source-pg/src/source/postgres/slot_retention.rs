@@ -1,28 +1,25 @@
 //! The retained-WAL warnings of PostgreSQL replication slots, for the run and for `rivet doctor`.
 
+use crate::source::preflight::mib;
+
 /// A slot pinning more retained WAL than this fails the check.
-pub const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
+pub(crate) const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
 
 /// The bar, with a test seam.
 fn retained_wal_bar() -> i64 {
-    std::env::var("RIVET_TEST_SLOT_WAL_BAR")
+    crate::host_env::EnvVar::TestSlotWalBar
+        .var()
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(PG_RETAINED_WAL_FAIL_BYTES)
 }
 
-/// `bytes` as MiB with one decimal.
-pub fn mib(bytes: i64) -> String {
-    let high = f64::from(i32::try_from(bytes >> 32).unwrap_or_default());
-    let low = f64::from(u32::try_from(bytes & 0xFFFF_FFFF).unwrap_or_default());
-    format!(
-        "{:.1} MiB",
-        (high * 4_294_967_296.0 + low) / (1024.0 * 1024.0)
-    )
-}
-
 /// Verdict for the export's own slot.
-pub fn pg_retained_wal_warning(slot: &str, retained_bytes: i64, active: bool) -> Option<String> {
+pub(crate) fn pg_retained_wal_warning(
+    slot: &str,
+    retained_bytes: i64,
+    active: bool,
+) -> Option<String> {
     if retained_bytes < retained_wal_bar() {
         return None;
     }
@@ -37,7 +34,7 @@ pub fn pg_retained_wal_warning(slot: &str, retained_bytes: i64, active: bool) ->
 }
 
 /// The same question for slots the CALLER did not name as its own.
-pub fn pg_foreign_slots_warning(
+pub(crate) fn pg_foreign_slots_warning(
     foreign: &[(String, i64, String)],
     may_be_owned_elsewhere: bool,
 ) -> Option<String> {
@@ -130,27 +127,4 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mib;
-
-    /// `mib` prints the text `bytes as f64 / 2^20` printed, across the whole `i64` range.
-    #[test]
-    fn mib_is_exact_at_and_above_4_gib() {
-        for (bytes, text) in [
-            (0, "0.0 MiB"),
-            (1_048_576, "1.0 MiB"),
-            ((1 << 32) - 1, "4096.0 MiB"),
-            (1 << 32, "4096.0 MiB"),
-            (5 << 30, "5120.0 MiB"),
-            (1 << 40, "1048576.0 MiB"),
-            (i64::MAX, "8796093022208.0 MiB"),
-            (-(5 << 30), "-5120.0 MiB"),
-            (i64::MIN, "-8796093022208.0 MiB"),
-        ] {
-            assert_eq!(mib(bytes), text, "{bytes}");
-        }
-    }
 }

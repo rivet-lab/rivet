@@ -18,7 +18,6 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 OPEN = "// @generated begin"
 CLOSE = "// @generated end"
-CONTRACT = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 CYCLE = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix"
 CYCLE_FILE = "tests/live/live_three_cycles.rs"
 RULE = "// @generated begin: RIVET_RULE_MATRIX_WRITE=1 cargo test --test offline_suite rule_matrix"
@@ -26,7 +25,8 @@ RULE_FILE = "crates/rivet-config/src/config/tests/rules.rs"
 SCENARIO = "// @generated begin: RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix"
 SCENARIO_FILE = "tests/offline/scenario_cells.rs"
 SCENARIO_LIVE = "// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix"
-MARKERS = (CONTRACT, CYCLE, RULE, SCENARIO, SCENARIO_LIVE)
+JOURNEY = "// @generated begin: RIVET_JOURNEY_CELLS_WRITE=1 cargo test --test offline_suite journey_registry"
+MARKERS = (CYCLE, RULE, SCENARIO, SCENARIO_LIVE, JOURNEY)
 SKIP_DIRS = frozenset({"target", ".git", ".claude", ".venv", "node_modules"})
 
 
@@ -131,35 +131,35 @@ def with_regions(text: str, marker: str, body: str | None) -> str:
 
 def self_test() -> None:
     """The reader over regions of every shape."""
-    two = f"a\n{CONTRACT}\n\nx\n{CLOSE}\nb\n// @generated begin: other\ny\n{CLOSE}\nc\n"
+    two = f"a\n{RULE}\n\nx\n{CLOSE}\nb\n// @generated begin: other\ny\n{CLOSE}\nc\n"
     rs = regions(two)
-    assert [(r.marker, r.body, r.closed) for r in rs] == [(CONTRACT, "x\n", True), ("// @generated begin: other", "y\n", True)], rs
+    assert [(r.marker, r.body, r.closed) for r in rs] == [(RULE, "x\n", True), ("// @generated begin: other", "y\n", True)], rs
     assert strip(two) == f"a\nb\n// @generated begin: other\ny\n{CLOSE}\nc\n", "only an owned marker is dropped"
-    assert strip(f"{CONTRACT}\nx\n") == f"{CONTRACT}\nx\n", "an unclosed region hides nothing"
+    assert strip(f"{RULE}\nx\n") == f"{RULE}\nx\n", "an unclosed region hides nothing"
     assert [r.closed for r in regions("// @generated begin\nx\n")] == [False]
     assert regions("// @generated beginner\n// @generated end\n") == [], "begin is a whole word"
-    assert regions(f"{CONTRACT}\n{CONTRACT}\nz\n{CLOSE}\n{CLOSE}\n")[0].body.count("begin") == 1, "a begin inside a region is its body"
-    assert cells(f"{CONTRACT}\nq\n{CLOSE}\n{CYCLE}\nr\n{CLOSE}\n") == "q\nr\n"
-    again = with_regions(f"h\n{CONTRACT}\n\nold\n{CLOSE}\nt\n{CONTRACT}\n\nold2\n{CLOSE}\n", CONTRACT, "new\n")
-    assert again == f"h\n\n{CONTRACT}\n\nnew\n\n{CLOSE}\nt\n", again
-    assert with_regions(again, CONTRACT, None) == "h\nt\n"
+    assert regions(f"{RULE}\n{RULE}\nz\n{CLOSE}\n{CLOSE}\n")[0].body.count("begin") == 1, "a begin inside a region is its body"
+    assert cells(f"{RULE}\nq\n{CLOSE}\n{CYCLE}\nr\n{CLOSE}\n") == "q\nr\n"
+    again = with_regions(f"h\n{RULE}\n\nold\n{CLOSE}\nt\n{RULE}\n\nold2\n{CLOSE}\n", RULE, "new\n")
+    assert again == f"h\n\n{RULE}\n\nnew\n\n{CLOSE}\nt\n", again
+    assert with_regions(again, RULE, None) == "h\nt\n"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "tests").mkdir()
         (root / "target").mkdir()
         mine, other = root / "tests/a.rs", root / "tests/b.rs"
-        mine.write_text(f"{CONTRACT}\nx\n{CLOSE}\n")
+        mine.write_text(f"{RULE}\nx\n{CLOSE}\n")
         (root / "target/c.rs").write_text("// @generated begin: hidden\n")
-        owned = {CONTRACT: {mine}, CYCLE: {root / CYCLE_FILE}}
+        owned = {RULE: {mine}, CYCLE: {root / CYCLE_FILE}}
         assert foreign(root, owned) == []
-        mine.write_text(f"{CONTRACT}\nx\n{CLOSE}\n{CONTRACT}\ny\n{CLOSE}\n")
+        mine.write_text(f"{RULE}\nx\n{CLOSE}\n{RULE}\ny\n{CLOSE}\n")
         assert "a second" in foreign(root, owned)[0], foreign(root, owned)
         mine.write_text("// @generated begin: x\nhand code\n// @generated end\n")
         assert "no generator's marker" in foreign(root, owned)[0], foreign(root, owned)
-        mine.write_text(f"{CONTRACT}\nx\n")
+        mine.write_text(f"{RULE}\nx\n")
         assert "never closed" in foreign(root, owned)[0], foreign(root, owned)
-        mine.write_text(f"{CONTRACT}\nx\n{CLOSE}\n")
-        other.write_text(f"{CONTRACT}\nhand code\n{CLOSE}\n")
+        mine.write_text(f"{RULE}\nx\n{CLOSE}\n")
+        other.write_text(f"{RULE}\nhand code\n{CLOSE}\n")
         assert "writes no region into this file" in foreign(root, owned)[0], foreign(root, owned)
         other.write_text(f"{SCENARIO_LIVE}\nx\n{CLOSE}\n")
         assert foreign(root, owned) == [], "a marker its own generator grades is no other generator's finding"

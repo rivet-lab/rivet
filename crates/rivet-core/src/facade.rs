@@ -4,13 +4,19 @@ pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe};
 }
+pub mod change_order {
+    pub use crate::change_order::{
+        Dialect, Key, MONGO, MYSQL, ORACLE, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
+        clickhouse_legacy_refusal, clickhouse_version_expr, key,
+    };
+}
 pub mod engine {
     pub use crate::engine::SourceType;
     pub use crate::{enum_with_all, enum_with_variant_names};
 }
 pub mod error {
     pub use crate::error::{
-        Code, CodedError, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
+        Code, CodedError, ConnectHints, DataIntegrityError, ErrorKind, ExitClass, JobWaitTimeout,
         ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
@@ -123,11 +129,6 @@ pub mod gcp_auth {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
-pub mod host_env {
-    pub use super::super::host_env::var;
-    #[cfg(any(test, feature = "testkit"))]
-    pub use super::super::host_env::{remove, set};
-}
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
     pub use crate::object_name::unique_name;
@@ -169,8 +170,9 @@ pub mod sql {
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, cap_floors, date_format, date_literal,
-            quote_for_source, timestamp_literal,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
+            date_format, date_literal, orders_uuid_as_text, quote_for_source, sampler_estimate_sql,
+            spelled_dialect, timestamp_literal,
         };
     }
 }
@@ -211,14 +213,14 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        ColumnOverrides, CursorState, Delivery, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE,
-        NanosSource, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
-        TypeMapping, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes, is_time_of_day,
-        is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration, mysql_datetime_text,
-        oracle_fields_text, oracle_timestamp_text, overrides_for_table, overrides_for_unit,
-        parse_column_overrides, parse_type_str, plan_columns, refuse_cursor_case_miss,
-        refuse_override_case_miss, resolve_column, rivet_type_to_arrow, text_remedy,
-        time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        CdcText, ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM,
+        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
+        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
+        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
+        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
+        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
@@ -247,8 +249,9 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            CdcLeg, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, declares_text, is_never_json_mapping,
-            override_is_read, refuse_cdc_text_declaration, resolve_column, server_text_declared,
+            CdcLeg, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, declares_text,
+            first_declared_text, is_bit_native, is_never_json_mapping, is_opaque_text_native,
+            is_xml_native, kind_of, override_is_read, refuse_cdc_text_declaration, resolve_column,
             text_remedy,
         };
     }

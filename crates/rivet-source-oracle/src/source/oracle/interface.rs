@@ -3,14 +3,19 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, with_setup_hint,
 };
-use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+use crate::source::engine_interface::{
+    CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
+};
+use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The Oracle engine, as the shared source code asks it.
 pub struct OracleEngine;
@@ -18,6 +23,14 @@ pub struct OracleEngine;
 impl EngineInterface for OracleEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Oracle
+    }
+
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &OracleEngine
+    }
+
+    fn init(&self) -> crate::source::init::InitEngine {
+        super::init::answers()
     }
 
     fn connect(
@@ -69,38 +82,30 @@ impl EngineInterface for OracleEngine {
         )
     }
 
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &super::cdc::CELL_RULES
+    }
+
     fn open_change_stream(
         &self,
         url: &str,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Oracle {
-                configured_tables,
-                resolved_grants,
-            } => {
-                if let Some(p) = cfg.checkpoint.as_deref() {
-                    Position::load(p)?;
-                }
-                Ok(Box::new(
-                    super::cdc::OracleChangeStream::open(
-                        url,
-                        cfg.tls.as_ref(),
-                        cfg.checkpoint.as_deref(),
-                        configured_tables,
-                        resolved_grants.clone(),
-                    )
-                    .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
-                ))
-            }
-            other @ (CdcEngineOpts::Mysql { .. }
-            | CdcEngineOpts::Postgres { .. }
-            | CdcEngineOpts::Mssql { .. }
-            | CdcEngineOpts::Mongo { .. }) => {
-                Err(opts_of_another_engine(SourceType::Oracle, other))
-            }
+        let opts = &cfg.opts;
+        if let Some(p) = cfg.checkpoint.as_deref() {
+            Position::load(p)?;
         }
+        Ok(Box::new(
+            super::cdc::OracleChangeStream::open(
+                url,
+                cfg.tls.as_ref(),
+                cfg.checkpoint.as_deref(),
+                &opts.configured_tables,
+                opts.resolved_grants.clone(),
+            )
+            .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,
@@ -109,5 +114,129 @@ impl EngineInterface for OracleEngine {
         _collection: &str,
     ) -> Result<()> {
         Ok(())
+    }
+
+    fn cdc_baseline_reads(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _export: &str,
+        _tables: &[String],
+        _capture_instance: Option<&str>,
+    ) -> Result<HashMap<String, String>> {
+        Ok(HashMap::new())
+    }
+
+    fn cdc_slot_exists(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Ok(())
+    }
+
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        Vec::new()
+    }
+    fn recorded_cdc_key_types(
+        &self,
+        _checkpoint: Option<&Path>,
+        _keyed: &[String],
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(Box::new(NoKeyTypes))
+    }
+
+    fn collection_incarnation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _collection: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn split_key_ranges(
+        &self,
+        _url: &str,
+        _source: &SourceConfig,
+        _collection: &str,
+        _incarnation: Option<&str>,
+        _parallel: usize,
+    ) -> Result<Vec<Box<dyn KeyRange>>> {
+        Err(no_key_ranges(SourceType::Oracle))
+    }
+
+    fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
+        super::preflight::open(source)
+    }
+
+    fn refuse_uncapturable_cdc_tables(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<()> {
+        if tables.is_empty() {
+            return Ok(());
+        }
+        super::cdc::refuse_uncapturable_tables(url, tls, tables)
+    }
+
+    fn readable_columns(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+    ) -> Result<HashMap<String, ReadableColumns>> {
+        let mut src = super::OracleSource::connect_with_tls(url, tls)?;
+        crate::source::column_grants::readable_through_source(&mut src, tables)
+    }
+
+    fn capture_instance_relation(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _capture_instance: &str,
+    ) -> Option<Result<Option<String>>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod capture_vetting_tests {
+    use super::*;
+
+    /// No captured table reads no catalog; one captured table connects.
+    #[test]
+    fn the_catalog_is_read_only_when_a_table_is_captured() {
+        let vet = |tables: &[String]| {
+            OracleEngine.refuse_uncapturable_cdc_tables("oracle://u:p@127.0.0.1:1/XE", None, tables)
+        };
+        vet(&[]).expect("no captured table reads no catalog");
+        let err = vet(&["orders".to_string()]).expect_err("a captured table connects");
+        assert!(
+            format!("{err:#}").to_lowercase().contains("oracle"),
+            "{err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod load_probe_tests {
+    use super::*;
+
+    /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
+    #[test]
+    fn the_load_probe_answers_of_this_engine() {
+        assert!(
+            OracleEngine
+                .readable_columns("oracle://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .is_err()
+        );
+        assert!(
+            OracleEngine
+                .capture_instance_relation("oracle://u:p@127.0.0.1:1/app", None, "ci")
+                .is_none()
+        );
     }
 }

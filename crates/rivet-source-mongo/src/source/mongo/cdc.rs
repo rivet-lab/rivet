@@ -164,7 +164,7 @@ fn classify_op(op: &OperationType) -> OpClass {
 
 /// The `_data` keystring of a resume token, whose lexical order is oplog order.
 fn token_data(v: &serde_json::Value) -> Option<String> {
-    crate::source::cdc::order::MONGO.text(v, "_data")
+    rivet_core::facade::change_order::MONGO.text(v, "_data")
 }
 
 /// `token_data` is the resume token's identity — the string every bound and resume decision compares.
@@ -576,7 +576,7 @@ fn warn_unfound_collections(configured_tables: &[String], present: &[String], db
 }
 
 /// What a MongoDB CDC run actually delivers.
-pub struct MongoCdcCapability {
+pub(crate) struct MongoCdcCapability {
     pub server_version: String,
     pub major: u32,
     pub is_replica_set: bool,
@@ -611,7 +611,7 @@ impl MongoCdcCapability {
     }
 
     /// One-line fidelity declaration for the log / `doctor`.
-    pub fn tier(&self) -> &'static str {
+    pub(crate) fn tier(&self) -> &'static str {
         if self.major >= 6 {
             seeded!(
                 "mongo-cdc-tier-claims-a-refusal",
@@ -668,7 +668,7 @@ fn probe_capability_on(session: &MongoSession) -> MongoCdcCapability {
 }
 
 /// Connect + probe (for `rivet doctor` — a fresh connection).
-pub fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<MongoCdcCapability> {
+pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<MongoCdcCapability> {
     let session = MongoSession::connect(url, tls)?;
     Ok(probe_capability_on(&session))
 }

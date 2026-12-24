@@ -872,12 +872,14 @@ fn stand_dataset_and_bucket() -> (String, String) {
         "/../../dev/stand/registry.yaml"
     )))
     .expect("registry");
-    let dataset = std::env::var("RIVET_BQ_TEST_DATASET").unwrap_or_else(|_| {
-        r["bigquery"]["e2e"]
-            .as_str()
-            .expect("bigquery.e2e")
-            .to_string()
-    });
+    let dataset = crate::host_env::EnvVar::BqTestDataset
+        .var()
+        .unwrap_or_else(|_| {
+            r["bigquery"]["e2e"]
+                .as_str()
+                .expect("bigquery.e2e")
+                .to_string()
+        });
     (
         dataset,
         r["gcs"]["bucket"].as_str().expect("gcs.bucket").to_string(),
@@ -903,7 +905,7 @@ fn export_fixture(loader: &BigQueryLoader, bucket: &str, name: &str, select: &st
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_load_round_trips() {
-    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
@@ -941,11 +943,12 @@ fn bigquery_live_load_round_trips() {
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
 fn bigquery_rest_transport_live_round_trips_a_query_job() {
-    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
-    let region = std::env::var("BIGQUERY_TEST_LOCATION")
+    let region = crate::host_env::EnvVar::BigqueryTestLocation
+        .var()
         .unwrap_or_else(|_| "US".to_string())
         .to_lowercase();
 
@@ -1027,7 +1030,7 @@ fn bigquery_rest_transport_live_round_trips_a_query_job() {
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_cdc_view_dedups_at_least_once() {
-    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
@@ -1071,7 +1074,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             cleanup: None,
             ownership: crate::load::Ownership::Own,
         },
-        crate::load::cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .expect("first CDC append + view build should succeed");
@@ -1086,7 +1089,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             cleanup: None,
             ownership: crate::load::Ownership::Own,
         },
-        crate::load::cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .expect("second CDC append (at-least-once) should succeed");
@@ -1118,7 +1121,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT"]
 fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
-    let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();

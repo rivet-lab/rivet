@@ -135,7 +135,7 @@ const NO_BUFFER: &str = "no_buffer";
 /// What decides the WINNER in this table's compaction.
 pub fn compact_order_of(
     plan: &load::plan::LoadPlan,
-    engine: Option<load::cdc::SourceEngine>,
+    engine: Option<crate::config::SourceType>,
 ) -> Result<load::cdc::CompactOrder> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match plan.mode {
@@ -331,10 +331,6 @@ pub fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u
 }
 
 /// Several tables' compaction failed: one line naming each, carrying the code of the most stop-worthy one.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a multi-failure summary with no representative Code"
-)]
 pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
     let message = format!(
         "{n} of {attempted} compacted table(s) failed: {}",
@@ -348,7 +344,14 @@ pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) ->
         .and_then(|i| crate::error::code_of(&failures[i]));
     match code {
         Some(code) => crate::error::coded(code, message),
-        None => anyhow::Error::msg(message),
+        None => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a multi-failure summary with no representative Code"
+            )]
+            let uncoded = anyhow::Error::msg(message);
+            uncoded
+        }
     }
 }
 

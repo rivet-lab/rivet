@@ -236,7 +236,7 @@ pub(super) fn mysql_schema_and_arrow_types(
     for col in columns {
         let native = mysql_native_type_name(col);
         let rivet = crate::types::resolve_column(
-            crate::config::SourceType::Mysql,
+            &super::MysqlEngine,
             column_overrides,
             col.name_str().as_ref(),
             &native,
@@ -303,20 +303,6 @@ fn datetime_of(
 ) -> Option<chrono::NaiveDateTime> {
     date_of(y, mo, d)
         .and_then(|d| d.and_hms_micro_opt(u32::from(h), u32::from(mi), u32::from(s), us))
-}
-
-/// The per-column counts of zero or partial date cells written as NULL, as `col=n` joined by commas.
-pub fn zero_date_counts(cells: &[(String, u64)]) -> String {
-    cells
-        .iter()
-        .map(|(c, n)| format!("{c}={n}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The warning for `n` zero or partial date cells of `column` written as NULL.
-pub fn zero_date_warning(column: &str, n: u64) -> String {
-    format!("column `{column}`: {n} MySQL zero or partial date value(s) written as NULL")
 }
 
 /// Per date or timestamp column, the cells of `rows` that hold a zero or partial date and so become NULL.
@@ -1761,12 +1747,11 @@ mod roast_mysql_bit_decode_tests {
     use mysql::prelude::Queryable;
     use mysql::{Conn, OptsBuilder, Value};
 
-    use super::{
-        mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed, zero_date_warning,
-    };
+    use super::{mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed};
     use crate::mysql::fake_server::{
         column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
     };
+    use crate::source::mysql_wire::zero_date_warning;
     use crate::types::ColumnOverrides;
 
     fn bit16_column_definition() -> Vec<u8> {

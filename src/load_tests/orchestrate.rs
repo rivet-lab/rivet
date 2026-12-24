@@ -376,7 +376,7 @@ mod load_ledger_tests {
     /// The same rule on a shared Postgres ledger, where the `refused` row outlives the process and the next cycle is another process.
     #[test]
     fn pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again() {
-        let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -1649,7 +1649,7 @@ mod load_ledger_tests {
                                 cleanup: None,
                                 ownership: inputs.ownership,
                             },
-                            load::cdc::SourceEngine::MySql,
+                            crate::config::SourceType::Mysql,
                             false,
                         )?
                         .rows_appended

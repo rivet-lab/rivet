@@ -21,7 +21,11 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod doctor;
+mod engine_types;
+mod init;
 mod interface;
+mod preflight;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
 
@@ -211,7 +215,7 @@ impl MongoSession {
 }
 
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.
-pub struct MongoSource {
+pub(crate) struct MongoSource {
     session: MongoSession,
     /// Render the `document` column as canonical (type-tagged) extended JSON.
     canonical_json: bool,
@@ -231,7 +235,11 @@ pub struct MongoSource {
 
 impl MongoSource {
     /// Connect, resolving the optional `source.mongo:` read options (absent ⇒ relaxed JSON, server read concern, cursor kept alive).
-    pub fn connect(url: &str, tls: Option<&TlsConfig>, cfg: Option<&MongoConfig>) -> Result<Self> {
+    pub(crate) fn connect(
+        url: &str,
+        tls: Option<&TlsConfig>,
+        cfg: Option<&MongoConfig>,
+    ) -> Result<Self> {
         let session = MongoSession::connect(url, tls)?;
         let (canonical_json, snapshot, no_cursor_timeout) = match cfg {
             None => (false, false, true),
@@ -254,11 +262,7 @@ impl MongoSource {
     }
 
     /// Refuse `collection` when it is gone or listed under another UUID than this source first saw.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the seeded uncoded collection refusal"
-    )]
-    pub fn confirm_collection(&mut self, collection: &str) -> Result<()> {
+    pub(crate) fn confirm_collection(&mut self, collection: &str) -> Result<()> {
         let listed = list_collection_uuids(&self.session, collection)?;
         let refusal = refuse_a_missing_collection(
             self.session.db(),
@@ -271,7 +275,15 @@ impl MongoSource {
             ),
         );
         let refusal = if seeded!("collection-refusal-uncoded-on-run", true, false) {
-            refusal.map_err(|e| anyhow::Error::msg(e.to_string()))
+            refusal.map_err(|e| {
+                let text = e.to_string();
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the seeded uncoded collection refusal"
+                )]
+                let uncoded = anyhow::Error::msg(text);
+                uncoded
+            })
         } else {
             refusal
         };
@@ -294,7 +306,7 @@ impl MongoSource {
     }
 
     /// Read `collection` only as the incarnation (UUID in hex) a stored cursor was written against.
-    pub fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
+    pub(crate) fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
         if let Some(uuid) = bytes_of_hex(incarnation) {
             self.started_as
                 .entry(collection.to_string())
@@ -303,18 +315,21 @@ impl MongoSource {
     }
 
     /// The UUIDs this source has pinned, by collection.
-    pub fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
+    pub(crate) fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
         self.started_as.clone()
     }
 
     /// Read under the UUIDs another source pinned, so a worker never pins a collection created after its run began.
-    pub fn with_pinned(mut self, pinned: std::collections::HashMap<String, Vec<u8>>) -> Self {
+    pub(crate) fn with_pinned(
+        mut self,
+        pinned: std::collections::HashMap<String, Vec<u8>>,
+    ) -> Self {
         self.started_as = pinned;
         self
     }
 
     /// Bind this reader to one disjoint `_id` slice `[lo, hi)` (a parallel worker).
-    pub fn with_id_range(mut self, lo: Bson, hi: Bson) -> Self {
+    pub(crate) fn with_id_range(mut self, lo: Bson, hi: Bson) -> Self {
         self.id_range = Some((lo, hi));
         self
     }
@@ -371,7 +386,7 @@ impl MongoSource {
     }
 
     /// Split the collection's `_id` space into `n` disjoint, size-balanced ranges `[lo, hi)` whose union tiles the whole BSON key space (so the union read is the complete collection, no overlap).
-    pub fn sample_id_ranges(&self, collection: &str, n: usize) -> Result<Vec<(Bson, Bson)>> {
+    pub(crate) fn sample_id_ranges(&self, collection: &str, n: usize) -> Result<Vec<(Bson, Bson)>> {
         self.ensure_uniform_id_type(collection)?;
         let n = n.max(1);
         let full_range = || vec![(Bson::MinKey, Bson::MaxKey)];
@@ -426,7 +441,7 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
     .into_iter()
     .map(|(name, native, nullable, detected)| {
         let t = crate::types::override_table::resolve_column(
-            crate::config::SourceType::Mongo,
+            &MongoEngine,
             overrides,
             name,
             native,
@@ -690,8 +705,8 @@ impl Source for MongoSource {
         None
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Mongo)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &MongoEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

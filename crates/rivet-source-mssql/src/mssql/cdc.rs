@@ -20,6 +20,16 @@ use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Positio
 use crate::source::require_tls_or_loopback;
 use crate::types::hex_bytes;
 
+/// How a SQL Server poll batch buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "mssql",
+        subject: "one poll batch (one or more transactions)",
+        unit: "poll batch",
+        label: "mssql-batch",
+        repeats: "",
+    };
+
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
 fn row_image_sql(capture_instance: &str, readable: Option<usize>) -> String {
     let all = match readable {
@@ -253,7 +263,7 @@ CDC change-table retention (the cleanup job removed it). Resuming would silently
 
 /// Connection parameters for a SQL Server CDC poll stream.
 #[derive(Debug)]
-pub struct Resume {
+pub(crate) struct Resume {
     /// Hex LSN to read after, or `None` for "from the change table's min".
     pub from_lsn: Option<String>,
     /// The database identity the checkpoint recorded, when it recorded one.
@@ -346,7 +356,7 @@ fn with_identity(
 }
 
 /// Read a resume position out of a checkpoint that has already PARSED.
-pub fn resume_from_checkpoint(
+pub(crate) fn resume_from_checkpoint(
     pos: Option<&crate::source::cdc::Position>,
     path: &str,
 ) -> Result<Resume> {
@@ -390,6 +400,61 @@ pub(crate) struct MssqlCdcConfig {
     pub from_lsn: Option<String>,
     /// The identity the checkpoint recorded; checked against the server at open.
     pub checkpoint_identity: Option<DbIdentity>,
+}
+
+/// The relation every table of `export` reads at its baseline: the source object of `capture_instance`, refused when it names another table.
+pub(crate) fn capture_instance_reads(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    export: &str,
+    tables: &[String],
+    ci: &str,
+) -> Result<std::collections::HashMap<String, String>> {
+    let Some((schema, table)) = source_object_of_capture_instance(url, ci, tls)? else {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "sqlserver cdc: export '{}' names capture instance '{ci}', which \
+             `cdc.change_tables` does not know. Enable CDC on the table \
+             (`sys.sp_cdc_enable_table`) or fix the name — continuing would \
+             snapshot whatever `{}` resolves to in the connection's default \
+             schema and record that as this table's baseline.",
+            export,
+            tables.first().map(String::as_str).unwrap_or("the table"),
+        );
+    };
+    for t in tables {
+        if crate::source::cdc::sink::table_matches(
+            crate::config::SourceType::Mssql,
+            t,
+            &schema,
+            &table,
+        ) {
+            continue;
+        }
+        return Err(capture_instance_mismatch(export, t, ci, &schema, &table));
+    }
+    let read = format!("{schema}.{table}");
+    Ok(tables.iter().map(|t| (t.clone(), read.clone())).collect())
+}
+
+/// The refusal of a `table:` that names another relation than its capture instance emits.
+fn capture_instance_mismatch(
+    export: &str,
+    t: &str,
+    ci: &str,
+    schema: &str,
+    table: &str,
+) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH,
+        format!(
+            "sqlserver cdc: export '{export}' configures `table: {t}` while capture \
+             instance '{ci}' emits changes for `{schema}.{table}` — the two \
+             name different relations, so the snapshot would back up one and \
+             the drain capture the other. Set `table:` to `{schema}.{table}`, \
+             or point `capture_instance:` at the table you meant."
+        ),
+    )
 }
 
 /// Polls a CDC change table and yields canonical changes.
@@ -743,10 +808,8 @@ impl MssqlChangeStream {
                 })?
         };
         let mut max_lsn: Option<String> = None;
-        let mut batch = crate::source::cdc::tx_buffer::TxBuffer::new(
-            crate::config::SourceType::Mssql,
-            self.spill_dir.clone(),
-        );
+        let mut batch =
+            crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         for r in &rows {
             let mut op_code = 0i32;
             let mut lsn = String::new();
@@ -1171,6 +1234,17 @@ fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_table_contradicting_its_capture_instance_is_refused_by_code() {
+        let err =
+            super::capture_instance_mismatch("orders", "dbo.orders", "dbo_sales", "dbo", "sales");
+        crate::error::assert_coded(&err, "RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH", 1);
+        assert!(
+            format!("{err}").contains("Set `table:` to `dbo.sales`"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn only_a_drained_resumed_cursor_below_the_bound_yields_a_frontier() {
         use super::drained_frontier as f;
         assert_eq!(f(true, Some("00FF"), Some("0010")), Some("00ff".into()));
@@ -1199,6 +1273,22 @@ mod tests {
         assert!(
             anchor > older_event,
             "BigQuery/Snowflake order __pos.lsn as a string: {anchor} vs {older_event}"
+        );
+    }
+
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "mssql",
+                "one poll batch (one or more transactions)",
+                "poll batch",
+                "mssql-batch",
+                "",
+            ]
         );
     }
 
@@ -1933,11 +2023,7 @@ mod engine_interface_tests {
             checkpoint: None,
             drain: DrainMode::BoundedAtOpen,
             tls: None,
-            engine: CdcEngineOpts::Mssql {
-                capture_instance: None,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
+            opts: CdcOpts::of(crate::config::SourceType::Mssql, Vec::new()),
         };
         let err = match create_change_stream(&MssqlEngine, &cfg, PeekBound::Unbounded) {
             Ok(_) => panic!("no capture instance must error"),

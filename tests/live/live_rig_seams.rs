@@ -50,7 +50,7 @@ fn doctor_and_the_run_it_predicts_agree_on_a_fresh_mysql_stream() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_and_the_run_it_predicts_agree_on_a_fresh_sql_server_stream() {
-    let _mssql_cdc = needs::<MssqlCdc>();
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql_with("seam_doc_ms", "id INT PRIMARY KEY, v INT", |r, _| r);
     s.rig.run_ok();
     s.insert(1);

@@ -3,7 +3,11 @@
 mod arrow_convert;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod doctor;
+mod engine_types;
+mod init;
 mod interface;
+mod preflight;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -647,8 +651,8 @@ impl super::Source for PostgresSource {
         Ok(())
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Postgres)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &PostgresEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

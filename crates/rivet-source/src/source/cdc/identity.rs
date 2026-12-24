@@ -1,5 +1,6 @@
 //! Resolved capture identity — ONE answer to "which relation does this `table:` string mean", instead of six.
 
+use crate::config::capability::{TableNames, table_names};
 use crate::error::Result;
 
 /// One relation the catalog reports for a configured name.
@@ -129,8 +130,9 @@ pub fn table_matches(
     schema: &str,
     table: &str,
 ) -> bool {
-    if engine == crate::config::SourceType::Mongo {
-        return cfg == table;
+    match table_names(engine) {
+        TableNames::Literal => return cfg == table,
+        TableNames::Qualified => {}
     }
     if seeded!(
         "qualified-table-matches-a-literal-dotted-name",

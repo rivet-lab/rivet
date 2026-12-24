@@ -7,15 +7,22 @@
 
 /// An uncoded error built from `args` the way `anyhow!` builds it, the one home behind `test_anyhow!`.
 #[cfg(any(test, feature = "testkit"))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a unit test builds an uncoded error"
-)]
 pub fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
-    match args.as_str() {
-        Some(message) => anyhow::Error::msg(message),
-        None => anyhow::Error::msg(std::fmt::format(args)),
+    if let Some(message) = args.as_str() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a unit test builds an uncoded error"
+        )]
+        let uncoded = anyhow::Error::msg(message);
+        return uncoded;
     }
+    let text = std::fmt::format(args);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a unit test builds an uncoded error"
+    )]
+    let uncoded = anyhow::Error::msg(text);
+    uncoded
 }
 
 /// An uncoded error, as `anyhow!` builds it from a format string.
@@ -50,7 +57,7 @@ macro_rules! test_ensure {
 pub(crate) mod retry;
 mod source_verdict;
 
-pub use source_verdict::{categorize_source_error, source_error_hint};
+pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint};
 
 /// Machine-actionable exit-code taxonomy.
 ///

@@ -1,6 +1,6 @@
 //! Parallel-keyset coverage through the canonical Rig, on EVERY SQL keyset engine
-//! (feat/parallel-keyset). One assertion helper × {PostgreSQL, MySQL, SQL Server}
-//! × the parity/fan-out scenario. Replaces the single-engine, hand-rolled
+//! (feat/parallel-keyset). One assertion helper or shared body per scenario,
+//! one cell per engine. Replaces the single-engine, hand-rolled
 //! `write_config`/`run_rivet_export` parallel tests with the rig seam so the
 //! chunking / resilience matrices can cite a real per-engine cell.
 //!
@@ -154,105 +154,12 @@ fn parallel_keyset_two_full_runs_into_same_prefix_no_clobber_postgres() {
 
 // ── Per-range crash-recovery (iteration 2) across every engine ───────────────
 
-/// Crash after ONE range commits (durable in file_log + keyset_range `done=1`),
-/// resume, and assert the DESTINATION manifest declares ALL `n` rows — the done
-/// range's parts are REHYDRATED, not orphaned. Manifest-driven (not a parquet
-/// re-read): the committed parquet survives regardless, so a manifest-orphaned
-/// part is invisible to a data re-read. `parallel: 4` + `chunk_checkpoint: true`.
-fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
-    // Run 1: HARD-EXIT after range 0's atomic commit (a worker panic would defer to
-    // the scope join, by which point every worker has finished).
-    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
-    assert!(
-        !crash.status.success(),
-        "the injected hard-exit must make run 1 fail"
-    );
-    // Run 2: resume — skips the done range (rehydrates it), re-runs the rest.
-    rig.run_ok();
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(rig.out_dir().join("manifest.json")).unwrap())
-            .expect("destination manifest.json");
-    assert_eq!(
-        manifest["row_count"].as_i64(),
-        Some(i64::try_from(n).unwrap()),
-        "resumed manifest must declare every row (done range not orphaned); got {}",
-        manifest["row_count"]
-    );
-    let (count, keys, _) = id_set_and_fanout(&rig.out_dir());
-    assert_eq!(
-        count, n,
-        "the parquet union must hold every row once (no dup)"
-    );
-    assert_eq!(
-        keys,
-        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>()
-    );
-}
-
 fn crash_rig(rig: Rig) -> Rig {
     rig.mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("parallel: 4")
         .export_line("chunk_checkpoint: true")
         .export_line("chunk_size: 200")
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_crash_recovery_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = unique_name("pk_crash_pg");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {table};
-         CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-         INSERT INTO {table} SELECT g, g FROM generate_series(1, 2000) g;"
-    ))
-    .unwrap();
-    assert_parallel_crash_recovery(crash_rig(Rig::pg_batch(&format!("public.{table}"))), 2000);
-    let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_crash_recovery_mysql() {
-    let _mysql = needs::<Mysql>();
-    use mysql::prelude::Queryable;
-    let table = unique_name("pk_crash_my");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id, payload) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 2000) \
-         SELECT n, n FROM seq"
-    ))
-    .unwrap();
-    assert_parallel_crash_recovery(crash_rig(Rig::mysql_batch(&table)), 2000);
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_crash_recovery_mssql() {
-    let _mssql = needs::<Mssql>();
-    let table = unique_name("pk_crash_ms");
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
-    mssql_exec(&format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ));
-    mssql_exec(&format!(
-        "WITH nums AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM nums WHERE n < 2000) \
-         INSERT INTO {table} (id, payload) SELECT n, n FROM nums OPTION (MAXRECURSION 0)"
-    ));
-    assert_parallel_crash_recovery(crash_rig(Rig::mssql_batch(&table)), 2000);
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
 }
 
 // ── Incremental-by-key (iteration 3) across every engine ─────────────────────
@@ -560,13 +467,9 @@ fn parallel_keyset_crash_after_later_range_postgres() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
-    let _mysql = needs::<Mysql>();
+    let mysql = needs::<Alone<Mysql>>();
     use mysql::prelude::Queryable;
     let table = unique_name("pk_nbs");
-    // :3306 GLOBAL flip — mutually exclude with every other shared-batch-server
-    // GLOBAL mutator (binlog-compression, governor tmp-storage) and the timing
-    // canaries under the SAME lock (r5 bughunt: a per-name lock excluded none).
-    let _serial = quiet_window_guard();
     let mut c = mysql_connect();
     c.query_drop(format!(
         "CREATE TABLE {table} (k VARCHAR(40) PRIMARY KEY, payload INT NOT NULL)"
@@ -574,7 +477,7 @@ fn parallel_keyset_incremental_survives_no_backslash_escapes_mysql() {
     .unwrap();
     let _g = MysqlTable::adopt(table.clone());
     let mode = format!("{},NO_BACKSLASH_ESCAPES", MysqlGlobal::current("sql_mode"));
-    let _mode = MysqlGlobal::set("sql_mode", &mode);
+    let _mode = MysqlGlobal::set(&mysql, "sql_mode", &mode);
     assert!(
         MysqlGlobal::current("sql_mode").contains("NO_BACKSLASH_ESCAPES"),
         "the flip landed"
@@ -669,7 +572,7 @@ fn parallel_keyset_works_with_a_select_only_source_user_postgres() {
 
 /// THE SEAM the retry guard reads. `decide_export_retry` bails with
 /// `BailDuplicateGuard` only when `summary.files_committed > 0`
-/// (`src/pipeline/single.rs`), and `record_part` is the sole production site
+/// (`crates/rivet-pipeline/src/pipeline/single.rs`), and `record_part` is the sole production site
 /// that raises it. Parallel keyset used to `bail!` on a worker error ABOVE that
 /// drain, so the guard read ZERO while ranges were already durable — a TRANSIENT
 /// worker failure then retried the whole export over parts on disk.
@@ -2520,6 +2423,47 @@ fn parallel_keyset_fans_out_and_reads_every_key(kind: SourceType) {
     );
 }
 
+/// A hard exit after range 0 commits (a worker panic would wait for the other ranges), then a re-run: it adopts the finished range, the manifest declares every row and none is delivered twice.
+fn parallel_keyset_rerun_after_a_range_committed(kind: SourceType) {
+    let e = sql(kind);
+    let _duckdb = e.alive_with::<DuckDb>();
+    let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
+    let (table, _guard) = e.create("pk_crash", &columns);
+    e.insert_rows(&table, "id, payload", 1..=2000, |i| format!("({i}, {i})"));
+    e.refresh_row_estimate(&table);
+    let lines = [
+        "chunk_by_key: id",
+        "parallel: 4",
+        "chunk_checkpoint: true",
+        "chunk_size: 200",
+    ];
+    let rig = e.staged(e.rig(&table), "chunked", &lines);
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0");
+    assert!(
+        !crash.status.success(),
+        "the injected hard exit must fail run 1"
+    );
+    rig.run_ok();
+    let out = rig.out_dir();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap())
+            .expect("destination manifest.json");
+    assert_eq!(
+        manifest["row_count"].as_i64(),
+        Some(2000),
+        "the manifest of the re-run must declare the finished range too"
+    );
+    assert_eq!(
+        duckdb_total_parquet_rows(&out),
+        2000,
+        "the parts together must hold every row once"
+    );
+    assert_eq!(
+        duckdb_dir_parquet_id_set(&out),
+        (1..=2000).collect::<BTreeSet<i64>>()
+    );
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -2549,6 +2493,35 @@ fn keyset_parallel_fanout_mssql() {
 fn keyset_parallel_fanout_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     parallel_keyset_fans_out_and_reads_every_key(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_crash_recovery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_keyset_rerun_after_a_range_committed(SourceType::Oracle)
 }
 
 // @generated end

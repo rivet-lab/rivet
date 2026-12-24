@@ -1,6 +1,7 @@
 //! Config-driven load planning — derive a BigQuery load (native schema, table, partition, source URIs) from a rivet export config, so a client never hand-types column types.
 
 use super::target::Targets;
+use crate::config::capability::EngineCapabilities as _;
 use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
 
@@ -426,17 +427,19 @@ pub fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
 }
 
 /// The config's top-level `load:` block, or `RIVET_LOAD_BLOCK_MISSING` (exit 1) when it has none.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the seeded uncoded missing load block"
-)]
 fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
     match cfg.load.clone() {
         Some(load) => Ok(load),
-        None if seeded!("load-block-missing-uncoded", true, false) => Err(anyhow::Error::msg(
-            "config has no top-level `load:` block — add `load: { target, ... }` to load into a \
-             warehouse",
-        )),
+        None if seeded!("load-block-missing-uncoded", true, false) => {
+            let text = "config has no top-level `load:` block — add `load: { target, ... }` to \
+                        load into a warehouse";
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the seeded uncoded missing load block"
+            )]
+            let uncoded = anyhow::Error::msg(text);
+            Err(uncoded)
+        }
         None => crate::rivet_bail!(
             crate::error::codes::LOAD_BLOCK_MISSING,
             "config has no top-level `load:` block — add `load: {{ target, ... }}` to load into a \
@@ -652,8 +655,7 @@ pub fn build_plans_keyed(
 
         let source_table = unit.as_deref().or(export.table.as_deref());
         let fold = fold_lookalike_columns(&export.name, load, &mut specs, |file, latin| {
-            source_rename_action(cfg.source.source_type, source_table, file, latin)
-                + &config_keys_note(export, file)
+            rename_note(cfg.source.source_type, export, source_table, (file, latin))
         });
         let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
         let (renames, rename_warnings) = fold.unwrap_or_default();
@@ -859,45 +861,15 @@ fn config_keys_note(export: &crate::config::ExportConfig, file: &str) -> String 
     )
 }
 
-/// The statement that renames `file` to `latin` on the source, or the alias for a query export.
-pub fn source_rename_action(
+/// The rename to run on the source, then the config keys that name the column and must follow it.
+fn rename_note(
     source: crate::config::SourceType,
+    export: &crate::config::ExportConfig,
     table: Option<&str>,
-    file: &str,
-    latin: &str,
+    (file, latin): (&str, &str),
 ) -> String {
-    use crate::config::SourceType;
-    let quote = |id: &str| match source {
-        SourceType::Mysql => format!("`{id}`"),
-        SourceType::Mssql => format!("[{id}]"),
-        SourceType::Postgres | SourceType::Oracle | SourceType::Mongo => format!("\"{id}\""),
-    };
-    let Some(table) = table else {
-        return format!("alias it in the export's query: {} AS {latin}", quote(file));
-    };
-    let qualified = table.split('.').map(quote).collect::<Vec<_>>().join(".");
-    match source {
-        SourceType::Postgres | SourceType::Oracle => format!(
-            "ALTER TABLE {qualified} RENAME COLUMN {} TO {};",
-            quote(file),
-            quote(latin)
-        ),
-        SourceType::Mysql => format!(
-            "ALTER TABLE {qualified} RENAME COLUMN {f} TO {l}; (MySQL 8.0.3+; on 5.7: ALTER \
-             TABLE {qualified} CHANGE {f} {l} <its full column definition>;)",
-            f = quote(file),
-            l = quote(latin)
-        ),
-        SourceType::Mssql => format!(
-            "EXEC sp_rename N'{table}.{file}', N'{latin}', N'COLUMN'; (on a table enabled for \
-             change data capture: let `rivet run` drain the stream first — disabling the \
-             capture instance drops its change table — then rename and re-enable. {})",
-            crate::source::cdc::checkpoint_identity::RECOVER
-        ),
-        SourceType::Mongo => {
-            format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
-        }
-    }
+    let recovery = crate::source::cdc::checkpoint_identity::RECOVER;
+    source.rename_column_remedy(table, file, latin, recovery) + &config_keys_note(export, file)
 }
 
 /// Drops renamed columns from an automatic clustering, returning the ones dropped.
@@ -1287,10 +1259,10 @@ pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> 
     Ok(())
 }
 
-/// Resolve the config's source engine into the CDC [`SourceEngine`] the dedup view's `__pos` parse is keyed on.
-pub(crate) fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
+/// Resolve the config's source engine into the engine whose change log the load reads.
+pub(crate) fn source_engine(config_path: &str) -> Result<crate::config::SourceType> {
     let yaml = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
-    cfg.source.source_type.try_into()
+    crate::load::cdc::loadable_engine(cfg.source.source_type)
 }

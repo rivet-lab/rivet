@@ -140,10 +140,6 @@ const MATRICES: &[(&str, usize)] = &[
     // `azure_parquet_total_rows` the multipart test uses rather than a second
     // per-backend definition of delivered.
     ("docs/destination-matrix.yaml", 0),
-    // Raised 0 -> 2 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
-    // Lowered 2 -> 1 (2026-09-26): Oracle time_window proven live.
-    // Lowered 1 -> 0 (2026-10-08): settle on Oracle through SqlEngine::Oracle.
-    ("docs/behaviour-matrix.yaml", 0),
     // Raised 0 -> 1 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 1 -> 0 (2026-10-08): the Oracle collection column is refused, na.
     ("docs/type-fidelity-matrix.yaml", 0),
@@ -187,12 +183,7 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 0 -> 2 (2026-11-06): the MySQL and SQL Server cells of ca_file_is_the_only_trust_anchor, open defect #789, closed by a driver patch.
     // Lowered 2 -> 0 (2026-11-06): both cells now run, the MySQL and SQL Server drivers are patched to a sole anchor.
     ("docs/fail-loud-matrix.yaml", 0),
-    // Load-mode write contracts — keyed on the 3 LoadMode variants (full /
-    // incremental / cdc), not source engines. Codifies the 4 data bugs found in
-    // the load layer (incremental+cleanup loss, full duplicate snapshots, full
-    // ledger-skip defeating self-heal, failed-load ledger loss). 0 gaps: the last
-    // one (no committed live incremental cell) is filled by incremental_dedup_mysql
-    // — a live run_incremental harness cell (no-loss + cursor dedup + staging wiped).
+    // Generated from the scenario registry; columns are the load modes.
     ("docs/load-mode-matrix.yaml", 0),
     // Fuzz coverage — the untrusted-input PARSE surface Rivet owns, per engine.
     // `test:` cells name a cargo-fuzz target (`rivet::fuzz` entry fn in src/fuzz.rs,
@@ -302,7 +293,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 17 -> 26 (2026-10-07): three open-defect rows (P-18, P-22, an edited query filter) are
     // pinned on PostgreSQL only; their MySQL, SQL Server and Oracle cells are gaps.
     // Lowered 26 -> 0 (2026-10-08): Oracle cells through the shared generators, the three open-defect rows on every SQL engine, the shared-name range cell on the second Oracle instance.
-    ("docs/mode-transition-matrix.yaml", 0),
+    // Raised 0 -> 4 (2026-12-23): incremental_login_picks_another_schema, an open defect that skips rows, has no cell on the four SQL engines (owner 2026-12-23).
+    ("docs/mode-transition-matrix.yaml", 4),
     // Operator contract: the 2026-10-07 CLI sweep by hand, one row per finding, each cell
     // asserting the correct behaviour (open defects acknowledged in known_red.py).
     // Lowered 46 -> 4 (round two): the four that stay are the Oracle and MongoDB cells of the two
@@ -456,30 +448,15 @@ struct Scenario {
     /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
     #[serde(default, rename = "kind")]
     _kind: Option<String>,
-    /// The registered codes of a fail-loud row (`scenario_matrix_guard` grades them), or the one code a `refusal_*` row split by scenario walks.
+    /// The registered codes the row's condition raises.
     #[serde(default)]
     code: Option<serde_yaml_ng::Value>,
-    /// The row whose cells grade this row's columns that hold no cell, `<matrix>#<row id>`; `dev/pytools/contract_cells.py` resolves it.
-    #[serde(default, rename = "cites")]
-    _cites: Option<String>,
-    /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
-    #[serde(default, rename = "body")]
-    _body: Option<String>,
-    /// The state backend a body row runs on; `dev/pytools/contract_cells.py` names it in the cells' ignore reason.
-    #[serde(default, rename = "state")]
-    _state: Option<String>,
-    /// The fixed args a row's body call takes after the engine; `dev/pytools/contract_cells.py` types and renders them.
-    #[serde(default, rename = "args")]
-    _args: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
 
 #[derive(Deserialize)]
 struct Cell {
-    /// The row whose own cell this cell is, `<matrix>#<row id>`; [`cited_cells`] resolves it.
-    #[serde(default, rename = "cites")]
-    _cites: Option<String>,
     test: Option<String>,
     guarantee: Option<String>,
     gap: Option<String>,
@@ -563,49 +540,15 @@ impl Scenario {
             "{path} scenario '{}' carries a `cell:` but varies over its columns: declare `varies: none` or write the column cells",
             self.id
         );
-        let cited = cited_cells().get(&(path.to_string(), self.id.clone()));
         engines
             .iter()
-            .filter_map(
-                |eng| match (self.cells.get(eng), cited.and_then(|c| c.get(eng))) {
-                    (_, Some(cell)) => Some((eng.as_str(), cell)),
-                    (Some(cell), None) => Some((eng.as_str(), cell)),
-                    (None, None) if !self.needs.is_empty() => None,
-                    (None, None) => {
-                        panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
-                    }
-                },
-            )
-            .collect()
-    }
-}
-
-/// Every cited cell of every coverage ledger, by `(matrix, row id)` and column, as `dev/pytools/contract_cells.py --cites` resolves it.
-fn cited_cells() -> &'static HashMap<(String, String), HashMap<String, Cell>> {
-    static CITED: std::sync::OnceLock<HashMap<(String, String), HashMap<String, Cell>>> =
-        std::sync::OnceLock::new();
-    CITED.get_or_init(|| {
-        let out = std::process::Command::new("python3")
-            .args(["-m", "dev.pytools.contract_cells", "--cites"])
-            .current_dir(repo_root())
-            .output()
-            .expect("python3 is a prerequisite of every gate script in this repo");
-        assert!(
-            out.status.success(),
-            "contract_cells --cites: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let by_matrix: HashMap<String, HashMap<String, HashMap<String, Cell>>> =
-            serde_json::from_slice(&out.stdout)
-                .expect("contract_cells --cites prints one JSON object");
-        by_matrix
-            .into_iter()
-            .flat_map(|(matrix, rows)| {
-                rows.into_iter()
-                    .map(move |(row, cells)| ((matrix.clone(), row), cells))
+            .filter_map(|eng| match self.cells.get(eng) {
+                Some(cell) => Some((eng.as_str(), cell)),
+                None if !self.needs.is_empty() => None,
+                None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
-    })
+    }
 }
 
 fn repo_root() -> PathBuf {
@@ -1396,7 +1339,7 @@ const INLINE_DRAIN: &str = "fan_in::commit_unit(";
 const CHUNK_DRIVE: &str = "drive_chunk(";
 const PAGE_DRIVE: &str = "drive_page(";
 const CDC_DRAIN: &str = "].record_part(";
-const CDC_ROOT: &str = "src/pipeline/cdc";
+const CDC_ROOT: &str = "crates/rivet-pipeline/src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
 const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
@@ -1414,7 +1357,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
      and finalize_manifest",
 )];
 
-/// Every top-level fn under `src/pipeline` whose body calls `needle`, mapped to
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` whose body calls `needle`, mapped to
 /// the first call site (`rel:line`) so a failure can name its witness.
 ///
 /// Three things this deliberately does NOT count, each of them a way a text
@@ -1436,7 +1379,7 @@ const TAIL_SEAM_CALLERS: &[(&str, &str)] = &[(
 ///   twice, and counting them would make the seam look re-applied.
 /// * the DECLARATION line: `fn finalize_export(` is not a call to itself.
 fn top_level_callers_of(needle: &str) -> BTreeMap<String, String> {
-    top_level_callers_in("src/pipeline", needle)
+    top_level_callers_in("crates/rivet-pipeline/src/pipeline", needle)
 }
 
 /// [`top_level_callers_of`] over any source directory.
@@ -1445,7 +1388,7 @@ fn top_level_callers_in(dir: &str, needle: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("read src/pipeline") {
+        for entry in std::fs::read_dir(&dir).expect("read crates/rivet-pipeline/src/pipeline") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
@@ -1551,7 +1494,7 @@ fn runner_columns() -> Vec<String> {
         .collect()
 }
 
-/// Every top-level fn under `src/pipeline` that commits units: the loops a tail-seam caller could be.
+/// Every top-level fn under `crates/rivet-pipeline/src/pipeline` that commits units: the loops a tail-seam caller could be.
 fn commit_loops() -> BTreeMap<String, String> {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
@@ -1566,8 +1509,8 @@ fn commit_loops() -> BTreeMap<String, String> {
 #[test]
 fn runner_matrix_columns_are_derived_from_the_batch_runners() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
-        "src/pipeline/cdc/sink.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/cdc/sink.rs"),
+        "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
         "If the CDC sink's commit call moved, re-point CDC_DRAIN: the cdc column is witnessed by it.",
@@ -1625,8 +1568,8 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
 #[test]
 fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/finalize.rs"),
-        "src/pipeline/finalize.rs",
+        &super::nonvacuity::subject_text("crates/rivet-pipeline/src/pipeline/finalize.rs"),
+        "crates/rivet-pipeline/src/pipeline/finalize.rs",
         &format!("fn {TAIL_SEAM}"),
         1,
         "The ADR-0028 tail seam was renamed or moved — re-point TAIL_SEAM at it. Grading a \
@@ -1672,7 +1615,7 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
     super::nonvacuity::require_enumerated(
         loops.len(),
         6,
-        "commit loops (top-level fns that drain units) found under src/pipeline",
+        "commit loops (top-level fns that drain units) found under crates/rivet-pipeline/src/pipeline",
         "The runners moved, or the scan lost its subject.",
     );
     for (caller, site) in &callers {
@@ -1889,78 +1832,8 @@ fn tree_items() -> &'static [HashMap<String, Item>] {
 }
 
 const SABOTAGE_MATRIX: &str = "docs/sabotage-matrix.yaml";
-const REFUSAL_ROW: &str = "refusal_";
 /// The one entry point of a `refusal_*` cell: refuse, again, each named remedy, one wrong remedy.
 const REFUSAL_WALK: &str = "refuses_twice_and_walks_out(";
-
-/// The `refusal` and `busy` codes of the generated registry (docs/reference/errors.md, written by `rivet schema errors`): each is a stop with a walk out.
-fn registry_refusal_codes() -> std::collections::BTreeSet<String> {
-    let text = std::fs::read_to_string(repo_root().join("docs/reference/errors.md"))
-        .expect("docs/reference/errors.md");
-    text.lines()
-        .filter_map(|l| {
-            let cols: Vec<&str> = l.split('|').map(str::trim).collect();
-            let code = cols.get(1)?.strip_prefix("`RIVET_")?.strip_suffix('`')?;
-            matches!(cols.get(2), Some(&("refusal" | "busy"))).then(|| format!("RIVET_{code}"))
-        })
-        .collect()
-}
-
-/// The registry code a `refusal_*` row walks: the one its id names, or for a row split by scenario its `code:`, which its id must start with.
-fn refusal_row_code(id: &str, code: Option<&serde_yaml_ng::Value>) -> Option<String> {
-    let named = id.strip_prefix(REFUSAL_ROW)?;
-    let Some(code) = code else {
-        return Some(format!("RIVET_{}", named.to_uppercase()));
-    };
-    let code = code
-        .as_str()
-        .unwrap_or_else(|| panic!("{SABOTAGE_MATRIX} {id}: `code:` is not one registry code"));
-    let stem = code
-        .strip_prefix("RIVET_")
-        .map(str::to_lowercase)
-        .unwrap_or_default();
-    assert!(
-        named.starts_with(&format!("{stem}_")),
-        "{SABOTAGE_MATRIX} {id}: a row split by scenario is named `refusal_<its code>_<scenario>`, and `{code}` is not its code"
-    );
-    Some(code.to_string())
-}
-
-/// The registry codes the `refusal_*` rows of the sabotage matrix name.
-pub(super) fn sabotage_refusal_row_codes() -> std::collections::BTreeSet<String> {
-    load_matrix(SABOTAGE_MATRIX)
-        .scenarios
-        .iter()
-        .filter_map(|s| refusal_row_code(&s.id, s.code.as_ref()))
-        .collect()
-}
-
-/// Why the `refusal_*` rows and the registry's refusal codes are not one to one, else empty.
-fn refusal_rows_vs_registry(
-    rows: &std::collections::BTreeSet<String>,
-    codes: &std::collections::BTreeSet<String>,
-) -> Vec<String> {
-    let unwalked = codes
-        .difference(rows)
-        .map(|c| format!("{c} is a refusal of the registry with no `refusal_*` row"));
-    let stale = rows
-        .difference(codes)
-        .map(|c| format!("a `refusal_*` row names {c}, which is not a refusal of the registry"));
-    unwalked.chain(stale).collect()
-}
-
-/// Every refusal the registry can give has a sabotage row, and no row names a code that is gone.
-#[test]
-fn sabotage_matrix_has_one_refusal_row_per_registry_refusal_code() {
-    let codes = registry_refusal_codes();
-    assert!(
-        codes.len() >= 20,
-        "read only {} refusal codes from docs/reference/errors.md — the parse is broken",
-        codes.len()
-    );
-    let off = refusal_rows_vs_registry(&sabotage_refusal_row_codes(), &codes);
-    assert!(off.is_empty(), "{SABOTAGE_MATRIX}:\n  {}", off.join("\n  "));
-}
 
 /// Why a `refusal_*` cell's test (its closure `body`) does not walk out of `code`, else `None`.
 fn not_a_refusal_walk(body: &str, code: &str) -> Option<String> {
@@ -1970,66 +1843,36 @@ fn not_a_refusal_walk(body: &str, code: &str) -> Option<String> {
     (!body.contains(&format!("\"{code}\""))).then(|| format!("never names \"{code}\""))
 }
 
-/// A `refusal_*` cell cites a test that walks out of the row's own code through the one entry point.
+/// Every test of a sabotage row that names a code walks out of that code through the one entry point.
 #[test]
 fn sabotage_refusal_cells_walk_out_of_the_code_their_row_names() {
     let matrix = load_matrix(SABOTAGE_MATRIX);
     let mut graded = 0;
     for sc in &matrix.scenarios {
-        let Some(code) = refusal_row_code(&sc.id, sc.code.as_ref()) else {
-            continue;
-        };
         for (col, cell) in sc.resolved_cells(&matrix.engines, SABOTAGE_MATRIX) {
             let Some(test) = &cell.test else { continue };
-            let body = test_closure(test)
-                .unwrap_or_else(|| panic!("{}.{col}: no `fn {test}` under src/ or tests/", sc.id));
-            graded += 1;
-            if let Some(why) = not_a_refusal_walk(&body, &code) {
-                panic!(
-                    "{SABOTAGE_MATRIX} {}.{col} cites `{test}`, which {why}",
-                    sc.id
-                );
+            for code in sc
+                .code
+                .iter()
+                .flat_map(|c| c.as_sequence().expect("a generated `code:` is a list"))
+            {
+                let code = code.as_str().expect("a code is text");
+                let body = test_closure(test).unwrap_or_else(|| {
+                    panic!("{}.{col}: no `fn {test}` under src/ or tests/", sc.id)
+                });
+                graded += 1;
+                if let Some(why) = not_a_refusal_walk(&body, code) {
+                    panic!(
+                        "{SABOTAGE_MATRIX} {}.{col} names `{test}`, which {why}",
+                        sc.id
+                    );
+                }
             }
         }
     }
     assert!(
         graded >= 20,
         "graded only {graded} refusal cells — the matrix or the parse is broken"
-    );
-}
-
-#[test]
-fn a_refusal_row_set_that_misses_or_invents_a_code_is_reported() {
-    let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-    let codes = set(&["RIVET_STATE_SCHEMA_NEWER", "RIVET_STATE_RUN_IN_PROGRESS"]);
-    assert!(refusal_rows_vs_registry(&codes, &codes).is_empty());
-    assert_eq!(
-        refusal_rows_vs_registry(&set(&["RIVET_STATE_SCHEMA_NEWER", "RIVET_GONE"]), &codes),
-        vec![
-            "RIVET_STATE_RUN_IN_PROGRESS is a refusal of the registry with no `refusal_*` row",
-            "a `refusal_*` row names RIVET_GONE, which is not a refusal of the registry",
-        ]
-    );
-    assert_eq!(
-        refusal_row_code("refusal_state_schema_newer", None).as_deref(),
-        Some("RIVET_STATE_SCHEMA_NEWER")
-    );
-    assert_eq!(refusal_row_code("corrupt_part_removed", None), None);
-    let split = serde_yaml_ng::Value::from("RIVET_SOURCE_CDC_UNDECODABLE");
-    assert_eq!(
-        refusal_row_code(
-            "refusal_source_cdc_undecodable_after_an_alter",
-            Some(&split)
-        )
-        .as_deref(),
-        Some("RIVET_SOURCE_CDC_UNDECODABLE")
-    );
-    let wrong = std::panic::catch_unwind(|| {
-        refusal_row_code("refusal_state_schema_newer_twice", Some(&split))
-    });
-    assert!(
-        wrong.is_err(),
-        "a split row's `code:` is the code its id starts with"
     );
 }
 

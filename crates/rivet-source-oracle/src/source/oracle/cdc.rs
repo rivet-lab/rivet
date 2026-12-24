@@ -16,6 +16,53 @@ use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
 };
 
+/// How an Oracle commit group buffer is named to the operator.
+pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
+    crate::source::cdc::tx_buffer::TxTerms {
+        tag: "oracle",
+        subject: "one commit SCN (one or more transactions)",
+        unit: "commit SCN",
+        label: "oracle-scn",
+        repeats: "",
+    };
+
+/// What an Oracle change stream does to a captured cell: a date or timestamp in a text column printed as the batch prints it.
+pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
+    crate::source::cdc::value::CellRules {
+        fix: |_| None,
+        reprints: is_stamp_type,
+        text: batch_text,
+    };
+
+/// Whether the native type is a date or a timestamp.
+fn is_stamp_type(native: &str) -> bool {
+    let n = native.to_ascii_uppercase();
+    n == "DATE" || n.starts_with("TIMESTAMP")
+}
+
+/// A date or timestamp as the batch export's text of it, every other cell untouched.
+fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
+    use crate::source::cdc::value::RivetValue;
+    match v {
+        RivetValue::DateTime(d) => {
+            seeded!(
+                "cdc-timestamp-text-is-the-batch-text",
+                RivetValue::DateTime(d),
+                RivetValue::Bytes(crate::types::oracle_timestamp_text(d).into_bytes())
+            )
+        }
+        v @ (RivetValue::Null
+        | RivetValue::Bool(_)
+        | RivetValue::Int(_)
+        | RivetValue::UInt(_)
+        | RivetValue::Float(_)
+        | RivetValue::TimeMicros(_)
+        | RivetValue::TimeNanos(_)
+        | RivetValue::Bytes(_)
+        | RivetValue::Array(_)) => v,
+    }
+}
+
 /// LogMiner returns names over 30 bytes as `UNSUPPORTED`.
 const MAX_MINED_NAME: usize = 30;
 /// Three select-list entries per column under Oracle's 1000-entry cap.
@@ -319,7 +366,6 @@ pub(crate) struct LogFile {
 }
 
 /// The files that cover `[start, end]` — archived copies preferred, one per (thread, sequence).
-#[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
 pub(crate) fn plan_logs(
     archived: &[LogFile],
     online: &[LogFile],
@@ -340,7 +386,9 @@ pub(crate) fn plan_logs(
     }
     let log_gap = |why: String| {
         if seeded!("oracle-cdc-log-gap-uncoded", true, false) {
-            anyhow::Error::msg(why)
+            #[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
+            let uncoded = anyhow::Error::msg(why);
+            uncoded
         } else {
             crate::source::cdc::checkpoint_identity::log_gap(why)
         }
@@ -1424,7 +1472,7 @@ impl OracleChangeStream {
         let mut group = vec![first];
         loop {
             crate::source::cdc::tx_buffer::check_tx_buffer_caps(
-                crate::config::SourceType::Oracle,
+                &TX_TERMS,
                 group.len(),
                 bytes.bytes(),
                 (
@@ -1709,7 +1757,7 @@ impl ChangeStream for OracleChangeStream {
 }
 
 /// Doctor's view of the prerequisites: `(check, Ok(detail) | Err(problem))` per item.
-pub fn prerequisites(
+pub(crate) fn prerequisites(
     url: &str,
     tls: Option<&TlsConfig>,
     tables: &[String],
@@ -1745,7 +1793,7 @@ pub fn prerequisites(
 }
 
 /// Whether a checkpoint file carries a usable resume position (doctor's check).
-pub fn checkpoint_problem(pos: &Position, path: &str) -> Option<String> {
+pub(crate) fn checkpoint_problem(pos: &Position, path: &str) -> Option<String> {
     Scns::from_position(pos, path).err().map(|e| e.to_string())
 }
 
@@ -1975,6 +2023,22 @@ mod tests {
         assert!(
             contents_sql(&one, "PDB1", 7)
                 .contains(" OR (SRC_CON_NAME = 'PDB1' AND COMMIT_SCN > 7 AND ")
+        );
+    }
+
+    /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
+    #[test]
+    fn the_tx_buffer_is_named_in_the_engines_own_words() {
+        let t = super::TX_TERMS;
+        assert_eq!(
+            [t.tag, t.subject, t.unit, t.label, t.repeats],
+            [
+                "oracle",
+                "one commit SCN (one or more transactions)",
+                "commit SCN",
+                "oracle-scn",
+                "",
+            ]
         );
     }
 
@@ -2856,10 +2920,7 @@ mod engine_interface_tests {
                 checkpoint: Some(ckpt.clone()),
                 drain,
                 tls: None,
-                engine: CdcEngineOpts::Oracle {
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
+                opts: CdcOpts::of(crate::config::SourceType::Oracle, Vec::new()),
             };
             match create_change_stream(&OracleEngine, &cfg, PeekBound::Unbounded) {
                 Ok(_) => panic!("a corrupt checkpoint never opens a stream"),

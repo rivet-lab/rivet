@@ -62,7 +62,7 @@ def change_ops() -> list[str]:
 
 def ddl_kinds() -> list[str]:
     """The schema change kinds the product reports, read from the fields of `SchemaChangeEntry`; `removed` runs last."""
-    text = (nsn.ROOT / "src/pipeline/report.rs").read_text()
+    text = (nsn.ROOT / "crates/rivet-pipeline/src/pipeline/report.rs").read_text()
     m = re.search(r"pub struct SchemaChangeEntry \{(.*?)\}", text, re.S)
     kinds = re.findall(r"pub (\w+):", m.group(1)) if m else []
     if set(kinds) != set(DDL_SQL):

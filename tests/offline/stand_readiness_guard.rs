@@ -16,7 +16,7 @@ const STRANGER_CHILD: &str = "RIVET_TEST_STRANGER_CHILD";
 const STRANGER_MARK: &str = "RIVET-STRANGER";
 
 /// A server on a free loopback port that greets every connection with `greeting` and closes.
-fn fake_server(greeting: Vec<u8>) -> u16 {
+pub(super) fn fake_server(greeting: Vec<u8>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let port = listener.local_addr().expect("local addr").port();
     std::thread::spawn(move || {
@@ -169,7 +169,7 @@ fn mongo_session(socket: &mut TcpStream, version: &str) -> io::Result<()> {
 }
 
 /// A MySQL protocol v10 greeting announcing `version`.
-fn mysql_greeting(version: &str) -> Vec<u8> {
+pub(super) fn mysql_greeting(version: &str) -> Vec<u8> {
     let mut payload = vec![10u8];
     payload.extend_from_slice(version.as_bytes());
     payload.push(0);
@@ -683,7 +683,7 @@ fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
 }
 
 /// A loopback port nothing listens on.
-fn closed_port() -> u16 {
+pub(super) fn closed_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     listener.local_addr().expect("local addr").port()
 }
@@ -804,7 +804,8 @@ fn every_live_helper_refuses_a_stranger_on_the_entry_port() {
             .find_map(|l| Some(l.split_once(&format!("{STRANGER_MARK} {helper} "))?.1))
             .unwrap_or_else(|| panic!("the child printed no verdict of {helper}"));
         assert!(
-            verdict.starts_with("refused") && verdict.contains(stranger),
+            verdict.starts_with(&format!("refused {} ", need::DOWN_MARK))
+                && verdict.contains(stranger),
             "{helper} took a stranger answering as {stranger} for the entry: {verdict}"
         );
     }

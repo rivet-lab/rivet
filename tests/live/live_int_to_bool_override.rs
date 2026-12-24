@@ -407,8 +407,7 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_p
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     flags_are_delivered_in_cdc(mssql_flag_scenario);
 }
 
@@ -416,8 +415,7 @@ fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     a_non_flag_is_refused_in_cdc(mssql_flag_scenario);
 }
 
@@ -425,8 +423,7 @@ fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_mssql(
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_mssql() {
-    let _mssql_cdc = needs::<MssqlCdc>();
-    let _serial = cross_process_serial("mssql_cdc");
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     the_refusal_remedy_delivers_the_number_in_cdc(mssql_flag_scenario);
 }
 
@@ -435,8 +432,7 @@ fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_m
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     flags_are_delivered_in_cdc(oracle_flag_scenario);
 }
 
@@ -445,8 +441,7 @@ fn zero_and_one_under_a_bool_override_are_delivered_as_flags_in_cdc_oracle() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     a_non_flag_is_refused_in_cdc(oracle_flag_scenario);
 }
 
@@ -455,7 +450,6 @@ fn an_integer_that_is_not_a_flag_is_refused_in_cdc_never_turned_into_true_oracle
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_refused_flag_column_is_delivered_as_the_number_when_declared_int64_in_cdc_oracle() {
-    let _oracle = needs::<Oracle>();
-    let _serial = cross_process_serial("oracle_cdc");
+    let _oracle = needs::<InTurn<Oracle>>();
     the_refusal_remedy_delivers_the_number_in_cdc(oracle_flag_scenario);
 }

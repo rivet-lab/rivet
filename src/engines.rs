@@ -4,9 +4,24 @@ use crate::config::{MongoConfig, SourceConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::engine_interface::{EngineInterface, Engines};
+use crate::source::preflight::EngineDoctor;
 
 /// The engine that answers for `source_type`.
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
+    match source_type {
+        SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
+        SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
+        SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => &without_oracle::OracleFeatureMissing,
+        SourceType::Mongo => &rivet_source_mongo::facade::source::mongo::MongoEngine,
+    }
+}
+
+/// The engine that answers `rivet doctor` for `source_type`.
+pub fn doctor_of(source_type: SourceType) -> &'static dyn EngineDoctor {
     match source_type {
         SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
         SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
@@ -44,26 +59,69 @@ pub fn connect(
     of(source_type).connect(url, tls, mongo)
 }
 
-#[cfg(not(feature = "oracle"))]
-mod without_oracle {
+/// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
+pub mod without_oracle {
+    use crate::source::cdc::ReadableColumns;
+    use crate::source::preflight::{
+        DoctorCheck, EngineDoctor, ExportProbe, HarmNote, ProbedSource,
+    };
     use std::collections::HashMap;
     use std::path::Path;
 
-    use crate::config::{MongoConfig, SourceType, TlsConfig};
+    use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
     use crate::error::Result;
     use crate::source::Source;
+    use crate::source::cdc::value::CellRules;
     use crate::source::cdc::{
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
-    use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+    use crate::source::engine_interface::{
+        CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+    };
+    use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
+    use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
-    pub(super) struct OracleFeatureMissing;
+    pub struct OracleFeatureMissing;
+
+    impl EngineDoctor for OracleFeatureMissing {
+        fn check_source_auth(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _mongo: Option<&MongoConfig>,
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+
+        fn harm_permission_note(&self) -> Option<HarmNote> {
+            None
+        }
+
+        fn cdc_health_checks(
+            &self,
+            _config: &Config,
+            _url: &str,
+            _exports: &[&ExportConfig],
+            _config_dir: &Path,
+            _checks: &mut Vec<DoctorCheck>,
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+    }
 
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
             SourceType::Oracle
+        }
+
+        fn types(&self) -> &dyn EngineTypes {
+            &UnreadTypes(SourceType::Oracle)
+        }
+
+        fn init(&self) -> InitEngine {
+            crate::source::init::oracle_without_driver()
         }
 
         fn connect(
@@ -112,6 +170,10 @@ mod without_oracle {
             })
         }
 
+        fn cdc_cell_rules(&self) -> &'static CellRules {
+            &CellRules::AS_READ
+        }
+
         fn open_change_stream(
             &self,
             _url: &str,
@@ -129,8 +191,332 @@ mod without_oracle {
         ) -> Result<()> {
             Ok(())
         }
+
+        fn cdc_baseline_reads(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _export: &str,
+            _tables: &[String],
+            _capture_instance: Option<&str>,
+        ) -> Result<HashMap<String, String>> {
+            Ok(HashMap::new())
+        }
+
+        fn cdc_slot_exists(
+            &self,
+            _url: &str,
+            _slot: &str,
+            _tls: Option<&TlsConfig>,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn drop_cdc_slot(&self, _url: &str, _slot: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+            Ok(())
+        }
+
+        fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+            Vec::new()
+        }
+        fn recorded_cdc_key_types(
+            &self,
+            _checkpoint: Option<&Path>,
+            _keyed: &[String],
+        ) -> Result<Box<dyn RecordedKeyTypes>> {
+            Ok(Box::new(NoKeyTypes))
+        }
+
+        fn collection_incarnation(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _collection: &str,
+        ) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn split_key_ranges(
+            &self,
+            _url: &str,
+            _source: &SourceConfig,
+            _collection: &str,
+            _incarnation: Option<&str>,
+            _parallel: usize,
+        ) -> Result<Vec<Box<dyn KeyRange>>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn open_export_probe<'a>(
+            &self,
+            _source: ProbedSource<'a>,
+        ) -> Result<Box<dyn ExportProbe + 'a>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn refuse_uncapturable_cdc_tables(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<()> {
+            Err(oracle_feature_missing())
+        }
+
+        fn readable_columns(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _tables: &[String],
+        ) -> Result<HashMap<String, ReadableColumns>> {
+            Ok(HashMap::new())
+        }
+
+        fn capture_instance_relation(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _capture_instance: &str,
+        ) -> Option<Result<Option<String>>> {
+            None
+        }
     }
 }
+
+#[cfg(test)]
+mod without_oracle_tests {
+    use super::without_oracle::OracleFeatureMissing;
+    use crate::source::engine_interface::EngineInterface as _;
+    use std::path::Path;
+
+    const URL: &str = "oracle://u@127.0.0.1:1/app";
+
+    /// A build without the `oracle` feature reads no CDC baseline, slot, keyed table or incarnation of an Oracle source.
+    #[test]
+    fn the_pipeline_answers_of_an_oracle_less_build_are_empty() {
+        let plan = crate::plan::test_support::test_plan();
+        let config = crate::config::Config::from_yaml(
+            "source: { type: oracle, url: \"oracle://u@127.0.0.1:1/app\" }\nexports:\n  - name: e\n    table: t\n    format: parquet\n    destination: { type: local, path: ./out }\n",
+        )
+        .expect("config");
+        let export = &config.exports[0];
+        let tables = vec!["t".to_string()];
+        let baseline = OracleFeatureMissing
+            .cdc_baseline_reads(URL, None, "e", &tables, None)
+            .expect("baseline");
+        assert!(baseline.is_empty(), "{baseline:?}");
+        assert!(
+            !OracleFeatureMissing
+                .cdc_slot_exists(URL, "s", None)
+                .expect("slot")
+        );
+        OracleFeatureMissing
+            .drop_cdc_slot(URL, "s", None)
+            .expect("drop");
+        assert!(
+            OracleFeatureMissing
+                .cdc_keyed_tables(&config, export)
+                .is_empty()
+        );
+        OracleFeatureMissing
+            .recorded_cdc_key_types(None, &tables)
+            .expect("key types")
+            .refuse_mixed_on_source(URL, None)
+            .expect("nothing to refuse");
+        assert_eq!(
+            OracleFeatureMissing
+                .collection_incarnation(URL, None, "t")
+                .expect("incarnation"),
+            None
+        );
+        OracleFeatureMissing
+            .refuse_unloadable_checkpoint_keys(None, Path::new("."), "t")
+            .expect("no checkpoint keys");
+        let split = OracleFeatureMissing
+            .split_key_ranges(URL, &plan.source, "t", None, 2)
+            .err()
+            .expect("a build without oracle refuses a key split");
+        crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+    }
+
+    /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
+    #[test]
+    fn the_load_probe_answers_of_an_oracle_less_build_are_empty() {
+        let readable = OracleFeatureMissing
+            .readable_columns(URL, None, &["t".to_string()])
+            .expect("readable columns");
+        assert!(readable.is_empty(), "{readable:?}");
+        assert!(
+            OracleFeatureMissing
+                .capture_instance_relation(URL, None, "ci")
+                .is_none()
+        );
+    }
+
+    /// A build without the `oracle` feature refuses `check` and `plan` of an Oracle source by the missing feature.
+    #[test]
+    fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
+        let source = crate::source::preflight::ProbedSource {
+            url: "oracle://u@127.0.0.1:1/app",
+            tls: None,
+            mongo: None,
+            grants: false,
+        };
+        let probe = OracleFeatureMissing.open_export_probe(source).err();
+        let vetted = OracleFeatureMissing
+            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .err();
+        for refusal in [probe, vetted] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
+    }
+
+    /// A build without the `oracle` feature answers type questions as Oracle and reads no override.
+    #[test]
+    fn the_types_of_an_oracle_source_without_the_feature_read_nothing() {
+        use crate::types::override_table::Kind;
+        let types = OracleFeatureMissing.types();
+        assert_eq!(format!("{:?}", types.engine_name()), "Oracle");
+        assert!(!types.reads("NUMBER", Kind::Dec, Kind::Text));
+        assert!(!types.reads_unmapped("NUMBER"));
+        assert_eq!(
+            types.cdc_text("raw", &crate::types::RivetType::Binary),
+            crate::types::CdcText::Alike
+        );
+        let text =
+            crate::types::ColumnOverrides::from([("c".to_string(), crate::types::RivetType::Text)]);
+        assert!(!types.guards_cdc_baseline_text(&text));
+        assert_eq!(types.full_range_declaration("TIMESTAMP(9)"), None);
+        assert!(types.unordered_text_cursor().is_none());
+    }
+}
+
+#[cfg(test)]
+mod doctor_answers_tests {
+    use crate::config::{Config, ExportConfig, SourceType};
+    use crate::source::preflight::EngineDoctor;
+    use std::path::Path;
+
+    fn config(engine: &str, url: &str) -> Config {
+        Config::from_yaml(&format!(
+            "source: {{ type: {engine}, url: \"{url}\" }}\nexports:\n  - name: e\n    table: t\n    \
+             mode: cdc\n    format: parquet\n    cdc: {{ capture_instance: dbo_t, checkpoint: ./e.ckpt }}\n    \
+             destination: {{ type: local, path: ./out }}\n"
+        ))
+        .expect("config")
+    }
+
+    /// The answer of one engine to an unreachable server's auth probe and CDC health checks, with the checks it pushed first.
+    fn refusals(engine: &dyn EngineDoctor, name: &str, url: &str) -> (String, String, Vec<String>) {
+        let config = config(name, url);
+        let exports: Vec<&ExportConfig> = config.exports.iter().collect();
+        let auth = engine
+            .check_source_auth(url, None, None)
+            .expect_err("an unreachable source refuses auth");
+        let mut checks = Vec::new();
+        let health = engine
+            .cdc_health_checks(&config, url, &exports, Path::new("."), &mut checks)
+            .expect_err("an unreachable source refuses the health checks");
+        let pushed = checks.into_iter().map(|c| c.name).collect();
+        (format!("{auth:#}"), format!("{health:#}"), pushed)
+    }
+
+    /// Each engine's doctor answers come from that engine's own driver, and only SQL Server and Oracle carry an advisory.
+    #[test]
+    fn each_engine_answers_the_doctor_with_its_own_driver() {
+        let built = SourceType::ALL
+            .into_iter()
+            .filter(|s| cfg!(feature = "oracle") || *s != SourceType::Oracle);
+        for source_type in built {
+            let engine = super::doctor_of(source_type);
+            let (name, url, auth_says, health_says) = match source_type {
+                SourceType::Postgres => (
+                    "postgres",
+                    "postgresql://u:p@127.0.0.1:1/app",
+                    "error connecting to server",
+                    "error connecting to server",
+                ),
+                SourceType::Mysql => (
+                    "mysql",
+                    "mysql://u:p@127.0.0.1:1/app",
+                    "127.0.0.1:1",
+                    "127.0.0.1:1",
+                ),
+                SourceType::Mssql => (
+                    "mssql",
+                    "sqlserver://u:p@127.0.0.1:1/app",
+                    "driver: mssql",
+                    "driver: mssql",
+                ),
+                SourceType::Oracle => (
+                    "oracle",
+                    "oracle://u:p@127.0.0.1:1/app",
+                    "driver: oracle",
+                    "driver: oracle",
+                ),
+                SourceType::Mongo => (
+                    "mongo",
+                    "mongodb://127.0.0.1:1/app?serverSelectionTimeoutMS=500",
+                    "Server selection timeout",
+                    "Server selection timeout",
+                ),
+            };
+            let (auth, health, pushed) = refusals(engine, name, url);
+            assert!(auth.contains(auth_says), "{name}: {auth}");
+            assert!(health.contains(health_says), "{name}: {health}");
+            let before: &[&str] = match source_type {
+                SourceType::Oracle => &["CDC checkpoint (export 'e')"],
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Mongo => &[],
+            };
+            assert_eq!(pushed, before, "{name}");
+
+            let note = engine.harm_permission_note();
+            let expected = match source_type {
+                SourceType::Mssql => Some("VIEW SERVER STATE"),
+                SourceType::Oracle => Some("V$SYSSTAT"),
+                SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => None,
+            };
+            assert_eq!(note.is_some(), expected.is_some(), "{name}");
+            if let (Some(note), Some(word)) = (note, expected) {
+                assert!(note.text.contains(word), "{}", note.text);
+                assert_eq!((note.sample)(url, None), None, "{name}: never asked");
+            }
+        }
+    }
+
+    /// A build without the `oracle` feature refuses the doctor of an Oracle source and has no advisory.
+    #[test]
+    fn the_doctor_answers_of_an_oracle_less_build_name_the_missing_feature() {
+        let engine = super::without_oracle::OracleFeatureMissing;
+        assert!(engine.harm_permission_note().is_none());
+        let url = "oracle://u@127.0.0.1:1/app";
+        let auth = engine.check_source_auth(url, None, None).err();
+        let health = engine
+            .cdc_health_checks(
+                &config("oracle", url),
+                url,
+                &[],
+                Path::new("."),
+                &mut Vec::new(),
+            )
+            .err();
+        for refusal in [auth, health] {
+            let refusal = refusal.expect("a build without oracle refuses");
+            crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "oracle")]
+mod override_table_tests;
+
+#[cfg(test)]
+mod cdc_cell_rules_tests;
 
 #[cfg(test)]
 mod column_grants_dispatch_tests {
@@ -227,5 +613,255 @@ mod denial_breadth_tests {
             );
         }
         assert_eq!(super::all().len(), SourceType::ALL.len());
+    }
+}
+
+#[cfg(test)]
+mod init_answers_tests {
+    use crate::config::SourceType;
+    use crate::error::Result;
+    use crate::source::init::{ScanRequest, TableFilter, TableInfo};
+
+    fn table(schema: &str, name: &str) -> TableInfo {
+        TableInfo {
+            cdc_capture_instance: None,
+            cdc_unmineable: None,
+            density: None,
+            schema: schema.into(),
+            table: name.into(),
+            row_estimate: 0,
+            total_bytes: None,
+            columns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_engine_names_its_discovery_scope_in_its_own_words() {
+        let info = table("sales", "orders");
+        for engine in SourceType::ALL {
+            let (url, named, defaulted, one) = match engine {
+                SourceType::Postgres => (
+                    "postgresql://u:p@h/d",
+                    "PostgreSQL schema \"sales\"",
+                    "PostgreSQL schema \"public\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mysql => (
+                    "mysql://u:p@h/shop",
+                    "MySQL database \"sales\"",
+                    "MySQL database \"shop\"",
+                    "table `orders`",
+                ),
+                SourceType::Mssql => (
+                    "sqlserver://u:p@h/db",
+                    "SQL Server schema \"sales\"",
+                    "SQL Server schema \"dbo\"",
+                    "table [sales].[orders]",
+                ),
+                SourceType::Oracle => (
+                    "oracle://u:p@h/ORCL",
+                    "Oracle schema \"sales\"",
+                    "Oracle schema \"(current schema)\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mongo => (
+                    "mongodb://u:p@h/appdb?x=1",
+                    "MongoDB database \"appdb\"",
+                    "MongoDB database \"appdb\"",
+                    "collection orders",
+                ),
+            };
+            let answers = super::of(engine).init();
+            assert_eq!(
+                (answers.schema_scope)(url, Some(" sales ")).unwrap(),
+                named,
+                "{engine:?}"
+            );
+            assert_eq!(
+                (answers.schema_scope)(url, Some("  ")).unwrap(),
+                defaulted,
+                "{engine:?}"
+            );
+            assert_eq!((answers.table_scope)(&info), one, "{engine:?}");
+        }
+        assert_eq!(
+            (super::of(SourceType::Mongo).init().schema_scope)("mongodb+srv://u:p@h", None)
+                .unwrap(),
+            "MongoDB database \"(default)\""
+        );
+    }
+
+    fn scan(engine: SourceType, url: &str, schema: Option<&str>) -> Result<Vec<TableInfo>> {
+        let filter = TableFilter::default();
+        let request = ScanRequest {
+            tls: None,
+            url,
+            schema,
+            filter: &filter,
+            cdc: false,
+        };
+        (super::of(engine).init().scan)(&request, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_schema_scan_of_a_server_that_does_not_answer_is_an_error_not_an_empty_list() {
+        for (engine, url) in [
+            (SourceType::Postgres, "postgresql://u:p@127.0.0.1:1/d"),
+            (SourceType::Mysql, "mysql://u:p@127.0.0.1:1/shop"),
+            (SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/db"),
+        ] {
+            let got = scan(engine, url, Some("  "));
+            assert!(got.is_err(), "{engine:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_mysql_schema_scan_refuses_a_schema_that_is_not_the_urls_database_before_it_connects() {
+        let url = "mysql://u:p@127.0.0.1:1/shop";
+        let other = scan(SourceType::Mysql, url, Some(" other ")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&other),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{other:#}"
+        );
+        assert!(
+            format!("{other:#}").contains("--schema 'other'"),
+            "{other:#}"
+        );
+        let same = scan(SourceType::Mysql, url, Some("shop")).unwrap_err();
+        assert_ne!(
+            crate::error::code_of(&same),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{same:#}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pipeline_answer_tests {
+    use crate::config::SourceType;
+
+    /// A source of `engine` whose server cannot be reached.
+    fn dead_url(engine: SourceType) -> &'static str {
+        match engine {
+            SourceType::Postgres => "postgresql://u:p@127.0.0.1:1/app",
+            SourceType::Mysql => "mysql://u:p@127.0.0.1:1/app",
+            SourceType::Mssql => "sqlserver://u:p@127.0.0.1:1/app",
+            SourceType::Oracle => "oracle://u:p@127.0.0.1:1/app",
+            SourceType::Mongo => "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+        }
+    }
+
+    /// A `mode: cdc` config of `engine` at its unreachable server, in `dir`, keyed by `_id` where the engine loads a change stream.
+    fn keyed_cdc(dir: &std::path::Path, engine: SourceType) -> crate::config::Config {
+        let load = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, \
+                    user: u, password_env: P, pk: [_id] }\n";
+        let path = dir.join("rivet.yaml");
+        let config = |load: &str| {
+            let yaml = format!(
+                "source:\n  type: {}\n  url: \"{}\"\n{load}\
+                 exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    \
+                 cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n",
+                engine.key_name(),
+                dead_url(engine)
+            );
+            std::fs::write(&path, yaml).unwrap();
+            crate::config::Config::load(&path.display().to_string())
+        };
+        config(load).or_else(|_| config("")).unwrap()
+    }
+
+    /// The code an engine without key ranges refuses a parallel key-range split by.
+    fn refusal_of_no_key_ranges(engine: SourceType) -> &'static str {
+        match engine {
+            #[cfg(not(feature = "oracle"))]
+            SourceType::Oracle => "RIVET_CONFIG_SOURCE_FEATURE_MISSING",
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+                "RIVET_CONFIG_MODE_SETTING_INVALID"
+            }
+            #[cfg(feature = "oracle")]
+            SourceType::Oracle => "RIVET_CONFIG_MODE_SETTING_INVALID",
+        }
+    }
+
+    /// Whether `engine` keeps a resume slot, records collection incarnations and splits key ranges: only the server can answer for those that do.
+    fn asks_the_server(engine: SourceType) -> (bool, bool) {
+        match engine {
+            SourceType::Postgres => (true, false),
+            SourceType::Mongo => (false, true),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => (false, false),
+        }
+    }
+
+    /// An engine without slots, incarnations or key ranges answers without dialing; one that has them asks its server and fails on a dead one.
+    #[test]
+    fn each_engine_answers_the_pipeline_questions_it_owns() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let (slots, collections) = asks_the_server(engine);
+            let e = super::of(engine);
+            let url = dead_url(engine);
+            assert_eq!(
+                e.cdc_slot_exists(url, "s", None).is_err(),
+                slots,
+                "{engine:?}"
+            );
+            assert_eq!(
+                e.drop_cdc_slot(url, "s", None).is_err(),
+                slots,
+                "{engine:?}"
+            );
+            if !slots {
+                assert!(!e.cdc_slot_exists(url, "s", None).unwrap(), "{engine:?}");
+            }
+            let incarnation = e.collection_incarnation(url, None, "orders");
+            assert_eq!(incarnation.is_err(), collections, "{engine:?}");
+            if !collections {
+                assert_eq!(incarnation.unwrap(), None, "{engine:?}");
+            }
+            let known = e.recorded_cdc_key_types(None, &tables).unwrap();
+            assert_eq!(
+                known.refuse_mixed_on_source(url, None).is_err(),
+                collections,
+                "{engine:?}"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let config = keyed_cdc(dir.path(), engine);
+            let split = e.split_key_ranges(url, &config.source, "orders", None, 2);
+            let err = split
+                .err()
+                .expect("a dead server or an engine without key ranges refuses");
+            if !collections {
+                assert_eq!(
+                    crate::error::error_code(&err),
+                    Some(refusal_of_no_key_ranges(engine)),
+                    "{engine:?}"
+                );
+            }
+            let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
+            assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
+        }
+    }
+
+    /// Only a MySQL source and a SQL Server source that names its capture instance read a baseline relation of their own; the others read the table's name.
+    #[test]
+    fn each_engine_reads_its_baseline_relations() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let e = super::of(engine);
+            let url = dead_url(engine);
+            let plain = e.cdc_baseline_reads(url, None, "o", &tables, None);
+            let named = e.cdc_baseline_reads(url, None, "o", &tables, Some("dbo_orders"));
+            let (plain_dials, named_dials) = match engine {
+                SourceType::Mysql => (true, true),
+                SourceType::Mssql => (false, true),
+                SourceType::Postgres | SourceType::Oracle | SourceType::Mongo => (false, false),
+            };
+            assert_eq!(plain.is_err(), plain_dials, "{engine:?}");
+            assert_eq!(named.is_err(), named_dials, "{engine:?}");
+            for reads in [plain, named].into_iter().flatten() {
+                assert!(reads.is_empty(), "{engine:?}");
+            }
+        }
     }
 }

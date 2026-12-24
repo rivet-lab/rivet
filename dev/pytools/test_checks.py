@@ -76,28 +76,28 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/src/format/parquet.rs::write_batch_and_finish_returns_ok": "must not error",
     "src/init/mod.rs::validate_accepts_neither_or_one_bucket": "must not error",
     "src/load_tests/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
-    "src/notify.rs::degraded_triggers_degraded_event": "unchecked",
-    "src/notify.rs::error_message_included_in_stub": "unchecked",
-    "src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
-    "src/notify.rs::no_config_does_nothing": "unchecked",
-    "src/notify.rs::no_slack_does_nothing": "unchecked",
-    "src/notify.rs::no_webhook_url_and_no_env_skips": "unchecked",
-    "src/notify.rs::schema_change_false_does_not_trigger": "unchecked",
-    "src/notify.rs::schema_change_triggers_schema_change_event": "unchecked",
-    "src/notify.rs::success_does_not_trigger_failure": "unchecked",
-    "src/pipeline/cdc/sink.rs::poison_on_an_uncaptured_table_is_dropped_never_bails_the_run": "must not error",
-    "src/pipeline/chunked/math.rs::generate_chunks_does_not_panic_on_extreme_boundaries": "totality",
-    "src/pipeline/commit.rs::transit_check_passes_on_match_and_when_store_is_silent": "must not error",
-    "src/pipeline/run_store.rs::finalize_with_no_writes_is_a_noop": "must not error",
-    "src/pipeline/validate.rs::csv_crlf_terminators_count_records": "must not error",
-    "src/pipeline/validate.rs::csv_doubled_quotes_inside_quoted_field_with_newline": "must not error",
-    "src/pipeline/validate.rs::csv_empty_body_zero_rows_passes": "must not error",
-    "src/pipeline/validate.rs::csv_empty_file_zero_rows_passes": "must not error",
-    "src/pipeline/validate.rs::csv_exact_row_count_passes": "must not error",
-    "src/pipeline/validate.rs::csv_no_trailing_newline_counts_final_record": "must not error",
-    "src/pipeline/validate.rs::csv_quoted_embedded_crlf_is_one_record": "must not error",
-    "src/pipeline/validate.rs::csv_quoted_field_at_eof_without_trailing_newline": "must not error",
-    "src/pipeline/validate.rs::csv_trailing_newline_does_not_count_as_row": "must not error",
+    "crates/rivet-pipeline/src/notify.rs::degraded_triggers_degraded_event": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::error_message_included_in_stub": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::no_config_does_nothing": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::no_slack_does_nothing": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::no_webhook_url_and_no_env_skips": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::schema_change_false_does_not_trigger": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::schema_change_triggers_schema_change_event": "unchecked",
+    "crates/rivet-pipeline/src/notify.rs::success_does_not_trigger_failure": "unchecked",
+    "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::poison_on_an_uncaptured_table_is_dropped_never_bails_the_run": "must not error",
+    "crates/rivet-pipeline/src/pipeline/chunked/math.rs::generate_chunks_does_not_panic_on_extreme_boundaries": "totality",
+    "crates/rivet-pipeline/src/pipeline/commit.rs::transit_check_passes_on_match_and_when_store_is_silent": "must not error",
+    "crates/rivet-pipeline/src/pipeline/run_store.rs::finalize_with_no_writes_is_a_noop": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_crlf_terminators_count_records": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_doubled_quotes_inside_quoted_field_with_newline": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_empty_body_zero_rows_passes": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_empty_file_zero_rows_passes": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_exact_row_count_passes": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_no_trailing_newline_counts_final_record": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_quoted_embedded_crlf_is_one_record": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_quoted_field_at_eof_without_trailing_newline": "must not error",
+    "crates/rivet-pipeline/src/pipeline/validate.rs::csv_trailing_newline_does_not_count_as_row": "must not error",
     "crates/rivet-plan/src/plan/artifact.rs::integrity_checksum_is_not_tamper_protection": "must not error",
     "crates/rivet-plan/src/plan/artifact.rs::integrity_seal_legacy_empty_is_accepted_with_warning": "must not error",
     "crates/rivet-core/src/resource.rs::rss_peak_sampler_stop_returns_value": "unchecked",
@@ -111,7 +111,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
     "crates/rivet-source-pg/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
-    "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
+    "crates/rivet-config/tests/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_and_parquet_writers_accept_zero_row_batch": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_all_null_column_without_panic": "totality",
@@ -121,11 +121,11 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/tests/format_fuzz.rs::csv_writer_handles_very_wide_schema_without_panic": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_does_not_panic_on_adversarial_utf8_cells": "totality",
     "crates/rivet-delivery/tests/format_fuzz.rs::parquet_writer_handles_numeric_extremes_without_panic": "totality",
-    "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
+    "crates/rivet-pipeline/tests/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
     "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 176  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 171  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min
@@ -328,7 +328,7 @@ mod tests {
         "crates/k/tests/e.rs": "#[test]\nfn borrowed() { rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
-        + generated_regions.CONTRACT
+        + generated_regions.SCENARIO_LIVE
         + "\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }

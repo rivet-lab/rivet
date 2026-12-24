@@ -1,10 +1,13 @@
 //! MySQL `Source` implementation.
 
 mod arrow_convert;
-pub use arrow_convert::{zero_date_counts, zero_date_warning};
 pub(crate) mod cdc;
 mod column_grants;
+mod doctor;
+mod engine_types;
+mod init;
 mod interface;
+mod preflight;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
@@ -241,7 +244,7 @@ pub fn type_mappings_on(
         .map(|col| {
             let native = mysql_native_type_name(col);
             let rivet = crate::types::resolve_column(
-                crate::config::SourceType::Mysql,
+                &MysqlEngine,
                 column_overrides,
                 col.name_str().as_ref(),
                 &native,
@@ -906,8 +909,8 @@ impl super::Source for MysqlSource {
         Ok(())
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Mysql)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &MysqlEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

@@ -128,11 +128,6 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "iso_timestamp_nanos",
-        "query.rs::mssql_cursor_literal",
-        "T-SQL cursor literal",
-    ),
-    (
-        "iso_timestamp_nanos",
         "oracle/cdc.rs::parse_datetime",
         "parses mined text, renders nothing",
     ),
