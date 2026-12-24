@@ -238,7 +238,7 @@ impl TargetLoader for SnowflakeLoader {
         let landed = self.run_sql(&sql).and_then(|result| {
             let rows = extract_count(&result)
                 .context("COPY ran but the row count could not be read from the answer")?;
-            crate::load::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
+            crate::load::check_staged_rows(&self.fqtn(table), rows, expected_rows, || ())?;
             if seeded!("snowflake-full-load-empties-before-copy", false, true) {
                 self.run_sql(&self.build_clone_in_sql(table, &staging))?;
             }
