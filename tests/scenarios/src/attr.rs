@@ -5408,6 +5408,18 @@ define_scenarios! {
             stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
         }),
     };
+    ContractFirstCdcRunKeepsItsAnchor => {
+        matrix: OperatorContract,
+        id: "first_cdc_run_with_baseline_parts_keeps_its_anchor",
+        what: "a first CDC run whose baseline wrote its parts and could not write `manifest.json` keeps its slot or checkpoint and says so: a row deleted before the next run reaches the destination as a delete",
+        codes: &[codes::DEST_MANIFEST_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+            stem: "a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
