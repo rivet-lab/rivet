@@ -36,6 +36,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         fix: |_| None,
         reprints: |native| native.eq_ignore_ascii_case("uuid"),
         text: server_text,
+        text_is_utf8: false,
     };
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.

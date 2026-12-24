@@ -15,6 +15,7 @@ use serde_json::{Value as Json, json};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mysql::column_charset::{Charset, ColumnCharsets, foreign_collations, into_utf8};
 use crate::mysql::column_grants::NAMES_MATCH;
 use crate::mysql::statement::{SqlMode, Tok, tokens};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -39,6 +40,7 @@ pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
         fix: crate::source::cdc::value::mysql_cell_fix,
         reprints: is_date_type,
         text: batch_text,
+        text_is_utf8: true,
     };
 
 /// Whether the native type is a DATE or a DATETIME, which a text column takes without a cell fix.
@@ -220,8 +222,12 @@ pub(crate) struct MysqlChangeStream {
     row_image: crate::source::cdc::RowImage,
     /// `columns_from: grants`: each configured table's readable columns; `None` = every column.
     readable: Option<HashMap<String, crate::source::cdc::ReadableColumns>>,
-    /// `columns_from: grants`: the source the readable columns are re-read from at a grant change.
-    grants_source: Option<(String, Option<TlsConfig>)>,
+    /// The source a question past the open is asked on: a re-read of the readable columns, the characters of a column's character set.
+    dial: (String, Option<TlsConfig>),
+    /// The character sets read so far, by collation.
+    charsets: HashMap<u16, std::sync::Arc<Charset>>,
+    /// The captured tables with a column whose text is not UTF-8, by the id of the table map.
+    foreign_text: HashMap<u64, ColumnCharsets>,
     /// `(file, position)` of the first privilege statement not yet answered by a re-read.
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
@@ -661,9 +667,9 @@ impl MysqlChangeStream {
         let identity = Self::server_identity(&mut conn)?;
         Self::open_on(
             conn,
+            (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity,
             configured_tables,
@@ -737,14 +743,49 @@ impl MysqlChangeStream {
         }
     }
 
+    /// Keeps the character sets of `tme`'s columns whose text is not UTF-8, when the table is captured; a set seen for the first time is read from the server.
+    fn note_foreign_text(&mut self, tme: &TableMapEvent<'_>) -> Result<()> {
+        let id = tme.table_id();
+        self.foreign_text.remove(&id);
+        let (schema, table) = (tme.database_name(), tme.table_name());
+        let captured = undecodable_event_is_ours(Some((&schema, &table)), &self.configured_tables);
+        let foreign = foreign_collations(tme);
+        let Some((last, _)) = foreign.last().filter(|_| captured) else {
+            return Ok(());
+        };
+        if seeded!("mysql-cdc-column-charset-unread", true, false) {
+            return Ok(());
+        }
+        let mut columns = vec![None; last + 1];
+        let mut conn = None;
+        for (at, collation) in foreign {
+            let charset = match self.charsets.get(&collation) {
+                Some(known) => known.clone(),
+                None => {
+                    let conn = match &mut conn {
+                        Some(open) => open,
+                        None => conn.insert(connect_conn(&self.dial.0, self.dial.1.as_ref())?),
+                    };
+                    let read = std::sync::Arc::new(Charset::read(conn, collation)?);
+                    self.charsets.insert(collation, read.clone());
+                    read
+                }
+            };
+            columns[at] = Some(charset);
+        }
+        self.foreign_text.insert(id, columns.into());
+        Ok(())
+    }
+
     /// Re-read the grants for the privilege statements met since the last re-read.
     fn refuse_changed_grants(&mut self) -> Result<()> {
         let Some((file, log_pos)) = self.grants_pending.take() else {
             return Ok(());
         };
-        let (Some(before), Some((url, tls))) = (&self.readable, &self.grants_source) else {
+        let Some(before) = &self.readable else {
             return Ok(());
         };
+        let (url, tls) = &self.dial;
         let mut conn = seeded!(
             "column-grants-reread-on-a-cached-session",
             match GRANTS_SESSION.lock().ok().and_then(|mut g| g.take()) {
@@ -844,9 +885,9 @@ impl MysqlChangeStream {
     /// Open the stream on `conn`: every question asked before the dump rides the connection that then dumps, so a bounded run costs the server ONE session.
     fn open_on(
         mut conn: mysql::Conn,
+        dial: (String, Option<TlsConfig>),
         server_id: u32,
-        file: String,
-        pos: u64,
+        (file, pos): (String, u64),
         mode: DrainMode,
         identity: (String, String),
         configured_tables: Vec<String>,
@@ -906,7 +947,9 @@ impl MysqlChangeStream {
             identity,
             row_image,
             readable: None,
-            grants_source: None,
+            dial,
+            charsets: HashMap::new(),
+            foreign_text: HashMap::new(),
             grants_pending: None,
             in_transaction: false,
             fold_names,
@@ -1074,12 +1117,10 @@ impl MysqlChangeStream {
         if let (Some(read), Some(resolved)) = (&readable, &resolved_grants) {
             Self::refuse_grants_moved_since_resolved(&configured_tables, resolved, read)?;
         }
-        let grants_source = readable.is_some().then(|| (url.to_string(), tls.cloned()));
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
             s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, spill_dir.clone());
             s.readable = readable;
-            s.grants_source = grants_source;
             s
         };
         if let Some(path) = ckpt
@@ -1108,9 +1149,16 @@ impl MysqlChangeStream {
                 .verdict()
                 .enforce()?;
             let identity = (server_uuid, server_gtid);
-            let mut stream =
-                Self::open_on(conn, server_id, file, p, mode, identity, configured_tables)
-                    .map(with_dir)?;
+            let mut stream = Self::open_on(
+                conn,
+                (url.to_string(), tls.cloned()),
+                server_id,
+                (file, p),
+                mode,
+                identity,
+                configured_tables,
+            )
+            .map(with_dir)?;
             stream.quiet.expected_started = pos
                 .0
                 .get(FILE_STARTED)
@@ -1145,9 +1193,9 @@ impl MysqlChangeStream {
         }
         Self::open_on(
             conn,
+            (url.to_string(), tls.cloned()),
             server_id,
-            file,
-            pos,
+            (file, pos),
             mode,
             identity?,
             configured_tables,
@@ -1256,6 +1304,7 @@ impl MysqlChangeStream {
             }
             Some(EventData::TableMapEvent(tme)) => {
                 let tme = tme.into_owned();
+                self.note_foreign_text(&tme)?;
                 self.tables.insert(tme.table_id(), cached_table_map(tme));
             }
             Some(EventData::RowsEvent(re)) => {
@@ -1328,6 +1377,7 @@ impl MysqlChangeStream {
                 );
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
+                let all_names = image_names.clone();
                 let image_names = kept_of(image_names, keep.as_deref());
                 let image_types = image_types.map(|t| kept_of(t, keep.as_deref()));
                 let project = |r| match &keep {
@@ -1337,20 +1387,15 @@ impl MysqlChangeStream {
                 let position = self.position_at(log_pos);
                 for row in re.rows(&tme) {
                     let (before, after) = row?;
-                    let before = before.map(render_row);
-                    let after = after.map(render_row);
+                    let mut images = [before.map(render_row), after.map(render_row)];
+                    let named = (schema.as_str(), table.as_str());
                     if captured {
-                        for img in [before.as_ref(), after.as_ref()] {
-                            if grants::is_partial(full_arity, img) {
-                                let n = img.map_or(0, |(v, _)| v.len());
-                                return Err(crate::source::cdc::partial_image_refusal(
-                                    &schema, &table, n, full_arity,
-                                ));
-                            }
-                        }
+                        refuse_partial_images(&images, full_arity, named)?;
                     }
-                    let before = before.map(project);
-                    let after = after.map(project);
+                    if let Some(charsets) = self.foreign_text.get(&re.table_id()) {
+                        images_into_utf8(&mut images, charsets, &all_names, named)?;
+                    }
+                    let [before, after] = images.map(|image| image.map(project));
                     if grants::changes_only_hidden(captured, before.as_ref(), after.as_ref()) {
                         if seeded!(
                             "update-delivering-nothing-leaves-the-checkpoint-behind",
@@ -1433,6 +1478,54 @@ impl MysqlChangeStream {
         }
         Ok(true)
     }
+}
+
+/// One rendered row image: its values and the positions no decoder read.
+type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
+
+/// Refuses a row image that lacks columns of its table.
+fn refuse_partial_images(
+    images: &[RenderedImage; 2],
+    full_arity: usize,
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    for image in images.iter().map(Option::as_ref) {
+        if grants::is_partial(full_arity, image) {
+            let n = image.map_or(0, |(values, _)| values.len());
+            return Err(crate::source::cdc::partial_image_refusal(
+                schema, table, n, full_arity,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Turns the text of each column `charsets` names into UTF-8 in the whole images of a row, or refuses the value by its column in `names`; an image that lacks columns is left for its own refusal.
+fn images_into_utf8(
+    images: &mut [RenderedImage; 2],
+    charsets: &ColumnCharsets,
+    names: &[String],
+    (schema, table): (&str, &str),
+) -> Result<()> {
+    let whole = |(values, _): &&mut (Vec<RivetValue>, Vec<usize>)| values.len() == names.len();
+    for (values, _) in images.iter_mut().flatten().filter(whole) {
+        into_utf8(values, charsets).map_err(|at| {
+            no_text_refusal(schema, table, names.get(at).map_or("", String::as_str))
+        })?;
+    }
+    Ok(())
+}
+
+/// The refusal of a value that is no text of its column's character set.
+fn no_text_refusal(schema: &str, table: &str, column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "mysql cdc: {schema}.{table}: column '{column}' holds bytes that are no text of the column's character set, so they have no UTF-8. \
+             Correct the value at the source, then: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
 }
 
 /// The refusal text for a row whose JSON column holds an opaque leaf, or None when no column is undecodable.
@@ -2929,6 +3022,36 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// An image with fewer values than its table has columns is refused, whichever of the two it is.
+    #[test]
+    fn a_row_image_that_lacks_a_column_is_refused() {
+        let image = |n: usize| Some((vec![RivetValue::Null; n], Vec::new()));
+        let refused = |images| refuse_partial_images(&images, 2, ("s", "t")).is_err();
+        assert!(!refused([None, image(2)]));
+        assert!(refused([image(1), image(2)]));
+        assert!(refused([None, image(1)]));
+    }
+
+    /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.
+    #[test]
+    fn only_a_whole_image_is_turned_into_utf8() {
+        let latin1 = Charset::Table(HashMap::from([(vec![0xE9], "\u{e9}".to_string())]));
+        let charsets: ColumnCharsets = vec![None, Some(std::sync::Arc::new(latin1))].into();
+        let names = ["id", "v"].map(str::to_string);
+        let bytes = |b: &[u8]| RivetValue::Bytes(b.to_vec());
+        let read = |values: &[RivetValue]| {
+            let mut images = [None, Some((values.to_vec(), Vec::new()))];
+            images_into_utf8(&mut images, &charsets, &names, ("s", "t"))
+                .map(|()| images[1].take().unwrap().0)
+        };
+        let whole = read(&[RivetValue::Int(1), bytes(b"\xe9")]).unwrap();
+        assert_eq!(whole[1], bytes("\u{e9}".as_bytes()));
+        let partial = [bytes(b"\xe9")];
+        assert_eq!(read(&partial).unwrap(), partial);
+        let refused = read(&[RivetValue::Int(1), bytes(b"\xfe")]).unwrap_err();
+        assert!(refused.to_string().contains("s.t: column 'v'"), "{refused}");
+    }
+
     /// Only a DATE or a DATETIME of any precision is a date type.
     #[test]
     fn a_date_type_is_a_date_or_a_datetime() {
@@ -6107,9 +6230,9 @@ mod quiet_end_tests {
             let url = crate::mysql::fake_server::dumping_quiet_files(end, files);
             let mut stream = super::MysqlChangeStream::open_on(
                 crate::mysql::dial_conn(&url, None).unwrap(),
+                (url.clone(), None),
                 7,
-                "binlog.000007".into(),
-                157,
+                ("binlog.000007".into(), 157),
                 DrainMode::BoundedAtOpen,
                 ("uuid".into(), String::new()),
                 Vec::new(),
@@ -6125,6 +6248,37 @@ mod quiet_end_tests {
             });
             assert_eq!(got, want);
         }
+    }
+
+    /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.
+    #[test]
+    fn a_met_grant_change_stops_the_stream_when_the_grants_cannot_be_read_again() {
+        use crate::source::cdc::{DrainMode, ReadableColumns};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000007", "400"),
+            &[("binlog.000007", 60)],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            ("mysql://root@127.0.0.1:1/db".into(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            DrainMode::BoundedAtOpen,
+            ("uuid".into(), String::new()),
+            vec!["t".into()],
+        )
+        .unwrap();
+        let met = Some(("binlog.000007".to_string(), 200));
+        stream.grants_pending = met.clone();
+        assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
+        let readable = ReadableColumns {
+            columns: vec!["id".into()],
+            select: String::new(),
+        };
+        stream.readable = Some([("t".to_string(), readable)].into());
+        assert!(stream.refuse_changed_grants().is_ok(), "no change met");
+        stream.grants_pending = met;
+        assert!(stream.refuse_changed_grants().is_err(), "a change met");
     }
 
     /// Only a commit that hands something out moves the held file.

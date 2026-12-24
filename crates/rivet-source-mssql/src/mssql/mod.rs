@@ -531,6 +531,27 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
     Ok(row.and_then(|r| scalar_to_string(&r)))
 }
 
+/// The read of the schema each name of `relations` is found in, a synonym followed to the object it stands for, joined by `CHAR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
+fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
+    let reads: Vec<String> = relations
+        .iter()
+        .map(|name| {
+            let quoted: Vec<String> = name
+                .iter()
+                .map(|p| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, &p.name))
+                .collect();
+            format!(
+                "COALESCE((SELECT CAST(COALESCE(NULLIF(PARSENAME(s.base_object_name, 3), DB_NAME()) + N'.', N'') \
+                 + COALESCE(PARSENAME(s.base_object_name, 2), SCHEMA_NAME(o.schema_id)) AS nvarchar(max)) \
+                 FROM sys.objects o LEFT JOIN sys.synonyms s ON s.object_id = o.object_id \
+                 WHERE o.object_id = OBJECT_ID(N'{}') AND o.type IN ('U', 'V', 'SN')), N'')",
+                quoted.join(".").replace('\'', "''")
+            )
+        })
+        .collect();
+    (!reads.is_empty()).then(|| format!("SELECT {}", reads.join(" + CHAR(31) + ")))
+}
+
 impl Catalog for MssqlSource {
     fn type_mappings(
         &mut self,
@@ -606,6 +627,17 @@ impl Catalog for MssqlSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn schemas_of(
+        &mut self,
+        relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<String>>> {
+        let Some(sql) = schemas_of_sql(relations) else {
+            return Ok(Vec::new());
+        };
+        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        Ok(crate::sql::answers_of(&found))
     }
 }
 
@@ -2003,7 +2035,8 @@ mod tests {
 mod key_probe_sql_tests {
     use super::{
         describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
-        finer_than_microsecond_sql, keyset_keys_sql, single_int_pk_sql, split_char31,
+        finer_than_microsecond_sql, keyset_keys_sql, schemas_of_sql, single_int_pk_sql,
+        split_char31,
     };
 
     /// A catalog list splits on its separator and drops empty members.
@@ -2011,6 +2044,18 @@ mod key_probe_sql_tests {
     fn a_char31_list_splits_into_its_non_empty_members() {
         assert_eq!(split_char31("a\u{1f}b\u{1f}"), vec!["a", "b"]);
         assert!(split_char31("").is_empty());
+    }
+
+    /// Each name of a query is looked up by its quoted spelling through a synonym, one answer for each.
+    #[test]
+    fn the_schema_read_asks_for_each_name_of_the_query() {
+        let names = crate::sql::relations_read("SELECT * FROM t, s.[o'x]");
+        let sql = schemas_of_sql(&names).unwrap();
+        assert!(sql.contains("OBJECT_ID(N'[t]')"), "{sql}");
+        assert!(sql.contains("OBJECT_ID(N'[s].[o''x]')"), "{sql}");
+        assert_eq!(sql.matches("OBJECT_ID(").count(), 2, "{sql}");
+        assert_eq!(sql.matches(" + CHAR(31) + ").count(), 1, "{sql}");
+        assert_eq!(schemas_of_sql(&[]), None);
     }
 
     /// The text between the per-index WHERE and its GROUP BY — the rows a HAVING COUNT(*) sees.
