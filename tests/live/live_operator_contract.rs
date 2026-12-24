@@ -8177,13 +8177,6 @@ fn a_replaced_cdc_table_is_refused_by_code_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn a_replaced_cdc_table_is_refused_by_code_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_replaced_cdc_table_is_refused_by_code(SourceType::Mysql)
@@ -8191,23 +8184,9 @@ fn a_replaced_cdc_table_is_refused_by_code_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn a_replaced_cdc_table_is_refused_by_code_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_replaced_cdc_table_is_refused_by_code(SourceType::Mssql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
@@ -8220,16 +8199,38 @@ fn a_replaced_cdc_table_is_refused_by_code_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Oracle)
+fn a_replaced_cdc_table_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_replaced_cdc_table_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_replaced_cdc_table_is_refused_by_code_mongo() {
-    let _driven = Driven::stack(SourceType::Mongo);
-    a_replaced_cdc_table_is_refused_by_code(SourceType::Mongo)
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_column_replaced_after_the_write_never_takes_its_value(SourceType::Oracle)
 }
 
 #[test]
