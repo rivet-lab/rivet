@@ -1,3 +1,1 @@
-### Fixed
-
-- A state database column that holds another type than rivet stores there (edited by hand, or damaged) stops the command with `RIVET_STATE_BACKEND_FAILED` and the column's name, on SQLite and PostgreSQL. It crashed with exit 101 before.
+- **A state database column of another type than rivet stores there crashed the command.** A value edited by hand or damaged in the SQLite or PostgreSQL state ended `rivet state show`, `run` and the other commands with a panic and exit 101. **Now** the command stops with `RIVET_STATE_BACKEND_FAILED` and names the column. **What to do:** nothing, or repair the named column.
