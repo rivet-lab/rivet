@@ -6,7 +6,9 @@ use crate::load;
 #[cfg(test)]
 use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
-use crate::load::missing_tables::refuse_missing_table;
+use crate::load::missing_tables::{
+    is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
+};
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::result::{TableDone, Work};
@@ -716,7 +718,7 @@ fn superseded_runs(
 ) -> Result<Vec<String>> {
     match plan.mode {
         load::plan::LoadMode::Full => Ok(Vec::new()),
-        load::plan::LoadMode::Incremental => Ok(split_runs(new).superseded),
+        load::plan::LoadMode::Incremental => Ok(split_runs(new, plan.layout).superseded),
         load::plan::LoadMode::Cdc if plan.layout.compacts() => {
             let baseline = new
                 .iter()
@@ -1883,10 +1885,22 @@ pub fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) ->
     }
 }
 
-pub fn split_runs(runs: &[(String, crate::manifest::RunManifest)]) -> SplitRuns {
+/// Split `runs`; under base-and-buffer a keyset run from the first key is a whole-table run too, since only such a run can build the base.
+pub fn split_runs(
+    runs: &[(String, crate::manifest::RunManifest)],
+    layout: load::plan::CdcLayout,
+) -> SplitRuns {
+    let keyset_too = seeded!(
+        "keyset-pass-builds-no-base",
+        false,
+        layout.log_is_disposable()
+    );
     let first_pass = runs
         .iter()
-        .filter(|(_, m)| is_first_pass(m))
+        .filter(|(_, m)| match keyset_too {
+            true => is_whole_pass(m),
+            false => is_first_pass(m),
+        })
         .max_by(|a, b| a.1.started_at.cmp(&b.1.started_at))
         .cloned();
     let mut out = SplitRuns {
@@ -2018,7 +2032,10 @@ pub fn load_incremental_job(
         },
         |loader, store, inputs, legs| {
             let base_and_buffer = plan.layout.log_is_disposable();
-            let mut split = split_runs(&inputs.runs);
+            let mut split = split_runs(&inputs.runs, plan.layout);
+            if base_and_buffer && split.first_pass.is_none() {
+                refuse_changes_without_a_base(plan, loader)?;
+            }
             if let Some((_, first)) = split.first_pass.as_ref() {
                 let kind = load::before_write(loader.object_kind(&plan.table))?;
                 let changes =

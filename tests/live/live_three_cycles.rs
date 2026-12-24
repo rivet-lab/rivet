@@ -171,6 +171,81 @@ fn three_batch_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind) {
         "no row travels twice: {} rows would be a re-read of the first cycle",
         2 * FIRST + 5
     );
+    match batch {
+        Batch::Full | Batch::TimeWindow => {}
+        Batch::Incremental => three_base_cycles(e, batch, kind, None),
+        Batch::KeysetIncremental => {
+            for parallel in ["parallel: 1", "parallel: 3"] {
+                three_base_cycles(e, batch, kind, Some(parallel));
+            }
+        }
+    }
+}
+
+/// `batch` of `e` under `layout: base_buffer`, for a warehouse that compacts.
+fn three_base_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind, parallel: Option<&str>) {
+    if !compacts(kind) {
+        return;
+    }
+    let Some(mut w) = Warehouse::of(kind, "cyc_base") else {
+        return;
+    };
+    let (table, _guard) = e.table("cyc_base");
+    w.adopt(&table);
+    let (key, value) = match e.folds_upper() {
+        true => ("ID", "EXT_ID"),
+        false => ("id", "ext_id"),
+    };
+    let staged = batch.stage(e, e.rig(&table));
+    let staged = match parallel {
+        Some(line) => staged.export_line(line),
+        None => staged,
+    };
+    let rig = w.shape_base_buffer(staged, key);
+    base_takes_every_delta(&w, &rig, &table, (key, value), |ids| {
+        e.insert(&table, ids, 10, Some(1));
+    });
+}
+
+/// Whether `rivet compact` runs on `kind`.
+fn compacts(kind: WarehouseKind) -> bool {
+    match kind {
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake => true,
+        WarehouseKind::DuckDb | WarehouseKind::ClickHouse => false,
+    }
+}
+
+/// The first load builds `table` as the base, and each later delta reaches it through `rivet compact`.
+fn base_takes_every_delta(
+    w: &Warehouse,
+    rig: &Rig,
+    table: &str,
+    (key, value): (&str, &str),
+    mut add: impl FnMut(std::ops::RangeInclusive<i64>),
+) {
+    let served = || -> Vec<i64> {
+        let rows = w.loaded_pairs(table, key, value, false);
+        rows.iter().map(|(k, _)| *k).collect()
+    };
+    for (from, to) in [(1, FIRST), (FIRST + 1, FIRST + 5), (FIRST + 6, FIRST + 10)] {
+        add(from..=to);
+        rig.run_ok();
+        let said = w.load(rig);
+        assert!(said.contains("LOAD OK"), "rows {from}..={to}:\n{said}");
+        if from > 1 {
+            let out = rig.cli(&["compact"]);
+            assert!(
+                out.status.success(),
+                "rivet compact: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert_eq!(
+            served(),
+            (1..=to).collect::<Vec<_>>(),
+            "the base must hold the source"
+        );
+    }
 }
 
 /// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles.
@@ -233,6 +308,33 @@ fn three_mongo_full_cycles(kind: WarehouseKind) {
         keys(1..=FIRST + 5),
         "full into {kind:?}: the warehouse must hold every document once"
     );
+    if compacts(kind) {
+        three_mongo_resume_base_cycles(kind);
+    }
+}
+
+/// A MongoDB `resume: true` export under `layout: base_buffer`.
+fn three_mongo_resume_base_cycles(kind: WarehouseKind) {
+    let Some(mut w) = Warehouse::of(kind, "cyc_resume") else {
+        return;
+    };
+    let (db, coll) = (unique_name("cyc"), unique_name("cyc"));
+    let _guard = MongoDbGuard {
+        port: 27017,
+        db: db.clone(),
+    };
+    let m = MongoTest::connect(27017, &db);
+    w.adopt(&coll);
+    let rig = Rig::mongo_batch(&coll)
+        .source_url(&MongoTest::url(27017, &db))
+        .mongo("page_size: 7, resume: true");
+    let rig = w.shape_base_buffer(rig, "_id");
+    base_takes_every_delta(&w, &rig, &coll, ("_id", "_id"), |ids| {
+        let docs = ids
+            .map(|i| mongodb::bson::doc! { "_id": i, "v": format!("row{i}") })
+            .collect();
+        m.insert_many(&coll, docs);
+    });
 }
 
 /// The body of a CDC row of docs/cycle-matrix.yaml: a stream of `kind` into `target`, three cycles.
