@@ -1624,6 +1624,42 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: failed-reconcile-recorded-as-success
+    class: "`run --reconcile` fails and the run is still recorded a success: `_SUCCESS` is written, and `rivet load` takes the run and refuses every later load over it"
+    history: "see #1346 - a row deleted between the read and the count: exit 3 beside a success manifest, `_SUCCESS` and a success row; `rivet load` then refused RIVET_LOAD_SOURCE_FILE_MISMATCH"
+    scope: source
+    switch: failed-reconcile-recorded-as-success
+    engines:
+      lib:
+        cells: ["lib:a_run_that_does_not_pass_reconcile_is_recorded_failed"]
+      postgres:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres]
+      mysql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql]
+      mssql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql]
+      mongo:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo]
+      oracle:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle]
+
+  - name: cdc-baseline-graded-by-a-later-count
+    class: "`run --reconcile` compares a CDC baseline with a count taken after it was read, so a table that is being written fails its first run and the next run is refused"
+    history: "see #1346 - a row deleted during the first snapshot: exit 3, the anchor released beside `_SUCCESS`, then exit 5 on every run (RIVET_SOURCE_CDC_LOG_GAP or RIVET_SOURCE_CDC_CHECKPOINT_INVALID) on five engines"
+    scope: source
+    switch: cdc-baseline-graded-by-a-later-count
+    engines:
+      postgres:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_postgres]
+      mysql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mysql]
+      mssql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mssql]
+      mongo:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mongo]
+      oracle:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_oracle]
+
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
     history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"
