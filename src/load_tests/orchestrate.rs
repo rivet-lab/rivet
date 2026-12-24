@@ -3564,6 +3564,9 @@ mod live_only_decisions {
         };
         let passes = [pass("a", false), pass("b", true), pass("c", true)];
         let (specs, pk) = (Vec::new(), ["id".to_string()]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::destination::gcs::GcsStore::open_fs(&dir.path().display().to_string());
+        let (store, staged) = (store.unwrap(), load::staging::Cleanup::plain(Vec::new()));
         let whole = load::Append {
             loader: &fake,
             table: "t",
@@ -3571,13 +3574,14 @@ mod live_only_decisions {
             uris: &[],
             pk: &pk,
             expected_delta: None,
-            cleanup: None,
+            cleanup: Some((&store, &staged)),
             ownership: load::Ownership::Own,
             outranks_held: false,
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let landed = append_passes(whole, &passes, |a| {
-            let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta);
+            let cleans = a.cleanup.is_some();
+            let asked = (a.uris[0].clone(), a.outranks_held, a.expected_delta, cleans);
             seen.borrow_mut().push(asked);
             Ok(load::CdcLoadReport {
                 rows_appended: 3,
@@ -3590,10 +3594,10 @@ mod live_only_decisions {
         })
         .unwrap();
         assert_eq!(landed.rows_appended, 9);
-        let want = [("a", false), ("b", true), ("c", true)];
+        let want = [("a", false, false), ("b", true, false), ("c", true, true)];
         assert_eq!(
             seen.into_inner(),
-            want.map(|(uri, outranks)| (uri.to_string(), outranks, Some(3)))
+            want.map(|(uri, outranks, cleans)| (uri.to_string(), outranks, Some(3), cleans))
         );
     }
 

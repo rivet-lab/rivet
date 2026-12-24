@@ -2008,12 +2008,22 @@ fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType)
         }
         LiveSource::Mongo => {
             let db = unique_name("sab_tie");
-            let m = MongoTest::connect(27017, &db);
+            let m = MongoTest::connect(MONGO_PORT, &db);
             m.seed_string_id("t", 10);
             let rig = Rig::mongo_batch("t")
-                .source_url(&MongoTest::url(27017, &db))
+                .source_url(&MongoTest::url(MONGO_PORT, &db))
                 .mongo("page_size: 3, resume: true");
             let value = std::cell::Cell::new(0);
+            let write = |q: mongodb::bson::Document, v: i64| {
+                let update = mongodb::bson::doc! {
+                    "q": q, "u": { "$set": { "v": v } }, "multi": true, "upsert": true
+                };
+                m.run_command_on(
+                    &db,
+                    mongodb::bson::doc! { "update": "t", "updates": [update] },
+                )
+                .expect("another value in the documents");
+            };
             equal_cursor_serves_the_newest(
                 &w,
                 &w.shape(rig, "_id"),
@@ -2023,22 +2033,10 @@ fn a_row_read_again_at_an_equal_cursor_replaces_the_loaded_one(kind: SourceType)
                     "JSONExtractInt(toString(document), 'v')",
                 ),
                 &|version| {
-                    let every = mongodb::bson::doc! {
-                        "q": {}, "u": { "$set": { "v": version * 100 } }, "multi": true
-                    };
-                    m.run_command_on(
-                        &db,
-                        mongodb::bson::doc! { "update": "t", "updates": [every] },
-                    )
-                    .expect("another value in every document");
+                    write(mongodb::bson::doc! {}, version * 100);
                     value.set(version * 100);
                 },
-                &|| {
-                    m.insert_many(
-                        "t",
-                        vec![mongodb::bson::doc! { "_id": "sku-00011", "v": 11_i64 }],
-                    )
-                },
+                &|| write(mongodb::bson::doc! { "_id": "sku-00011" }, 11),
                 &|| {
                     let served = |g| if value.get() == 0 { g } else { value.get() };
                     let grown = (m.count("t") > 10).then_some((11, 11));
