@@ -18,6 +18,10 @@ impl EngineTypes for MssqlEngine {
         super::arrow_convert::common_kinds()
     }
 
+    fn native_types(&self) -> Vec<String> {
+        super::arrow_convert::native_types()
+    }
+
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
         if seeded!(
             "text-over-a-typed-column-refused",
@@ -249,5 +253,47 @@ mod tests {
             assert!(!MssqlEngine.stream_refuses_unread_text(&src), "{src:?}");
         }
         assert!(MssqlEngine.unordered_text_cursor().is_none());
+    }
+
+    /// The native types SQL Server delivers, named as a mapping reports them.
+    #[test]
+    fn the_native_types_are_the_ones_a_column_is_delivered_from() {
+        assert_eq!(
+            MssqlEngine.native_types(),
+            [
+                "bit",
+                "bitn",
+                "int1",
+                "int2",
+                "int4",
+                "int8",
+                "float4",
+                "float8",
+                "decimaln",
+                "numericn",
+                "daten",
+                "datetime",
+                "datetime4",
+                "datetimen",
+                "datetime2",
+                "datetimeoffsetn",
+                "timen",
+                "guid",
+                "nvarchar",
+                "nchar",
+                "bigvarchar",
+                "bigchar",
+                "text",
+                "ntext",
+                "bigvarbin",
+                "bigbinary",
+                "image",
+                "money",
+                "money4",
+                "ssvariant",
+                "udt",
+                "xml"
+            ]
+        );
     }
 }

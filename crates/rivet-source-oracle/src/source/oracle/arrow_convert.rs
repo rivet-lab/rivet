@@ -12,7 +12,7 @@ use arrow::record_batch::RecordBatch;
 use oracledb::{Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row};
 
 use super::Ora;
-use super::kind::{OraKind, native_label};
+use super::kind::{DRIVER_TYPES, OraKind, label_of, native_label};
 use crate::error::Result;
 use crate::types::decimal::decimal_str_to_scaled_i128;
 use crate::types::kind::CommonKind;
@@ -56,6 +56,20 @@ pub(super) fn common_kinds() -> Vec<CommonKind> {
     CommonKind::each_once(
         columns.filter_map(|(k, native, p, s)| oracle_common_kind(k, native, p, s)),
     )
+}
+
+/// The labels of the driver types a column is delivered from without an override; an XMLTYPE column is described as an object, and `LONG NVARCHAR` is a bind type no column has.
+pub(super) fn native_types() -> Vec<String> {
+    DRIVER_TYPES
+        .iter()
+        .map(|(name, kind)| (label_of(name), *kind))
+        .filter(|(label, kind)| {
+            let read = autodetect(*kind, label, 0, 0, label);
+            kind.projection(label).is_some() || !matches!(read, RivetType::Unsupported { .. })
+        })
+        .map(|(label, _)| label)
+        .filter(|label| !matches!(label.as_str(), "xmltype" | "long_nvarchar"))
+        .collect()
 }
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.

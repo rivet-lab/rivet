@@ -225,6 +225,15 @@ const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 29] = [
     (ColumnType::Image, CommonKind::Binary),
 ];
 
+/// Every SQL Server wire type this engine alone delivers.
+const ENGINE_WIRE_TYPES: [ColumnType; 5] = [
+    ColumnType::Money,
+    ColumnType::Money4,
+    ColumnType::SSVariant,
+    ColumnType::Udt,
+    ColumnType::Xml,
+];
+
 /// The common kind a SQL Server wire type is read as, or `None` for a type this engine alone carries.
 fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
     COMMON_WIRE_TYPES
@@ -236,6 +245,17 @@ fn mssql_common_kind(ct: ColumnType) -> Option<CommonKind> {
 /// The common kinds the wire types are read as.
 pub(super) fn common_kinds() -> Vec<CommonKind> {
     CommonKind::each_once(COMMON_WIRE_TYPES.map(|(_, kind)| kind))
+}
+
+/// The names of the wire types a column is delivered from without an override; the driver reports a sized integer or float by its width, never as `Intn` or `Floatn`.
+pub(super) fn native_types() -> Vec<String> {
+    let common = COMMON_WIRE_TYPES.map(|(ct, _)| ct);
+    common
+        .into_iter()
+        .chain(ENGINE_WIRE_TYPES)
+        .filter(|ct| !matches!(ct, ColumnType::Intn | ColumnType::Floatn))
+        .map(|ct| format!("{ct:?}").to_lowercase())
+        .collect()
 }
 
 /// The type of a `decimal` / `numeric` column before the catalog supplies its precision and scale.
@@ -250,6 +270,7 @@ fn bare_decimal() -> RivetType {
 fn mssql_engine_type(ct: ColumnType) -> RivetType {
     #[expect(clippy::wildcard_enum_match_arm)]
     match ct {
+        unread if !ENGINE_WIRE_TYPES.contains(&unread) => no_mapping(unread),
         ColumnType::Money => RivetType::Decimal {
             precision: 19,
             scale: 4,

@@ -280,6 +280,31 @@ pub(super) fn common_kinds() -> Vec<CommonKind> {
     CommonKind::each_once(built_in.filter_map(|t| pg_common_kind(&t)))
 }
 
+/// The names of the built-in wire types a column is delivered from without an override.
+pub(super) fn native_types() -> Vec<String> {
+    (0..BUILT_IN_OIDS)
+        .filter_map(Type::from_oid)
+        .filter(is_delivered)
+        .map(|t| t.name().to_string())
+        .collect()
+}
+
+/// Whether a column of wire type `t` is delivered without an override; an array is by its elements, and an array of arrays is not.
+fn is_delivered(t: &Type) -> bool {
+    let is_scalar_delivered = |t: &Type| {
+        let engine_only = !matches!(
+            pg_type_to_rivet(t),
+            RivetType::Unsupported { .. } | RivetType::List { .. }
+        );
+        pg_common_kind(t).is_some() || engine_only
+    };
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match t.kind() {
+        Kind::Array(element) => is_scalar_delivered(element),
+        _ => is_scalar_delivered(t),
+    }
+}
+
 /// The type of a `numeric` column whose precision and scale the wire does not carry.
 fn bare_numeric() -> RivetType {
     RivetType::Unsupported {

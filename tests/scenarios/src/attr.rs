@@ -9651,6 +9651,18 @@ define_scenarios! {
             test: "resolve_query_file_with_params_substitutes",
         }),
     };
+    TypeLedgerNativeTypes => {
+        matrix: TypeFidelity,
+        id: "ledger_native_types",
+        what: "docs/type-capability-matrix.yaml has a row for every native type the engine delivers without an override (`EngineTypes::native_types`), read off the golden type table that is generated from it. MongoDB has no typed column and names none.",
+        codes: &[],
+        oracle: "independent",
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_type_fidelity.rs",
+            body: "the_type_ledger_has_every_native_type_the_engine_delivers",
+            stem: "the_type_ledger_holds_every_native_type",
+        }),
+    };
     TypePgPaymentDecimals => {
         matrix: TypeFidelity,
         id: "pg_payment_decimals",
