@@ -160,9 +160,9 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
   (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table
   with any other type by name.
-- Graded only against Oracle AI Database 23ai/26ai Free. 21c XE (amd64-only) does
-  not start under the arm64 stand's emulation (ORA-00442), and 19c has no freely
-  pullable image, so both are untested.
+- Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
+  hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse, and a CDC
+  comparison with Debezium). 19c has no freely pullable image and is untested.
 - A non-Unicode database character set is live-tested on one: a WE8ISO8859P1 PDB
   (national character set AL16UTF16). Latin-1 text in `VARCHAR2`/`CHAR`/`CLOB` and
   non-Latin text (Cyrillic, CJK, a supplementary character) in
@@ -170,6 +170,7 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   character sets are untested.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
-  with a warning.
+  with a warning. On 21c an export of such a table by `chunk_by_key` fails with
+  ORA-01792.
 - Each chunk or page reads its own statement-level snapshot; there is no
   cross-chunk consistency.

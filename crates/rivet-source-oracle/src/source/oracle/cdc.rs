@@ -1121,7 +1121,7 @@ fn list_logs(conn: &Connection, resetlogs: &str) -> Result<(Vec<LogFile>, Vec<Lo
 }
 
 /// The contents query's columns ahead of the per-column slots, in select order.
-const FIXED_COLUMNS: [&str; 10] = [
+const FIXED_COLUMNS: [&str; 11] = [
     "TO_CHAR(COMMIT_SCN)",
     "TO_CHAR(SEQUENCE#)",
     "RAWTOHEX(XID)",
@@ -1132,6 +1132,7 @@ const FIXED_COLUMNS: [&str; 10] = [
     "INFO",
     "CASE WHEN OPERATION = 'DDL' THEN SQL_REDO END",
     "ROW_ID",
+    "TO_CHAR(SCN)",
 ];
 
 /// Select-list index of column `j`'s `COLUMN_PRESENT` bits.
@@ -1207,10 +1208,28 @@ fn contents_sql(tables: &[Captured], con_name: &str, after_commit: u64) -> Strin
     };
     format!(
         "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
-         COMMIT_SCN > {after_commit} AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
+         (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND OPERATION IN ('INSERT', 'UPDATE', 'DELETE', \
          'UNSUPPORTED', 'DDL') AND (CSF = 0 OR OPERATION = 'DDL') AND ({}))",
         contents_select(tables).join(", "),
         captured.join(" OR ")
+    )
+}
+
+/// Whether a DDL mined at `scn` committed after `after`, or `None` when only its transaction's COMMIT can tell.
+fn ddl_is_after(commit: Option<u64>, scn: Option<u64>, after: u64) -> Option<bool> {
+    match (commit, scn) {
+        (Some(commit), _) => Some(commit > after),
+        (None, Some(scn)) if scn > after => Some(true),
+        _ => None,
+    }
+}
+
+/// The query for the commit SCN of transaction `xid`, its id in hex.
+fn commit_of_sql(xid: &str) -> String {
+    format!(
+        "SELECT TO_CHAR(MAX(SCN)) FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'COMMIT' \
+         AND XID = HEXTORAW({})",
+        lit(xid)
     )
 }
 
@@ -1395,7 +1414,7 @@ impl OracleChangeStream {
             let text = |i: usize| row.get::<Option<String>>(i).ora();
             if text(3)?.as_deref() == Some("DDL") {
                 let stmt = text(8)?.unwrap_or_default();
-                if ddl_truncates(&stmt) {
+                if ddl_truncates(&stmt) && self.committed_after_start(&row)? {
                     let (owner, table) =
                         (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
                     return Ok(Some(Mine::Truncate(truncate_refusal_message(
@@ -1406,6 +1425,23 @@ impl OracleChangeStream {
             }
             return self.mined(&row).map(|m| Some(Mine::Change(m)));
         }
+    }
+
+    /// Whether a mined DDL committed after the position this run resumed from; Oracle 21c leaves its COMMIT_SCN empty.
+    fn committed_after_start(&self, row: &Row) -> Result<bool> {
+        let number = |i: usize| -> Result<Option<u64>> {
+            Ok(row
+                .get::<Option<String>>(i)
+                .ora()?
+                .and_then(|s| s.parse().ok()))
+        };
+        let after = self.from.commit_scn;
+        if let Some(known) = ddl_is_after(number(0)?, number(10)?, after) {
+            return Ok(known);
+        }
+        let xid = row.get::<Option<String>>(2).ora()?.unwrap_or_default();
+        let commit = scalar(&self.conn, &commit_of_sql(&xid))?;
+        Ok(commit.and_then(|s| s.parse().ok()) > Some(after))
     }
 
     fn mined(&self, row: &Row) -> Result<Mined> {
@@ -2016,18 +2052,18 @@ mod tests {
 
     #[test]
     fn the_slot_layout_is_three_per_column_after_the_fixed_columns() {
-        assert_eq!(FIXED_COLUMNS.len(), 10);
+        assert_eq!(FIXED_COLUMNS.len(), 11);
         assert_eq!(
             [presence_slot(0), presence_slot(1), presence_slot(4)],
-            [10, 13, 22]
+            [11, 14, 23]
         );
         assert_eq!(
             [value_slot(0, Side::Redo), value_slot(0, Side::Undo)],
-            [11, 12]
+            [12, 13]
         );
         assert_eq!(
             [value_slot(4, Side::Redo), value_slot(4, Side::Undo)],
-            [23, 24]
+            [24, 25]
         );
     }
 
@@ -2038,8 +2074,8 @@ mod tests {
             captured("O'X", "T", &["K"]),
         ];
         let select = contents_select(&tables);
-        assert_eq!(select.len(), 10 + 3 * 3, "the widest table sizes the list");
-        assert_eq!(select[..10], FIXED_COLUMNS);
+        assert_eq!(select.len(), 11 + 3 * 3, "the widest table sizes the list");
+        assert_eq!(select[..11], FIXED_COLUMNS);
         for (j, col) in ["ID", "NOTE", "AT"].iter().enumerate() {
             let spec = format!("'APP.ORDERS.{col}'");
             let wide = "CASE WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'ORDERS' THEN";
@@ -2097,7 +2133,8 @@ mod tests {
         );
         assert!(
             sql.ends_with(
-                " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (COMMIT_SCN > 7 AND \
+                " FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR (\
+                 (COMMIT_SCN > 7 OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND \
                  OPERATION IN ('INSERT', 'UPDATE', 'DELETE', 'UNSUPPORTED', 'DDL') AND \
                  (CSF = 0 OR OPERATION = 'DDL') AND ((SEG_OWNER = 'O''X' AND TABLE_NAME = 'T')))"
             ),
@@ -2105,7 +2142,7 @@ mod tests {
         );
         assert!(
             contents_sql(&one, "PDB1", 7)
-                .contains(" OR (SRC_CON_NAME = 'PDB1' AND COMMIT_SCN > 7 AND ")
+                .contains(" OR (SRC_CON_NAME = 'PDB1' AND (COMMIT_SCN > 7 OR ")
         );
     }
 
@@ -2294,6 +2331,20 @@ mod tests {
         assert_eq!(low_water_of(500, &[0]), 500);
         assert_eq!(low_water_of(500, &[0, 420, 0, 450]), 420);
         assert_eq!(low_water_of(500, &[600]), 500);
+    }
+
+    /// A DDL is placed by its commit, else by its own SCN when that is already past the start; otherwise its COMMIT is asked for.
+    #[test]
+    fn a_ddl_without_a_commit_scn_is_placed_by_its_own_scn_or_its_commit() {
+        assert_eq!(ddl_is_after(Some(8), Some(5), 7), Some(true));
+        assert_eq!(ddl_is_after(Some(7), Some(5), 7), Some(false));
+        assert_eq!(ddl_is_after(None, Some(8), 7), Some(true));
+        assert_eq!(ddl_is_after(None, Some(7), 7), None);
+        assert_eq!(ddl_is_after(None, None, 7), None);
+        assert_eq!(
+            commit_of_sql("0600A1"),
+            "SELECT TO_CHAR(MAX(SCN)) FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'COMMIT' AND XID = HEXTORAW('0600A1')"
+        );
     }
 
     /// Mined DDL text that removes rows is a truncate; every other DDL is not.
