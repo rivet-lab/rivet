@@ -392,14 +392,19 @@ fn a_chunked_load_over_a_short_part(kind: SourceType, state: &StateCell) {
     a_short_part_leaves_the_table(kind, state, Pipeline::Chunked);
 }
 
-/// Rows that repeat fill several equal parts, and a load serves the rows of all of them.
-fn equal_parts_all_land(kind: SourceType, state: &StateCell) {
+/// Rows that repeat fill several equal parts, and a load serves the rows of all of them; MongoDB's parts differ by their `_id`.
+fn a_full_load_of_equal_parts(kind: SourceType, state: &StateCell) {
     let Some(mut d) = Delivery::of(kind, state, Pipeline::Full) else {
         return;
     };
     let query = format!("SELECT time_spent FROM {}", d.table);
-    d.rig
-        .rebuilt(|r| r.restage("full", &["max_file_size: 64B"]).query(&query));
+    d.rig.rebuilt(|r| {
+        let small = r.restage("full", &["max_file_size: 64B"]);
+        match LiveSource::of(kind) {
+            LiveSource::Sql(_) => small.query(&query),
+            LiveSource::Mongo => small,
+        }
+    });
     d.w.repoint_clickhouse_url(&mut d.rig, "", CLICKHOUSE_HTTP_URL.get());
     let rows = 12;
     (d.insert)(1..=rows);
@@ -413,28 +418,6 @@ fn equal_parts_all_land(kind: SourceType, state: &StateCell) {
         "every row of every part"
     );
 }
-
-fn a_load_serves_every_row_of_equal_parts_postgres(state: &StateCell) {
-    equal_parts_all_land(SourceType::Postgres, state)
-}
-state_cells!(fn a_load_serves_every_row_of_equal_parts_postgres);
-
-fn a_load_serves_every_row_of_equal_parts_mysql(state: &StateCell) {
-    equal_parts_all_land(SourceType::Mysql, state)
-}
-state_cells!(fn a_load_serves_every_row_of_equal_parts_mysql);
-
-fn a_load_serves_every_row_of_equal_parts_mssql(state: &StateCell) {
-    equal_parts_all_land(SourceType::Mssql, state)
-}
-state_cells!(fn a_load_serves_every_row_of_equal_parts_mssql);
-
-#[cfg(feature = "oracle")]
-fn a_load_serves_every_row_of_equal_parts_oracle(state: &StateCell) {
-    equal_parts_all_land(SourceType::Oracle, state)
-}
-#[cfg(feature = "oracle")]
-state_cells!(fn a_load_serves_every_row_of_equal_parts_oracle);
 
 /// A full export.
 fn a_full_load_over_a_lost_part(kind: SourceType, state: &StateCell) {
@@ -660,5 +643,37 @@ fn refusal_load_short_part_chunked_oracle(state: &StateCell) {
 }
 #[cfg(feature = "oracle")]
 state_cells!(fn refusal_load_short_part_chunked_oracle);
+
+fn a_load_serves_every_row_of_equal_parts_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_load_of_equal_parts(SourceType::Postgres, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_postgres);
+
+fn a_load_serves_every_row_of_equal_parts_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_load_of_equal_parts(SourceType::Mysql, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_mysql);
+
+fn a_load_serves_every_row_of_equal_parts_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_load_of_equal_parts(SourceType::Mssql, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_mssql);
+
+#[cfg(feature = "oracle")]
+fn a_load_serves_every_row_of_equal_parts_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_load_of_equal_parts(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn a_load_serves_every_row_of_equal_parts_oracle);
+
+fn a_load_serves_every_row_of_equal_parts_mongo(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_load_of_equal_parts(SourceType::Mongo, state)
+}
+state_cells!(fn a_load_serves_every_row_of_equal_parts_mongo);
 
 // @generated end
