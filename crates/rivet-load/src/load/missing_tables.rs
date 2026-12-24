@@ -105,21 +105,23 @@ fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held)
             .all(|name| matches!(loader.row_count(name), Ok(0)))
 }
 
-/// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table is only warned about.
-pub(crate) fn refuse_missing_table(
+/// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
+pub fn refuse_missing_table(
     plan: &LoadPlan,
     state: Option<&StateStore>,
     loader: &dyn TargetLoader,
     runs: &[Keyed],
-) -> Result<()> {
-    let Some(state) = state else { return Ok(()) };
+) -> Result<Option<String>> {
+    let Some(state) = state else {
+        return Ok(None);
+    };
     if delivers_the_whole_table(plan.mode, runs) {
-        return Ok(());
+        return Ok(None);
     }
     let delivered = before_write(state.delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
     if !earlier.iter().any(|r| r.carried_rows) {
-        return Ok(());
+        return Ok(None);
     }
     let changes = format!("{}__changes", plan.table);
     let held = Held {
@@ -145,14 +147,11 @@ pub(crate) fn refuse_missing_table(
             ),
         ));
     }
-    if !runs.is_empty() && is_emptied(loader, &plan.table, &changes, held) {
-        log::warn!(
-            target: "rivet::load::missing_tables",
-            "{}",
-            emptied_table_note(&loader.fqtn(&plan.table), plan.mode, &plan.export_name)
-        );
-    }
-    Ok(())
+    let emptied = !runs.is_empty() && is_emptied(loader, &plan.table, &changes, held);
+    Ok(
+        emptied
+            .then(|| emptied_table_note(&loader.fqtn(&plan.table), plan.mode, &plan.export_name)),
+    )
 }
 
 #[cfg(test)]

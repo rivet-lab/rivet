@@ -1543,6 +1543,75 @@ mod load_ledger_tests {
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
 
+    /// A base an empty baseline left out is built unless the buffer that held delivered rows is gone too.
+    #[test]
+    fn a_left_out_base_is_built_unless_its_delivered_buffer_is_gone() {
+        let mut built = Vec::new();
+        for (buffered_rows, buffer) in [
+            (0, load::ObjectKind::Absent),
+            (3, load::ObjectKind::Table),
+            (3, load::ObjectKind::Absent),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = base_plan(&dir, "left_out");
+            loaded_leg(&state, "db.left_out", "r-base", "keyset", 0);
+            delivered_before(&state, &plan, "db.left_out", "r-0", "cdc", buffered_rows);
+            let fake = crate::load_tests::fake_loader(0).with_kind("left_out__changes", buffer);
+            build_missing_base(&plan, Some(&state), &fake).unwrap();
+            built.push(!fake.writes().borrow().is_empty());
+        }
+        assert_eq!(built, [true, true, false]);
+    }
+
+    /// The note comes only when there is something to load and every table the load serves is there and empty.
+    #[test]
+    fn only_an_emptied_table_gets_the_note() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let mut delta = super::live_only_decisions::success_manifest("r-1", "p.parquet");
+        delta.mode = "cdc".into();
+        let delta = [("k".to_string(), delta)];
+        let noted = |layout, table, rows, changes, changed, runs: &[_]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "emptied", LoadMode::Cdc, layout);
+            delivered_before(&state, &plan, "db.emptied", "r-0", "keyset", 6);
+            let fake = crate::load_tests::fake_loader(0)
+                .with_kind("emptied", table)
+                .with_kind("emptied__changes", changes)
+                .holding("emptied", rows)
+                .holding("emptied__changes", changed);
+            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, runs).unwrap()
+        };
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
+        assert!(note.starts_with("`db.emptied` holds no rows"), "{note}");
+        assert!(noted(base, Table, 0, Absent, 0, &delta).is_some(), "base");
+        assert!(noted(base, Table, 0, Table, 0, &delta).is_some(), "both");
+        for (layout, table, rows, changes, changed, runs, why) in [
+            (log, View, 0, Table, 2, &delta[..], "the log holds rows"),
+            (base, Table, 2, Table, 0, &delta[..], "the base holds rows"),
+            (
+                base,
+                Table,
+                0,
+                Table,
+                2,
+                &delta[..],
+                "the buffer holds rows",
+            ),
+            (log, View, 0, View, 0, &delta[..], "no table to count"),
+            (log, View, 9, Table, 0, &[][..], "nothing to load"),
+        ] {
+            assert_eq!(
+                noted(layout, table, rows, changes, changed, runs),
+                None,
+                "{why}"
+            );
+        }
+    }
+
     /// Record `run` of `plan`'s prefix as loaded into `target` with `rows`, and its staged files as gone.
     fn delivered_before(
         state: &StateStore,

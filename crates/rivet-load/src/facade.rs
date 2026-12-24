@@ -52,6 +52,9 @@ pub mod load {
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
     }
+    pub mod missing_tables {
+        pub use crate::load::missing_tables::refuse_missing_table;
+    }
     pub mod part_lists {
         pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};
     }
