@@ -523,7 +523,7 @@ mod coded_writes_tests {
     #[test]
     fn a_key_named_like_a_transient_word_does_not_make_a_permanent_failure_transient() {
         let err = code_write_failure(
-            anyhow::anyhow!("refused"),
+            test_anyhow!("refused"),
             "dns_deadlock_timeout/part-0.parquet",
         );
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);

@@ -1459,7 +1459,7 @@ mod read_export_tests {
     #[test]
     fn a_source_failure_with_no_code_carries_the_code_check_gives_and_keeps_its_words() {
         let err = read(
-            || anyhow::anyhow!("db error: column \"x\" does not exist"),
+            || test_anyhow!("db error: column \"x\" does not exist"),
             false,
         );
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
@@ -1492,13 +1492,13 @@ mod read_export_tests {
 
     #[test]
     fn the_words_the_code_adds_do_not_make_a_permanent_failure_transient() {
-        let err = code_read_failure(anyhow::anyhow!("a value the converter cannot hold"));
+        let err = code_read_failure(test_anyhow!("a value the converter cannot hold"));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
     }
 
     #[test]
     fn a_failure_the_sink_raised_is_not_called_a_source_failure() {
-        let err = read(|| anyhow::anyhow!("unused"), true);
+        let err = read(|| test_anyhow!("unused"), true);
         assert_eq!(crate::error::error_code(&err), None, "{err:#}");
     }
 }
