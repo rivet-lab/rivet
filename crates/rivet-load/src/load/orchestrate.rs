@@ -1852,7 +1852,7 @@ fn passes_over_the_log(
     deltas: &[(String, crate::manifest::RunManifest)],
 ) -> Result<Vec<LogPass>> {
     let mut passes = Vec::new();
-    for runs in runs_by_pass(deltas) {
+    for (runs, rereads) in runs_by_pass(deltas) {
         let Some(uris) = buffer_uris(uris_to_write(store, plan, runs)?) else {
             continue;
         };
@@ -1860,17 +1860,23 @@ fn passes_over_the_log(
         passes.push(LogPass {
             uris,
             rows: rows.sum::<std::result::Result<u64, _>>()?,
-            rereads: runs.iter().any(|(_, m)| !m.continues_an_earlier_run()),
+            rereads,
         });
     }
     Ok(passes)
 }
 
-/// `deltas` cut before each run that does not say it continued an earlier one.
+/// `deltas` cut before each run that does not say it continued an earlier one, each cut with whether it starts at such a run.
 pub fn runs_by_pass(
     deltas: &[(String, crate::manifest::RunManifest)],
-) -> impl Iterator<Item = &[(String, crate::manifest::RunManifest)]> {
-    deltas.chunk_by(|_, (_, next)| next.continues_an_earlier_run())
+) -> impl Iterator<Item = (&[(String, crate::manifest::RunManifest)], bool)> {
+    deltas
+        .chunk_by(|_, (_, next)| next.continues_an_earlier_run())
+        .map(|runs| {
+            let continues =
+                |(_, m): &(String, crate::manifest::RunManifest)| m.continues_an_earlier_run();
+            (runs, !runs.first().is_some_and(continues))
+        })
 }
 
 /// Land `passes` one after another by `land`, so each may outrank the rows of those before it; the staged parts are cleaned up with the last.

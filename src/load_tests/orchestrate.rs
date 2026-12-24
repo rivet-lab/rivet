@@ -3542,14 +3542,16 @@ mod live_only_decisions {
             past,
             first,
         ];
-        let cuts: Vec<_> = runs_by_pass(&runs).map(ids).collect();
+        let cuts: Vec<_> = runs_by_pass(&runs)
+            .map(|(runs, rereads)| (ids(runs), rereads))
+            .collect();
         assert_eq!(
             cuts,
             [
-                vec!["d1", "d2"],
-                vec!["k3", "d4"],
-                vec!["w5", "k6"],
-                vec!["k7"]
+                (vec!["d1", "d2"], false),
+                (vec!["k3", "d4"], true),
+                (vec!["w5", "k6"], true),
+                (vec!["k7"], true)
             ]
         );
     }
