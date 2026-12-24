@@ -1223,6 +1223,8 @@ struct TailPolicy<'a> {
     family: &'a str,
     /// Where the run report lands.
     config_path: &'a str,
+    /// The config the export is declared in; an apply that cannot read it has none.
+    config: Option<&'a Config>,
     /// What the runners receive as their config-path argument.
     runner_config_path: &'a str,
     chunk_source: chunked::ChunkSource,
@@ -1406,6 +1408,8 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
+    let loaded = tail.config.is_some_and(|c| c.load.is_some());
+    super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     let marked = super::finalize::mark_unmarked_runs(state, plan, tail.family);
     super::finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
@@ -2056,14 +2060,14 @@ pub fn run_export_job_inner(
         })
         .map(|d| (d.rule.to_string(), d.message.clone()))
         .collect();
-    let family = export.family();
     execute_resolved_plan(
         &plan,
         state,
         TailPolicy {
             kind: "export",
-            family: &family,
+            family: &export.family(),
             config_path,
+            config: Some(config),
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
@@ -2095,8 +2099,8 @@ pub(crate) fn run_export_job_with_chunk_source(
     state: &StateStore,
     chunk_source: chunked::ChunkSource,
     config_path: &str,
+    config: Option<&Config>,
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    record_load_spec: bool,
 ) -> (Result<()>, RunSummary) {
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &validate_plan(plan)) {
         let summary = synthetic_failed_summary(&plan.export_name, &err);
@@ -2116,12 +2120,13 @@ pub(crate) fn run_export_job_with_chunk_source(
             kind: "apply",
             family: &plan.export_name,
             config_path,
+            config,
             runner_config_path: "",
             chunk_source,
             apply_context,
             allow_reconcile: false,
             notifications: None,
-            record_load_spec,
+            record_load_spec: config.is_some_and(|c| c.load.is_some()),
             plan_warnings: Vec::new(),
             strict: false,
             force: false,
@@ -2186,6 +2191,7 @@ mod snapshot_leg_tests {
                     kind: "apply",
                     family: "orders",
                     config_path: &config,
+                    config: None,
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
@@ -2232,6 +2238,7 @@ mod snapshot_leg_tests {
                 kind: "export",
                 family: "orders",
                 config_path: &config,
+                config: None,
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
