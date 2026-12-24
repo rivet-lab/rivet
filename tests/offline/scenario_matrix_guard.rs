@@ -11,6 +11,7 @@ use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, ExternalPerSource, Matrix, Ran, Scenario,
     codes_without_a_row, matrix_columns,
 };
+use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashSet};
@@ -70,24 +71,47 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts() })
 }
 
-/// The derived kind rows of the type-fidelity matrix as the generator reads them; none for another matrix.
+/// What a row of a kind promises and its cells.
+type KindCells = fn(CommonKind) -> (String, Vec<serde_json::Value>);
+
+/// The matrices with a row per common kind, each with what makes its cells.
+const KIND_MATRICES: &[(Matrix, KindCells)] = &[
+    (Matrix::TypeFidelity, fidelity_cells),
+    (Matrix::CsvFidelity, csv_cells),
+];
+
+/// The derived kind rows of the type matrices as the generator reads them; none for another matrix.
 fn kinds(matrix: Matrix) -> Vec<serde_json::Value> {
-    if matrix != Matrix::TypeFidelity {
+    let derived = KIND_MATRICES.iter().find(|(m, _)| *m == matrix);
+    let Some((_, cells)) = derived else {
         return Vec::new();
-    }
+    };
     CommonKind::ALL
         .into_iter()
         .map(|k| {
-            let cells: Vec<serde_json::Value> = kind::engines(k)
-                .into_iter()
-                .map(|e| {
-                    let live = serde_json::json!({ "file": kind::FILE, "body": kind::BODY, "variant": format!("{e:?}"), "kind": format!("{k:?}") });
-                    serde_json::json!({ "column": e.label(), "test": kind::test(k, e), "wrapper": null, "live": live })
-                })
-                .collect();
-            serde_json::json!({ "id": kind::row_id(k), "what": kind::what(k), "axis": Axis::Source.kind(), "reads": k.label(), "oracle": "independent", "cells": cells })
+            let (what, cells) = cells(k);
+            serde_json::json!({ "id": kind::row_id(k), "what": what, "axis": Axis::Source.kind(), "reads": k.label(), "oracle": "independent", "cells": cells })
         })
         .collect()
+}
+
+/// What a source column of `k` must keep, and a generated live cell per engine that has one.
+fn fidelity_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |e: SourceType| {
+        let live = serde_json::json!({ "file": kind::FILE, "body": kind::BODY, "variant": format!("{e:?}"), "kind": format!("{k:?}") });
+        serde_json::json!({ "column": e.label(), "test": kind::test(k, e), "wrapper": null, "live": live })
+    };
+    let cells = kind::engines(k).into_iter().map(cell).collect();
+    (kind::what(k).to_string(), cells)
+}
+
+/// What a CSV part must hold of a value of `k`, and the test of each promise that writes one.
+fn csv_cells(k: CommonKind) -> (String, Vec<serde_json::Value>) {
+    let cell = |p: CsvPromise| serde_json::json!({ "column": p.label(), "test": p.kinds_test(), "wrapper": null, "live": null });
+    (
+        kind::what_a_csv_cell_holds(k),
+        CsvPromise::ALL.into_iter().map(cell).collect(),
+    )
 }
 
 /// The derived crash rows of the resilience matrix as the generator reads them; none for another matrix.
@@ -195,7 +219,8 @@ fn the_scenario_matrices_are_the_generators_output() {
     let counts: serde_json::Value =
         serde_json::from_str(text.trim()).expect("the generator prints one JSON object");
     let listings: usize = Scenario::ALL.iter().map(|s| 1 + s.decl().also.len()).sum();
-    assert_eq!(counts["rows"], listings + CommonKind::ALL.len(), "{counts}");
+    let derived: usize = Matrix::ALL.iter().map(|m| kinds(*m).len()).sum();
+    assert_eq!(counts["rows"], listings + derived, "{counts}");
     for matrix in Matrix::ALL {
         assert!(
             Scenario::ALL.iter().any(|s| s.decl().matrix == *matrix),

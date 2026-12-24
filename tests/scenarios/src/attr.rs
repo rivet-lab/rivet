@@ -1,5 +1,6 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
+use crate::csv::CsvPromise;
 use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, ExportMode, SourceType};
@@ -96,6 +97,10 @@ define_matrix! {
         slug: "type-fidelity",
         header: "# Type-fidelity matrix: a source column's value and type survive a batch export to Parquet, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` (tests/scenarios/src/kind.rs) and has a cell per engine whose type table reads a column as that kind;\n# an absent engine has no native type of the kind. MongoDB has no typed column: a value rides inside the extended-JSON `document`, graded by the `mongo_*` rows.\n# Every other row runs once: it names one test and claims only what it asserts, so a new engine does not force a test for it.\n# `oracle:` is the strength of the cell's reader: `independent` reads source and Parquet with something other than rivet's decoder.\n# The CDC side is docs/cdc-type-fidelity-matrix.yaml; which native type an engine maps to which kind is docs/type-capability-matrix.yaml.\n\n"
     };
+    CsvFidelity => {
+        slug: "csv-fidelity",
+        header: "# CSV-fidelity matrix: what a CSV part holds of a value, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `CsvPromise::ALL` (tests/scenarios/src/csv.rs): `no_silent_loss`, a value is its exact text and never an empty cell; `no_corruption_on_escape`, a comma, quote or line\n# break inside a value leaves the neighbouring columns and rows in place. A `type_*` row with `reads:` is a kind of `CommonKind::ALL`; one test per column writes a column\n# of every kind through an exhaustive match (crates/rivet-delivery/src/format/csv_kinds.rs), so a new kind does not compile without its CSV text.\n# Every other row runs once: it names one test and claims only what it asserts. The expected text is written by hand or read back by DuckDB or the `csv` crate, never rendered\n# by the writer under test. The CDC sink builds its CSV parts through the same `Format::create_writer` as the batch sink, so it has no rows of its own rendering.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -106,6 +111,7 @@ pub enum Axis {
     Source,
     Command,
     LoadMode,
+    CsvPromise,
 }
 
 /// One column of a matrix: a variant of the product enum the matrix's axis reads.
@@ -115,6 +121,7 @@ pub enum Column {
     Source(SourceType),
     Command(Leaf),
     LoadMode(LoadMode),
+    Csv(CsvPromise),
 }
 
 impl Column {
@@ -125,6 +132,7 @@ impl Column {
             Column::Source(s) => s.label(),
             Column::Command(l) => l.path(),
             Column::LoadMode(m) => m.ledger_str(),
+            Column::Csv(p) => p.label(),
         }
     }
 
@@ -135,6 +143,7 @@ impl Column {
             Column::Source(_) => "Source",
             Column::Command(_) => "Command",
             Column::LoadMode(_) => "LoadMode",
+            Column::Csv(_) => "Csv",
         }
     }
 
@@ -145,6 +154,7 @@ impl Column {
             Column::Source(s) => ("SourceType", format!("{s:?}")),
             Column::Command(l) => ("Leaf", format!("{l:?}")),
             Column::LoadMode(m) => ("LoadMode", format!("{m:?}")),
+            Column::Csv(p) => ("CsvPromise", format!("{p:?}")),
         }
     }
 }
@@ -154,7 +164,11 @@ impl Axis {
     pub const fn kind(self) -> &'static str {
         match self {
             Axis::Once => "once",
-            Axis::Destination | Axis::Source | Axis::Command | Axis::LoadMode => "columns",
+            Axis::Destination
+            | Axis::Source
+            | Axis::Command
+            | Axis::LoadMode
+            | Axis::CsvPromise => "columns",
         }
     }
 
@@ -178,6 +192,7 @@ impl Axis {
                 .copied()
                 .map(Column::LoadMode)
                 .collect(),
+            Axis::CsvPromise => CsvPromise::ALL.into_iter().map(Column::Csv).collect(),
         }
     }
 }
@@ -188,6 +203,7 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         Matrix::CliSurface => ("Leaf", Axis::Command.columns()),
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
         Matrix::LoadMode => ("LoadMode", Axis::LoadMode.columns()),
+        Matrix::CsvFidelity => ("CsvPromise", Axis::CsvPromise.columns()),
         Matrix::FailLoud
         | Matrix::PoolSplit
         | Matrix::Chunking
@@ -381,7 +397,7 @@ impl Decl {
     pub const fn needs_have_a_source_axis(&self) -> bool {
         match self.body.axis() {
             Axis::Source => true,
-            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode => {
+            Axis::Once | Axis::Destination | Axis::Command | Axis::LoadMode | Axis::CsvPromise => {
                 self.needs.is_empty()
             }
         }
@@ -395,7 +411,10 @@ impl Decl {
             .into_iter()
             .filter(|column| match column {
                 Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
-                Column::Destination(_) | Column::Command(_) | Column::LoadMode(_) => false,
+                Column::Destination(_)
+                | Column::Command(_)
+                | Column::LoadMode(_)
+                | Column::Csv(_) => false,
             })
             .collect()
     }
@@ -9702,6 +9721,176 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
+        }),
+    };
+    CsvTimestampPre1970 => {
+        matrix: CsvFidelity,
+        id: "timestamp_pre_1970",
+        what: "a timestamp before 1970 with a fraction of a second is its own text, never an empty cell",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "pre_1970_subsecond_timestamp_is_not_dropped_to_an_empty_cell",
+        }),
+    };
+    CsvTimestampNaiveVsInstant => {
+        matrix: CsvFidelity,
+        id: "timestamp_naive_vs_instant",
+        what: "a timestamp with a time zone ends in `Z` and one without does not",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "timestamp_marks_instant_utc_but_leaves_naive_bare",
+        }),
+    };
+    CsvNegativeTimeSignedDuration => {
+        matrix: CsvFidelity,
+        id: "negative_time_signed_duration",
+        what: "a negative time, a signed duration in MySQL, has one leading sign and prints its hours past 24 in full",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "negative_time_renders_one_leading_sign_not_a_minus_per_field",
+        }),
+    };
+    CsvFloatNonFinite => {
+        matrix: CsvFidelity,
+        id: "float_non_finite",
+        what: "NaN and the infinities are a literal, never the empty cell a reader takes for NULL",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "float_special_values_emit_literals_not_empty",
+        }),
+    };
+    CsvNullVsEmpty => {
+        matrix: CsvFidelity,
+        id: "null_vs_empty",
+        what: "an empty string is a quoted empty field and a NULL the bare empty field",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "an_empty_string_is_quoted_and_distinct_from_null",
+        }),
+    };
+    CsvBinaryHex => {
+        matrix: CsvFidelity,
+        id: "binary_hex",
+        what: "a binary value is lower-case hex",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "binary_is_written_as_hex",
+        }),
+    };
+    CsvBinaryNullVsEmpty => {
+        matrix: CsvFidelity,
+        id: "binary_null_vs_empty",
+        what: "an empty binary value is a quoted empty field and a NULL the bare empty field",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "an_empty_binary_is_quoted_and_distinct_from_null",
+        }),
+    };
+    CsvUnsupportedTypeFailsLoud => {
+        matrix: CsvFidelity,
+        id: "unsupported_type_fails_loud",
+        what: "a nested list is refused when the writer is made, naming the column",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "csv_rejects_nested_array_columns_loudly",
+        }),
+    };
+    CsvFlatListJsonText => {
+        matrix: CsvFidelity,
+        id: "flat_list_json_text",
+        what: "a flat list of scalars is one JSON array whose elements have the text of their type",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_list_of_typed_scalars_renders_each_as_its_scalar_text",
+        }),
+    };
+    CsvFlatListEscaping => {
+        matrix: CsvFidelity,
+        id: "flat_list_escaping",
+        what: "a list of text keeps commas, quotes, NULL elements and empty strings apart",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_list_of_text_keeps_commas_quotes_nulls_and_empty_strings_apart",
+        }),
+    };
+    CsvDecimal256PlainText => {
+        matrix: CsvFidelity,
+        id: "decimal256_plain_text",
+        what: "a decimal of more than 38 digits is its exact plain text",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "decimal256_writes_exact_plain_text_beyond_i128",
+        }),
+    };
+    CsvTimestampNanoseconds => {
+        matrix: CsvFidelity,
+        id: "timestamp_nanoseconds",
+        what: "a nanosecond timestamp keeps nine fraction digits, and the `Z` of an instant",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "timestamp_nanos_write_nine_digits_and_z_only_for_an_instant",
+        }),
+    };
+    CsvMssqlDatetimeTextUnchanged => {
+        matrix: CsvFidelity,
+        id: "mssql_datetime_text_unchanged",
+        what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/check_override_wire.rs",
+            test: "a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql",
+        }),
+    };
+    CsvTemporalOutOfChronoRange => {
+        matrix: CsvFidelity,
+        id: "temporal_out_of_chrono_range",
+        what: "a date past the years chrono can name is refused, never written as an empty cell",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "a_date32_chrono_cannot_name_is_refused_not_written_as_an_empty_cell",
+        }),
+    };
+    CsvDataCellDelimiters => {
+        matrix: CsvFidelity,
+        id: "data_cell_delimiters",
+        what: "commas, quotes and line breaks in the text cells of a batch export are read back by DuckDB as they were stored, with every row",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live_differential.rs",
+            test: "batch_csv_export_complete_and_escaped_via_duckdb",
+        }),
+    };
+    CsvHeaderColumnName => {
+        matrix: CsvFidelity,
+        id: "header_column_name",
+        what: "a column name with a comma or a quote is quoted in the header",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-delivery/src/format/csv.rs",
+            test: "csv_header_quotes_a_column_name_with_a_comma_or_quote",
+        }),
+    };
+    CsvCdcManifestDeclaresTheRealCompression => {
+        matrix: CsvFidelity,
+        id: "cdc_manifest_declares_the_real_compression",
+        what: "the manifest of a CDC export names the compression its CSV part has",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-pipeline/src/pipeline/cdc/sink.rs",
+            test: "a_cdc_manifest_declares_the_compression_the_part_actually_has",
         }),
     };
 }
