@@ -558,6 +558,25 @@ fn mark_an_unmarked_baseline(
     })
 }
 
+/// Whether the baseline of `target` is recorded or marked; one recorded without its marker gets it written.
+fn baseline_taken(
+    state: &StateStore,
+    export: &ExportConfig,
+    target: &SnapshotTarget,
+) -> Result<bool> {
+    let dest = crate::destination::create_destination(&target.dcfg)?;
+    let recorded = seeded!(
+        "bucket-cleanup-retakes-the-baseline",
+        false,
+        state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
+    );
+    let marked = dest.head("_SUCCESS")?.is_some();
+    if recorded && !marked {
+        mark_an_unmarked_baseline(state, export, target)?;
+    }
+    Ok(recorded || marked)
+}
+
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
 pub fn initial_snapshot_pending(
     config: &Config,
@@ -585,17 +604,7 @@ pub fn initial_snapshot_pending(
     let targets = snapshot_targets(engines, config, export, &tables, multi)?;
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
-        let dest = crate::destination::create_destination(&target.dcfg)?;
-        let recorded = seeded!(
-            "bucket-cleanup-retakes-the-baseline",
-            false,
-            state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-        );
-        let marked = dest.head("_SUCCESS")?.is_some();
-        if recorded && !marked {
-            mark_an_unmarked_baseline(state, export, target)?;
-        }
-        done_flags.push(recorded || marked);
+        done_flags.push(baseline_taken(state, export, target)?);
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();
@@ -1090,9 +1099,55 @@ mod tests {
             let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
             let bytes = serde_json::to_vec(&m).unwrap();
             std::fs::write(prefix.join("manifest.json"), bytes).unwrap();
-            super::mark_an_unmarked_baseline(&state, &export, &target).unwrap();
+            assert!(super::baseline_taken(&state, &export, &target).unwrap());
             std::fs::remove_file(prefix.join("_SUCCESS")).expect(started);
+            assert_eq!(
+                state
+                    .get_metric_by_run_id("r1")
+                    .unwrap()
+                    .unwrap()
+                    .error_message,
+                None
+            );
         }
+    }
+
+    /// A baseline whose `_SUCCESS` stands is taken as it is, whatever its run recorded; one neither recorded nor marked is not taken.
+    #[test]
+    fn a_marked_baseline_keeps_its_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, export) = anchored(dir.path(), "mysql", "./out");
+        let mut dcfg = export.destination.clone();
+        dcfg.path = Some(dir.path().join("snap").display().to_string());
+        let target = super::SnapshotTarget {
+            label: "orders".into(),
+            read: "orders".into(),
+            dcfg,
+        };
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        assert!(!super::baseline_taken(&state, &export, &target).unwrap());
+        let uri = crate::pipeline::finalize::destination_uri_for_manifest(&target.dcfg);
+        state
+            .begin_run("r1", "leg", &uri, "2026-03-05T09:00:00+00:00")
+            .unwrap();
+        let row = crate::state::MetricRow {
+            export_name: "leg".into(),
+            run_id: "r1".into(),
+            status: "success".into(),
+            error_message: Some(crate::pipeline::manifest_writer::unmarked_record("denied")),
+            ..Default::default()
+        };
+        state.record_metric_full(&row).unwrap();
+        state
+            .mark_snapshot_done(&export.name, "orders", &target.dcfg.state_key(), "r1")
+            .unwrap();
+        let snap = dir.path().join("snap");
+        std::fs::create_dir_all(&snap).unwrap();
+        let m = crate::pipeline::finalize::tests::split_unit_success("r1", "leg");
+        std::fs::write(snap.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        std::fs::write(snap.join("_SUCCESS"), "held").unwrap();
+        assert!(super::baseline_taken(&state, &export, &target).unwrap());
+        assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
     }
 
     /// A `mode: cdc` config in `dir` with checkpoint `./cdc/o.ckpt`; its path, config and export.

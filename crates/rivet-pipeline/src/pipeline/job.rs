@@ -4712,6 +4712,26 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_RUN_RECONCILE_UNVERIFIED", 1);
     }
 
+    /// A delivery that only lacks its marker keeps the reason and its status; a manifest gap fails the run.
+    #[test]
+    fn a_missing_marker_is_recorded_without_failing_the_delivery() {
+        use crate::pipeline::manifest_writer::{Delivery, Marker, unmarked_record};
+        let recorded = |gap: Option<&str>, marker: Marker| {
+            let mut summary = super::RunSummary::stub_for_testing("r1", "orders");
+            summary.status = "success".into();
+            super::record_what_the_prefix_lacks(&mut summary, gap, &Delivery::Delivered { marker });
+            (summary.status, summary.error_message)
+        };
+        let missing = || Marker::Missing("denied".into());
+        let note = Some(unmarked_record("denied"));
+        assert_eq!(recorded(None, missing()), ("success".into(), note));
+        assert_eq!(recorded(None, Marker::Written), ("success".into(), None));
+        assert_eq!(
+            recorded(Some("no manifest"), Marker::Written),
+            ("failed".into(), Some("no manifest".into()))
+        );
+    }
+
     /// A manifest gap fails the run and carries its reason.
     #[test]
     fn a_manifest_gap_fails_the_run_with_its_reason() {

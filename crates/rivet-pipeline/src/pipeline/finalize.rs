@@ -2274,6 +2274,58 @@ pub(crate) mod tests {
         assert!(!dir.path().join("_SUCCESS").exists());
     }
 
+    /// A stream whose last run is named by `manifest.json` alone, with its run copy refused by the store, does not start its next run.
+    #[test]
+    fn a_stream_does_not_start_over_a_run_only_manifest_json_names() {
+        use crate::pipeline::manifest_writer::unmarked_record;
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
+        let uri = destination_uri_for_manifest(&cfg);
+        state
+            .begin_run("r1", "orders", &uri, "2026-03-05T09:00:00+00:00")
+            .unwrap();
+        let row = crate::state::MetricRow {
+            export_name: "orders".into(),
+            run_id: "r1".into(),
+            status: "success".into(),
+            ..Default::default()
+        };
+        state.record_metric_full(&row).unwrap();
+        let bytes = serde_json::to_vec(&split_unit_success("r1", "orders")).unwrap();
+        std::fs::write(dir.path().join("manifest.json"), &bytes).unwrap();
+
+        note_an_unmarked_prefix(&state, &cfg, &anyhow::Error::msg("another stop"));
+        let recorded = || {
+            state
+                .get_metric_by_run_id("r1")
+                .unwrap()
+                .unwrap()
+                .error_message
+        };
+        assert_eq!(recorded(), None);
+        let marker = Marker::Missing("denied".into());
+        let stop = Delivery::Delivered { marker }.stop().unwrap_err();
+        note_an_unmarked_prefix(&state, &cfg, &stop);
+        assert_eq!(recorded(), Some(unmarked_record(&format!("{stop:#}"))));
+
+        let copy = dir
+            .path()
+            .join(crate::manifest::run_unique_manifest_name("r1"));
+        std::fs::create_dir_all(copy.join("x")).unwrap();
+        let refused = mark_before_a_run(&state, "orders", &cfg).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::write(
+            &copy,
+            serde_json::to_vec_pretty(&split_unit_success("r1", "orders")).unwrap(),
+        )
+        .unwrap();
+        mark_before_a_run(&state, "orders", &cfg).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        assert_eq!(recorded(), None);
+    }
+
     /// A repair whose marker cannot be written stops with the coded error rather than a warning.
     #[test]
     fn a_split_marker_repair_that_cannot_write_is_the_coded_stop() {

@@ -488,6 +488,32 @@ mod tests {
         assert_eq!(at(Stdout, Some("b"), Some("p/"), Some("/out")), "stdout");
     }
 
+    /// A destination takes back the location its own URI names and keeps the rest of itself.
+    #[test]
+    fn a_destination_is_rebuilt_from_the_uri_it_was_written_as() {
+        use DestinationType::*;
+        for destination_type in [Local, S3, Gcs, Azure] {
+            let resolved = DestinationConfig {
+                destination_type,
+                bucket: (destination_type != Local).then(|| "b".into()),
+                prefix: Some("orders/2026-03-05".into()),
+                region: Some("eu".into()),
+                ..Default::default()
+            };
+            let written = DestinationConfig {
+                prefix: Some("orders/{date}".into()),
+                ..resolved.clone()
+            };
+            let uri = written.uri();
+            assert_eq!(resolved.written_as(Some(&uri)).uri(), uri);
+            let kept = resolved.written_as(None);
+            assert_eq!(
+                (kept.uri(), kept.region),
+                (resolved.uri(), Some("eu".into()))
+            );
+        }
+    }
+
     #[test]
     fn destination_type_labels_stable() {
         assert_eq!(DestinationType::Local.label(), "local");

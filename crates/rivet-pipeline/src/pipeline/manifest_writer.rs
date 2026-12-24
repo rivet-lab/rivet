@@ -951,6 +951,37 @@ mod tests {
         }
     }
 
+    /// A verdict changes only a held or a missing marker: a written one, or one never owed, stays what it was.
+    #[test]
+    fn a_failed_verdict_leaves_a_settled_marker_alone() {
+        for settled in [Marker::Written, Marker::NotOwed, Marker::Streaming] {
+            let end = Delivery::Delivered { marker: settled };
+            let before = format!("{end:?}");
+            let (after, _) = end.release_marker(false, || Err(test_anyhow!("not opened")));
+            assert_eq!(format!("{after:?}"), before);
+        }
+        let marker = Marker::Missing("denied".into());
+        let (after, _) = Delivery::Delivered { marker }
+            .release_marker(false, || Err(test_anyhow!("not opened")));
+        assert_eq!(
+            after,
+            Delivery::Delivered {
+                marker: Marker::Withheld
+            }
+        );
+    }
+
+    /// The recorded line of an unmarked delivery starts with its code, and only the stop of that code reads as one.
+    #[test]
+    fn an_unmarked_delivery_is_known_by_its_code() {
+        let code = "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN";
+        assert_eq!(unmarked_record("no route"), format!("[{code}] no route"));
+        let marker = Marker::Missing("no route".into());
+        assert!(is_unmarked(&Delivery::Delivered { marker }.stop()));
+        assert!(!is_unmarked(&Ok(())));
+        assert!(!is_unmarked(&Err(test_anyhow!("no route"))));
+    }
+
     /// A held `_SUCCESS` whose destination cannot be opened is a delivery with its marker missing, worded as the `--validate` stop.
     #[test]
     fn a_held_marker_that_cannot_be_published_is_missing_from_a_delivery() {
