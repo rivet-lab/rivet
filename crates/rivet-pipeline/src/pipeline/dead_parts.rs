@@ -772,8 +772,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_into(dir.path());
         let (state, dead, _) = dead_run_with_a_part(dir.path(), &plan);
+        std::fs::write(dir.path().join("another_file.parquet"), b"x").unwrap();
         remove_abandoned_parts(&state, &plan, &dead).unwrap();
-        assert!(names(dir.path()).is_empty());
+        assert_eq!(names(dir.path()), ["another_file.parquet"]);
     }
 
     #[test]
