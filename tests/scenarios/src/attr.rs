@@ -841,7 +841,7 @@ define_scenarios! {
     CdcTruncateLoudNotASilentDivergenceMssqlCdcRefusesASwitchThatMovesRowsWithoutChangeRows => {
         matrix: FailLoud,
         id: "cdc_truncate_loud_not_a_silent_divergence__mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows",
-        what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, partitioned or not, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`.",
+        what: "rows moved out of or into a captured table by ALTER TABLE ... SWITCH, with and without a partition number, on SQL Server: the condition of row `cdc_truncate_loud_not_a_silent_divergence`.",
         codes: &[codes::SOURCE_CDC_TRUNCATED],
         body: Body::External(External {
             file: "tests/live/live_cdc_mssql.rs",
