@@ -682,6 +682,9 @@ const CDC_TABLES: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capabilit
 /// What a row over a cursor needs.
 const INCREMENTAL: &[Capability] = &[Capability::Mode(ExportMode::Incremental)];
 
+/// What a row over a loaded change stream needs.
+const CDC_LOADED: &[Capability] = &[Capability::Mode(ExportMode::Cdc), Capability::CdcLoad];
+
 /// What a row over a chunked read needs.
 const CHUNKED: &[Capability] = &[Capability::Mode(ExportMode::Chunked)];
 
@@ -7741,6 +7744,99 @@ define_scenarios! {
         what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH: an adopted warehouse table missing the export's new columns",
         codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
         body: Body::Open("no cell asserts this refusal by code; the walk needs a ClickHouse or BigQuery load cell: refuse twice, `ALTER TABLE ... ADD COLUMN`, and one wrong remedy (renaming the table aside, which the text forbids)"),
+    };
+    SabotageWarehouseTableDroppedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_table", stem: "an_incremental_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedKeysetIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_keyset_incremental_load_over_a_dropped_table", stem: "a_keyset_incremental_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedKeysetParallel => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__keyset_parallel",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export with `parallel: 3` were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_parallel_keyset_load_over_a_dropped_table", stem: "a_parallel_keyset_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__resume",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a MongoDB `resume: true` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseTableDroppedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_table_dropped__cdc",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a change stream were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and a new `destination.prefix`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_a_dropped_table", stem: "a_stream_load_over_a_dropped_table" }),
+    };
+    SabotageWarehouseDatabaseChangedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__incremental",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of an incremental export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_into_another_database", stem: "an_incremental_load_into_another_database" }),
+    };
+    SabotageWarehouseDatabaseChangedResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__resume",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a MongoDB `resume: true` export names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_into_another_database" }),
+    };
+    SabotageWarehouseDatabaseChangedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_database_changed__cdc",
+        what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: `load.database` of a change stream names another database and the staged files of its loaded runs are gone; the loads there are refused, exit 5, and create nothing, the first database put back loads what is new, and in the new one a new `destination.prefix`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_MISSING],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_into_another_database", stem: "a_stream_load_into_another_database" }),
+    };
+    SabotageWarehouseTableEmptiedIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__incremental",
+        what: "an incremental export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_an_emptied_table", stem: "an_incremental_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseTableEmptiedResume => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__resume",
+        what: "a MongoDB `resume: true` export whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_an_emptied_table" }),
+    };
+    SabotageWarehouseTableEmptiedCdc => {
+        matrix: Sabotage,
+        id: "warehouse_table_emptied__cdc",
+        what: "a change stream whose loaded ClickHouse table was emptied by TRUNCATE: the next load goes on with a warning and holds the new rows only",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
     };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,

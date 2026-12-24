@@ -6,6 +6,7 @@ use crate::load;
 #[cfg(test)]
 use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
+use crate::load::missing_tables::refuse_missing_table;
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::result::{TableDone, Work};
@@ -297,7 +298,19 @@ fn base_was_never_built(
     let target = loader.fqtn(&plan.table);
     Ok(state.loaded_baseline_legs(&target)? == (1, 0)
         && !state.has_merged_rows(&target)?
-        && loader.object_kind(&plan.table)? == load::ObjectKind::Absent)
+        && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
+        && !buffered_rows_are_gone(plan, state, loader)?)
+}
+
+/// Whether a stream's earlier runs delivered rows into a buffer the warehouse no longer has.
+fn buffered_rows_are_gone(
+    plan: &load::plan::LoadPlan,
+    state: &StateStore,
+    loader: &dyn load::TargetLoader,
+) -> Result<bool> {
+    let delivered = state.delivered_runs(&plan.table, &plan.gcs_prefix)?;
+    Ok(delivered.iter().any(|r| r.carried_rows)
+        && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 
 /// The columns of a base-and-buffer base: the plan's, and the delete flag when the base carries it.
@@ -1084,7 +1097,15 @@ pub fn execute_load<R>(
         job.state,
         &target_fqtn,
         job.allow_source_drift,
-    );
+    )
+    .and_then(|inputs| {
+        let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
+        let note = refuse_missing_table(job.plan, job.state, &**loader, runs)?;
+        if let Some(note) = note {
+            log::warn!(target: "rivet::load::missing_tables", "{note}");
+        }
+        Ok(inputs)
+    });
     let inputs = match seeded!(
         "load-refusal-not-journaled",
         prepared,
@@ -1788,7 +1809,7 @@ impl IncrementalReport {
 }
 
 /// Whether an incremental run's manifest says it re-read the whole table.
-fn is_first_pass(m: &crate::manifest::RunManifest) -> bool {
+pub(crate) fn is_first_pass(m: &crate::manifest::RunManifest) -> bool {
     m.source
         .extraction
         .as_ref()

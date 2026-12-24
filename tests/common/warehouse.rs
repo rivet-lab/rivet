@@ -176,7 +176,7 @@ impl Warehouse {
     }
 
     /// The ClickHouse `load:` line over `url`, keyed on `pk`.
-    fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
+    pub fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
         format!(
             "load: {{ target: clickhouse, url: \"{url}\", database: {}, \
              user: {CLICKHOUSE_USER}, password_env: {CH_PASSWORD_ENV}, pk: [{pk}] }}",
@@ -207,6 +207,11 @@ impl Warehouse {
     pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
         assert_eq!(self.kind, WarehouseKind::ClickHouse);
         rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
+    }
+
+    /// The database a cell's ClickHouse tables land in.
+    pub fn database(&self) -> &str {
+        &self.ch.as_ref().expect("a ClickHouse database").0
     }
 
     /// Drop `table` and its change log when the cell ends, however it ends.
