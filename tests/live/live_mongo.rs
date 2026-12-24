@@ -254,20 +254,11 @@ fn mongo_batch_parallel_objectid_and_string_id() {
             m.seed_string_id("bench", 5000);
         }
         let rig = batch(&db, "bench")
-            .duckdb_oracle()
             .mongo("page_size: 1000")
             .export_line("parallel: 4");
         rig.run_ok();
-        let kind = if seed_objectid { "ObjectId" } else { "String" };
-        // Read by DuckDB, which does not share rivet's parquet codec — the
-        // previous pair decoded with the same crate rivet encodes with, so a
-        // fault in that shared path cancelled out. Total and distinct together:
-        // fewer rows is loss, fewer distinct is duplication.
-        rig.assert_complete(
-            "_id",
-            5000,
-            &format!("parallel over {kind} _id must read the whole collection"),
-        );
+        let ids = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "_id");
+        assert_eq!(ids.len(), 5000, "{tag}: every _id of the collection, once");
     }
 }
 

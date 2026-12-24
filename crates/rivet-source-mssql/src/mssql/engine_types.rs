@@ -1,6 +1,7 @@
 //! What SQL Server knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_opaque_text_native, kind_of};
 use crate::types::{EngineTypes, RivetType};
 
@@ -11,6 +12,10 @@ const STAMPS_NS: &[Kind] = &[Kind::Naive, Kind::Utc, Kind::NaiveNs, Kind::UtcNs]
 impl EngineTypes for MssqlEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Mssql
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        super::arrow_convert::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {

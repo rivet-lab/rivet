@@ -17,7 +17,6 @@ pub(crate) enum Eng {
 pub(crate) enum Expect {
     NeverJson,
     NeverJsonThenTextDelivers(&'static str),
-    NeverJsonCdcSplit,
     Refused,
     RefusedByType,
     Json,
@@ -60,22 +59,22 @@ pub(crate) const CASES: &[Case] = &[
         NeverJson,
     ),
     c(Postgres, "interval", "INTERVAL", "'1 day'", NeverJson),
-    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJsonCdcSplit),
+    c(Postgres, "date", "DATE", "'1999-01-02'", NeverJson),
     c(
         Postgres,
         "timestamp",
         "TIMESTAMP",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(
         Postgres,
         "timestamptz",
         "TIMESTAMPTZ",
         "'1999-01-02 03:04:05+00'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
-    c(Postgres, "time", "TIME", "'03:04:05'", NeverJsonCdcSplit),
+    c(Postgres, "time", "TIME", "'03:04:05'", NeverJson),
     c(Postgres, "inet", "INET", "'10.0.0.1'", NeverJson),
     c(Postgres, "cidr", "CIDR", "'10.0.0.0/8'", NeverJson),
     c(
@@ -179,9 +178,9 @@ pub(crate) const CASES: &[Case] = &[
     c(Mysql, "char", "CHAR(8)", "'abc'", ValueRefused),
     c(Mysql, "char json", "CHAR(8)", "'[1]'", Json),
     c(Mysql, "year", "YEAR", "1999", Json),
-    c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJsonCdcSplit),
-    c(Mysql, "bit8", "BIT(8)", "b'00000101'", NeverJsonCdcSplit),
-    c(Mysql, "bit64", "BIT(64)", "b'101'", NeverJsonCdcSplit),
+    c(Mysql, "bit1", "BIT(1)", "b'1'", NeverJson),
+    c(Mysql, "bit8", "BIT(8)", "b'00000101'", NeverJson),
+    c(Mysql, "bit64", "BIT(64)", "b'101'", NeverJson),
     c(Mysql, "binary", "BINARY(4)", "X'01020304'", NeverJson),
     c(Mysql, "varbinary", "VARBINARY(8)", "X'01020304'", NeverJson),
     c(Mysql, "tinyblob", "TINYBLOB", "X'01020304'", NeverJson),
@@ -208,7 +207,7 @@ pub(crate) const CASES: &[Case] = &[
         "datetime2",
         "DATETIME2",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Mssql, "date", "DATE", "'1999-01-02'", Refused),
     c(Mssql, "time", "TIME", "'03:04:05'", Refused),
@@ -271,14 +270,14 @@ pub(crate) const CASES: &[Case] = &[
         "datetimeoffset",
         "DATETIMEOFFSET",
         "'1999-01-02 03:04:05 +00:00'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(
         Mssql,
         "datetime",
         "DATETIME",
         "'1999-01-02 03:04:05'",
-        NeverJsonCdcSplit,
+        NeverJson,
     ),
     c(Mssql, "bigint", "BIGINT", "7", Refused),
     c(Mssql, "tinyint", "TINYINT", "7", Refused),
@@ -324,13 +323,7 @@ pub(crate) const CASES: &[Case] = &[
     c(Oracle, "number", "NUMBER(10,2)", "12.5", Json),
     c(Oracle, "integer", "NUMBER(10)", "7", Json),
     c(Oracle, "binary_double", "BINARY_DOUBLE", "1.5", Json),
-    c(
-        Oracle,
-        "raw",
-        "RAW(8)",
-        "HEXTORAW('0102')",
-        NeverJsonCdcSplit,
-    ),
+    c(Oracle, "raw", "RAW(8)", "HEXTORAW('0102')", NeverJson),
     c(
         Oracle,
         "blob",
@@ -509,23 +502,20 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         let want = match case.expect {
             Json => DELIVERED.to_string(),
             ValueRefused => VALUE_REFUSED.to_string(),
-            NeverJson
-            | NeverJsonThenTextDelivers(_)
-            | NeverJsonCdcSplit
-            | Refused
-            | RefusedByType => REFUSED.to_string(),
+            NeverJson | NeverJsonThenTextDelivers(_) | Refused | RefusedByType => {
+                REFUSED.to_string()
+            }
         };
         let remedy_ok = match case.expect {
             NeverJson | NeverJsonThenTextDelivers(_) => {
                 said.contains(&remedy) && said.contains("its text is never JSON")
             }
-            NeverJsonCdcSplit => !said.contains(&remedy) && said.contains("its text is never JSON"),
             Refused | RefusedByType => !said.contains(&remedy),
             Json | ValueRefused => true,
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
-            NeverJson | NeverJsonCdcSplit | Refused | RefusedByType | Json | ValueRefused => None,
+            NeverJson | Refused | RefusedByType | Json | ValueRefused => None,
         };
         if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
@@ -696,7 +686,7 @@ fn stream_matrix(eng: Eng) -> Vec<String> {
             Json => (DELIVERED.to_string(), true),
             ValueRefused => (VALUE_REFUSED.to_string(), true),
             RefusedByType => (REFUSED.to_string(), !said.contains("never JSON")),
-            NeverJson | NeverJsonThenTextDelivers(_) | NeverJsonCdcSplit => {
+            NeverJson | NeverJsonThenTextDelivers(_) => {
                 (REFUSED.to_string(), said.contains("its text is never JSON"))
             }
             Refused if eng == Eng::Mysql => (
