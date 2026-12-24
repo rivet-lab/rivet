@@ -92,6 +92,8 @@ pub(crate) mod http {
         pub method: String,
         /// The path without its query string.
         pub path: String,
+        /// The query string without its `?`, empty when there was none.
+        pub query: String,
         pub authorization: String,
         /// The JSON body, `null` when there was none.
         pub body: serde_json::Value,
@@ -220,6 +222,7 @@ pub(crate) mod http {
         Some(Seen {
             method,
             path: target.split('?').next().unwrap_or("").to_string(),
+            query: target.split('?').nth(1).unwrap_or("").to_string(),
             authorization,
             body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
             text: String::from_utf8_lossy(&body).into_owned(),
