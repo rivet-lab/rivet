@@ -1792,7 +1792,7 @@ mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
     use crate::source::mongo::fake_server::FakeMongo;
 
-    /// A Mongo stream reads whole rows and answers no retention warning, resolved identity, readable columns or drained frontier.
+    /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
     #[test]
     fn a_mongo_stream_answers_whole_rows_and_no_retention_identity_or_frontier() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
@@ -1812,5 +1812,8 @@ mod stream_answer_tests {
         assert_eq!(stream.resolved_identity("t"), None);
         assert_eq!(stream.readable_columns("t"), None);
         assert_eq!(stream.drained_frontier(), None);
+        let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
+        stream.drained = Some(end.clone());
+        assert_eq!(stream.drained_frontier(), Some(end));
     }
 }

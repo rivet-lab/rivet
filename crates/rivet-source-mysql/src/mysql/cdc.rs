@@ -5993,6 +5993,45 @@ mod quiet_end_tests {
         assert!(ended("binlog.000007").frontier(None, &id).is_none());
     }
 
+    /// A drain of a dump with no transaction ends at the open-time end, which is handed out only when it lies in a newer file.
+    #[test]
+    fn a_quiet_dump_hands_out_the_end_of_a_newer_file_only() {
+        use crate::source::cdc::{ChangeStream, DrainMode};
+        for (end, files, want) in [
+            (
+                ("binlog.000009", "157"),
+                &[
+                    ("binlog.000007", 60),
+                    ("binlog.000008", 65),
+                    ("binlog.000009", 70),
+                ][..],
+                Some(("binlog.000009", 157, 70)),
+            ),
+            (("binlog.000007", "400"), &[("binlog.000007", 60)][..], None),
+        ] {
+            let url = crate::mysql::fake_server::dumping_quiet_files(end, files);
+            let mut stream = super::MysqlChangeStream::open_on(
+                crate::mysql::dial_conn(&url, None).unwrap(),
+                7,
+                "binlog.000007".into(),
+                157,
+                DrainMode::BoundedAtOpen,
+                ("uuid".into(), String::new()),
+                Vec::new(),
+            )
+            .unwrap();
+            assert!(stream.next_change().is_none(), "no change");
+            let got = stream.drained_frontier().map(|p| p.json().clone());
+            let want = want.map(|(file, pos, started)| {
+                let mut at = serde_json::json!({"file": file, "pos": pos,
+                    "server_uuid": "uuid", "gtid_executed": "", "commit": null});
+                at[FILE_STARTED] = started.into();
+                at
+            });
+            assert_eq!(got, want);
+        }
+    }
+
     /// Only a commit that hands something out moves the held file.
     #[test]
     fn an_empty_transaction_holds_nothing() {
