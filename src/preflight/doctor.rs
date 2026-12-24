@@ -1071,6 +1071,25 @@ exports:
         }
     }
 
+    /// Each word of an untyped refusal decides the category without the help of another.
+    #[test]
+    fn one_word_of_an_untyped_refusal_is_enough() {
+        for (said, want) in [
+            ("InvalidAccessKeyId", "auth error"),
+            ("the store answered 403", "auth error"),
+            ("bad token", "auth error"),
+            ("NoSuchBucket", "bucket not found"),
+            ("the store answered 404", "bucket not found"),
+        ] {
+            let err = test_anyhow!("{said}");
+            assert_eq!(
+                categorize_dest_error(&err, &dest_of(DestinationType::S3)),
+                want,
+                "{said}"
+            );
+        }
+    }
+
     /// An absent bucket is reported by its code, whatever its name holds.
     #[test]
     fn an_absent_bucket_named_after_a_credential_is_not_an_auth_error() {
