@@ -22,6 +22,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "split_window",
     "single_pass_of",
     "collection_incarnation",
+    "found_tables",
     "strategy",
     "destination",
     "quality",
@@ -102,6 +103,8 @@ impl ResolvedRunPlan {
             .filter(|name| !NOT_SHAPING.contains(name))
             .chain(SHAPING.iter().copied())
             .collect();
+        let found = crate::state::incarnation_of_tables(&self.found_tables)
+            .map(|tables| ("source.url".to_string(), digest(Some(&Value::from(tables)))));
         RunShape::new(
             names
                 .into_iter()
@@ -112,6 +115,7 @@ impl ResolvedRunPlan {
                         .map_or(name, |(_, key)| key);
                     (key.to_string(), digest(fields.get(name)))
                 })
+                .chain(found)
                 .collect(),
         )
     }
@@ -171,6 +175,20 @@ mod tests {
             })
             .collect();
         assert_eq!(keys, want);
+    }
+
+    /// The schemas a run found its tables in are part of its shape once they are known.
+    #[test]
+    fn a_run_in_another_schema_has_another_shape() {
+        let found_in = |tables: &[&str]| {
+            let mut plan = test_plan();
+            plan.found_tables = tables.iter().map(|s| s.to_string()).collect();
+            plan.run_shape()
+        };
+        assert_eq!(found_in(&[]), test_plan().run_shape());
+        assert_eq!(found_in(&["mta.t"]), found_in(&["mta.t"]));
+        assert_ne!(found_in(&["mta.t"]), found_in(&["mtb.t"]));
+        assert!(found_in(&["mta.t"]).names().contains("source.url"));
     }
 
     #[test]

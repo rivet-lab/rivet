@@ -244,7 +244,10 @@ pub fn plan_and_admit(
         flags,
         params,
     )
-    .and_then(|p| refuse_stored_progress(state, &p.plan).map(|()| p))
+    .and_then(|p| {
+        let src = src.as_deref_mut().ok().map(|s| s as &mut dyn Source);
+        refuse_stored_progress(state, &p.plan, src).map(|()| p)
+    })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
@@ -267,13 +270,22 @@ pub fn plan_and_admit(
 }
 
 /// The refusal `run` meets claiming the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
-fn refuse_stored_progress(state: Option<&StateStore>, plan: &ResolvedRunPlan) -> Result<()> {
+fn refuse_stored_progress(
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+    src: Option<&mut dyn Source>,
+) -> Result<()> {
     let Some(state) = state else {
         return Ok(());
     };
     if !seeded!("check-skips-stored-progress", false, true) {
         return Ok(());
     }
+    let bound = match src {
+        Some(src) => super::incarnation::bound_to_schemas(plan, src)?,
+        None => None,
+    };
+    let plan = bound.as_ref().unwrap_or(plan);
     state.refuse_what_a_run_refuses(plan.progress_key(), plan.strategy.needs_cursor_state())
 }
 

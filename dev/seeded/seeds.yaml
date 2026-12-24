@@ -3401,6 +3401,22 @@ seeds:
         cells: [a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name and no stored progress records an incarnation for it (reported as its own defect); the collection incarnation bound to progress is MongoDB's"
+  - name: progress-not-bound-to-the-schema-read
+    class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"
+    history: "2026-12-23 - found by the mode-transition matrix work: on PostgreSQL (`$user`), SQL Server (default schema) and Oracle (the user's schema) a run under another login delivered 3 of 13 rows with exit 0, through 0.34.0; the schemas the server names for the query's tables are now part of the stored population and of the run shape; this seed binds nothing"
+    scope: source
+    switch: progress-not-bound-to-the-schema-read
+    engines:
+      postgres:
+        cells: [incremental_login_picks_another_schema_postgres]
+      mysql:
+        na: "the database a bare name is read in is part of the MySQL URL and of the source key, so a login cannot pick another"
+      mssql:
+        cells: [incremental_login_picks_another_schema_mssql]
+      mongo:
+        na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
+      oracle:
+        cells: [incremental_login_picks_another_schema_oracle]
   - name: dropped-source-table-uncoded
     class: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     history: "2026-10-16 - found by hand on the pilot client's shape (MySQL -> GCS -> BigQuery, cron): an export whose source table was dropped failed as `MySqlError { ERROR 1146 (42S02): Table 'rivet.drop_probe_b' doesn't exist }` with no RIVET_* code (PostgreSQL too), RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, through 0.31.0; fixed by one `names_a_missing_relation` / `code_a_missing_relation` on every path that reads the table"

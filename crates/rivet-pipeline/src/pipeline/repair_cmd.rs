@@ -58,6 +58,10 @@ pub fn run_repair_command(
         );
     }
 
+    let reads_the_source = execute || matches!(report_source, RepairReportSource::Auto);
+    if reads_the_source {
+        plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+    }
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 

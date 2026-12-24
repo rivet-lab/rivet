@@ -411,6 +411,18 @@ impl<'a> MetaConn<'a> {
         }
     }
 
+    /// A connection already opened as `src`.
+    #[cfg(test)]
+    pub(super) fn holding(
+        cfg: &'a crate::config::SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> Self {
+        Self {
+            src: Some(Box::new(src)),
+            ..Self::empty(cfg)
+        }
+    }
+
     /// The held connection, or a fresh one (with the connect hint) when the run's open failed.
     pub(super) fn require(
         &mut self,
@@ -1425,6 +1437,13 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
+    let found = super::incarnation::bound_over_the_run(plan, &mut meta, tail.config_path);
+    let retries = found.retries;
+    let (found, not_found) = match found.plan {
+        Ok(found) => (found, Ok(())),
+        Err(e) => (None, Err(e)),
+    };
+    let plan = found.as_ref().unwrap_or(plan);
     let (progress, run_lease, recovered) = match claim_export_run(state, plan, tail.force) {
         Ok(claim) => claim,
         Err(e) => {
@@ -1438,6 +1457,11 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
+    summary.retries = u32::try_from(retries.len()).unwrap_or(u32::MAX);
+    summary.reconnects = summary.retries;
+    for retry in retries {
+        summary.journal.record(retry);
+    }
     if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
@@ -1457,7 +1481,8 @@ fn execute_resolved_plan(
 
     let gate = warn_then_check_settle(plan, summary.open_mappings.as_deref())
         .and_then(|()| plan_open_columns(plan, &mut summary.open_mappings, tail.strict))
-        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
+        .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan))
+        .and(not_found);
     let result = match gate {
         Err(e) => Err(e),
         Ok(()) => run_batch_runner(

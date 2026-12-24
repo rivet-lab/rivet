@@ -769,6 +769,115 @@ fn incremental_source_credentials_changed(e: SqlEngine) {
     delivers_only(e, &rig, &dest, [14, 15, 16], "another login");
 }
 
+/// Only the login changes and it finds the bare table name in a schema of its own: refused twice, walked out by a reset, the first login, the schema named in the export or an acceptance. On MySQL the URL names the database, so the run continues.
+fn incremental_login_picks_another_schema(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(own) = login.table_in_its_own_schema(e.int64(), 1..=7) else {
+        e.insert(&table, 11..=13, 170, Some(10));
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "a login on MySQL");
+    };
+    let qualified = format!("{}.{table}", e.own_schema());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            reset_remedy(&table, None),
+            crate::common::Remedy::wrong(
+                "pointed the export at another destination",
+                Then::Refuses(STREAM_REFUSED),
+                |r| r.rebuilt(|r| r.dest_path(elsewhere.path().to_path_buf())),
+            ),
+            crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
+                r.rebuilt(|r| r.source_url(e.url()))
+            }),
+            crate::common::Remedy::new(
+                "name the schema in the export (`table: schema.name`)",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.repoint(&qualified)),
+            ),
+            accept_remedy(&table, || {
+                e.insert(&table, 11..=12, 170, Some(10));
+                own.copy(11..=12);
+            }),
+        ],
+    );
+    for want in [
+        format!("`{table} in schema {}`", e.own_schema()),
+        format!("`{table} in schema {}`", own.name),
+    ] {
+        assert!(said.contains(&want), "the refusal names {want}:\n{said}");
+    }
+    let delta = delivered_ids(e, dest.added().path());
+    if said.every_remedy_applied() {
+        assert_eq!(delta, vec![11, 12], "the accepted run keeps the cursor");
+    } else {
+        assert_eq!(
+            delta,
+            (1..=7).collect::<Vec<_>>(),
+            "the reset delivers the login's own table in full"
+        );
+    }
+}
+
+/// An interrupted range-chunk run resumed under a login that finds the bare table name in a schema of its own: refused twice, finished by the first login or abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
+fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
+    e.alive();
+    let (table, _guard) = e.range_table("mode_transition");
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
+    assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
+    let login = e.second_login(&table);
+    let mut rig = rig.source_url(login.url());
+    let Some(_own) = login.table_in_its_own_schema(e.range_int(), 1..=10) else {
+        rig.run_ok();
+        let ids = delivered_ids(e, dest.path());
+        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    };
+    let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            crate::common::Remedy::new(
+                "abandons it and the next run starts with a full pass",
+                Then::DeliversTheSource,
+                |r| {
+                    let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::wrong(
+                "runs `rivet state reset` where the text names `rivet state reset-chunks`",
+                Then::Refuses(refused),
+                |r| {
+                    let reset = r.cli(&["state", "reset", "--export", &table]);
+                    assert!(reset.status.success());
+                },
+            ),
+            crate::common::Remedy::new(
+                "restore `source.url` as run",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.source_url(e.url())),
+            ),
+        ],
+    );
+    let ids = delivered_ids(e, dest.path());
+    let whole = (1..=10).filter(|id| ids.contains(id)).count();
+    assert!(said.contains("source.url") && whole == 10, "{ids:?}");
+}
+
 /// The source URL moved from `url:` to `url_file:` to `url_env:`: the cursor is kept under each.
 fn incremental_source_url_moved_between_slots(e: SqlEngine) {
     let (table, _guard, dest, rig) = ready_to_run(e);
@@ -2592,6 +2701,64 @@ fn incremental_query_param_value_changes_between_runs_mssql() {
 fn incremental_query_param_value_changes_between_runs_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_query_param_value_changes_between_runs(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_interrupted_run_login_picks_another_schema_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_interrupted_run_login_picks_another_schema(sql(SourceType::Oracle))
 }
 
 #[test]
