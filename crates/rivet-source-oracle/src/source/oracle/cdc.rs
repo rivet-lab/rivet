@@ -1295,6 +1295,11 @@ fn ddl_is_after(commit: Option<u64>, scn: Option<u64>, after: u64) -> Option<boo
         .or_else(|| (scn > Some(after)).then_some(true))
 }
 
+/// Whether the commit SCN text a transaction's COMMIT gave is past `after`; no COMMIT in the window is not.
+fn commit_is_after(commit: Option<&str>, after: u64) -> bool {
+    commit.and_then(|s| s.parse::<u64>().ok()) > Some(after)
+}
+
 /// The query for the commit SCN of transaction `xid`, its id in hex.
 fn commit_of_sql(xid: &str) -> String {
     format!(
@@ -1354,6 +1359,11 @@ enum Mine {
 /// Whether LogMiner says it could not decode a row: by its operation, or by a non-zero status alone.
 fn not_decoded(operation: &str, status: &str) -> bool {
     operation == "UNSUPPORTED" || status != "0"
+}
+
+/// Whether a change is an UPDATE whose every column is the `same` before and after.
+fn changes_no_value(op: ChangeOp, same: &[bool]) -> bool {
+    op == ChangeOp::Update && same.iter().all(|s| *s)
 }
 
 /// The row change an operation name stands for, or `None` for a name this reader does not know.
@@ -1542,7 +1552,7 @@ impl OracleChangeStream {
         }
         let xid = row.get::<Option<String>>(2).ora()?.unwrap_or_default();
         let commit = scalar(&self.conn, &commit_of_sql(&xid))?;
-        Ok(commit.and_then(|s| s.parse().ok()) > Some(after))
+        Ok(commit_is_after(commit.as_deref(), after))
     }
 
     fn mined(&self, row: &Row) -> Result<Mined> {
@@ -1587,7 +1597,7 @@ impl OracleChangeStream {
         })?;
         let mut before = Vec::with_capacity(t.columns.len());
         let mut after = Vec::with_capacity(t.columns.len());
-        let mut unchanged = op == ChangeOp::Update;
+        let mut same = Vec::with_capacity(t.columns.len());
         for (j, (name, kind)) in t.columns.iter().enumerate() {
             let present: u8 = text(presence_slot(j))?
                 .and_then(|s| s.parse().ok())
@@ -1625,7 +1635,7 @@ impl OracleChangeStream {
                 }
             };
             if let (Some(old), Some(new)) = (b, a) {
-                unchanged &= text(value_slot(j, old))? == text(value_slot(j, new))?;
+                same.push(text(value_slot(j, old))? == text(value_slot(j, new))?);
             }
             if let Some(side) = b {
                 before.push(value(side)?);
@@ -1638,7 +1648,7 @@ impl OracleChangeStream {
         let row_id = row_identity(
             text(9)?.as_deref(),
             t.rowid_stable,
-            unchanged,
+            changes_no_value(op, &same),
             &owner,
             &table,
         )?;
@@ -3265,6 +3275,38 @@ mod engine_interface_tests {
             assert_eq!(code_of(&err), Some("RIVET_SOURCE_CDC_PREREQUISITE"));
             assert!(format!("{err:#}").contains(said), "{err:#}");
         }
+    }
+
+    /// A DDL whose transaction committed at the start or never in the window was not made after it.
+    #[test]
+    fn a_ddl_is_after_the_start_only_by_a_later_commit() {
+        let of = [Some("9"), Some("10"), Some("11"), None].map(|c| super::commit_is_after(c, 10));
+        assert_eq!(of, [false, false, true, false]);
+    }
+
+    /// One changed column makes an UPDATE a change; an insert or a delete always is one.
+    #[test]
+    fn only_an_update_of_equal_columns_changes_no_value() {
+        let of = super::changes_no_value;
+        assert!(of(ChangeOp::Update, &[true, true]));
+        assert!(!of(ChangeOp::Update, &[true, false]));
+        assert!(!of(ChangeOp::Update, &[false, true]));
+        assert!(!of(ChangeOp::Insert, &[]));
+        assert!(!of(ChangeOp::Delete, &[]));
+    }
+
+    /// Only a date or a timestamp is printed again as the batch prints it.
+    #[test]
+    fn a_reprinted_type_is_a_date_or_a_timestamp() {
+        let of = [
+            "DATE",
+            "date",
+            "TIMESTAMP(6) WITH TIME ZONE",
+            "NUMBER",
+            "VARCHAR2",
+        ]
+        .map(super::is_stamp_type);
+        assert_eq!(of, [true, true, true, false, false]);
     }
 
     /// Either sign alone, the operation or the status, means the row was not decoded.
