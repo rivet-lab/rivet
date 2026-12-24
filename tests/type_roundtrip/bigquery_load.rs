@@ -624,15 +624,21 @@ fn bq_bare_type(t: &str) -> String {
     t.split('(').next().unwrap().trim().to_string()
 }
 
+/// The legs in as many tables as Oracle needs: a table holds one LONG or LONG RAW column at most.
 #[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
-fn bigquery_validates_oracle_type_matrix_parquet() {
-    let _oracle = needs::<Oracle>();
-    let Some(bq) = BqLive::from_env("bq_ora") else {
-        return;
-    };
-    let legs = oracle_ledger_legs();
+fn one_long_per_table(legs: Vec<OracleLeg>) -> Vec<Vec<OracleLeg>> {
+    let (longs, mut rest): (Vec<_>, Vec<_>) =
+        legs.into_iter().partition(|l| l.native.starts_with("LONG"));
+    let mut longs = longs.into_iter();
+    rest.extend(longs.next());
+    std::iter::once(rest)
+        .chain(longs.map(|long| vec![long]))
+        .collect()
+}
+
+/// Every leg of one table whose BigQuery column, after a run and a load, is not of the ledger's type.
+#[cfg(feature = "oracle")]
+fn wrong_bigquery_types(bq: &BqLive, legs: &[OracleLeg]) -> Vec<String> {
     let t = OracleTable::create(
         "bq_ora",
         &std::iter::once("id NUMBER(10) PRIMARY KEY".to_string())
@@ -701,8 +707,7 @@ fn bigquery_validates_oracle_type_matrix_parquet() {
             )
         })
         .collect();
-    let bad: Vec<String> = legs
-        .iter()
+    legs.iter()
         .enumerate()
         .filter_map(|(i, l)| {
             let have = got
@@ -716,11 +721,20 @@ fn bigquery_validates_oracle_type_matrix_parquet() {
                 )
             })
         })
-        .collect();
-    assert!(
-        bad.is_empty(),
-        "{} ledger violations:\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
+        .collect()
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires the oracle service + BigQuery creds + GCS"]
+fn bigquery_validates_oracle_type_matrix_parquet() {
+    let _oracle = needs::<Oracle>();
+    let mut bad = Vec::new();
+    for legs in one_long_per_table(oracle_ledger_legs()) {
+        let Some(bq) = BqLive::from_env("bq_ora") else {
+            return;
+        };
+        bad.extend(wrong_bigquery_types(&bq, &legs));
+    }
+    assert_eq!(bad, Vec::<String>::new(), "ledger violations");
 }
