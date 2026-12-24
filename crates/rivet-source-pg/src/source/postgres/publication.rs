@@ -40,6 +40,8 @@ pub(crate) struct Carried {
     pub(crate) some_columns: bool,
     /// Only the rows a filter admits are sent.
     pub(crate) some_rows: bool,
+    /// Only the partitioned table above it is a member, so a detach takes it out.
+    pub(crate) by_parent: bool,
 }
 
 /// What the catalog holds for one publication.
@@ -56,6 +58,8 @@ pub(crate) struct Observed {
 pub(crate) struct Shortfall {
     /// The tables it does not carry.
     pub(crate) lacks: Vec<PubTable>,
+    /// The tables it carries only while they stay partitions of a member.
+    pub(crate) by_parent: Vec<PubTable>,
     /// Every other reason a change would not arrive whole.
     pub(crate) narrows: Vec<String>,
 }
@@ -72,6 +76,9 @@ pub(crate) fn shortfall(desired: &[PubTable], observed: &Observed) -> Shortfall 
             out.lacks.push(want.clone());
             continue;
         };
+        if have.by_parent {
+            out.by_parent.push(want.clone());
+        }
         if have.some_columns {
             out.narrows
                 .push(format!("it sends only some columns of {}", want.plain()));
@@ -186,9 +193,17 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<Observed>> {
     } else {
         "false, false"
     };
+    let by_schema = if server_version_num(client)? >= NARROWED_FROM {
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication_namespace s WHERE s.pnpubid = p.oid AND s.pnnspid = n.oid)"
+    } else {
+        ""
+    };
     let rows = client.query(
         &format!(
-            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed} \
+            "SELECT t.schemaname::pg_catalog.text, t.tablename::pg_catalog.text, {narrowed}, \
+                    EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = t.pubname AND NOT p.puballtables \
+                              AND NOT EXISTS (SELECT 1 FROM pg_publication_rel m WHERE m.prpubid = p.oid AND m.prrelid = c.oid) \
+                              {by_schema}) \
                FROM pg_publication_tables t \
                JOIN pg_namespace n ON n.nspname = t.schemaname \
                JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t.tablename \
@@ -208,6 +223,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<Observed>> {
                 },
                 some_columns: r.get(2),
                 some_rows: r.get(3),
+                by_parent: r.get(4),
             })
             .collect(),
     }))
@@ -404,6 +420,14 @@ fn refuse_shortfall(name: &str, short: &Shortfall) -> Result<()> {
         why.push(format!("it lacks {}", names.join(", ")));
         fix.push(format!("`{}`", add_statement(name, &short.lacks)));
     }
+    if !short.by_parent.is_empty() {
+        let names: Vec<String> = short.by_parent.iter().map(PubTable::plain).collect();
+        why.push(format!(
+            "it carries {} only through the partitioned table above it, so rows written while a partition is detached would be sent to nobody",
+            names.join(", ")
+        ));
+        fix.push(format!("`{}`", add_statement(name, &short.by_parent)));
+    }
     if why.is_empty() {
         return Ok(());
     }
@@ -509,6 +533,7 @@ mod tests {
                     table,
                     some_columns: false,
                     some_rows: false,
+                    by_parent: false,
                 })
                 .collect(),
         }
@@ -530,8 +555,10 @@ mod tests {
         have.every_operation = false;
         have.carried[0].some_columns = true;
         have.carried[1].some_rows = true;
+        have.carried[1].by_parent = true;
         let short = shortfall(&want, &have);
         assert_eq!(short.lacks, vec![t("other", "a")]);
+        assert_eq!(short.by_parent, vec![t("public", "b")]);
         assert_eq!(
             short.narrows,
             vec![
@@ -577,6 +604,7 @@ mod tests {
     fn a_shortfall_refusal_names_the_cause_and_the_statement() {
         let short = Shortfall {
             lacks: vec![t("public", "a")],
+            by_parent: vec![t("public", "p1")],
             narrows: Vec::new(),
         };
         let err = refuse_shortfall("p", &short).unwrap_err();
@@ -585,6 +613,8 @@ mod tests {
         for part in [
             "it lacks public.a",
             "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"a\"`",
+            "it carries public.p1 only through the partitioned table above it",
+            "`ALTER PUBLICATION \"p\" ADD TABLE ONLY \"public\".\"p1\"`",
             "re-baseline",
         ] {
             assert!(text.contains(part), "{part} missing from {text}");

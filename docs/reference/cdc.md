@@ -589,8 +589,11 @@ Notes:
     drop both the slot and the publication.
   - **One you create** may hold more tables than the export captures, or be `FOR ALL TABLES`. It
     must send every captured table with all its columns and rows, and publish insert, update,
-    delete and truncate. Otherwise the run is refused with `RIVET_SOURCE_CDC_PREREQUISITE`,
-    naming the statement to run. rivet never alters a publication it did not create.
+    delete and truncate. A captured partition must be a member itself: one that is there only
+    through its parent leaves the publication on `DETACH PARTITION`, and rows written before it
+    is attached again are sent to nobody. Otherwise the run is refused with
+    `RIVET_SOURCE_CDC_PREREQUISITE`, naming the statement to run. rivet never alters a
+    publication it did not create.
   - **A table with no replica identity.** PostgreSQL refuses the application's `UPDATE` and
     `DELETE` on such a table once it is published. rivet does not publish it, and asks for
     `ALTER TABLE <t> REPLICA IDENTITY FULL` (or a primary key) first.

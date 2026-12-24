@@ -1147,6 +1147,48 @@ mod tests {
         assert_eq!(got, [("b".to_string(), ChangeOp::Insert)]);
     }
 
+    /// Live: a partition only its parent puts in a publication is refused, since rows written between a detach and an attach would be lost; the statement in the refusal repairs it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_partition_published_through_its_parent_only_is_refused() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY) PARTITION BY RANGE (id); \
+                   CREATE TABLE k1 PARTITION OF k FOR VALUES FROM (0) TO (100);";
+        let mut p = Pair::new("byparent", ddl, "public.k1");
+        let name = format!("{}_made", p.db);
+        p.client
+            .batch_execute(&format!("CREATE PUBLICATION {name} FOR TABLE k"))
+            .unwrap();
+        let text = refused(p.made(&["public.k1"]), PREREQUISITE);
+        p.client
+            .batch_execute(&quoted_after(&text, "It needs"))
+            .unwrap();
+        drop(p.made(&["public.k1"]).unwrap());
+        for statement in [
+            "ALTER TABLE k DETACH PARTITION k1",
+            "INSERT INTO k1 VALUES (1)",
+            "ALTER TABLE k ATTACH PARTITION k1 FOR VALUES FROM (0) TO (100)",
+            "INSERT INTO k VALUES (2)",
+        ] {
+            p.client.batch_execute(statement).unwrap();
+        }
+        let got = left(&mut p.made(&["public.k1"]).unwrap());
+        assert_eq!(got, vec![("k1".to_string(), ChangeOp::Insert); 2]);
+        if server_version_num(&mut p.client).unwrap() >= 150_000 {
+            p.client
+                .batch_execute(&format!(
+                    "DROP PUBLICATION {name}; CREATE PUBLICATION {name} FOR TABLES IN SCHEMA public"
+                ))
+                .unwrap();
+            let at = SlotRef {
+                slot: &name,
+                publication: &name,
+                tables: &["public.k1".to_string()],
+            };
+            crate::source::postgres::publication::publish_for_a_slot_in_use(&mut p.client, at)
+                .unwrap();
+        }
+    }
+
     /// Live: somebody else's publication is read when it sends every change, however wide, and refused, never altered, when it does not.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
