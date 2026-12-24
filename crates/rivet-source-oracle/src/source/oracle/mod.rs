@@ -824,6 +824,49 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
+/// The read of the owner each name of `relations` is found under, a synonym followed to the object it stands for, joined by `CHR(31)` in their order (empty for a name that finds nothing); `None` when nothing is asked.
+fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
+    let lit = |part: &crate::sql::NamePart| {
+        let name = match part.quoted {
+            true => part.name.clone(),
+            false => part.name.to_uppercase(),
+        };
+        format!("'{}'", name.replace('\'', "''"))
+    };
+    let reads: Vec<String> = relations
+        .iter()
+        .map(|name| {
+            let (owner, table, public) = match name.as_slice() {
+                [table] => (
+                    "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
+                    lit(table),
+                    true,
+                ),
+                [owner, table] => (lit(owner), lit(table), false),
+                _ => return "NULL".to_string(),
+            };
+            let synonym = |of: &str| {
+                format!(
+                    "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '')) \
+                     FROM all_synonyms s WHERE s.owner = {of} AND s.synonym_name = {table})"
+                )
+            };
+            let public = if public {
+                format!(", {}", synonym("'PUBLIC'"))
+            } else {
+                String::new()
+            };
+            format!(
+                "COALESCE((SELECT MIN(o.owner) FROM all_objects o WHERE o.owner = {owner} \
+                 AND o.object_name = {table} \
+                 AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}{public})",
+                synonym(&owner)
+            )
+        })
+        .collect();
+    (!reads.is_empty()).then(|| format!("SELECT {} FROM dual", reads.join(" || CHR(31) || ")))
+}
+
 impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
@@ -881,6 +924,17 @@ impl Catalog for OracleSource {
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+
+    fn schemas_of(
+        &mut self,
+        relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<String>>> {
+        let Some(sql) = schemas_of_sql(relations) else {
+            return Ok(Vec::new());
+        };
+        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        Ok(crate::sql::answers_of(&found))
     }
 }
 
@@ -1151,7 +1205,26 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, described_columns, seek_bind};
+    use super::{SeekBind, SeekKey, described_columns, schemas_of_sql, seek_bind};
+
+    /// A bare name is looked up in the session's schema and then among the public synonyms, a qualified one under its owner alone, unquoted parts in upper case.
+    #[test]
+    fn the_schema_read_asks_for_each_name_of_the_query() {
+        let names = crate::sql::relations_read("SELECT * FROM t, hr.\"O'x\", a.b.c");
+        let sql = schemas_of_sql(&names).unwrap();
+        for part in [
+            "o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND o.object_name = 'T'",
+            "s.owner = 'PUBLIC' AND s.synonym_name = 'T'",
+            "o.owner = 'HR' AND o.object_name = 'O''x'",
+            "s.owner = 'HR' AND s.synonym_name = 'O''x'",
+        ] {
+            assert!(sql.contains(part), "{part}: {sql}");
+        }
+        assert_eq!(sql.matches("'PUBLIC'").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" || CHR(31) || ").count(), 2, "{sql}");
+        assert!(sql.ends_with(" || CHR(31) || NULL FROM dual"), "{sql}");
+        assert_eq!(schemas_of_sql(&[]), None);
+    }
 
     #[test]
     fn a_describe_that_returns_fewer_columns_than_the_original_is_refused_by_code() {

@@ -893,6 +893,13 @@ impl Catalog for MysqlSource {
             (&schema, &bare),
         )?)
     }
+
+    fn schemas_of(
+        &mut self,
+        _relations: &[Vec<crate::sql::NamePart>],
+    ) -> Result<Vec<Option<String>>> {
+        Ok(Vec::new())
+    }
 }
 
 impl super::Source for MysqlSource {

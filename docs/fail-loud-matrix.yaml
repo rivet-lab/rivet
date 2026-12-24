@@ -162,11 +162,15 @@ scenarios:
     varies: none
     cell: { test: oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it }
 
-  - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
-    what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
+  - id: a_stream_value_is_the_batch_value
+    what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_value_is_the_batch_value_postgres }
+    mysql: { test: a_stream_value_is_the_batch_value_mysql }
+    mssql: { test: a_stream_value_is_the_batch_value_mssql }
+    oracle: { test: a_stream_value_is_the_batch_value_oracle }
+    mongo: { test: a_stream_value_is_the_batch_value_mongo }
 
   - id: override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven
     what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30"
@@ -178,12 +182,6 @@ scenarios:
     code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     varies: none
     cell: { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline }
-
-  - id: override_text_baseline_check_that_could_not_run_warns
-    what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN"
-    code: [RIVET_SOURCE_CONNECT_FAILED]
-    varies: none
-    cell: { test: an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect }
 
   - id: override_integer_text_whole_cell_only
     what: "a text cell under an integer override is an integer only when the whole cell is one: `1.5`, `1.0`, `1e3`, `12abc`, a cell with a space, empty and `-` are refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot and the CDC stream through one reading (`whole_int_text`), never cut to a leading prefix or truncated to its integer part"
@@ -330,18 +328,6 @@ scenarios:
     what: "a PostgreSQL-state `rivet load --pool 16` capped at 150 open files → no `state_lease` row is ever past its expiry while the load runs (the state server's own clock), the tables that cannot be loaded fail loudly, and the next uncapped load loads every table"
     varies: none
     cell: { test: a_pooled_load_short_of_file_descriptors_never_runs_under_a_lapsed_lease }
-
-  - id: override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline
-    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
-
-  - id: override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export
-    what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream"
-    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
-    varies: none
-    cell: { test: a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
 
   - id: refusal_load_value_out_of_target_range
     what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold"

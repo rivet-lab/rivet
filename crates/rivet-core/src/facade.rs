@@ -36,11 +36,12 @@ pub mod error {
             CONFIG_CDC_CONTINUOUS_UNSUPPORTED, CONFIG_CDC_RESOURCE_CONFLICT,
             CONFIG_CDC_ROLLOVER_INVALID, CONFIG_CDC_SHAPE_INVALID, CONFIG_CHUNK_BY_DAYS_INVALID,
             CONFIG_CHUNK_COLUMN_NOT_INTEGER, CONFIG_CHUNK_COUNT_INVALID,
-            CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
-            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_DESTINATION_AUTH_INVALID,
-            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
-            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
-            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CONFIG_COLUMN_OVERRIDE_CASE, CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN,
+            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
+            CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
+            CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
+            CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
             CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
             CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
             CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
@@ -162,11 +163,11 @@ pub mod sql {
     #[cfg(feature = "oracle")]
     pub use crate::sql::oracle_range_int_pred;
     pub use crate::sql::{
-        NamePart, aggregate_sql, alias, bare_column_source, bind_marker, bounded_count_sql,
-        count_expr, derived, first_relation, first_rows, null_key_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, row_at,
-        row_estimate_sql, row_set, select_over, single_relation, strip_select_star_from,
-        strip_simple_projection_from, table_from_simple_query,
+        NamePart, aggregate_sql, alias, answers_of, bare_column_source, bind_marker,
+        bounded_count_sql, count_expr, derived, first_relation, first_rows, null_key_probe_sql,
+        oracle_catalog_name, oracle_catalog_preds, outer_from_relation, page_limit, quote_ident,
+        relations_read, row_at, row_estimate_sql, row_set, select_over, single_relation,
+        strip_select_star_from, strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
@@ -214,14 +215,14 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        CdcText, ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM,
-        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
-        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
-        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
-        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
-        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
-        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
-        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, CursorState, Delivery, EngineTypes, META_TEXT_FORM, MICROS_PER_DAY,
+        NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity,
+        TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity, hex_bytes,
+        is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
+        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
+        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
+        refuse_cursor_case_miss, refuse_override_case_miss, resolve_column, rivet_type_to_arrow,
+        text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
@@ -229,10 +230,11 @@ pub mod types {
     }
     pub mod decimal {
         pub use crate::types::decimal::{
-            DecimalAsF64, F64_DECIMAL_DIGITS, decimal_str_to_scaled_i128,
-            decimal_str_to_scaled_i256, decimal_text_to_f64_exact, decimal_text_to_float,
-            exact_f64_of_text, scale_int_to_i256, scaled_i128_to_decimal_str,
-            scaled_i256_to_decimal_str, whole_int_text,
+            DecimalAsF64, F32_EXACT_INT_MAX, F64_DECIMAL_DIGITS, F64_EXACT_INT_MAX,
+            decimal_str_to_scaled_i128, decimal_str_to_scaled_i256, decimal_text_to_f64_exact,
+            decimal_text_to_float, exact_f32_of_int, exact_f64_of_int, exact_f64_of_text,
+            scale_int_to_i256, scaled_i128_to_decimal_str, scaled_i256_to_decimal_str,
+            whole_int_text,
         };
     }
     pub mod ident {
@@ -250,9 +252,9 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            CdcLeg, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, declares_text,
+            Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, columns_declared_text,
             first_declared_text, is_bit_native, is_never_json_mapping, is_opaque_text_native,
-            is_xml_native, kind_of, override_is_read, refuse_cdc_text_declaration, resolve_column,
+            is_xml_native, kind_of, override_is_read, refuse_unread_stream_text, resolve_column,
             text_remedy,
         };
     }

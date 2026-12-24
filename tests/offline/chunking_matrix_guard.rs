@@ -294,7 +294,8 @@ const MATRICES: &[(&str, usize)] = &[
     // pinned on PostgreSQL only; their MySQL, SQL Server and Oracle cells are gaps.
     // Lowered 26 -> 0 (2026-10-08): Oracle cells through the shared generators, the three open-defect rows on every SQL engine, the shared-name range cell on the second Oracle instance.
     // Raised 0 -> 4 (2026-12-23): incremental_login_picks_another_schema, an open defect that skips rows, has no cell on the four SQL engines (owner 2026-12-23).
-    ("docs/mode-transition-matrix.yaml", 4),
+    // Lowered 4 -> 0 (2026-12-24): progress is bound to the schemas the login finds the query's tables in; both login rows run on four SQL engines.
+    ("docs/mode-transition-matrix.yaml", 0),
     // Operator contract: the 2026-10-07 CLI sweep by hand, one row per finding, each cell
     // asserting the correct behaviour (open defects acknowledged in known_red.py).
     // Lowered 46 -> 4 (round two): the four that stay are the Oracle and MongoDB cells of the two
@@ -385,7 +386,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Lowered 5 -> 1 (2026-10-08): four Oracle kinds CDC refuses at open are na.
     // Lowered 1 -> 0 (2026-10-08): the Oracle non-UTC-session cell asserts hard-coded UTC instants.
     // Raised 0 -> 1 (2026-11-22): the PostgreSQL timestamp-as-text cell is a disagreement of batch and stream, an open defect with a ledger entry (#1162).
-    ("docs/cdc-type-fidelity-matrix.yaml", 1),
+    // Lowered 1 -> 0 (2026-12-24): the stream delivers the server's text of a PostgreSQL timestamp declared text, as batch does.
+    ("docs/cdc-type-fidelity-matrix.yaml", 0),
     // Load spec (ADR-0034) — `load.partition` form × granularity × warehouse target. The
     // BigQuery form cells are live (run + load + tables.get per cell); Snowflake cells are
     // SQL-text proofs (no live Snowflake from this stand); duckdb/clickhouse are `na`. 0 gaps.

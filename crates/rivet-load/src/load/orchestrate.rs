@@ -6,6 +6,7 @@ use crate::load;
 #[cfg(test)]
 use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
+use crate::load::missing_tables::refuse_missing_table;
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::result::{TableDone, Work};
@@ -690,7 +691,7 @@ pub fn no_success_note(
     (manifests_seen > 0 && success_runs == 0).then(|| {
         format!(
             "  load [{table}]: {manifests_seen} manifest(s) under {prefix} and NOT ONE is Success — \
-             every run there aborted or is still writing, so nothing has been loaded. \
+             every run there aborted, failed `--reconcile` or is still writing, so nothing has been loaded. \
              This is not 'up to date': re-run the export, then load. A crashed run's \
              parts are deliberately left unread; the retry returns them under a new \
              run id."
@@ -1099,7 +1100,10 @@ pub fn execute_load<R>(
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        load::missing_tables::refuse_missing_table(job.plan, job.state, &**loader, runs)?;
+        let note = refuse_missing_table(job.plan, job.state, &**loader, runs)?;
+        if let Some(note) = note {
+            log::warn!(target: "rivet::load::missing_tables", "{note}");
+        }
         Ok(inputs)
     });
     let inputs = match seeded!(
