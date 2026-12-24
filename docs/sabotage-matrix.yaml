@@ -661,10 +661,13 @@ scenarios:
     cell: { gap: "asserted by its code offline (snowflake::tests::each_snowflake_stop_before_the_copy_carries_its_code); the walk needs a Snowflake load cell: refuse twice, TRUNCATE by hand, and one wrong remedy" }
 
   - id: refusal_load_rebaseline_over_changes
-    what: "RIVET_LOAD_REBASELINE_OVER_CHANGES: a CDC re-baseline snapshot over a change log that already holds changes"
+    what: "RIVET_LOAD_REBASELINE_OVER_CHANGES into ClickHouse: a row is deleted at the source and a second CDC baseline is taken under a new `destination.prefix`, while the change log holds only the first baseline; two loads are refused, exit 5, and append nothing, another run leaves the refusal, a load that dies after its append is refused again, and the printed TRUNCATE, then load deliver the source without the deleted row"
     code: [RIVET_LOAD_REBASELINE_OVER_CHANGES]
-    varies: none
-    cell: { gap: "asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a CDC load cell: refuse twice, TRUNCATE the change log, and one wrong remedy" }
+    needs: [mode_cdc, cdc_load]
+    postgres: { test: a_second_baseline_waits_for_an_emptied_log_postgres }
+    mysql: { test: a_second_baseline_waits_for_an_emptied_log_mysql }
+    mssql: { test: a_second_baseline_waits_for_an_emptied_log_mssql }
+    mongo: { test: a_second_baseline_waits_for_an_emptied_log_mongo }
 
   - id: refusal_load_cdc_position_unorderable
     what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
