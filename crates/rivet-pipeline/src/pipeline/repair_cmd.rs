@@ -58,6 +58,10 @@ pub fn run_repair_command(
         );
     }
 
+    let reads_the_source = execute || matches!(report_source, RepairReportSource::Auto);
+    if reads_the_source {
+        plan = super::incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+    }
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
@@ -1478,20 +1482,25 @@ mod tests {
             std::fs::write(&path, serde_json::to_string(&r).unwrap()).unwrap();
             path.to_str().unwrap().to_string()
         };
-        let dry = |report: String| {
+        let repair = |report: String, execute: bool| {
             run_repair_command(
                 crate::pipeline::TEST_ENGINES,
                 cfg.to_str().unwrap(),
                 "orders",
                 None,
                 RepairReportSource::File(report),
-                false,
+                execute,
                 RepairOutputFormat::Pretty,
             )
         };
+        let dry = |report: String| repair(report, false);
         let err = dry(report(Some(9))).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
         dry(report(Some(10))).unwrap();
+        assert!(
+            repair(report(Some(10)), true).is_err(),
+            "a repair that writes asks the source which table it reads, a stored report or not"
+        );
         std::fs::write(prefix.join(MANIFEST_FILENAME), b"{}").unwrap();
         dry(report(Some(9))).unwrap();
     }

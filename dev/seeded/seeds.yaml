@@ -2755,6 +2755,45 @@ seeds:
       oracle:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
 
+  - name: quiet-source-leaves-the-checkpoint-behind
+    class: a run that read the log to its end leaves the checkpoint at the last change it handed out, so a source with no change of its own is refused as a log gap once the server drops the older log, although nothing was lost
+    history: "2026-12-24, found by the class check of the PostgreSQL slot fix (#1775): MySQL over binlogs with no row change, MongoDB while only another database is written; RIVET_SOURCE_CDC_LOG_GAP on main"
+    scope: source
+    engines:
+      postgres:
+        na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier"
+      mysql:
+        switch: quiet-source-leaves-the-checkpoint-behind
+        cells:
+          - retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql
+          - "lib:a_drain_moves_the_checkpoint_only_off_an_older_binlog"
+      mongo:
+        switch: quiet-source-leaves-the-checkpoint-behind
+        cells: [retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo]
+      mssql:
+        na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
+      oracle:
+        na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+
+  - name: mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog
+    class: a checkpoint at the end of a log with no commit records nothing that tells its binlog from a later file of the same name, so after a RESET MASTER the resume skips the start of the new file
+    history: "2026-12-24, closed together with quiet-source-leaves-the-checkpoint-behind, which introduced such checkpoints; never released"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-cdc-quiet-checkpoint-in-a-renumbered-binlog
+        cells:
+          - a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused
+          - "lib:a_file_started_at_another_time_is_refused"
+      postgres:
+        na: "WAL positions are not file names and are never renumbered under a slot"
+      mssql:
+        na: "the checkpoint is an LSN of the database, checked by its recovery fork; there is no file name to reuse"
+      mongo:
+        na: "a resume token carries the cluster time and the server refuses one it does not know"
+      oracle:
+        na: "the checkpoint is an SCN with the resetlogs change, which a renumbered redo log does not repeat"
+
   - name: re-read-message-lowers-the-release-target
     class: a PostgreSQL re-peek reads a logical message again and moves the release target back to it, so the slot and the checkpoint stop short of a transaction the run already read
     history: "hosted gate 2026-12-24 (run 51552295968) red twice on `an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres`: a change, the barrier message of another run, then a transaction with no row; on main and on v0.34.0. No row lost or repeated, WAL retained until the next run"
@@ -3486,6 +3525,22 @@ seeds:
         cells: [a_collection_created_again_with_other_ids_after_a_refused_resume_is_read_whole_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name and no stored progress records an incarnation for it (reported as its own defect); the collection incarnation bound to progress is MongoDB's"
+  - name: progress-not-bound-to-the-schema-read
+    class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"
+    history: "2026-12-23 - found by the mode-transition matrix work: on PostgreSQL (`$user`), SQL Server (default schema) and Oracle (the user's schema) a run under another login delivered 3 of 13 rows with exit 0, through 0.34.0; the schemas the server names for the query's tables are now part of the stored population and of the run shape; this seed binds nothing"
+    scope: source
+    switch: progress-not-bound-to-the-schema-read
+    engines:
+      postgres:
+        cells: [incremental_login_picks_another_schema_postgres]
+      mysql:
+        na: "the database a bare name is read in is part of the MySQL URL and of the source key, so a login cannot pick another"
+      mssql:
+        cells: [incremental_login_picks_another_schema_mssql]
+      mongo:
+        na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
+      oracle:
+        cells: [incremental_login_picks_another_schema_oracle]
   - name: dropped-source-table-uncoded
     class: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     history: "2026-10-16 - found by hand on the pilot client's shape (MySQL -> GCS -> BigQuery, cron): an export whose source table was dropped failed as `MySqlError { ERROR 1146 (42S02): Table 'rivet.drop_probe_b' doesn't exist }` with no RIVET_* code (PostgreSQL too), RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, through 0.31.0; fixed by one `names_a_missing_relation` / `code_a_missing_relation` on every path that reads the table"
