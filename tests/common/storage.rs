@@ -270,50 +270,88 @@ pub fn ensure_azure_container(container: &str) {
 /// 1000-row table). Keys keep their sub-prefixes: a CDC destination nests `snapshot/`
 /// and per-table prefixes whose manifest names collide when flattened.
 pub fn minio_pull_prefix(bucket: &str, prefix: &str, into: &std::path::Path) -> usize {
-    let ls = minio_mc(&format!("mc ls --recursive --json local/{bucket}"))
-        .output()
-        .expect("mc ls");
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&ls.stdout),
-        String::from_utf8_lossy(&ls.stderr)
-    );
-    if !ls.status.success()
-        && (said.contains("does not exist") || said.contains("bucket is not valid"))
-    {
-        return 0;
-    }
-    assert!(ls.status.success(), "mc ls local/{bucket} failed: {said}");
-    // JSON keys, never whitespace-split text: a key may hold a space.
-    let names: Vec<String> = String::from_utf8_lossy(&ls.stdout)
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter_map(|v| v["key"].as_str().map(String::from))
-        .filter(|n| n.starts_with(prefix))
-        .collect();
-    write_pulled(prefix, into, names, false, |name| {
+    let list = || {
+        let ls = minio_mc(&format!("mc ls --recursive --json local/{bucket}"))
+            .output()
+            .expect("mc ls");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ls.stdout),
+            String::from_utf8_lossy(&ls.stderr)
+        );
+        if !ls.status.success()
+            && (said.contains("does not exist") || said.contains("bucket is not valid"))
+        {
+            return None;
+        }
+        assert!(ls.status.success(), "mc ls local/{bucket} failed: {said}");
+        // JSON keys, never whitespace-split text: a key may hold a space.
+        let names = String::from_utf8_lossy(&ls.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["key"].as_str().map(String::from))
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        Some(names)
+    };
+    write_pulled(prefix, into, list, false, |name| {
         let cat = minio_mc(&format!(
             "mc cat 'local/{bucket}/{}'",
             name.replace('\'', "'\\''")
         ))
         .output()
         .expect("mc cat");
-        assert!(cat.status.success(), "mc cat {name} failed");
-        cat.stdout
+        let said = String::from_utf8_lossy(&cat.stderr);
+        if !cat.status.success() && said.contains("Object does not exist") {
+            return None;
+        }
+        assert!(cat.status.success(), "mc cat {name} failed: {said}");
+        Some(cat.stdout)
     })
 }
 
-/// Write each object `name` (fetched by `get`) under `into` at its key relative to `prefix`, percent-decoded when `decode`.
+/// How many listings a pull takes before it says that the prefix never held still.
+const PULL_LISTINGS: usize = 10;
+
+/// The objects of one listing with their bodies, `None` for a missing bucket; an object gone between the listing and its read (`get` answers `None`) asks for a new listing.
+fn read_as_listed(
+    list: impl Fn() -> Option<Vec<String>>,
+    get: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut gone = String::new();
+    for _ in 0..PULL_LISTINGS {
+        let mut read = Vec::new();
+        let lost = list()?.into_iter().find(|name| match get(name) {
+            Some(body) => {
+                read.push((name.clone(), body));
+                false
+            }
+            None => true,
+        });
+        match lost {
+            None => return Some(read),
+            Some(name) => gone = name,
+        }
+    }
+    panic!(
+        "{PULL_LISTINGS} listings in a row named an object the store no longer holds, the last: {gone}"
+    )
+}
+
+/// Write each object `list` names (fetched by `get`) under `into` at its key relative to `prefix`, percent-decoded when `decode`.
 fn write_pulled(
     prefix: &str,
     into: &std::path::Path,
-    names: Vec<String>,
+    list: impl Fn() -> Option<Vec<String>>,
     decode: bool,
-    get: impl Fn(&str) -> Vec<u8>,
+    get: impl Fn(&str) -> Option<Vec<u8>>,
 ) -> usize {
+    let Some(objects) = read_as_listed(list, get) else {
+        return 0;
+    };
     std::fs::create_dir_all(into).expect("create pull dir");
     let mut seen = std::collections::BTreeSet::new();
-    for name in &names {
+    for (name, body) in &objects {
         let rel = name[prefix.len()..].trim_start_matches('/');
         let rel = if rel.is_empty() {
             name.rsplit('/').next().unwrap_or(name)
@@ -334,9 +372,9 @@ fn write_pulled(
         );
         let path = into.join(rel);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("create pull sub-dir");
-        std::fs::write(&path, get(name)).expect("write pulled object");
+        std::fs::write(&path, body).expect("write pulled object");
     }
-    names.len()
+    objects.len()
 }
 
 /// Pull every object under `prefix` in a GCS bucket through the JSON API at `base` (fake-gcs, or
@@ -366,41 +404,46 @@ pub fn gcs_pull_prefix(
         panic!("GCS GET {url}: {}", last.expect("an error"))
     };
     let list_url = format!("{base}/storage/v1/b/{bucket}/o");
-    let (mut names, mut page) = (Vec::new(), String::new());
-    loop {
-        let resp = get(&list_url, &[("prefix", prefix), ("pageToken", &page)]);
-        if resp.status() == 404 {
-            return 0;
+    let list = || {
+        let (mut names, mut page) = (Vec::new(), String::new());
+        loop {
+            let resp = get(&list_url, &[("prefix", prefix), ("pageToken", &page)]);
+            if resp.status() == 404 {
+                return None;
+            }
+            assert!(
+                resp.status().is_success(),
+                "GCS list {bucket}/{prefix}: {}",
+                resp.status()
+            );
+            let doc: serde_json::Value = resp.json().expect("GCS list JSON");
+            names.extend(
+                doc["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| i["name"].as_str().map(String::from)),
+            );
+            match doc["nextPageToken"].as_str() {
+                Some(t) => page = t.to_string(),
+                None => return Some(names),
+            }
         }
-        assert!(
-            resp.status().is_success(),
-            "GCS list {bucket}/{prefix}: {}",
-            resp.status()
-        );
-        let doc: serde_json::Value = resp.json().expect("GCS list JSON");
-        names.extend(
-            doc["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|i| i["name"].as_str().map(String::from)),
-        );
-        match doc["nextPageToken"].as_str() {
-            Some(t) => page = t.to_string(),
-            None => break,
-        }
-    }
+    };
     // ponytail: fake-gcs stores the keys rivet writes through opendal with `=` as a literal `%3D` (real GCS
     // stores `=`, measured 2026-10-01), so an emulator pull decodes the key; a real-GCS pull never does.
-    write_pulled(prefix, into, names, token.is_none(), |name| {
+    write_pulled(prefix, into, list, token.is_none(), |name| {
         let url = format!("{list_url}/{}", urlencoding_path(name));
         let resp = get(&url, &[("alt", "media")]);
+        if resp.status() == 404 {
+            return None;
+        }
         assert!(
             resp.status().is_success(),
             "GCS GET {name}: {}",
             resp.status()
         );
-        resp.bytes().expect("GCS object body").to_vec()
+        Some(resp.bytes().expect("GCS object body").to_vec())
     })
 }
 
@@ -452,48 +495,54 @@ pub fn azure_pull_prefix(
     into: &std::path::Path,
 ) -> usize {
     let http = reqwest::blocking::Client::new();
-    let (mut names, mut marker) = (Vec::new(), String::new());
-    loop {
-        let resp = http
-            .get(format!("{endpoint}/{container}"))
-            .query(&[
-                ("restype", "container"),
-                ("comp", "list"),
-                ("prefix", prefix),
-                ("marker", &marker),
-            ])
-            .send()
-            .expect("azure list request");
-        if resp.status() == 404 || (resp.status() == 403 && !azure_container_exists(container)) {
-            return 0;
+    let list = || {
+        let (mut names, mut marker) = (Vec::new(), String::new());
+        loop {
+            let resp = http
+                .get(format!("{endpoint}/{container}"))
+                .query(&[
+                    ("restype", "container"),
+                    ("comp", "list"),
+                    ("prefix", prefix),
+                    ("marker", &marker),
+                ])
+                .send()
+                .expect("azure list request");
+            if resp.status() == 404 || (resp.status() == 403 && !azure_container_exists(container))
+            {
+                return None;
+            }
+            assert!(
+                resp.status().is_success(),
+                "azure list {container}/{prefix}: {}",
+                resp.status()
+            );
+            let xml = resp.text().expect("azure list body");
+            names.extend(azure_blob_names_from_list_xml(&xml));
+            match xml
+                .split("<NextMarker>")
+                .nth(1)
+                .and_then(|s| s.split("</NextMarker>").next())
+            {
+                Some(m) if !m.is_empty() => marker = m.to_string(),
+                _ => return Some(names),
+            }
         }
-        assert!(
-            resp.status().is_success(),
-            "azure list {container}/{prefix}: {}",
-            resp.status()
-        );
-        let xml = resp.text().expect("azure list body");
-        names.extend(azure_blob_names_from_list_xml(&xml));
-        match xml
-            .split("<NextMarker>")
-            .nth(1)
-            .and_then(|s| s.split("</NextMarker>").next())
-        {
-            Some(m) if !m.is_empty() => marker = m.to_string(),
-            _ => break,
-        }
-    }
-    write_pulled(prefix, into, names, false, |name| {
+    };
+    write_pulled(prefix, into, list, false, |name| {
         let resp = http
             .get(format!("{endpoint}/{container}/{name}"))
             .send()
             .expect("azure blob download");
+        if resp.status() == 404 {
+            return None;
+        }
         assert!(
             resp.status().is_success(),
             "azure GET {name}: {}",
             resp.status()
         );
-        resp.bytes().expect("azure blob body").to_vec()
+        Some(resp.bytes().expect("azure blob body").to_vec())
     })
 }
 
@@ -781,4 +830,54 @@ pub fn plant_lost_split_part(prefix: &std::path::Path, family: &str) -> std::pat
     let path = prefix.join("manifest-planted-lost-part.json");
     std::fs::write(&path, manifest.to_string()).expect("plant the manifest");
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PULL_LISTINGS, write_pulled};
+    use std::cell::Cell;
+
+    /// A part deleted between the listing and its read is not pulled, and what the next listing names is.
+    #[test]
+    fn a_part_gone_between_the_listing_and_its_read_asks_for_a_new_listing() {
+        let (dir, listings) = (tempfile::tempdir().unwrap(), Cell::new(0));
+        let list = || {
+            listings.set(listings.get() + 1);
+            let names: &[&str] = match listings.get() {
+                1 => &["p/a", "p/gone"],
+                _ => &["p/a", "p/later"],
+            };
+            Some(names.iter().map(|n| n.to_string()).collect())
+        };
+        let get = |name: &str| (name != "p/gone").then(|| name.as_bytes().to_vec());
+        assert_eq!(write_pulled("p/", dir.path(), list, false, get), 2);
+        assert_eq!(listings.get(), 2);
+        assert_eq!(std::fs::read(dir.path().join("later")).unwrap(), b"p/later");
+        assert!(!dir.path().join("gone").exists());
+    }
+
+    /// A store that keeps listing what it cannot serve is a finding, not a deletion.
+    #[test]
+    fn an_object_every_listing_names_and_no_read_finds_fails_the_pull() {
+        let (dir, listings) = (tempfile::tempdir().unwrap(), Cell::new(0));
+        let pull = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let list = || {
+                listings.set(listings.get() + 1);
+                Some(vec!["p/ghost".to_string()])
+            };
+            write_pulled("p/", dir.path(), list, false, |_| None)
+        }));
+        let said = *pull.unwrap_err().downcast::<String>().unwrap();
+        assert!(said.contains("p/ghost"), "{said}");
+        assert_eq!(listings.get(), PULL_LISTINGS);
+    }
+
+    /// A missing bucket pulls nothing and leaves no directory.
+    #[test]
+    fn a_missing_bucket_pulls_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().join("into");
+        assert_eq!(write_pulled("p/", &into, || None, false, |_| None), 0);
+        assert!(!into.exists());
+    }
 }

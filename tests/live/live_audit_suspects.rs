@@ -474,14 +474,17 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn rivet load");
+        let load = std::thread::spawn(move || {
+            let out = load.wait_with_output().expect("load finishes");
+            (out, started.elapsed())
+        });
         std::thread::sleep(std::time::Duration::from_secs(delay_s));
         c.query_drop(format!("INSERT INTO {tbl} VALUES ({next_id}, {next_id})"))
             .unwrap();
         next_id += 1;
         rig.run_ok();
         let run_committed_at = started.elapsed();
-        let load_out = load.wait_with_output().expect("load finishes");
-        let load_took = started.elapsed();
+        let (load_out, load_took) = load.join().expect("the load's thread");
         let text = said(&load_out);
         assert!(
             load_out.status.success(),
