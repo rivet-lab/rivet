@@ -86,7 +86,28 @@ then cut over, the same ordering the recovery hints were corrected to in round 1
 Nothing else in the tree depends on this: at the time of writing there is no
 released CDC and no persistent slot on any stand.
 
+## Amendment (2026-12-24)
+
+* **Two readers, by the slot's plugin.** The owner keeps the text parser for PostgreSQL 12 and
+  13, whose `pgoutput` has neither the `binary` nor the `messages` option. This replaces "one
+  reader" above and the text mode ADR-0038 CP12 planned for those versions.
+* **A slot can change its plugin without a re-baseline.** `pg_copy_logical_replication_slot(src,
+  dst, false, 'pgoutput')` copies the position under another plugin; measured on 13, 14, 16 and
+  18, both slots then send the same changes. It is safe only when the publication is older than
+  every unread change, transactions open across its creation included.
+* **A publication does not reach back.** `pgoutput` looks it up as of the change's place in the
+  log. Older changes fail the read up to PostgreSQL 17 and are skipped with a warning (55000) on
+  18, so the reader watches the session's notices and refuses.
+* **A publication can break the application.** `UPDATE` and `DELETE` on a published table with no
+  replica identity fail, so rivet must not publish such a table by itself.
+* **Values only the server can print** (`inet`, ranges, composites and the like) are sent back to
+  it, a thousand distinct values to a statement, and arrive as its own output text.
+
 ## Implementation status
+
+Item 2 below is done, and an existing `pgoutput` slot is read. rivet still creates
+`test_decoding` slots only.
+
 
 Done, and each piece pure and offline-graded against REAL wire bytes:
 

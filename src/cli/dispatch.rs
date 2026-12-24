@@ -370,6 +370,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         opts: CdcOpts {
             server_id: a.server_id,
             slot: a.slot,
+            publication: None,
             capture_instance: a.capture_instance,
             engine: source_type,
             canonical_json: false,

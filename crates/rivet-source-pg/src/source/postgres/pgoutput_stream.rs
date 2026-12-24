@@ -1,0 +1,875 @@
+//! Reading a `pgoutput` slot: the binary peek, its publication, and the batch it yields.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use postgres::Client;
+use postgres::error::SqlState;
+
+use super::cdc::{
+    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, owed_after_yield, parse_lsn,
+    past_the_bound, routes, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
+};
+use super::pgoutput::{Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier};
+use super::publication::verify_publication;
+use crate::config::TlsConfig;
+use crate::connect::postgres::read_pinned_text;
+use crate::error::Result;
+
+/// The slot a stream reads and the publication a `pgoutput` slot is read through.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SlotRef<'a> {
+    pub(crate) slot: &'a str,
+    pub(crate) publication: &'a str,
+}
+
+impl<'a> From<&'a str> for SlotRef<'a> {
+    /// A slot whose publication bears the slot's name.
+    fn from(slot: &'a str) -> Self {
+        Self {
+            slot,
+            publication: slot,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for SlotRef<'a> {
+    fn from(slot: &'a String) -> Self {
+        slot.as_str().into()
+    }
+}
+
+/// How the slot's changes are read; the slot's plugin decides it and cannot change.
+pub(crate) enum Wire {
+    TestDecoding,
+    Pgoutput(Box<PgoutputReader>),
+}
+
+/// The state a `pgoutput` read keeps between batches.
+pub(crate) struct PgoutputReader {
+    /// The publication's name as the plugin's option takes it, quoted.
+    publication: String,
+    assembler: Assembler,
+    /// The log end was already released since the last yielded transaction; it moves on its own, so it is released once.
+    released: bool,
+    skipped: SkippedPublication,
+}
+
+/// Set by the server's warning that it left rows out because the publication did not exist when they were written (PostgreSQL 18).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SkippedPublication(Arc<AtomicBool>);
+
+impl SkippedPublication {
+    /// Note `code`, the SQLSTATE of a notice the session received.
+    fn note(&self, code: &SqlState) {
+        if *code == SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether rows were left out since the last call.
+    fn take(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Dial `url` with the server's notices watched for a skipped publication.
+pub(crate) fn connect_watched(
+    url: &str,
+    tls: Option<&TlsConfig>,
+) -> Result<(Client, SkippedPublication)> {
+    let skipped = SkippedPublication::default();
+    let seen = skipped.clone();
+    let client = crate::config::dial::postgres::connect_client_noticing(url, tls, move |n| {
+        seen.note(n.code());
+        log::debug!(target: "rivet::source::postgres::cdc", "server notice: {}", n.message());
+    })?;
+    Ok((client, skipped))
+}
+
+/// The first PostgreSQL version whose `pgoutput` sends binary values and logical messages.
+const BINARY_FROM: i32 = 140_000;
+
+/// The refusal for a `pgoutput` slot on a server that cannot send binary values.
+fn server_too_old(slot: &str, version: i32) -> String {
+    format!(
+        "pg cdc: slot '{slot}' uses the 'pgoutput' output plugin, and rivet reads it in binary form, \
+         which needs PostgreSQL 14 or newer; this server is {version}. Upgrade the server, or \
+         point `cdc.slot` at a 'test_decoding' slot."
+    )
+}
+
+/// The refusal for rows the publication did not cover when they were written: reading on would lose them.
+fn publication_gap(publication: &str) -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::log_gap(format!(
+        "pg cdc: publication '{publication}' did not exist when some of the slot's unread changes \
+         were written, so the server cannot send them; nothing was acknowledged. The publication \
+         was created after the slot, or dropped and created again. The stream cannot read those \
+         changes through this slot: drop it (`SELECT pg_drop_replication_slot(...)`), then {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    ))
+}
+
+/// How an existing slot is read: by its plugin, with a `pgoutput` slot's publication checked first.
+pub(crate) fn wire_of(
+    client: &mut Client,
+    at: SlotRef<'_>,
+    plugin: Option<SlotPlugin>,
+    tables: &[String],
+    assembler: impl FnOnce() -> Assembler,
+    skipped: SkippedPublication,
+) -> Result<Wire> {
+    match plugin {
+        None | Some(SlotPlugin::TestDecoding) => Ok(Wire::TestDecoding),
+        Some(SlotPlugin::Pgoutput) => {
+            let version = super::publication::server_version_num(client)?;
+            if version < BINARY_FROM {
+                crate::rivet_bail!(
+                    crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                    "{}",
+                    server_too_old(at.slot, version)
+                );
+            }
+            if !tables.is_empty() {
+                verify_publication(client, at.publication, tables, None)?;
+            }
+            Ok(Wire::Pgoutput(Box::new(PgoutputReader {
+                publication: crate::sql::quote_ident(
+                    crate::sql::dialect::SqlEngine::Postgres,
+                    at.publication,
+                ),
+                assembler: assembler(),
+                released: false,
+                skipped,
+            })))
+        }
+        Some(other @ SlotPlugin::Other(_)) => crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "{}",
+            slot_plugin_refusal(at.slot, &other)
+        ),
+    }
+}
+
+/// The columns each captured table may deliver, as the assembler asks for them.
+pub(crate) fn keep_columns(
+    readable: Option<&Arc<HashMap<String, crate::source::cdc::ReadableColumns>>>,
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+) -> Option<KeepColumns> {
+    let resolved = readable?.clone();
+    let configured = configured.to_vec();
+    let bare_schema = bare_schema.clone();
+    Some(Box::new(move |schema, table| {
+        super::column_grants::readable_of(&resolved, &configured, &bare_schema, schema, table)
+            .map(<[String]>::to_vec)
+    }))
+}
+
+/// The binary peek: `binary` keeps every value free of session formats, `messages` lets the drain barrier through.
+const PEEK_SQL: &str = "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_binary_changes(\
+     $1, NULL, $2, 'proto_version', '1', 'publication_names', $3, 'binary', 'true', 'messages', 'true')";
+
+/// The end of the log a peek is sure to reach, read before it.
+const HORIZON_SQL: &str = "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
+     ELSE pg_current_wal_flush_lsn() END)::pg_catalog.text";
+
+/// The type OIDs the relations of a batch name.
+fn relation_types(batch: &[(String, Message)]) -> impl Iterator<Item = u32> {
+    batch.iter().flat_map(|(_, m)| {
+        let columns = if let Message::Relation { columns, .. } = m {
+            columns.as_slice()
+        } else {
+            &[]
+        };
+        columns.iter().map(|c| c.type_oid)
+    })
+}
+
+/// What one message asks of the drain.
+enum Step {
+    Next,
+    Stop,
+}
+
+impl PgChangeStream {
+    /// Peek one bounded batch of a `pgoutput` slot into `pending` without consuming it.
+    pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
+        let horizon: Option<String> = if self.bound.is_none() {
+            self.client.query_one(HORIZON_SQL, &[])?.get(0)
+        } else {
+            None
+        };
+        let batch = self.peek_pgoutput(reader)?;
+        self.refuse_grants_moved()?;
+        let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.batch_limit);
+        let types = &mut reader.assembler.types;
+        types.learn(&mut self.client, relation_types(&batch))?;
+        let cells = types.cells_for_the_server(&batch);
+        types.render(&mut self.client, cells)?;
+        reader.assembler.reopen();
+        let before = self.frontier;
+        for (lsn, msg) in batch {
+            if let Step::Stop = self.take_message(&mut reader.assembler, lsn, msg, before)? {
+                return Ok(());
+            }
+        }
+        if self.frontier != before {
+            reader.released = false;
+        }
+        if !full && !reader.released && horizon.is_some() {
+            self.frontier_text = horizon;
+            reader.released = true;
+        }
+        if !full || self.frontier == before {
+            self.exhausted = true;
+        }
+        Ok(())
+    }
+
+    /// The next batch, decoded; refused when the server left rows out of it.
+    fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
+        reader.skipped.take();
+        let rows = read_pinned_text(&mut self.client, |c| {
+            c.query(
+                PEEK_SQL,
+                &[&self.slot, &self.batch_limit, &reader.publication],
+            )
+        })
+        .map_err(|e| {
+            if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
+                publication_gap(&reader.publication)
+            } else {
+                e.into()
+            }
+        })?;
+        if reader.skipped.take() {
+            return Err(publication_gap(&reader.publication));
+        }
+        rows.into_iter()
+            .map(|r| Ok((r.get(0), decode(r.get(1))?)))
+            .collect()
+    }
+
+    /// Feed one message: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
+    fn take_message(
+        &mut self,
+        assembler: &mut Assembler,
+        lsn: String,
+        msg: Message,
+        before: u64,
+    ) -> Result<Step> {
+        if self
+            .barrier_nonce
+            .as_deref()
+            .is_some_and(|n| is_our_barrier(&msg, n))
+        {
+            self.frontier_text = Some(lsn);
+            self.exhausted = true;
+            return Ok(Step::Stop);
+        }
+        if let Message::Logical {
+            transactional: false,
+            ..
+        } = &msg
+        {
+            if past_the_bound(&lsn, self.bound) {
+                self.exhausted = true;
+                return Ok(Step::Stop);
+            }
+            self.frontier_text = Some(lsn);
+            return Ok(Step::Next);
+        }
+        if let Message::Truncate { relation_ids } = &msg {
+            let named = assembler.relation_names(relation_ids);
+            let ours = named
+                .iter()
+                .find(|(s, t)| routes(&self.configured_tables, &self.bare_schema, s, t));
+            let Some((schema, table)) = ours else {
+                return Ok(Step::Next);
+            };
+            let why = truncate_refusal_message(schema, table);
+            if self.frontier == before {
+                return Err(crate::source::cdc::checkpoint_identity::truncated(why));
+            }
+            self.pending_truncate_refusal = Some(why);
+            self.exhausted = true;
+            return Ok(Step::Stop);
+        }
+        if let Message::Commit { end_lsn, .. } = &msg {
+            match tx_disposition(*end_lsn, self.frontier, self.bound) {
+                TxDisposition::Yield => {}
+                TxDisposition::AlreadyYielded => {
+                    assembler.reopen();
+                    return Ok(Step::Next);
+                }
+                TxDisposition::PastBound => {
+                    self.exhausted = true;
+                    return Ok(Step::Stop);
+                }
+            }
+        }
+        let Some(closed) = assembler.push(msg)? else {
+            return Ok(Step::Next);
+        };
+        let commit_lsn = parse_lsn(&lsn).unwrap_or(0);
+        let spilled = closed.tail.is_some();
+        self.owed_through =
+            owed_after_yield(self.owed_through, commit_lsn, closed.head.len(), spilled);
+        self.pending.extend(closed.head);
+        self.frontier = commit_lsn;
+        self.frontier_text = Some(lsn);
+        if spilled {
+            self.spooled = closed.tail;
+            return Ok(Step::Stop);
+        }
+        Ok(Step::Next)
+    }
+}
+
+/// The test for a same-named relation the configured names do not mean.
+pub(crate) fn foreign_twin_test(
+    configured: &[String],
+    bare_schema: &HashMap<String, String>,
+) -> ForeignTwin {
+    let (configured, bare_schema) = (configured.to_vec(), bare_schema.clone());
+    Box::new(move |s, t| is_a_foreign_twin(&configured, &bare_schema, s, t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
+    use postgres::NoTls;
+
+    const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
+
+    /// A scratch database with one slot of each plugin at the same point, dropped with its slots at the end.
+    struct Pair {
+        db: String,
+        url: String,
+        admin: Client,
+        client: Client,
+    }
+
+    impl Pair {
+        /// Run `ddl`, publish `tables` and create both slots.
+        fn new(tag: &str, ddl: &str, tables: &str) -> Self {
+            let mut admin = Client::connect(CONN, NoTls).unwrap();
+            let db = crate::object_name::unique_name(&format!("rivet_pgo_{tag}"));
+            admin
+                .batch_execute(&format!("CREATE DATABASE {db}"))
+                .unwrap();
+            let url = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+            let mut client = Client::connect(&url, NoTls).unwrap();
+            client.batch_execute(ddl).unwrap();
+            client
+                .batch_execute(&format!("CREATE PUBLICATION {db}_new FOR TABLE {tables}"))
+                .unwrap();
+            for (side, plugin) in [("old", "test_decoding"), ("new", "pgoutput")] {
+                client
+                    .execute(
+                        "SELECT pg_create_logical_replication_slot($1, $2)",
+                        &[&format!("{db}_{side}"), &plugin],
+                    )
+                    .unwrap();
+            }
+            Self {
+                db,
+                url,
+                admin,
+                client,
+            }
+        }
+
+        /// Open the stream of one side over `tables`, `rows` to a peek.
+        fn open(&self, side: &str, tables: &[&str], rows: usize) -> PgChangeStream {
+            let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+            PgChangeStream::open(
+                &self.url,
+                &format!("{}_{side}", self.db),
+                PriorRun::default(),
+                None,
+                PeekBound::Sized(rows),
+                DrainMode::BoundedAtOpen,
+                &tables,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        }
+
+        /// Every captured change of one side, acknowledged at each commit.
+        fn drain(&self, side: &str, tables: &[&str], rows: usize) -> Vec<ChangeEvent> {
+            let mut stream = self.open(side, tables, rows);
+            let mut out = Vec::new();
+            while let Some(ev) = stream.next_change() {
+                let ev = ev.unwrap();
+                if ev.committed {
+                    stream.ack(&ev.position).unwrap();
+                }
+                if tables.contains(&format!("{}.{}", ev.schema, ev.table).as_str()) {
+                    out.push(ev);
+                }
+            }
+            out
+        }
+
+        /// The slot's confirmed position on one side.
+        fn confirmed(&mut self, side: &str) -> u64 {
+            let lsn: String = self
+                .client
+                .query_one(
+                    "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
+                    &[&format!("{}_{side}", self.db)],
+                )
+                .unwrap()
+                .get(0);
+            parse_lsn(&lsn).unwrap()
+        }
+    }
+
+    impl Drop for Pair {
+        fn drop(&mut self) {
+            for side in ["old", "new"] {
+                self.admin
+                    .execute(
+                        "SELECT pg_drop_replication_slot($1)",
+                        &[&format!("{}_{side}", self.db)],
+                    )
+                    .ok();
+            }
+            self.admin
+                .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.db))
+                .ok();
+        }
+    }
+
+    type Named = Vec<(String, RivetValue)>;
+
+    /// An image as named cells; an old image without its NULLs, which `test_decoding` does not print.
+    fn named(names: Option<&Arc<[String]>>, values: Option<&Vec<RivetValue>>, old: bool) -> Named {
+        let (Some(names), Some(values)) = (names, values) else {
+            return Vec::new();
+        };
+        assert_eq!(names.len(), values.len());
+        names
+            .iter()
+            .cloned()
+            .zip(values.iter().cloned())
+            .filter(|(_, v)| !old || *v != RivetValue::Null)
+            .collect()
+    }
+
+    /// Everything a change delivers, in a form both readers can be held to; a refused change delivers no new row.
+    fn delivered(ev: &ChangeEvent) -> (ChangeOp, String, Named, Named, bool, String, [bool; 2]) {
+        let delete = ev.op == ChangeOp::Delete;
+        let before_names = if delete {
+            ev.image_names.as_ref()
+        } else {
+            ev.before_names.as_ref()
+        };
+        let gap = |p: &Option<String>| p.is_some();
+        (
+            ev.op,
+            format!("{}.{}", ev.schema, ev.table),
+            named(before_names, ev.before.as_ref(), true),
+            if delete || ev.poison.is_some() {
+                Vec::new()
+            } else {
+                named(ev.image_names.as_ref(), ev.after.as_ref(), false)
+            },
+            ev.committed,
+            ev.position.json().to_string(),
+            [gap(&ev.poison), gap(&ev.before_poison)],
+        )
+    }
+
+    /// Hold the new reader to the old one, change by change, and return what it delivered.
+    fn same(old: &[ChangeEvent], new: &[ChangeEvent]) -> Vec<String> {
+        let mut out: Vec<String> = old
+            .iter()
+            .zip(new)
+            .filter(|(o, n)| format!("{:?}", delivered(o)) != format!("{:?}", delivered(n)))
+            .map(|(o, n)| format!("old {:?}\nnew {:?}", delivered(o), delivered(n)))
+            .collect();
+        if old.len() != new.len() {
+            out.push(format!("old {} change(s), new {}", old.len(), new.len()));
+        }
+        out
+    }
+
+    /// `(type, literals)` for every built-in type a column may have, and user types built on them.
+    const VALUES: &[(&str, &[&str])] = &[
+        ("bool", &["t", "f"]),
+        ("int2", &["-32768", "32767"]),
+        ("int4", &["-2147483648", "7"]),
+        ("int8", &["-9223372036854775808", "9223372036854775807"]),
+        ("oid", &["4294967295"]),
+        ("float4", &["1.1", "NaN", "Infinity", "-0", "1e-40"]),
+        ("float8", &["0.1", "NaN", "-Infinity", "1e308", "5e-324"]),
+        (
+            "numeric",
+            &[
+                "1.50",
+                "-0.00001",
+                "NaN",
+                "123456789012345678901234567890.5",
+            ],
+        ),
+        ("numeric(10,2)", &["1.5"]),
+        ("money", &["$1,234.50"]),
+        (
+            "text",
+            &["null", "unchanged-toast-datum", "it's \"q\"\n\\ é", ""],
+        ),
+        ("varchar(9)", &["ab "]),
+        ("char(5)", &["ab"]),
+        ("\"char\"", &["x"]),
+        ("name", &["nm"]),
+        ("bytea", &["\\x00ff5c27", ""]),
+        ("date", &["2024-02-29", "infinity", "0001-01-01"]),
+        ("time", &["23:59:59.999999", "24:00:00"]),
+        ("timetz", &["12:30:00.5+05:30"]),
+        ("timestamp", &["2024-02-29 01:02:03.000004", "infinity"]),
+        ("timestamptz", &["2024-02-29 01:02:03+05:30", "-infinity"]),
+        (
+            "interval",
+            &["1 year -2 mons 3 days -04:05:06.7", "0", "300:00:00"],
+        ),
+        ("uuid", &["11111111-2222-3333-4444-555555555555"]),
+        ("json", &["{\"b\": 1,  \"a\":[null]}"]),
+        ("jsonb", &["{\"b\": 1.50, \"a\": null}"]),
+        ("jsonpath", &["$.a[*]"]),
+        ("xml", &["<a>1</a>"]),
+        ("inet", &["10.0.0.1", "10.0.0.0/8", "::1"]),
+        ("cidr", &["10.0.0.0/8"]),
+        ("macaddr", &["08:00:2b:01:02:03"]),
+        ("macaddr8", &["08:00:2b:01:02:03:04:05"]),
+        ("bit(3)", &["110"]),
+        ("varbit", &["10101", ""]),
+        ("point", &["(1.5,2)"]),
+        ("line", &["{1,2,3}"]),
+        ("lseg", &["[(0,0),(1,1)]"]),
+        ("box", &["(1,1),(0,0)"]),
+        ("path", &["((0,0),(1,1))"]),
+        ("polygon", &["((0,0),(1,1),(1,0))"]),
+        ("circle", &["<(0,0),1>"]),
+        ("tsvector", &["'a':1 'b':2"]),
+        ("tsquery", &["'a' & 'b'"]),
+        ("int4range", &["[1,5)", "empty"]),
+        ("numrange", &["[1.5,)"]),
+        ("tsrange", &["[2024-01-01 00:00:00,2024-01-02 00:00:00)"]),
+        ("tstzrange", &["[2024-01-01 00:00:00+00,)"]),
+        ("daterange", &["[2024-01-01,2024-01-05)"]),
+        ("int4multirange", &["{[1,3),[5,7)}"]),
+        ("pg_lsn", &["16/B374D848"]),
+        ("txid_snapshot", &["10:20:10,14"]),
+        ("pg_snapshot", &["10:20:10,14"]),
+        ("xid", &["42"]),
+        ("xid8", &["42"]),
+        ("cid", &["42"]),
+        ("tid", &["(1,2)"]),
+        ("regclass", &["pg_class"]),
+        ("regtype", &["integer"]),
+        ("aclitem", &["=r/rivet"]),
+        ("bool[]", &["{t,NULL}"]),
+        ("int2[]", &["{1,NULL}"]),
+        ("int4[]", &["{}", "{1,NULL,3}", "{{1,2},{3,4}}"]),
+        ("int8[]", &["{1}"]),
+        ("oid[]", &["{1}"]),
+        ("float4[]", &["{1.5}"]),
+        ("float8[]", &["{0.1,NaN}"]),
+        ("numeric[]", &["{1.50,NULL}"]),
+        ("text[]", &["{\"a,b\",\"NULL\",NULL,\"q\\\"\\\\\"}"]),
+        ("varchar[]", &["{a}"]),
+        ("char(3)[]", &["{a}"]),
+        ("name[]", &["{a}"]),
+        ("bytea[]", &["{\"\\\\x00ff\"}"]),
+        ("date[]", &["{2024-02-29}", "{infinity}"]),
+        ("time[]", &["{01:02:03}", "{24:00:00}"]),
+        ("timestamp[]", &["{\"2024-02-29 01:02:03\"}", "{infinity}"]),
+        ("timestamptz[]", &["{\"2024-02-29 01:02:03+00\"}"]),
+        ("interval[]", &["{\"1 day\"}"]),
+        ("uuid[]", &["{11111111-2222-3333-4444-555555555555}"]),
+        ("json[]", &["{\"{\\\"a\\\": 1}\"}"]),
+        ("jsonb[]", &["{\"{\\\"a\\\": 1}\"}"]),
+        ("inet[]", &["{10.0.0.1}"]),
+        ("money[]", &["{$1.00}"]),
+        ("bit(2)[]", &["{10}"]),
+        ("point[]", &["{\"(1,2)\"}"]),
+        ("int4range[]", &["{\"[1,5)\"}"]),
+        ("xml[]", &["{<a/>}"]),
+        ("pgo_mood", &["sad", "very happy"]),
+        ("pgo_mood[]", &["{sad,NULL,\"very happy\"}"]),
+        ("pgo_int", &["7"]),
+        ("pgo_nested", &["8"]),
+        ("pgo_moody", &["sad"]),
+        ("pgo_int[]", &["{7}"]),
+        ("pgo_list", &["{1,2}"]),
+        ("pgo_pair", &["(1,\"a b\")"]),
+        ("pgo_pair[]", &["{\"(1,a)\"}"]),
+        ("pgo_range", &["[1.5,2.5)"]),
+    ];
+
+    const USER_TYPES: &str = "\
+        CREATE TYPE pgo_mood AS ENUM ('sad', 'very happy'); \
+        CREATE DOMAIN pgo_int AS int4; CREATE DOMAIN pgo_nested AS pgo_int; \
+        CREATE DOMAIN pgo_moody AS pgo_mood; CREATE DOMAIN pgo_list AS int4[]; \
+        CREATE TYPE pgo_pair AS (a int, b text); \
+        CREATE TYPE pgo_range AS RANGE (subtype = float8);";
+
+    /// Live: one table per type; INSERT, UPDATE and DELETE of every value come out of both readers alike.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_both_readers_deliver_every_type_and_operation_alike() {
+        let mut ddl = USER_TYPES.to_string();
+        let mut names = Vec::new();
+        for (i, (ty, _)) in VALUES.iter().enumerate() {
+            ddl.push_str(&format!(
+                "CREATE TABLE t{i} (id int PRIMARY KEY, v {ty}); ALTER TABLE t{i} REPLICA IDENTITY FULL;"
+            ));
+            names.push(format!("public.t{i}"));
+        }
+        let mut p = Pair::new("types", &ddl, &names.join(", "));
+        for (i, (ty, values)) in VALUES.iter().enumerate() {
+            for (id, v) in values.iter().enumerate() {
+                let lit = v.replace('\'', "''");
+                p.client
+                    .batch_execute(&format!(
+                        "INSERT INTO t{i} VALUES ({id}, '{lit}'::{ty}); UPDATE t{i} SET id = id + 100 WHERE id = {id}; \
+                         UPDATE t{i} SET v = NULL; DELETE FROM t{i}"
+                    ))
+                    .unwrap_or_else(|e| panic!("{ty} {v}: {e:?}"));
+            }
+        }
+        let tables: Vec<&str> = names.iter().map(String::as_str).collect();
+        let old = p.drain("old", &tables, 10_000);
+        let new = p.drain("new", &tables, 10_000);
+        let values: usize = VALUES.iter().map(|(_, v)| v.len()).sum();
+        assert_eq!(new.len(), values * 4, "four changes per value");
+        let differ = same(&old, &new);
+        assert!(
+            differ.is_empty(),
+            "{} differ:\n{}",
+            differ.len(),
+            differ.join("\n")
+        );
+    }
+
+    /// Live: every replica identity, a key change, unchanged TOAST, DDL between writes and several rows to a transaction, at a peek of 3 rows and of 10,000.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_both_readers_deliver_every_identity_and_schema_change_alike() {
+        let tables = [
+            "public.k", "public.f", "public.x", "public.n", "public.d", "s.k",
+        ];
+        for rows in [3, 10_000] {
+            let mut p = Pair::new(
+                "ops",
+                "CREATE SCHEMA s; CREATE TABLE s.k (id int PRIMARY KEY, v text); \
+                 CREATE TABLE k (id int PRIMARY KEY, v text, big text); \
+                 CREATE TABLE f (id int, v text, big text); ALTER TABLE f REPLICA IDENTITY FULL; \
+                 CREATE TABLE x (id int PRIMARY KEY, u text NOT NULL UNIQUE, v text); \
+                 ALTER TABLE x REPLICA IDENTITY USING INDEX x_u_key; \
+                 CREATE TABLE n (id int, v text); CREATE TABLE other (id int); \
+                 CREATE TABLE d (id int PRIMARY KEY, a text, b int);",
+                &tables.join(", "),
+            );
+            let big = "(SELECT string_agg(md5(i::text), '') FROM generate_series(1, 400) i)";
+            p.client
+                .batch_execute(&format!(
+                    "INSERT INTO k SELECT 1, 'a', {big}; INSERT INTO f SELECT 1, 'a', {big};"
+                ))
+                .unwrap();
+            for sql in [
+                "BEGIN; INSERT INTO k VALUES (2, 'b', 'x'), (3, NULL, NULL); UPDATE k SET v = 'c' WHERE id = 2; \
+                 DELETE FROM k WHERE id = 3; INSERT INTO s.k VALUES (1, 'twin'); COMMIT",
+                "UPDATE k SET id = 20 WHERE id = 2",
+                "UPDATE f SET v = 'b'",
+                "UPDATE f SET v = NULL",
+                "DELETE FROM f",
+                "INSERT INTO other SELECT generate_series(1, 20)",
+                "INSERT INTO x VALUES (1, 'u1', 'v'); UPDATE x SET u = 'u2'; UPDATE x SET v = 'w'; DELETE FROM x",
+                "INSERT INTO n VALUES (1, 'only inserts')",
+                "INSERT INTO d VALUES (1, '007', 5)",
+                "ALTER TABLE d DROP COLUMN a; ALTER TABLE d ADD COLUMN z int",
+                "INSERT INTO d VALUES (2, 6, 9)",
+                "ALTER TABLE d ALTER COLUMN b TYPE text",
+                "INSERT INTO d VALUES (3, '008', 1)",
+                "BEGIN; INSERT INTO k VALUES (90, 'rolled back', ''); ROLLBACK",
+                "UPDATE k SET v = 'toast' WHERE id = 1",
+            ] {
+                for one in sql.split_inclusive(';').collect::<Vec<_>>().chunks(99) {
+                    p.client
+                        .batch_execute(&one.concat())
+                        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+                }
+            }
+            let old = p.drain("old", &tables, rows);
+            let new = p.drain("new", &tables, rows);
+            assert!(new.len() >= 20, "{} change(s)", new.len());
+            let toast = new.last().unwrap();
+            assert!(
+                toast
+                    .poison
+                    .as_ref()
+                    .is_some_and(|w| w.contains("REPLICA IDENTITY FULL")),
+                "{toast:?}"
+            );
+            assert_eq!(
+                same(&old, &new),
+                Vec::<String>::new(),
+                "{rows} rows to a peek"
+            );
+            assert!(
+                p.drain("new", &tables, rows).is_empty(),
+                "an acknowledged change is not sent again"
+            );
+        }
+    }
+
+    /// Live: where the text reader stops on a value the batch reader delivers, the binary one delivers it: a BC date and an array with its own lower bound.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_value_only_the_text_form_hides_is_delivered() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY, d date, a int4[]);";
+        let mut p = Pair::new("hidden", ddl, "public.k");
+        p.client
+            .batch_execute("INSERT INTO k VALUES (1, '0044-03-15 BC', '[0:1]={1,2}')")
+            .unwrap();
+        let old = p.drain("old", &["public.k"], 100);
+        assert!(old[0].poison.is_some());
+        let new = p.drain("new", &["public.k"], 100);
+        assert_eq!(new[0].poison, None);
+        let day = chrono::NaiveDate::from_ymd_opt(-43, 3, 15).unwrap();
+        assert_eq!(
+            new[0].after,
+            Some(vec![
+                RivetValue::Int(1),
+                RivetValue::DateTime(day.and_hms_opt(0, 0, 0).unwrap()),
+                RivetValue::Array(vec![RivetValue::Int(1), RivetValue::Int(2)]),
+            ])
+        );
+    }
+
+    /// Live: the statements a drain sends do not grow with the rows, whatever their types, except one rendering per thousand distinct values only the server can print.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_the_statements_of_a_drain_do_not_grow_with_its_rows() {
+        let ddl =
+            "CREATE DOMAIN dint AS int; CREATE TABLE k (id int PRIMARY KEY, v dint, ip inet);";
+        let commits = "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()";
+        let mut seen = Vec::new();
+        for rows in [20, 2_000] {
+            let mut p = Pair::new("reads", ddl, "public.k");
+            p.client
+                .batch_execute(&format!(
+                    "INSERT INTO k SELECT i, i, '10.0.0.1' FROM generate_series(1, {rows}) i"
+                ))
+                .unwrap();
+            let settled = |c: &mut Client| -> i64 {
+                std::thread::sleep(std::time::Duration::from_millis(1_500));
+                c.query_one(commits, &[]).unwrap().get(0)
+            };
+            let from = settled(&mut p.client);
+            assert_eq!(p.drain("new", &["public.k"], 10_000).len(), rows);
+            seen.push(settled(&mut p.client) - from);
+        }
+        assert!((seen[1] - seen[0]).abs() <= 2, "{seen:?}");
+    }
+
+    /// Live: traffic of other tables only still moves the slot, so it does not pin the log.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_foreign_traffic_alone_moves_the_slot() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE other (id int);";
+        let mut p = Pair::new("foreign", ddl, "public.k");
+        let fill = "INSERT INTO other SELECT generate_series(1, 1000)";
+        for mode in [DrainMode::BoundedAtOpen, DrainMode::Continuous] {
+            p.client.batch_execute(fill).unwrap();
+            let end: String = p
+                .client
+                .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
+                .unwrap()
+                .get(0);
+            let mut stream = PgChangeStream::open(
+                &p.url,
+                &format!("{}_new", p.db),
+                PriorRun::default(),
+                None,
+                PeekBound::Sized(100),
+                mode,
+                &["public.k".to_string()],
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(stream.next_change().is_none(), "{mode:?}");
+            drop(stream);
+            let at = p.confirmed("new");
+            assert!(at >= parse_lsn(&end).unwrap(), "{mode:?}: {at:X} < {end}");
+        }
+    }
+
+    /// Live: changes older than the publication are refused as a log gap, never skipped, and the slot stays where it was.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_change_older_than_the_publication_is_a_log_gap() {
+        let mut p = Pair::new("gap", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+        let publication = format!("{}_new", p.db);
+        p.client
+            .batch_execute(&format!("DROP PUBLICATION {publication}"))
+            .unwrap();
+        p.client.batch_execute("INSERT INTO k VALUES (1)").unwrap();
+        p.client
+            .batch_execute(&format!(
+                "CREATE PUBLICATION {publication} FOR TABLE public.k"
+            ))
+            .unwrap();
+        p.client.batch_execute("INSERT INTO k VALUES (2)").unwrap();
+        let at = p.confirmed("new");
+        let mut stream = p.open("new", &["public.k"], 100);
+        let err = stream.next_change().unwrap().unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CDC_LOG_GAP"),
+            "{err:#}"
+        );
+        drop(stream);
+        assert_eq!(p.confirmed("new"), at);
+    }
+
+    /// Live: a value whose type was dropped after the write is refused, and a TRUNCATE is refused after the changes before it.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_dropped_type_and_a_truncate_are_refused() {
+        let ddl = "CREATE DOMAIN gone AS bytea; CREATE TABLE k (id int PRIMARY KEY, v gone);";
+        let mut p = Pair::new("gone", ddl, "public.k");
+        for sql in [
+            "INSERT INTO k VALUES (1, '\\x01')",
+            "ALTER TABLE k ALTER v TYPE bytea",
+            "DROP DOMAIN gone",
+            "TRUNCATE k",
+        ] {
+            p.client.batch_execute(sql).unwrap();
+        }
+        let mut stream = p.open("new", &["public.k"], 100);
+        let first = stream.next_change().unwrap().unwrap();
+        assert!(
+            first.poison.as_ref().is_some_and(|w| w.contains("dropped")),
+            "{first:?}"
+        );
+        stream.ack(&first.position).unwrap();
+        let err = stream.next_change().unwrap().unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_SOURCE_CDC_TRUNCATED"),
+            "{err:#}"
+        );
+    }
+}

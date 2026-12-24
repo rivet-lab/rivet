@@ -11,12 +11,14 @@ mod preflight;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
+pub(crate) mod pgoutput_stream;
 #[allow(dead_code)]
 pub(crate) mod publication;
 pub(crate) mod slot_retention;
 pub(crate) mod td_line;
 #[allow(dead_code)]
 pub(crate) mod type_labels;
+pub(crate) mod wire_types;
 
 use std::collections::HashMap;
 use std::sync::Arc;

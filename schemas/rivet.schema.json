@@ -970,7 +970,7 @@
           ]
         },
         "publication": {
-          "description": "PostgreSQL publication for the pgoutput stream (default: the slot name); validated now, read once the stream reads pgoutput.",
+          "description": "PostgreSQL publication for the pgoutput stream a `pgoutput` slot is read through (default: the slot name); unused by a `test_decoding` slot.",
           "type": [
             "string",
             "null"

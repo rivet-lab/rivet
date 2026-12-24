@@ -177,7 +177,7 @@ pub(crate) fn drift_refusal(name: &str, why: &[String], tables: &[PubTable]) -> 
 }
 
 /// The server's major version as `server_version_num`.
-fn server_version_num(client: &mut Client) -> Result<i32> {
+pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
     let v: String = client
         .query_one("SELECT current_setting('server_version_num')", &[])?
         .get(0);
@@ -194,14 +194,11 @@ fn observe(client: &mut Client, name: &str, version: i32) -> Result<Option<Obser
     else {
         return Ok(None);
     };
-    let (columns_sql, schemas_sql) = if version >= COLUMN_LISTS_FROM {
-        (
-            "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::pg_catalog.text FROM pg_attribute a \
-              WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::pg_catalog.int2[]) ORDER BY a.attnum) END",
-            "(SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::pg_catalog.int4",
-        )
+    let columns_sql = if version >= COLUMN_LISTS_FROM {
+        "CASE WHEN r.prattrs IS NULL THEN NULL ELSE ARRAY(SELECT a.attname::pg_catalog.text FROM pg_attribute a \
+          WHERE a.attrelid = c.oid AND a.attnum = ANY(r.prattrs::pg_catalog.int2[]) ORDER BY a.attnum) END"
     } else {
-        ("NULL::pg_catalog.text[]", "0::pg_catalog.int4")
+        "NULL::pg_catalog.text[]"
     };
     let rows = client.query(
         &format!(
@@ -214,9 +211,16 @@ fn observe(client: &mut Client, name: &str, version: i32) -> Result<Option<Obser
         ),
         &[&name],
     )?;
-    let schema_members: i32 = client
-        .query_one(&format!("SELECT {schemas_sql}"), &[&name])?
-        .get(0);
+    let schema_members: i32 = if version >= COLUMN_LISTS_FROM {
+        client
+            .query_one(
+                "SELECT (SELECT count(*) FROM pg_publication_namespace pubns JOIN pg_publication p ON p.oid = pubns.pnpubid WHERE p.pubname = $1)::pg_catalog.int4",
+                &[&name],
+            )?
+            .get(0)
+    } else {
+        0
+    };
     Ok(Some(ObservedPublication {
         all_tables: head.get(0),
         schema_members: u32::try_from(schema_members).unwrap_or(0),
@@ -297,21 +301,40 @@ pub(crate) fn ensure_publication(
             Err(e) => return Err(e.into()),
         }
     }
+    grade(client, name, version, &desired)
+}
+
+/// Refuse a publication that is absent or differs from what the stream over `tables` reads.
+pub(crate) fn verify_publication(
+    client: &mut Client,
+    name: &str,
+    tables: &[String],
+    columns: Option<&ColumnList>,
+) -> Result<()> {
+    let version = server_version_num(client)?;
+    let desired = resolve_tables(client, tables, columns)?;
+    grade(client, name, version, &desired)
+}
+
+/// Refuse the publication `name` unless it holds exactly `desired`.
+fn grade(client: &mut Client, name: &str, version: i32, desired: &[PubTable]) -> Result<()> {
     let observed = observe(client, name, version)?.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             format!(
-                "pg cdc: publication '{name}' disappeared while it was being verified. Re-run; if it keeps vanishing, another session is dropping it."
+                "pg cdc: publication '{name}' does not exist, and a 'pgoutput' slot is read through one. \
+                 Set `cdc.publication` to the publication the slot was made for, or create it before the slot: `{}`.",
+                create_statement(name, desired)
             ),
         )
     })?;
-    match publication_verdict(&desired, &observed) {
+    match publication_verdict(desired, &observed) {
         PublicationVerdict::Match => Ok(()),
         PublicationVerdict::Drift(why) => {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 "{}",
-                drift_refusal(name, &why, &desired)
+                drift_refusal(name, &why, desired)
             )
         }
     }

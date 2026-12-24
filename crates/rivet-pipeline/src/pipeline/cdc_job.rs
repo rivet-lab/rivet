@@ -759,6 +759,7 @@ fn cdc_opts(
     CdcOpts {
         server_id: cdc.server_id.unwrap_or(defaults.server_id),
         slot: cdc.slot.clone().unwrap_or(defaults.slot),
+        publication: cdc.publication.clone(),
         capture_instance: cdc.capture_instance.clone(),
         canonical_json: config
             .source

@@ -610,6 +610,8 @@ pub struct CdcOpts {
     pub server_id: u32,
     /// PostgreSQL logical slot name.
     pub slot: String,
+    /// PostgreSQL publication a `pgoutput` slot is read through; `None` is the slot's name.
+    pub publication: Option<String>,
     /// SQL Server capture instance (required for `sqlserver://`).
     pub capture_instance: Option<String>,
     /// Whether a MongoDB document is written as canonical Extended JSON.
@@ -629,6 +631,7 @@ impl CdcOpts {
             engine,
             server_id: crate::config::DEFAULT_MYSQL_SERVER_ID,
             slot: crate::config::DEFAULT_PG_SLOT.to_string(),
+            publication: None,
             capture_instance: None,
             canonical_json: false,
             configured_tables: tables,

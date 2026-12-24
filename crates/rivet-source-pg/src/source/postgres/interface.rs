@@ -110,7 +110,10 @@ impl EngineInterface for PostgresEngine {
         Ok(Box::new(
             super::cdc::PgChangeStream::open(
                 url,
-                &opts.slot,
+                super::pgoutput_stream::SlotRef {
+                    slot: &opts.slot,
+                    publication: opts.publication.as_deref().unwrap_or(&opts.slot),
+                },
                 prior,
                 cfg.tls.as_ref(),
                 peek,

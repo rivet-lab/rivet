@@ -563,15 +563,23 @@ Notes:
   prevents WAL recycling and **fills the disk** — the number-one PostgreSQL CDC
   foot-gun. Drop unused slots with
   `SELECT pg_drop_replication_slot('rivet_slot');`.
-- rivet reads `test_decoding` only; it is always built in and needs no extension. A
-  `cdc.slot` that already exists with another output plugin (`pgoutput`, `wal2json`)
+- rivet reads `test_decoding` slots on every supported version and `pgoutput` slots on
+  PostgreSQL 14 and newer (a `pgoutput` slot on 12 or 13 is refused). Neither needs an
+  extension. A `cdc.slot` that already exists with another output plugin (`wal2json`)
   is refused when the stream opens, before any read, with
   `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) naming the slot and its plugin. Drop the
   slot (`SELECT pg_drop_replication_slot('<slot>')`) and re-baseline the stream, or
   point `cdc.slot` at a new name. The only slot rivet creates is a `test_decoding` one.
 - **`cdc.publication`** (PostgreSQL only; default: the slot name) names the
-  publication of a `pgoutput` stream. It is validated when the config loads and the
-  stream does not read it yet, because the stream reads `test_decoding`. A name of 0
+  publication a `pgoutput` slot is read through; a `test_decoding` slot does not use it.
+  It must hold exactly the captured tables with all their columns and publish insert,
+  update, delete and truncate; a missing or different one is refused with
+  `RIVET_SOURCE_CDC_PREREQUISITE` before any read, naming the statement to run. Create it
+  before the slot: changes written before the publication existed cannot be sent, and rivet
+  stops with `RIVET_SOURCE_CDC_LOG_GAP` when the slot still holds some, whether the server
+  fails the read (14 to 17) or only warns and skips them (18). A publication makes
+  PostgreSQL refuse the application's `UPDATE` and `DELETE` on a published table with no
+  replica identity: set `REPLICA IDENTITY FULL` on a table with no primary key first. A name of 0
   or over 63 bytes (or one holding a NUL) is refused with
   `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
   source is refused with the same code; two exports that resolve to one publication
