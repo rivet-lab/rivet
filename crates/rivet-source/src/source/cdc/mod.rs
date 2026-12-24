@@ -354,21 +354,13 @@ impl ChangeEvent {
                     + vs.iter().map(RivetValue::estimated_bytes).sum::<usize>()
             })
         };
-        let names = self.image_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
-        let before_names = self.before_names.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
-        let types = self.image_types.as_ref().map_or(0, |a| {
-            let own: usize =
-                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
-            own / std::sync::Arc::strong_count(a).max(1)
-        });
+        let strings = |of: &Option<std::sync::Arc<[String]>>| {
+            of.as_ref().map_or(0, |a| {
+                let own: usize = a.len() * std::mem::size_of::<String>()
+                    + a.iter().map(String::len).sum::<usize>();
+                own / std::sync::Arc::strong_count(a).max(1)
+            })
+        };
         let labels = self.image_labels.as_ref().map_or(0, |a| {
             let own: usize = a
                 .iter()
@@ -390,10 +382,10 @@ impl ChangeEvent {
             + text(&self.poison)
             + text(&self.before_poison)
             + text(&self.row_id)
-            + names
-            + before_names
+            + strings(&self.image_names)
+            + strings(&self.before_names)
+            + strings(&self.image_types)
             + labels
-            + types
             + img(&self.before)
             + img(&self.after)
     }

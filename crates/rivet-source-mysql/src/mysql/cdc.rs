@@ -2789,6 +2789,13 @@ impl ChangeStream for MysqlChangeStream {
 mod tests {
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
+    fn a_projection_keeps_the_entries_at_its_positions() {
+        let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
+        assert_eq!(kept_of(all.clone(), None), all);
+        assert_eq!(kept_of(all, Some(&[0, 2]))[..], ["a", "c"]);
+    }
+
+    #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
         let t = super::TX_TERMS;
         assert_eq!(

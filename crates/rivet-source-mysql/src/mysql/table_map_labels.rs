@@ -134,7 +134,7 @@ pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
                     .next()
                     .and_then(Result::ok)
                     .is_some_and(|c| c == BINARY_COLLATION);
-            let native = native_type(ty, tme.get_column_metadata(i).unwrap_or_default(), binary);
+            let native = wire_type_name(ty, tme.get_column_metadata(i).unwrap_or_default(), binary);
             if unsigned && ty != ColumnType::MYSQL_TYPE_YEAR {
                 format!("{native} unsigned")
             } else {
@@ -148,10 +148,9 @@ pub(super) fn types(tme: &TableMapEvent<'_>, n: usize) -> Arc<[String]> {
 const BINARY_COLLATION: u16 = 63;
 
 /// The catalog's spelling of a table map column type.
-fn native_type(ty: ColumnType, meta: &[u8], binary: bool) -> String {
+fn wire_type_name(ty: ColumnType, meta: &[u8], binary: bool) -> String {
     use ColumnType as T;
     let at = |i: usize| meta.get(i).copied().map_or(0, u32::from);
-    #[expect(clippy::wildcard_enum_match_arm)]
     match ty {
         T::MYSQL_TYPE_TINY => "tinyint".into(),
         T::MYSQL_TYPE_SHORT => "smallint".into(),
@@ -177,7 +176,14 @@ fn native_type(ty: ColumnType, meta: &[u8], binary: bool) -> String {
         T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING => "varchar".into(),
         T::MYSQL_TYPE_BLOB if binary => "blob".into(),
         T::MYSQL_TYPE_BLOB => "text".into(),
-        other => format!("{other:?}"),
+        T::MYSQL_TYPE_DECIMAL
+        | T::MYSQL_TYPE_NULL
+        | T::MYSQL_TYPE_TYPED_ARRAY
+        | T::MYSQL_TYPE_VECTOR
+        | T::MYSQL_TYPE_UNKNOWN
+        | T::MYSQL_TYPE_TINY_BLOB
+        | T::MYSQL_TYPE_MEDIUM_BLOB
+        | T::MYSQL_TYPE_LONG_BLOB => format!("{ty:?}"),
     }
 }
 
@@ -289,13 +295,22 @@ mod tests {
             .collect()
     }
 
-    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT) with the optional metadata `optional`.
+    /// A table map of `kinds` (`'e'` ENUM, `'s'` SET, `'i'` INT, `'y'` YEAR, `'v'` VARCHAR, `'b'` BLOB) with the optional metadata `optional`.
     fn table_map(kinds: &str, optional: Vec<u8>) -> TableMapEvent<'static> {
         let mut types = Vec::new();
         let mut meta = Vec::new();
         for k in kinds.chars() {
             match k {
                 'i' => types.push(3),
+                'y' => types.push(13),
+                'v' => {
+                    types.push(15);
+                    meta.extend([8, 0]);
+                }
+                'b' => {
+                    types.push(252);
+                    meta.push(2);
+                }
                 'e' => {
                     types.push(254);
                     meta.extend([247, 1]);
@@ -382,6 +397,55 @@ mod tests {
     fn a_table_map_with_no_enum_or_set_column_lists_nothing() {
         let plain = table_map("ii", Vec::new());
         assert_eq!(of(&plain, &names(&["a", "b"])), None);
+    }
+
+    #[test]
+    fn a_wire_type_is_spelled_as_the_catalog_spells_it() {
+        use ColumnType as T;
+        for (ty, meta, binary, want) in [
+            (T::MYSQL_TYPE_TINY, &[][..], false, "tinyint"),
+            (T::MYSQL_TYPE_SHORT, &[], false, "smallint"),
+            (T::MYSQL_TYPE_INT24, &[], false, "mediumint"),
+            (T::MYSQL_TYPE_LONG, &[], false, "int"),
+            (T::MYSQL_TYPE_LONGLONG, &[], false, "bigint"),
+            (T::MYSQL_TYPE_FLOAT, &[4], false, "float"),
+            (T::MYSQL_TYPE_DOUBLE, &[8], false, "double"),
+            (T::MYSQL_TYPE_NEWDECIMAL, &[10, 2], false, "decimal(10,2)"),
+            (T::MYSQL_TYPE_YEAR, &[], false, "year"),
+            (T::MYSQL_TYPE_TIMESTAMP2, &[6], false, "timestamp"),
+            (T::MYSQL_TYPE_DATE, &[], false, "date"),
+            (T::MYSQL_TYPE_DATETIME2, &[0], false, "datetime"),
+            (T::MYSQL_TYPE_TIME2, &[0], false, "time"),
+            (T::MYSQL_TYPE_BIT, &[1, 0], false, "bit(1)"),
+            (T::MYSQL_TYPE_BIT, &[3, 2], false, "bit(19)"),
+            (T::MYSQL_TYPE_ENUM, &[247, 1], false, "enum()"),
+            (T::MYSQL_TYPE_SET, &[248, 1], false, "set()"),
+            (T::MYSQL_TYPE_GEOMETRY, &[4], false, "geometry"),
+            (T::MYSQL_TYPE_JSON, &[4], false, "json"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], true, "binary(4)"),
+            (T::MYSQL_TYPE_STRING, &[254, 4], false, "char"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 0], true, "varbinary"),
+            (T::MYSQL_TYPE_VARCHAR, &[8, 0], false, "varchar"),
+            (T::MYSQL_TYPE_BLOB, &[2], true, "blob"),
+            (T::MYSQL_TYPE_BLOB, &[2], false, "text"),
+            (T::MYSQL_TYPE_NULL, &[], false, "MYSQL_TYPE_NULL"),
+        ] {
+            assert_eq!(wire_type_name(ty, meta, binary), want);
+        }
+    }
+
+    /// The signedness bits count the numeric columns only, the charsets the character ones only, and YEAR is never spelled unsigned.
+    #[test]
+    fn the_types_of_a_table_map_take_their_sign_and_charset_in_column_order() {
+        let tme = table_map(
+            "ivyibv",
+            [tlv(1, vec![0b1110_0000]), tlv(3, vec![63, 63, 255])].concat(),
+        );
+        let got = types(&tme, 6);
+        assert_eq!(
+            got.join(" | "),
+            "int unsigned | varbinary | year | int unsigned | blob | varchar"
+        );
     }
 
     #[test]

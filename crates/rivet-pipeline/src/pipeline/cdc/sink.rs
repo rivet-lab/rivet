@@ -5418,6 +5418,109 @@ mod tests {
         assert_eq!(acked.last().map(String::as_str), Some("00000003"));
     }
 
+    /// One run over `events` whose catalog reads `fresh`: its part count, its result and how often the catalog was asked.
+    fn run_under_a_moved_catalog(
+        events: Vec<ChangeEvent>,
+        fresh: Vec<TypeMapping>,
+        settled: bool,
+    ) -> (u32, Result<()>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&dir), int_col());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = std::rc::Rc::clone(&asked);
+        let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, 100);
+        config.columns_settled = settled;
+        config.reschema = Some(Box::new(move |_: &str| {
+            counter.set(counter.get() + 1);
+            Ok(fresh.clone())
+        }));
+        let mut stream = FakeStream {
+            events: events.into(),
+            acked: Vec::new(),
+        };
+        let (manifests, r) = run_to_files(&mut stream, config);
+        (manifests[0].part_count, r, asked.get())
+    }
+
+    /// A type the open run has not seen asks the catalog once; the parts split only when the catalog's type moved too.
+    #[test]
+    fn a_column_retyped_under_an_open_run_continues_in_a_new_part() {
+        let typed = |id: i64, ty: &str| ChangeEvent {
+            image_types: Some(vec![ty.to_string()].into()),
+            ..insert(id)
+        };
+        let mut text = int_col();
+        text[0].source_native_type = "text".into();
+        text[0].rivet_type = crate::types::RivetType::String;
+        text[0].arrow_type = Some(DataType::Utf8);
+        let events = || vec![typed(1, "bigint"), typed(2, "text"), typed(3, "text")];
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), text, true);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (2, 1),
+            "the old type's part, then the new one's"
+        );
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), int_col(), true);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (1, 1),
+            "the catalog holds the type the run has"
+        );
+        let (parts, r, asked) = run_under_a_moved_catalog(events(), int_col(), false);
+        r.unwrap();
+        assert_eq!(
+            (parts, asked),
+            (1, 2),
+            "the first sight of a column asks too"
+        );
+        let (_, r, asked) = run_under_a_moved_catalog(vec![insert(1)], int_col(), false);
+        r.unwrap();
+        assert_eq!(asked, 0, "a stream that names no types never asks");
+    }
+
+    /// A change whose column was replaced stops the run by code; one whose column is only gone goes on.
+    #[test]
+    fn a_change_with_a_replaced_column_stops_the_run() {
+        let mut now = int_col();
+        now.push(TypeMapping {
+            column_name: "z".into(),
+            ..int_col().remove(0)
+        });
+        let (_, r, _) = run_under_a_moved_catalog(vec![insert_with_c(1, true)], now.clone(), true);
+        r.expect("the run's own columns hold no `z` yet: `c` is only gone");
+        let mut with_z = insert_with_c(2, true);
+        with_z.image_names = Some(Arc::from(vec!["v".to_string(), "z".to_string()]));
+        let (_, r, _) = run_under_a_moved_catalog(vec![with_z, insert_with_c(3, true)], now, true);
+        let err = r.expect_err("`c` stands where the table has `z`");
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_UNDECODABLE", 5);
+    }
+
+    /// Each run of rows under one table map has its own fix, found for every row of it.
+    #[test]
+    fn a_fix_holds_from_the_row_its_type_starts_at() {
+        let rules = value::CellRules {
+            fix: |native| (native == "bit(8)").then_some(value::MysqlCellFix::BitUint),
+            reprints: |_| false,
+            text: |v| v,
+        };
+        let int: Arc<[String]> = vec!["int".to_string()].into();
+        let bit: Arc<[String]> = vec!["bit(8)".to_string()].into();
+        let at = |t: &Arc<[String]>| ChangeEvent {
+            image_types: Some(Arc::clone(t)),
+            ..insert(0)
+        };
+        let events = [at(&int), at(&int), at(&bit), at(&bit), insert(0)];
+        let fixes = fixes_of(&events, &int_col().remove(0), &rules, |_| true);
+        assert_eq!(
+            fixes.iter().map(|(from, _)| *from).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
+        let fixed: Vec<bool> = (0..5).map(|r| fix_of_row(&fixes, r).is_some()).collect();
+        assert_eq!(fixed, [false, false, true, true, false]);
+    }
+
     #[test]
     fn a_name_the_catalog_holds_is_a_new_column_and_one_it_lacks_is_gone() {
         let mut fresh = int_col();

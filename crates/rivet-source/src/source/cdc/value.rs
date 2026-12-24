@@ -1847,6 +1847,54 @@ mod tests {
         }
     }
 
+    /// The written type is asked where the event names it for that column, the catalog's type where it does not.
+    #[test]
+    fn the_fix_of_a_cell_follows_the_type_its_event_names() {
+        let rules = CellRules {
+            fix: mysql_cell_fix,
+            reprints: |_| false,
+            text: |v| v,
+        };
+        let ev = |types: Option<&[&str]>| super::super::ChangeEvent {
+            op: super::super::ChangeOp::Insert,
+            schema: "s".into(),
+            table: "t".into(),
+            before: None,
+            after: None,
+            position: super::super::Position::new(serde_json::json!({})),
+            committed: true,
+            image_names: Some(vec!["a".to_string(), "b".to_string()].into()),
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+            image_types: types.map(|t| t.iter().map(|t| t.to_string()).collect()),
+        };
+        let signs = |ev: &super::super::ChangeEvent, column: &str, native: &str| {
+            rules
+                .fix_at(ev, column, native)
+                .map(|f| f.apply(&RivetValue::Int(16_777_215)).ok())
+        };
+        let minus_one = Some(Some(RivetValue::Int(-1)));
+        let written = ev(Some(&["int", "mediumint"]));
+        assert_eq!(signs(&written, "b", "bigint"), minus_one);
+        assert_eq!(signs(&written, "a", "mediumint"), None);
+        assert_eq!(signs(&written, "c", "mediumint"), minus_one);
+        assert_eq!(signs(&ev(None), "a", "mediumint"), minus_one);
+        assert_eq!(signs(&ev(None), "a", "bigint"), None);
+    }
+
+    /// An ENUM fix is for a column that holds the label; an integer column takes the index.
+    #[test]
+    fn an_enum_cell_in_an_integer_column_keeps_its_index() {
+        let fix = MysqlCellFix::EnumLabels(Ok(vec!["on".into()]));
+        let native = crate::types::Delivery::Native;
+        assert!(fix.applies_to(&DataType::Utf8, &native));
+        assert!(!fix.applies_to(&DataType::Int64, &native));
+    }
+
     /// A cell is fixed by the type it was written under, with the catalog's labels and widths only where the column still has a type of that kind.
     #[test]
     fn a_cell_is_fixed_by_the_type_it_was_written_under() {

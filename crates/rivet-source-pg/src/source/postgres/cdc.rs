@@ -4332,6 +4332,28 @@ mod tests {
         );
     }
 
+    /// A change names the type of each cell it keeps, only where the run asks for it.
+    #[test]
+    fn a_change_names_the_types_of_its_cells_when_the_run_asks() {
+        let line = "table public.t: INSERT: id[integer]:1 v[text]:'007'";
+        let types = |says_types, keep: Keep<'_, '_>| {
+            let domains = Domains {
+                says_types,
+                ..Domains::default()
+            };
+            parse_test_decoding_keeping("0/1", line, &domains, keep)
+                .unwrap()
+                .unwrap()
+                .image_types
+                .map(|t| t.to_vec())
+        };
+        assert_eq!(
+            types(true, None),
+            Some(vec!["integer".to_string(), "text".to_string()])
+        );
+        assert_eq!(types(false, None), None);
+    }
+
     fn left_domains(now: Option<ColumnNow>) -> Domains {
         let mut d: Domains = [
             ("d_bin[]".to_string(), "text".to_string()),
@@ -5169,6 +5191,11 @@ mod tests {
             }
             d
         };
+        assert!(
+            !Domains::default()
+                .on_slot("s", DrainMode::BoundedAtOpen)
+                .says_types
+        );
         for (how, bound, frontier, forgotten) in [
             ("domain", None, 9, true),
             ("enum", None, 9, true),

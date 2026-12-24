@@ -742,7 +742,10 @@ fn cdc_mid_window_rename_is_refused_until_the_old_name_is_back() {
     rig.run_ok();
     let pair = |id: &str, cell: &str| vec![(id.to_string(), cell.to_string())];
     assert_eq!(
-        (delivered_cells(&out, "a"), delivered_cells(&out, "a2")),
+        (
+            delivered_cells(&read_all_parts(&out), "a"),
+            delivered_cells(&read_all_parts(&out), "a2")
+        ),
         (pair("1", "AAA"), pair("2", "ZZZ")),
         "each value under the name it was written by"
     );

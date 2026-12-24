@@ -3017,13 +3017,19 @@ fn a_replaced_column_is_refused_until_put_back(mut s: CdcScenario, exec: impl Fn
             ),
         ],
     );
-    assert_eq!(delivered_cells(&s.rig.out_dir(), "b"), [pair("1", "007")]);
-    assert_eq!(delivered_cells(&s.rig.out_dir(), "c"), [pair("2", "5")]);
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "b"),
+        [pair("1", "007")]
+    );
+    assert_eq!(
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
+        [pair("2", "5")]
+    );
     s.sql(&format!("ALTER TABLE {t} DROP COLUMN b"));
     s.sql(&insert_into(&t, "id, v, c", "3, 30, 6"));
     s.rig.run_ok();
     assert_eq!(
-        delivered_cells(&s.rig.out_dir(), "c"),
+        delivered_cells(&read_all_parts(&s.rig.out_dir()), "c"),
         [pair("2", "5"), pair("3", "6")]
     );
 }
@@ -3117,7 +3123,7 @@ fn a_cdc_column_replaced_after_the_write_never_takes_its_value(kind: SourceType)
             .expect("replace the field");
             rig.run_ok();
             assert_eq!(
-                delivered_documents(&rig.out_dir()),
+                delivered_documents(&read_all_parts(&rig.out_dir())),
                 [r#"{"_id":1,"b":"007"}"#, r#"{"_id":1,"c":5}"#]
             );
         }

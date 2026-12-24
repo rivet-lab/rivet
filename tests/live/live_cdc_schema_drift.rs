@@ -1069,7 +1069,7 @@ fn mongo_cdc_delivers_a_column_added_to_the_source() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let docs = delivered_documents(&rig.out_dir());
+    let docs = delivered_documents(&read_all_parts(&rig.out_dir()));
     assert!(
         docs.iter()
             .any(|d| d.contains("\"c\"") && d.contains("three")),
@@ -1140,7 +1140,7 @@ fn an_open_run_delivers_the_text_as_written(
     let retype = format!("ALTER TABLE {} {retype}", scn.table);
     let (out, said) = run_while_a_column_is_retyped(&mut scn, exec, &retype);
     assert!(out.status.success(), "the open run ends clean:\n{said}");
-    let mut rows = delivered_cells(&scn.rig.out_dir(), "v");
+    let mut rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v");
     rows.retain(|(id, _)| id != "1" && id != "2");
     let want = [("3", "30"), ("4", "007"), ("5", "five")];
     assert_eq!(
@@ -1163,7 +1163,7 @@ fn mongo_carries_each_value_as_written(label: &str) {
     scn.update(1);
     scn.rig.run_ok();
     assert_eq!(
-        delivered_documents(&scn.rig.out_dir()),
+        delivered_documents(&read_all_parts(&scn.rig.out_dir())),
         [r#"{"_id":1,"v":1}"#, r#"{"_id":1,"v":"99"}"#]
     );
 }
@@ -1248,7 +1248,7 @@ fn written_before_the_retype(
         .iter()
         .zip(cols)
         .map(|(n, c)| {
-            let rows = delivered_cells(&scn.rig.out_dir(), n);
+            let rows = delivered_cells(&read_all_parts(&scn.rig.out_dir()), n);
             assert_eq!(rows.len(), 1, "one change: {rows:?}");
             format!("{} -> {}: {}", c.0, c.1, rows[0].1)
         })
