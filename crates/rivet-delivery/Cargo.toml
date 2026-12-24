@@ -21,8 +21,9 @@ futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
 http = "1"
-opendal = { version = "0.60", default-features = false, features = ["blocking", "executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
+opendal = { version = "0.60", default-features = false, features = ["blocking", "layers-concurrent-limit", "layers-retry", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
+opendal-executor-tokio = "0.60"
 opendal-http-transport-reqwest = { version = "0.60", default-features = false, features = ["rustls-no-provider"] }
 reqsign = { version = "0.21", default-features = false, features = ["aws-v4", "default-crypto", "google"] }
 rivet-config = { workspace = true }

@@ -2904,10 +2904,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da37fca7d557555663b55e43c539e28bb56bc89c28e8a7865ad0993ae9c97558"
 dependencies = [
  "opendal-core",
- "opendal-executor-tokio",
  "opendal-layer-concurrent-limit",
  "opendal-layer-retry",
- "opendal-layer-timeout",
  "opendal-service-azblob",
  "opendal-service-fs",
  "opendal-service-gcs",
@@ -2985,17 +2983,6 @@ dependencies = [
  "backon",
  "log",
  "opendal-core",
-]
-
-[[package]]
-name = "opendal-layer-timeout"
-version = "0.60.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c847e40c317e00552f25ed7e517d6e0fa31b7c53a102227b451614633105067"
-dependencies = [
- "futures",
- "opendal-core",
- "tokio",
 ]
 
 [[package]]
@@ -4243,6 +4230,7 @@ dependencies = [
  "libc",
  "log",
  "opendal",
+ "opendal-executor-tokio",
  "opendal-http-transport-reqwest",
  "parquet",
  "reqsign",

@@ -555,6 +555,9 @@ mod token_endpoint_tests {
     };
     use anyhow::Result;
 
+    /// The store's reply to an upload it took.
+    const STORED: &str = r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#;
+
     /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
     fn gcs_write_through_production_layers(
         creds: AdcCredentials,
@@ -593,10 +596,7 @@ mod token_endpoint_tests {
             if seen.path.ends_with("/token") {
                 token(nth)
             } else {
-                json(
-                    200,
-                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
-                )
+                json(200, STORED)
             }
         })
     }
@@ -680,6 +680,28 @@ mod token_endpoint_tests {
         )
         .expect("the write lands after the token endpoint recovers");
         assert_eq!(stand.asked("/token"), 2);
+    }
+
+    /// The store answers 503 to the first upload and takes the second one.
+    #[test]
+    fn a_transient_store_reply_is_retried_and_the_write_lands() {
+        let uploads = std::sync::atomic::AtomicUsize::new(0);
+        let stand = Stand::start(move |seen, _| {
+            if seen.path.ends_with("/token") {
+                json(200, TOKEN_BODY)
+            } else if uploads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                json(503, "{}")
+            } else {
+                json(200, STORED)
+            }
+        });
+        gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            5,
+        )
+        .expect("the write lands after the store recovers");
+        assert_eq!(stand.asked("/upload/"), 2);
     }
 
     #[test]

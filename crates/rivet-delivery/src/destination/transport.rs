@@ -3,7 +3,10 @@
 use anyhow::Context as _;
 use http::header::{AUTHORIZATION, HOST};
 use http::{HeaderValue, Request, Response, request::Parts};
-use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, HttpTransporter, Operator};
+use opendal::{
+    Buffer, Error, ErrorKind, Executor, HttpBody, HttpTransport, HttpTransporter, Operator,
+};
+use opendal_executor_tokio::TokioExecutor;
 use opendal_http_transport_reqwest::ReqwestTransport;
 use reqsign::google::{Credential, RequestSigner, StaticCredentialProvider};
 use reqsign::{Context, OsEnv, ProvideCredential as _, RustCryptoProvider, Signer};
@@ -94,7 +97,7 @@ impl HttpTransport for CloudTransport {
     }
 }
 
-/// `op` sending through the process's client, signed by `identity` when one is given; the cloud services sign with the crypto chosen here.
+/// `op` sending through the process's client and waiting on Tokio, signed by `identity` when one is given; the cloud services sign with the crypto chosen here.
 pub(super) fn through_rivet_http(
     op: Operator,
     identity: Option<GoogleIdentity>,
@@ -104,6 +107,9 @@ pub(super) fn through_rivet_http(
         inner: ReqwestTransport::new(crate::http::shared_client()?),
         identity,
     });
-    let ctx = op.context().with_http_transport(transport);
+    let ctx = op
+        .context()
+        .with_http_transport(transport)
+        .with_executor(Executor::with(TokioExecutor::default()));
     Ok(op.with_context(ctx))
 }
