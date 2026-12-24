@@ -2756,10 +2756,10 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
     );
 }
 
-/// A datetime2 declared `text` is the server's own text on the batch export and is refused by code on the pending baseline of a change stream and on a stream-only export.
+/// A datetime2 declared `text` is the server's own text on the batch export, on the baseline of a change stream and on the stream.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg() {
+fn mssql_a_datetime2_declared_text_is_one_text_on_batch_and_every_cdc_leg() {
     let mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = unique_name("rivet_cdc_tx");
     let ci = format!("dbo_{table}");
@@ -2781,40 +2781,43 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
+    let text = |id: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            id.to_string(),
+            "2000-01-01 00:00:00.5000000".to_string(),
+        )]))
+    };
+    let snapshot = rig.out_dir().join("snapshot");
     assert_eq!(
-        streamed,
-        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
-        "a datetime2 declared text on a pending baseline is refused by code"
+        run_cells(&rig.run(), Side::Stream, &snapshot, "id", &["t7"]),
+        text(":1"),
+        "the baseline leg"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
+    stream_only.run_ok();
+    mssql_cdc_exec(&format!(
+        "INSERT INTO dbo.{table} VALUES (2, '2000-01-01 00:00:00.5')"
+    ));
+    wait_for_capture(&ci, 2);
+    let out = stream_only.out_dir();
     assert_eq!(
-        run_cells(
-            &stream_only.run(),
-            Side::Stream,
-            &stream_only.out_dir(),
-            "id",
-            &["t7"]
-        ),
-        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
-        "a datetime2 declared text on a stream-only export is refused by code"
+        run_cells(&stream_only.run(), Side::Stream, &out, "id", &["t7"]),
+        Ok(std::collections::BTreeMap::from(
+            ["insert:1", "insert:2"]
+                .map(|id| (id.to_string(), "2000-01-01 00:00:00.5000000".to_string())),
+        )),
+        "the stream"
     );
+    mssql_cdc_exec(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
         .source_url(&mssql_cdc.url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
-    assert_eq!(
-        batched,
-        Ok(std::collections::BTreeMap::from([(
-            ":1".to_string(),
-            "2000-01-01 00:00:00.5000000".to_string()
-        )])),
-        "batch delivers the server's own text"
-    );
+    assert_eq!(batched, text(":1"), "the batch export");
 }
 
 const LEGACY_LOB_COLS: &str = "id INT PRIMARY KEY, t TEXT, nt NTEXT, im IMAGE, \

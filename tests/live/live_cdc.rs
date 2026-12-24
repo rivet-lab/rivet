@@ -9215,10 +9215,10 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
     }
 }
 
-/// A MySQL zero datetime declared `text` is the batch text on the change stream. Open defect: the stream writes NULL.
+/// A MySQL zero datetime declared `text` is the batch text on the change stream.
 #[test]
-#[ignore = "live+gate-only: requires docker compose --profile cdc mysql-cdc"]
-fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
+#[ignore = "live: requires docker compose --profile cdc mysql-cdc"]
+fn a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream() {
     let mysql_cdc = needs::<MysqlCdc>();
     use mysql::prelude::Queryable as _;
     let d = tempfile::tempdir().unwrap();
@@ -9257,15 +9257,18 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     c.query_drop("SET SESSION sql_mode=''").unwrap();
     c.query_drop(format!("INSERT INTO {t} VALUES (2, '0000-00-00 00:00:00')"))
         .unwrap();
-    let streamed = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
-        .unwrap_or_else(|e| panic!("stream was refused: {e}"));
+    const UNREAD: &str = "the oracle reads a zero datetime as NULL, so it cannot grade its text";
+    let streamed = leg(
+        cdc_rig(&t, &ckpt, &stream).no_oracle(UNREAD),
+        Side::Stream,
+        &stream,
+    )
+    .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
         Rig::mysql_batch(&t)
             .source_url(&mysql_cdc.url())
             .dest_path(batch.clone())
-            .no_oracle(
-                "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",
-            ),
+            .no_oracle(UNREAD),
         Side::Batch,
         &batch,
     )
@@ -9277,10 +9280,10 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     );
 }
 
-/// A PostgreSQL timestamp declared `text` reads the same on the batch export and the change stream. Open defect: batch delivers the server's text, the stream writes chrono's text.
+/// A PostgreSQL timestamp declared `text` reads the same on the batch export and the change stream.
 #[test]
-#[ignore = "live+gate-only: requires docker compose postgres (wal_level=logical)"]
-fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
+#[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+fn a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream() {
     let _postgres_cdc = needs::<PostgresCdc>();
     let cdc_db = CdcDb::new("cdc_ts_text");
     let slot = unique_name("rivet_ts_text_slot").to_lowercase();

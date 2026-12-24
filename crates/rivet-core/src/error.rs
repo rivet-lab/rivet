@@ -940,7 +940,7 @@ pub(crate) mod codes {
             "spell `cursor_column` exactly as the result set names the column",
         );
         /// A `columns:` override key matches a result-set column only when case is ignored, so it would not apply.
-        pub(crate) const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
+        pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );

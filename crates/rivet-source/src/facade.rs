@@ -33,16 +33,16 @@ pub mod source {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::assert_names_refused_port;
         pub use crate::source::cdc::{
-            CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream, DrainMode,
-            MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT, ORACLE_CDC_HINT, PG_CDC_HINT,
-            PeekBound, Position, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
-            TxnSeq, create_change_stream, enrich_schema_and_table, ensure_checkpoint_anchor,
-            grants_moved_mid_resolve, lob_delete_refusal, max_tx_bytes, max_tx_rows,
-            named_image_arity_mismatch, open_partial_image_refusal, partial_image_refusal,
-            refuse_a_partial_image, refuse_by_override_table, resolve_cdc_columns,
-            resolve_checkpoint, retype_for_stream, run, schema_read_error, source_type_from_url,
-            spill_dir_for, stream_override_refusal, table_unreadable, undeclared_key_column,
-            validate_table_ident, with_setup_hint,
+            CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
+            DeclaredText, DrainMode, MONGO_CDC_HINT, MSSQL_CDC_HINT, MYSQL_CDC_HINT,
+            ORACLE_CDC_HINT, PG_CDC_HINT, PeekBound, Position, PriorRun, ReadableColumns,
+            ResidentBytes, RowImage, TxnFramer, TxnSeq, create_change_stream,
+            enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
+            lob_delete_refusal, max_tx_bytes, max_tx_rows, named_image_arity_mismatch,
+            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
+            refuse_by_override_table, resolve_cdc_columns, resolve_checkpoint, retype_for_stream,
+            run, schema_read_error, source_type_from_url, spill_dir_for, stream_override_refusal,
+            table_unreadable, undeclared_key_column, validate_table_ident, with_setup_hint,
         };
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{

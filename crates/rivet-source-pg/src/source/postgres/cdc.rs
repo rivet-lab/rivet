@@ -78,6 +78,7 @@ pub struct Domains {
     unresolved: std::collections::HashSet<String>,
     columns: HashMap<(String, String), HashMap<String, ColumnNow>>,
     slot: String,
+    declared_text: crate::source::cdc::DeclaredText,
 }
 
 impl Domains {
@@ -684,6 +685,15 @@ impl PgChangeStream {
             })?;
         }
         Ok(())
+    }
+
+    /// This stream with the columns of `declared` read as the server's own text.
+    pub(crate) fn reading_declared_text(
+        mut self,
+        declared: crate::source::cdc::DeclaredText,
+    ) -> Self {
+        self.domains.declared_text = declared;
+        self
     }
 
     /// Connect and ensure a `test_decoding` logical slot named `slot` exists (idempotent.
@@ -1684,8 +1694,15 @@ fn decode_line<'a>(
         td_line::LineOp::Delete => ChangeOp::Delete,
     };
     let current = domains.current(&schema, &table);
-    let mut named = map_columns(line.new, domains, current);
-    let mut old_named = line.old.map(|o| map_columns(o, domains, current));
+    let (new, old) = match domains.declared_text.columns(&table) {
+        Some(text) => (
+            as_declared_text(line.new, domains, text),
+            line.old.map(|o| as_declared_text(o, domains, text)),
+        ),
+        None => (line.new, line.old),
+    };
+    let mut named = map_columns(new, domains, current);
+    let mut old_named = old.map(|o| map_columns(o, domains, current));
     let keep = keep.and_then(|of| of(&schema, &table));
     if let Some(keep) = keep {
         let readable = |c: &ParsedColumn| keep.contains(&c.name);
@@ -2315,6 +2332,32 @@ fn left_array_elem<'a>(
         .then(|| domain_base(domains, elem))
 }
 
+/// Whether a batch export of a column of type `base` declared text delivers the server's own text, which the stream's typed form would respell.
+fn declared_text_is_server_text(base: &str) -> bool {
+    base == "date"
+        || base == "time"
+        || base == "time without time zone"
+        || base.starts_with("timestamp")
+        || base.ends_with("[]")
+}
+
+/// The cells of a row with each date, time, timestamp and array column of `text` relabelled as text, so it keeps the server's own spelling.
+fn as_declared_text(
+    raw: Vec<td_line::RawColumn>,
+    domains: &Domains,
+    text: &std::collections::BTreeSet<String>,
+) -> Vec<td_line::RawColumn> {
+    raw.into_iter()
+        .map(|mut c| {
+            if text.contains(&c.name) && declared_text_is_server_text(domain_base(domains, &c.typ))
+            {
+                c.typ = seeded!("cdc-declared-text-reprinted", c.typ, "text".to_string());
+            }
+            c
+        })
+        .collect()
+}
+
 /// Type each tokenized cell: a typed value, the unchanged-TOAST marker, an unrepresentable value, a value under a label no type bears, or a refused type.
 fn map_columns(
     raw: Vec<td_line::RawColumn>,
@@ -2420,7 +2463,7 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         );
     }
     if t == "date" {
-        return chrono::NaiveDate::parse_from_str(val, "%Y-%m-%d")
+        return chrono::NaiveDate::parse_from_str(&super::date_text::signed_year(val), "%Y-%m-%d")
             .ok()
             .and_then(|d| d.and_hms_opt(0, 0, 0))
             .map(RivetValue::DateTime);
@@ -2591,9 +2634,10 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ]`).
+/// Parse a PostgreSQL timestamp rendering (`YYYY-MM-DD HH:MM:SS[.ffffff][±TZ][ BC]`).
 fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
-    let v = val.trim_end();
+    let v = super::date_text::signed_year(val.trim_end());
+    let v = v.as_ref();
     for fmt in ["%Y-%m-%d %H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%#z"] {
         if let Ok(dt) = chrono::DateTime::parse_from_str(v, fmt) {
             return Some(RivetValue::DateTime(dt.naive_utc()));
@@ -2671,6 +2715,75 @@ mod tests {
             retry_drop(|| Ok(()), |_| noted += 1, || pauses += 1);
         assert_eq!(out, Ok(()));
         assert_eq!((pauses, noted), (0, 0));
+    }
+
+    /// Under `text` a date, time, timestamp or array keeps the server's own text, a domain over one too; the same table's other columns stay typed.
+    #[test]
+    fn a_column_declared_text_keeps_the_servers_text() {
+        let line = "table public.t: INSERT: id[integer]:1 d[date]:'2024-02-29' \
+                    z[timestamp with time zone]:'2024-02-29 13:14:15.5+00' \
+                    l[integer[]]:'{1,NULL}' x[timestamp without time zone]:'2024-02-29 13:14:15.5'";
+        let cells = |declared: &[&str]| {
+            let overrides = declared
+                .iter()
+                .map(|c| (c.to_string(), crate::types::RivetType::String))
+                .collect();
+            let tables = ["public.t".to_string()];
+            let mut domains = Domains::new();
+            domains.declared_text = crate::source::cdc::DeclaredText::of(&tables, &overrides);
+            let event = parse_test_decoding("0/1", line, &domains).unwrap().unwrap();
+            event.after.unwrap()
+        };
+        let text = |s: &str| RivetValue::Bytes(s.as_bytes().to_vec());
+        assert_eq!(
+            cells(&["d", "z", "l"])[..4],
+            [
+                RivetValue::Int(1),
+                text("2024-02-29"),
+                text("2024-02-29 13:14:15.5+00"),
+                text("{1,NULL}"),
+            ]
+        );
+        for declared in [&["d"][..], &[]] {
+            assert!(
+                matches!(cells(declared)[4], RivetValue::DateTime(_)),
+                "{declared:?}"
+            );
+        }
+    }
+
+    /// A date or timestamp before year 1 or past year 9999 reads as the instant the batch export delivers.
+    #[test]
+    fn a_far_year_reads_as_its_instant() {
+        let at = |y: i32, m: u32, d: u32| {
+            let day = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            Some(RivetValue::DateTime(day.and_hms_opt(0, 0, 0).unwrap()))
+        };
+        for (typ, text, want) in [
+            ("date", "0044-03-15 BC", at(-43, 3, 15)),
+            ("date", "0001-12-31 BC", at(0, 12, 31)),
+            ("date", "12024-02-29", at(12024, 2, 29)),
+            ("date", "2024-02-29", at(2024, 2, 29)),
+            (
+                "timestamp without time zone",
+                "0044-03-15 00:00:00 BC",
+                at(-43, 3, 15),
+            ),
+            (
+                "timestamp with time zone",
+                "0044-03-15 00:00:00+00 BC",
+                at(-43, 3, 15),
+            ),
+            (
+                "timestamp with time zone",
+                "12024-02-29 02:00:00+02",
+                at(12024, 2, 29),
+            ),
+            ("timestamp without time zone", "infinity", None),
+            ("date", "BC", None),
+        ] {
+            assert_eq!(map_pg_value(typ, text, true), want, "{typ} {text}");
+        }
     }
 
     /// A bare name routes only the schema the search_path resolved it to.
@@ -2865,8 +2978,8 @@ mod tests {
     #[test]
     fn a_value_the_decoder_cannot_read_is_unrepresentable_never_null() {
         for (typ, val) in [
-            ("date", "0044-03-15 BC"),
-            ("timestamp without time zone", "0044-03-15 00:00:00 BC"),
+            ("date", "300000-03-15 BC"),
+            ("timestamp without time zone", "300000-03-15 00:00:00"),
             ("timestamp with time zone", "1800-01-01 00:00:00+09:18:59"),
             ("time without time zone", "24:00:00"),
             ("integer", "12x"),
@@ -2875,7 +2988,7 @@ mod tests {
         }
         assert_eq!(map_pg_value("date", "null", false), Some(RivetValue::Null));
         let cols = map_columns(
-            td_line::columns("d[date]:'0044-03-15 BC' n[integer]:unchanged-toast-datum").0,
+            td_line::columns("d[date]:'300000-03-15 BC' n[integer]:unchanged-toast-datum").0,
             &Domains::new(),
             None,
         );
