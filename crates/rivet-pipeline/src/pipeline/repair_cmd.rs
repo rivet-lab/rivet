@@ -1078,6 +1078,7 @@ mod tests {
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: count,
+                from_first_key: None,
             });
             clear_a_settled_reconcile_failure(&mut m);
             m.status

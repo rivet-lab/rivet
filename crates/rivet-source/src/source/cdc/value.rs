@@ -983,7 +983,7 @@ fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
 }
 
 /// MySQL binlog cell quirks, keyed by the column's NATIVE type (the binlog row image is type-blind at decode time).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum MysqlCellFix {
     /// TIMESTAMP arrives as `"epoch[.micros]"` TEXT — parse to the UTC instant, the zero date to NULL.
     TimestampEpoch,
@@ -1151,6 +1151,51 @@ fn is_no_calendar_day(text: &[u8]) -> bool {
 }
 
 impl MysqlCellFix {
+    /// The fix of a cell written under a type whose fix is `written` into a column whose catalog type has the fix `now`.
+    fn by_written(written: Option<Self>, now: Option<&Self>) -> Option<Self> {
+        use MysqlCellFix as F;
+        let unread = || {
+            Err("cannot be read: the column is not an ENUM or SET of that kind now, and the binlog's table map lists no labels in a character set rivet reads".to_string())
+        };
+        match (written, now) {
+            (Some(w), Some(now)) if std::mem::discriminant(&w) == std::mem::discriminant(now) => {
+                Some(now.clone())
+            }
+            (Some(F::BitBool | F::BitUint), Some(F::BitBool)) => Some(F::BitBool),
+            (Some(F::BitBool), _) => Some(F::BitUint),
+            (Some(F::ZeroDate), now) => {
+                matches!(now, Some(F::TimestampEpoch)).then_some(F::ZeroDate)
+            }
+            (Some(F::EnumLabels(_)), _) => Some(F::EnumLabels(unread())),
+            (Some(F::SetLabels(_)), _) => Some(F::SetLabels(unread())),
+            (Some(w), _) => Some(w),
+            (
+                None,
+                Some(
+                    F::TimestampEpoch
+                    | F::BitBool
+                    | F::BitUint
+                    | F::MediumIntSign
+                    | F::SetLabels(_)
+                    | F::TimestampEpochText
+                    | F::SingleText
+                    | F::HexWkb,
+                )
+                | None,
+            ) => None,
+            (
+                None,
+                Some(
+                    now @ (F::ZeroDate
+                    | F::YearText
+                    | F::TimeOfDay
+                    | F::EnumLabels(_)
+                    | F::BinaryPad(_)),
+                ),
+            ) => Some(now.clone()),
+        }
+    }
+
     /// The fix a column of type `dt` takes, or `None` where the wire value is already what a batch export delivers.
     pub fn for_column(self, dt: &DataType, delivery: &crate::types::Delivery) -> Option<Self> {
         let raw = is_text(dt) || *dt == DataType::Binary;
@@ -1385,7 +1430,7 @@ fn label_refusal(why: impl Into<String>) -> FixRefusal {
     }
 }
 
-/// The labels a binlog TABLE_MAP carries for one ENUM or SET column whose catalog rendering cannot be trusted; `None` when the table map carries no labels.
+/// The labels a binlog TABLE_MAP carries for one ENUM or SET column, as they stood at the write; `None` when the table map carries no labels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WireLabels {
     pub column: String,
@@ -1451,6 +1496,45 @@ pub struct CellRules {
 }
 
 impl CellRules {
+    /// The fix of `ev`'s cell of `column`: by the type the cell was written under where the event names it, else by the column's type now (`native`).
+    pub fn fix_at(
+        &self,
+        ev: &super::ChangeEvent,
+        column: &str,
+        native: &str,
+    ) -> Option<MysqlCellFix> {
+        let now = (self.fix)(native);
+        let written = ev
+            .image_names
+            .iter()
+            .zip(ev.image_types.iter())
+            .find_map(|(n, t)| t.get(n.iter().position(|n| n == column)?));
+        match seeded!("mysql-cdc-cell-read-by-the-catalog-type", None, written) {
+            Some(t) => MysqlCellFix::by_written((self.fix)(t), now.as_ref()),
+            None => now,
+        }
+    }
+
+    /// [`Self::fix_at`] for the column `m` built as `dt`: what a batch export of it takes, and for a BIT or an ENUM the column no longer is, what the server's own conversion gives: the number, and the index in an integer column.
+    pub fn column_fix(
+        &self,
+        ev: &super::ChangeEvent,
+        m: &crate::types::TypeMapping,
+        dt: &DataType,
+    ) -> Option<MysqlCellFix> {
+        let fix = self.fix_at(ev, &m.column_name, &m.source_native_type)?;
+        let kind = std::mem::discriminant(&fix);
+        let now = (self.fix)(&m.source_native_type);
+        let retyped = now.is_none_or(|now| std::mem::discriminant(&now) != kind);
+        if retyped && matches!(fix, MysqlCellFix::BitUint) {
+            return Some(fix);
+        }
+        if retyped && matches!(fix, MysqlCellFix::EnumLabels(_)) && dt.is_integer() {
+            return None;
+        }
+        fix.for_column(dt, &m.delivery)
+    }
+
     /// The rules of an engine whose cells are built as the stream read them.
     pub const AS_READ: Self = Self {
         fix: |_| None,
@@ -1907,6 +1991,193 @@ mod tests {
             | RivetValue::TimeNanos(_)
             | RivetValue::Array(_)) => panic!("{other:?}"),
         }
+    }
+
+    /// An insert that names no column and no type.
+    fn change_event() -> super::super::ChangeEvent {
+        super::super::ChangeEvent {
+            op: super::super::ChangeOp::Insert,
+            schema: "s".into(),
+            table: "t".into(),
+            before: None,
+            after: None,
+            position: super::super::Position::new(serde_json::json!({})),
+            committed: true,
+            image_names: None,
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+            image_types: None,
+        }
+    }
+
+    /// The written type is asked where the event names it for that column, the catalog's type where it does not.
+    #[test]
+    fn the_fix_of_a_cell_follows_the_type_its_event_names() {
+        let rules = CellRules {
+            fix: mysql_cell_fix,
+            reprints: |_| false,
+            text: |v| v,
+            text_is_utf8: false,
+        };
+        let ev = |types: Option<&[&str]>| super::super::ChangeEvent {
+            image_names: Some(vec!["a".to_string(), "b".to_string()].into()),
+            image_types: types.map(|t| t.iter().map(|t| t.to_string()).collect()),
+            ..change_event()
+        };
+        let signs = |ev: &super::super::ChangeEvent, column: &str, native: &str| {
+            rules
+                .fix_at(ev, column, native)
+                .map(|f| f.apply(&RivetValue::Int(16_777_215)).ok())
+        };
+        let minus_one = Some(Some(RivetValue::Int(-1)));
+        let written = ev(Some(&["int", "mediumint"]));
+        assert_eq!(signs(&written, "b", "bigint"), minus_one);
+        assert_eq!(signs(&written, "a", "mediumint"), None);
+        assert_eq!(signs(&written, "c", "mediumint"), minus_one);
+        assert_eq!(signs(&ev(None), "a", "mediumint"), minus_one);
+        assert_eq!(signs(&ev(None), "a", "bigint"), None);
+    }
+
+    /// A cell of a BIT or an ENUM the column no longer is lands as the server converts it; a column that still is one takes what a batch export does.
+    #[test]
+    fn a_cell_of_a_retyped_bit_or_enum_lands_as_the_server_converts_it() {
+        let rules = CellRules {
+            fix: mysql_cell_fix,
+            ..CellRules::AS_READ
+        };
+        let fixes = |written: &str, now: &str, dt: DataType| {
+            let ev = super::super::ChangeEvent {
+                image_names: Some(vec!["c".to_string()].into()),
+                image_types: Some([written.to_string()].into_iter().collect()),
+                ..change_event()
+            };
+            let m = crate::types::TypeMapping {
+                column_name: "c".into(),
+                source_native_type: now.into(),
+                rivet_type: crate::types::RivetType::Text,
+                arrow_type: Some(dt.clone()),
+                fidelity: crate::types::TypeFidelity::Exact,
+                nullable: true,
+                warnings: Vec::new(),
+                delivery: crate::types::Delivery::Native,
+                refusal: None,
+            };
+            rules.column_fix(&ev, &m, &dt).is_some()
+        };
+        let on = "enum('on')";
+        for (written, now, dt, want) in [
+            ("bit(8)", "varchar(16)", DataType::Utf8, true),
+            ("bit(1)", "varchar(16)", DataType::Utf8, true),
+            ("bit(8)", "bit(8)", DataType::Utf8, false),
+            ("bit(1)", "bit(1)", DataType::Utf8, false),
+            ("bit(8)", "bit(8)", DataType::UInt64, true),
+            (on, "int", DataType::Int64, false),
+            (on, "varchar(16)", DataType::Utf8, true),
+            (on, on, DataType::Int64, true),
+            ("float", "varchar(16)", DataType::Utf8, true),
+            ("double", "float", DataType::Utf8, false),
+            ("datetime", "varchar(16)", DataType::Utf8, false),
+        ] {
+            assert_eq!(
+                fixes(written, now, dt.clone()),
+                want,
+                "{written} {now} {dt:?}"
+            );
+        }
+    }
+
+    /// A cell is fixed by the type it was written under, with the catalog's labels and widths only where the column still has a type of that kind.
+    #[test]
+    fn a_cell_is_fixed_by_the_type_it_was_written_under() {
+        let read = |written: &str, now: &str, v: RivetValue| match MysqlCellFix::by_written(
+            mysql_cell_fix(written),
+            mysql_cell_fix(now).as_ref(),
+        ) {
+            Some(fix) => fix.apply(&v).ok(),
+            None => Some(v),
+        };
+        let text = |s: &str| RivetValue::Bytes(s.as_bytes().to_vec());
+        for (written, now, v, want) in [
+            (
+                "mediumint",
+                "bigint",
+                RivetValue::Int(16_777_215),
+                Some(RivetValue::Int(-1)),
+            ),
+            (
+                "mediumint",
+                "mediumint",
+                RivetValue::Int(16_777_215),
+                Some(RivetValue::Int(-1)),
+            ),
+            (
+                "int",
+                "mediumint",
+                RivetValue::Int(5),
+                Some(RivetValue::Int(5)),
+            ),
+            (
+                "bit(8)",
+                "int",
+                RivetValue::Bytes(vec![5]),
+                Some(RivetValue::UInt(5)),
+            ),
+            (
+                "bit(1)",
+                "int",
+                RivetValue::Bytes(vec![1]),
+                Some(RivetValue::UInt(1)),
+            ),
+            (
+                "bit(8)",
+                "bit(1)",
+                RivetValue::Bytes(vec![1]),
+                Some(RivetValue::Bool(true)),
+            ),
+            (
+                "bit(1)",
+                "bit(1)",
+                RivetValue::Bytes(vec![1]),
+                Some(RivetValue::Bool(true)),
+            ),
+            ("varchar", "set('a','b')", text("a,b"), Some(text("a,b"))),
+            ("varchar", "timestamp", text("2024"), Some(text("2024"))),
+            (
+                "varchar",
+                "binary(3)",
+                text("a"),
+                Some(RivetValue::Bytes(vec![b'a', 0, 0])),
+            ),
+            (
+                "binary(3)",
+                "varbinary(9)",
+                text("a"),
+                Some(RivetValue::Bytes(vec![b'a', 0, 0])),
+            ),
+            (
+                "datetime",
+                "varchar(9)",
+                RivetValue::Bytes(ZERO_DATE.to_vec()),
+                Some(RivetValue::Bytes(ZERO_DATE.to_vec())),
+            ),
+            (
+                "datetime",
+                "timestamp",
+                RivetValue::Bytes(ZERO_DATE.to_vec()),
+                Some(RivetValue::Null),
+            ),
+            ("enum()", "enum('x')", RivetValue::Int(1), Some(text("x"))),
+            ("enum()", "varchar(9)", RivetValue::Int(1), None),
+            ("set()", "varchar(9)", RivetValue::Bytes(vec![1]), None),
+        ] {
+            assert_eq!(read(written, now, v), want, "{written} read as {now}");
+        }
+        let at = read("timestamp", "varchar(9)", text("1704164645"));
+        assert!(matches!(at, Some(RivetValue::DateTime(_))), "{at:?}");
     }
 
     #[test]

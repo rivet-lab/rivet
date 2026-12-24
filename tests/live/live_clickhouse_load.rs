@@ -4171,6 +4171,39 @@ fn a_column_added_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_with_every
     );
 }
 
+/// A column retyped to text while a CDC run is open lands in parts of two types; one ClickHouse load serves every value as written.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_mysql_cdc_run_is_open_loads_into_clickhouse_as_written() {
+    let (_clickhouse, _gcs, _mysql_cdc) = needs::<(ClickHouse, FakeGcs, MysqlCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    let db = Db::new("rivet_chtest");
+    let mut scn = CdcScenario::mysql_with("hot_type_ch", "id BIGINT PRIMARY KEY, v INT", |r, _| {
+        into_clickhouse(r, &db)
+            .cdc("rollover: 1")
+            .cdc("max_events: 1000000")
+    });
+    let table = scn.table.clone();
+    let exec = |q: &str| conn().query_drop(q).expect(q);
+    let (out, said) = crate::live_cdc_schema_drift::run_while_a_column_is_retyped(
+        &mut scn,
+        &exec,
+        &format!("ALTER TABLE {table} MODIFY COLUMN v VARCHAR(16)"),
+    );
+    assert!(out.status.success(), "the open run ends clean:\n{said}");
+    scn.rig
+        .replace_cdc_line("until_current", "until_current: true");
+    load(&scn.rig);
+    assert_eq!(
+        ch(&format!(
+            "SELECT id, v FROM {}.{table} ORDER BY id FORMAT TSV",
+            db.0
+        )),
+        "1\t10\n2\t20\n3\t30\n4\t007\n5\tfive",
+        "every value as it was written"
+    );
+}
+
 /// A Mongo CDC export of collection `t` in `mdb` on the server at `port`, staged on fake-gcs under `prefix` and loaded into `db`.
 fn mongo_cdc_into_clickhouse_on(port: u16, mdb: &str, db: &Db, prefix: &str) -> Rig {
     Rig::mongo_cdc("t")

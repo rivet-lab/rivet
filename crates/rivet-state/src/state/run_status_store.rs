@@ -430,7 +430,7 @@ impl StateStore {
 }
 
 /// The prefix-containment predicate on LITERAL path text, either direction.
-fn prefix_overlaps(alias: &str, param: &str) -> String {
+pub(super) fn prefix_overlaps(alias: &str, param: &str) -> String {
     if seeded!("state-prefix-match-reads-text-as-pattern", true, false) {
         return format!(
             "(rtrim({alias}.prefix, '/') = rtrim({param}, '/') \

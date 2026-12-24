@@ -625,6 +625,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         use crate::source::cdc::RivetValue as V;
         let seeds = [
@@ -1154,6 +1155,7 @@ pub fn encode_event(ev: &ChangeEvent) -> Vec<u8> {
     put_names(&mut out, ev.image_names.as_deref());
     put_names(&mut out, ev.before_names.as_deref());
     put_wire_labels(&mut out, ev.image_labels.as_deref());
+    put_names(&mut out, ev.image_types.as_deref());
     put_image(&mut out, ev.before.as_deref());
     put_image(&mut out, ev.after.as_deref());
     out
@@ -1296,6 +1298,7 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
     let image_names = get_names(&mut c)?;
     let before_names = get_names(&mut c)?;
     let image_labels = get_wire_labels(&mut c)?;
+    let image_types = get_names(&mut c)?;
     let before = get_image(&mut c)?;
     let after = get_image(&mut c)?;
     if c.at != rec.len() {
@@ -1321,6 +1324,7 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         before_names,
         before_poison,
         image_labels,
+        image_types,
     })
 }
 
@@ -1345,6 +1349,7 @@ mod frame_tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -1366,6 +1371,7 @@ mod frame_tests {
             before_names,
             before_poison,
             image_labels,
+            image_types,
         } = &back;
         assert_eq!(op.as_str(), e.op.as_str(), "op");
         assert_eq!(schema, &e.schema, "schema");
@@ -1390,6 +1396,11 @@ mod frame_tests {
             image_labels.as_deref(),
             e.image_labels.as_deref(),
             "image_labels"
+        );
+        assert_eq!(
+            image_types.as_deref(),
+            e.image_types.as_deref(),
+            "image_types"
         );
         assert_eq!(format!("{before:?}"), format!("{:?}", e.before), "before");
         assert_eq!(format!("{after:?}"), format!("{:?}", e.after), "after");
@@ -1758,6 +1769,7 @@ mod spill_cost {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -1923,6 +1935,7 @@ mod event_cost {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 

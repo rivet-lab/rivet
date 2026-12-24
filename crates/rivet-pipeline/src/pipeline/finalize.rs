@@ -363,6 +363,7 @@ fn write_run_manifest(
         );
     }
     builder.set_source_row_count(summary.source_count);
+    builder.set_from_first_key(summary.from_first_key);
     let manifest = builder.finalize(status);
 
     let dest = match crate::destination::create_destination(&plan.destination) {
@@ -1728,6 +1729,7 @@ pub(crate) mod tests {
         s.checksum_key_column = Some("id".into());
         s.cursor_column = Some("updated_at".into());
         s.cursor_low = Some("2026-01-01".into());
+        s.from_first_key = Some(false);
         s.cursor_high = Some("2026-02-01".into());
         s.journal
             .record(crate::journal::RunEvent::PlanResolved(Box::new(
@@ -1845,6 +1847,7 @@ pub(crate) mod tests {
         assert_eq!(m.checksum_key_column.as_deref(), Some("id"));
         let ex = m.source.extraction.as_ref().expect("extraction section");
         assert_eq!(ex.cursor_low.as_deref(), Some("2026-01-01"));
+        assert_eq!(ex.from_first_key, Some(false));
         assert_eq!(ex.cursor_high.as_deref(), Some("2026-02-01"));
         assert_eq!(m.source.engine, "postgres");
         assert_eq!(m.source.schema.as_deref(), Some("public"));

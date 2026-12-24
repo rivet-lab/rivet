@@ -364,6 +364,15 @@ scenarios:
     oracle: { test: a_cdc_truncate_is_refused_by_code_oracle }
     mongo: { test: a_cdc_truncate_is_refused_by_code_mongo }
 
+  - id: cdc_replaced_column_code
+    what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name"
+    code: [RIVET_SOURCE_CDC_UNDECODABLE]
+    postgres: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres }
+    mysql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql }
+    mssql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql }
+    oracle: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle }
+    mongo: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo }
+
   - id: log_gone_before_the_first_changes_run
     what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
     postgres: { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_postgres }
