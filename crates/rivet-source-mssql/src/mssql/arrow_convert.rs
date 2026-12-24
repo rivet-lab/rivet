@@ -66,7 +66,6 @@ pub(super) fn utf8_is_rendered(ct: ColumnType) -> bool {
                 | ColumnType::Int2
                 | ColumnType::Int4
                 | ColumnType::Int8
-                | ColumnType::Intn
                 | ColumnType::Decimaln
                 | ColumnType::Numericn
                 | ColumnType::Money
@@ -193,17 +192,15 @@ const UNIX_EPOCH_DAY: i32 = 0;
 use crate::source::value_within_ceiling;
 
 /// Every SQL Server wire type a common kind reads, with that kind; a type this engine alone carries is not here.
-const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 29] = [
+const COMMON_WIRE_TYPES: [(ColumnType, CommonKind); 27] = [
     (ColumnType::Bit, CommonKind::Bool),
     (ColumnType::Bitn, CommonKind::Bool),
     (ColumnType::Int1, CommonKind::I16),
     (ColumnType::Int2, CommonKind::I16),
     (ColumnType::Int4, CommonKind::I32),
     (ColumnType::Int8, CommonKind::I64),
-    (ColumnType::Intn, CommonKind::I64),
     (ColumnType::Float4, CommonKind::F32),
     (ColumnType::Float8, CommonKind::F64),
-    (ColumnType::Floatn, CommonKind::F64),
     (ColumnType::Decimaln, CommonKind::Dec),
     (ColumnType::Numericn, CommonKind::Dec),
     (ColumnType::Daten, CommonKind::Date),
@@ -247,13 +244,12 @@ pub(super) fn common_kinds() -> Vec<CommonKind> {
     CommonKind::each_once(COMMON_WIRE_TYPES.map(|(_, kind)| kind))
 }
 
-/// The names of the wire types a column is delivered from without an override; the driver reports a sized integer or float by its width, never as `Intn` or `Floatn`.
+/// The names of the wire types a column is delivered from without an override.
 pub(super) fn native_types() -> Vec<String> {
     let common = COMMON_WIRE_TYPES.map(|(ct, _)| ct);
     common
         .into_iter()
         .chain(ENGINE_WIRE_TYPES)
-        .filter(|ct| !matches!(ct, ColumnType::Intn | ColumnType::Floatn))
         .map(|ct| format!("{ct:?}").to_lowercase())
         .collect()
 }
@@ -1353,10 +1349,18 @@ mod type_map_tests {
             (ColumnType::Int2, Some(I16), RivetType::Int16),
             (ColumnType::Int4, Some(I32), RivetType::Int32),
             (ColumnType::Int8, Some(I64), RivetType::Int64),
-            (ColumnType::Intn, Some(I64), RivetType::Int64),
+            (
+                ColumnType::Intn,
+                None,
+                unsupported("intn", ColumnType::Intn),
+            ),
             (ColumnType::Float4, Some(F32), RivetType::Float32),
             (ColumnType::Float8, Some(F64), RivetType::Float64),
-            (ColumnType::Floatn, Some(F64), RivetType::Float64),
+            (
+                ColumnType::Floatn,
+                None,
+                unsupported("floatn", ColumnType::Floatn),
+            ),
             (ColumnType::Decimaln, Some(Dec), dec(38, 0)),
             (ColumnType::Numericn, Some(Dec), dec(38, 0)),
             (ColumnType::Money, None, dec(19, 4)),

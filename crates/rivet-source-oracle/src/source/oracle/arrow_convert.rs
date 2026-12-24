@@ -1,5 +1,6 @@
 //! Oracle result metadata → Rivet/Arrow types, and fetched rows → Arrow batches.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -58,9 +59,9 @@ pub(super) fn common_kinds() -> Vec<CommonKind> {
     )
 }
 
-/// The labels of the driver types a column is delivered from without an override; an XMLTYPE column is described as an object, and `LONG NVARCHAR` is a bind type no column has.
+/// The labels of the driver types a column is delivered from without an override.
 pub(super) fn native_types() -> Vec<String> {
-    DRIVER_TYPES
+    let labels: BTreeSet<String> = DRIVER_TYPES
         .iter()
         .map(|(name, kind)| (label_of(name), *kind))
         .filter(|(label, kind)| {
@@ -68,8 +69,8 @@ pub(super) fn native_types() -> Vec<String> {
             kind.projection(label).is_some() || !matches!(read, RivetType::Unsupported { .. })
         })
         .map(|(label, _)| label)
-        .filter(|label| !matches!(label.as_str(), "xmltype" | "long_nvarchar"))
-        .collect()
+        .collect();
+    labels.into_iter().collect()
 }
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.
