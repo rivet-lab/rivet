@@ -5683,7 +5683,7 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {
