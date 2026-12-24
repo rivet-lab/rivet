@@ -1438,6 +1438,88 @@ define_scenarios! {
             test: "each_whole_table_stop_carries_its_code",
         }),
     };
+    RefusalLoadLostPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__full",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_full",
+        }),
+    };
+    RefusalLoadLostPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__chunked",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_chunked",
+        }),
+    };
+    RefusalLoadLostPartIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Incremental)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "an_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_incremental",
+        }),
+    };
+    RefusalLoadLostPartKeysetIncremental => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__keyset_incremental",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_keyset_incremental_load_over_a_lost_part",
+            stem: "refusal_load_lost_part_keyset_incremental",
+        }),
+    };
+    RefusalLoadLostPartResume => {
+        matrix: FailLoud,
+        id: "refusal_load_lost_part__resume",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_RUN_NOT_LOADABLE],
+        body: Body::External(External {
+            file: "tests/live/live_load_missing_part.rs",
+            test: "a_resume_export_that_lost_a_part_is_refused_and_walked_out",
+        }),
+    };
+    RefusalLoadShortPartFull => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__full",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_over_a_short_part",
+            stem: "refusal_load_short_part_full",
+        }),
+    };
+    RefusalLoadShortPartChunked => {
+        matrix: FailLoud,
+        id: "refusal_load_short_part__chunked",
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_chunked_load_over_a_short_part",
+            stem: "refusal_load_short_part_chunked",
+        }),
+    };
     RefusalPlanArtifactStale => {
         matrix: FailLoud,
         id: "refusal_plan_artifact_stale",
@@ -5145,14 +5227,14 @@ define_scenarios! {
             test: "a_failed_ledger_read_stops_an_append_but_not_an_overwrite",
         }),
     };
-    LoadPartsFallBackToTheListing => {
+    LoadPartsAreNeverTakenFromTheListing => {
         matrix: LoadMode,
-        id: "parts_fall_back_to_the_listing",
-        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects the whole listing.",
+        id: "parts_are_never_taken_from_the_listing",
+        what: "Every mode: when no part a manifest names is in the bucket listing, `select_load_keys` selects nothing, never the listing.",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-load/src/load/reconcile.rs",
-            test: "select_load_keys_falls_back_to_full_listing_when_a_manifest_has_no_present_part",
+            test: "select_load_keys_never_falls_back_to_the_listing_when_no_declared_part_is_present",
         }),
     };
     LoadTableBesideAChangelogIsRefused => {
@@ -5743,7 +5825,7 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {

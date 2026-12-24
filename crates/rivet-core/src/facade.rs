@@ -205,7 +205,8 @@ pub mod test_stub {
     }
     pub mod pg_wire {
         pub use crate::test_stub::pg_wire::{
-            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
+            Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, Script, answering_server, recording_server,
+            sent,
         };
     }
     pub mod warn_log {

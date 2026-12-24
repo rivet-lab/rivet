@@ -73,7 +73,7 @@ fn a_wide_history_read_by_keyset_loads_daily_partitions_in_batches() {
     .expect("create");
     let _guard = MysqlTable::adopt(table.clone());
     seed(&mut conn, &table);
-    let _cleanup = bq.cleanup(&[&table, &format!("{table}__staging")]);
+    let _cleanup = bq.cleanup(&[&table, &format!("{table}__rivet_staging")]);
 
     let rig = Rig::mysql_batch(&table)
         .mode("chunked")
@@ -112,7 +112,7 @@ fn a_wide_history_read_by_keyset_loads_daily_partitions_in_batches() {
         "the table keeps the declared DAY partitioning through the CLONE"
     );
     assert!(
-        bq.read_bq_table_type(&format!("{table}__staging"))
+        bq.read_bq_table_type(&format!("{table}__rivet_staging"))
             .is_none(),
         "the staging table is dropped after the CLONE"
     );
@@ -138,7 +138,7 @@ fn a_file_spanning_the_whole_history_is_refused_by_name_before_any_job() {
     .expect("create");
     let _guard = MysqlTable::adopt(table.clone());
     seed(&mut conn, &table);
-    let _cleanup = bq.cleanup(&[&table, &format!("{table}__staging")]);
+    let _cleanup = bq.cleanup(&[&table, &format!("{table}__rivet_staging")]);
 
     // One 5,000-row file over 5,000 days, written with no partition declared …
     let mut rig = Rig::mysql_batch(&table)
@@ -170,7 +170,7 @@ fn a_file_spanning_the_whole_history_is_refused_by_name_before_any_job() {
     assert!(
         bq.read_bq_table_type(&table).is_none()
             && bq
-                .read_bq_table_type(&format!("{table}__staging"))
+                .read_bq_table_type(&format!("{table}__rivet_staging"))
                 .is_none(),
         "refused BEFORE any job: nothing in the warehouse"
     );

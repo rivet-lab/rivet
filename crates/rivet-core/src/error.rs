@@ -1312,7 +1312,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_COUNT_MISMATCH: Code = integrity(
             "RIVET_LOAD_COUNT_MISMATCH",
-            "compare the warehouse table with the run's manifest before re-running; the source is kept",
+            "compare the counts the message names with the run's manifest before re-running; the source is kept",
         );
         /// A load or compact found its table lease lost after it had written the warehouse.
         pub const LOAD_LEASE_LOST_DURING_WRITE: Code = integrity(
@@ -1400,7 +1400,7 @@ pub(crate) mod codes {
         /// The runs to load are not complete under the prefix: no Success manifest, or parts gone.
         pub const LOAD_RUN_NOT_LOADABLE: Code = refusal(
             "RIVET_LOAD_RUN_NOT_LOADABLE",
-            "re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
+            "follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
         );
         /// An object under the staging prefix a rivet export did not write: an unsafe name, an oversized manifest, a broken Parquet file.
         pub const LOAD_STAGING_OBJECT_UNSAFE: Code = refusal(
@@ -2237,7 +2237,7 @@ mod tests {
             "| `RIVET_CONFIG_NO_EXPORTS` | usage | 1 | declare at least one export under `exports:` |",
             "| `RIVET_SOURCE_STATEMENT_TIMEOUT` | environment | 1 | raise `tuning.statement_timeout_s`, or narrow the chunk |",
             "| `RIVET_STATE_SCHEMA_NEWER` | refusal | 5 | upgrade rivet, or point this binary at a state DB it created |",
-            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the warehouse table with the run's manifest before re-running; the source is kept |",
+            "| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |",
             "| `RIVET_INTERNAL_SPILL` | internal | 6 | the CDC spill log is inconsistent — a bug or a damaged spill directory; report it and re-run |",
         ] {
             assert!(md.contains(row), "missing row: {row}\n{md}");
