@@ -6077,6 +6077,20 @@ seeds:
         cells:
           - "lib:an_existing_change_log_that_this_load_would_corrupt_is_refused"
 
+  - name: clickhouse-unsorted-log-unchecked
+    class: "an existing ClickHouse change log that sorts and partitions by nothing is taken for an absent one, so a changed column type is not refused and the server converts every value, exit 0"
+    history: "found 2026-12-24 (PostgreSQL, keyset_incremental, main 746411b9): int widened to bigint, 5000000000 served as 705032704 after INCREMENTAL LOAD OK"
+    scope: target
+    switch: clickhouse-unsorted-log-unchecked
+    engines:
+      bigquery:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the BigQuery loader has its own check of an existing table"
+      snowflake:
+        na: "the seed edits crates/rivet-load-clickhouse/src/clickhouse.rs, which only a ClickHouse load runs; the Snowflake loader has its own check of an existing table"
+      clickhouse:
+        cells:
+          - "lib:a_log_that_sorts_by_nothing_is_checked_before_an_append"
+
   - name: clickhouse-null-array-loads-as-empty
     class: "a ClickHouse Array cannot be NULL, so a NULL array column value loads as [] and is the same value as an empty array, exit 0"
     history: "owner decision 2026-11-22 (DEFECT_PG_NULL_LIST_EMPTY_CH): every PostgreSQL array type loaded a NULL as []; the load now refuses a part holding a NULL list before any write"
