@@ -44,7 +44,7 @@ pub(super) fn readable_columns(columns: Vec<EnumSetColumn>) -> Vec<WireLabels> {
             if seeded!("mysql-cdc-enum-label-from-the-catalog", true, false)
                 && labels
                     .iter()
-                    .all(|l| l.chars().all(|ch| u32::from(ch) <= 0xFFFF))
+                    .all(|l| l.chars().all(|ch| u16::try_from(u32::from(ch)).is_ok()))
             {
                 return None;
             }

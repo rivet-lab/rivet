@@ -5479,6 +5479,22 @@ mod tests {
         assert_eq!(asked, 0, "a stream that names no types never asks");
     }
 
+    /// A column first seen under the types already known is still a first sight.
+    #[test]
+    fn a_new_name_under_the_same_types_moves_unless_the_columns_are_settled() {
+        let named = |n: &str| ChangeEvent {
+            image_names: Some(vec![n.to_string()].into()),
+            image_types: Some(vec!["int".to_string()].into()),
+            ..insert(1)
+        };
+        for settled in [true, false] {
+            let mut written = WrittenTypes::default();
+            assert_eq!(written.moved_by(&named("v"), settled), !settled);
+            assert!(!written.moved_by(&named("v"), settled));
+            assert_eq!(written.moved_by(&named("w"), settled), !settled);
+        }
+    }
+
     /// A change whose column was replaced stops the run by code; one whose column is only gone goes on.
     #[test]
     fn a_change_with_a_replaced_column_stops_the_run() {

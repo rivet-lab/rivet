@@ -1424,11 +1424,9 @@ impl CellRules {
             .iter()
             .zip(ev.image_types.iter())
             .find_map(|(n, t)| t.get(n.iter().position(|n| n == column)?));
-        match written {
-            Some(t) if seeded!("mysql-cdc-cell-read-by-the-catalog-type", false, true) => {
-                MysqlCellFix::by_written((self.fix)(t), now.as_ref())
-            }
-            _ => now,
+        match seeded!("mysql-cdc-cell-read-by-the-catalog-type", None, written) {
+            Some(t) => MysqlCellFix::by_written((self.fix)(t), now.as_ref()),
+            None => now,
         }
     }
 

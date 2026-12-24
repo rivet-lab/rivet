@@ -2840,6 +2840,20 @@ mod tests {
             "an Arc held twice charges each holder half"
         );
         drop(shared);
+        for (image_names, image_types) in [
+            (Some(vec!["identifier".to_string()].into()), None),
+            (None, Some(vec!["identifier".to_string()].into())),
+        ] {
+            let one = super::ChangeEvent {
+                image_names,
+                image_types,
+                ..bare.clone()
+            };
+            assert_eq!(
+                one.estimated_bytes(),
+                base + std::mem::size_of::<String>() + "identifier".len()
+            );
+        }
         let ids = super::ChangeEvent {
             row_id: Some("AAAVrg".into()),
             before_poison: Some("bad".into()),
