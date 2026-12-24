@@ -1408,6 +1408,9 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
+    if let Some(config) = tail.config {
+        super::renamed::refuse_renamed_export(config, state, progress.key())?;
+    }
     let loaded = tail.config.is_some_and(|c| c.load.is_some());
     super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;

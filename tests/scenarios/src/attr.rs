@@ -8572,6 +8572,14 @@ define_scenarios! {
         codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateExportRenamed => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_export_renamed",
+        what: "RIVET_STATE_EXPORT_RENAMED: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran once, then only its `name:` edited and three new source rows; `state accept` moves the progress and the run continues, the old name put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_EXPORT_RENAMED],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_renamed_export_is_refused_and_walked_out", stem: "a_renamed_export_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateProgressLost => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
