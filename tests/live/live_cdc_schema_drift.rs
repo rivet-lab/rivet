@@ -1294,6 +1294,36 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                 ("BINARY(4)", "VARBINARY(8)", "'ab'", "61620000"),
                 ("BIT(1)", "VARCHAR(16)", "b'1'", "1"),
                 (
+                    "ENUM('a','\u{e9}') CHARACTER SET latin2",
+                    "ENUM('\u{e9}','a') CHARACTER SET latin2",
+                    "'\u{e9}'",
+                    "\u{e9}",
+                ),
+                (
+                    "SET('a','\u{e9}') CHARACTER SET latin2",
+                    "VARCHAR(16)",
+                    "'a,\u{e9}'",
+                    "a,\u{e9}",
+                ),
+                (
+                    "VARCHAR(8) CHARACTER SET latin1",
+                    "VARBINARY(8)",
+                    "'\u{e9}'",
+                    "e9",
+                ),
+                (
+                    "VARCHAR(8) CHARACTER SET latin1",
+                    "VARCHAR(8) CHARACTER SET utf8mb4",
+                    "'\u{e9}'",
+                    "\u{e9}",
+                ),
+                (
+                    "VARBINARY(8)",
+                    "VARCHAR(8) CHARACTER SET latin1",
+                    "x'C3A9'",
+                    "\u{c3}\u{a9}",
+                ),
+                (
                     "TIMESTAMP",
                     "DATETIME",
                     "'2024-01-02 03:04:05'",
