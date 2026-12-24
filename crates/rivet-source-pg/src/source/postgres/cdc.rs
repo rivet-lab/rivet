@@ -170,7 +170,7 @@ pub(crate) struct PgChangeStream {
     pub(super) batch_limit: i32,
     /// Largest COMMIT LSN already yielded THIS run.
     pub(super) frontier: u64,
-    /// A peek that yields no NEW transaction, or returns fewer than a full batch, has drained everything readable *from the current slot position*.
+    /// The last peek drained everything readable *from the current slot position*; moving the slot opens the drain again.
     pub(super) exhausted: bool,
     /// A TRUNCATE of a captured table, seen but NOT yet raised.
     pub(super) pending_truncate_refusal: Option<String>,

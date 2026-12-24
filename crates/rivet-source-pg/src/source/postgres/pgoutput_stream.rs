@@ -283,9 +283,7 @@ impl PgChangeStream {
             self.frontier_text = horizon;
             reader.released = true;
         }
-        if !full || self.frontier == before {
-            self.exhausted = true;
-        }
+        self.exhausted = true;
         Ok(())
     }
 
@@ -1301,6 +1299,26 @@ mod tests {
         p.client.batch_execute("INSERT INTO b VALUES (2)").unwrap();
         let got = left(&mut p.made(&["public.a", "public.b"]).unwrap());
         assert_eq!(got, [("b".to_string(), ChangeOp::Insert)]);
+    }
+
+    /// Live: a writer older than the publication that does not end stops the open with its prerequisite code.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_writer_that_never_ends_is_refused_after_the_wait() {
+        let ddl = "CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY);";
+        let mut p = Pair::new("waits", ddl, "public.a");
+        let mut writer = Client::connect(&p.url, NoTls).unwrap();
+        writer
+            .batch_execute("BEGIN; INSERT INTO b VALUES (1)")
+            .unwrap();
+        p.client
+            .batch_execute("CREATE PUBLICATION late FOR TABLE b")
+            .unwrap();
+        let limit = std::time::Duration::from_millis(500);
+        let err = publication::wait_for_older_writers(&mut p.client, "late", limit).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
+        writer.batch_execute("ROLLBACK").unwrap();
+        publication::wait_for_older_writers(&mut p.client, "late", limit).unwrap();
     }
 
     /// Live: a captured table dropped and created again has left the publication, which every kind of open refuses and a new slot repairs.

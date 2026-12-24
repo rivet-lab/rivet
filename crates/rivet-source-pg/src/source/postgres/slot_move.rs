@@ -79,7 +79,7 @@ pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove
             }
             refuse_an_unmovable_slot(client, at)?;
             publication::publish_for_a_new_slot(client, at)?;
-            publication::wait_for_older_writers(client, at.publication)?;
+            publication::wait_for_older_writers(client, at.publication, publication::WRITER_WAIT)?;
             refuse_changes_older_than_the_publication(client, at)?;
             copy(client, slot, &held)?;
             if let Err(e) = drop_one(client, slot) {

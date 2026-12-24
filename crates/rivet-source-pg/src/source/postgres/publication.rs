@@ -370,7 +370,7 @@ pub(crate) fn publish_for_a_slot_in_use(client: &mut Client, at: SlotRef<'_>) ->
     } else {
         refuse_shortfall(name, &short)?;
     }
-    wait_for_older_writers(client, name)
+    wait_for_older_writers(client, name, WRITER_WAIT)
 }
 
 /// Refuse when one of the `quoted` captured tables is no longer in the publication, asked between the reads of an unbounded stream.
@@ -457,7 +457,7 @@ fn refuse_shortfall(name: &str, short: &Shortfall) -> Result<()> {
 }
 
 /// How long the open waits for transactions older than the publication's last change.
-const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const WRITER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The query for the transactions (`x`) that made the publication named `$1` and each of its members.
 pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
@@ -475,7 +475,11 @@ pub(crate) fn changed_by(client: &mut Client) -> Result<String> {
 }
 
 /// Wait until every transaction that was open when the publication last changed has ended: its rows are sent to nobody and a baseline read now would miss them.
-pub(crate) fn wait_for_older_writers(client: &mut Client, name: &str) -> Result<()> {
+pub(crate) fn wait_for_older_writers(
+    client: &mut Client,
+    name: &str,
+    at_most: std::time::Duration,
+) -> Result<()> {
     let sql = format!(
         "SELECT coalesce(bool_and(age(m.x) > age(pg_snapshot_xmin(pg_current_snapshot())::pg_catalog.xid)), true) \
            FROM ({}) m",
@@ -488,7 +492,7 @@ pub(crate) fn wait_for_older_writers(client: &mut Client, name: &str) -> Result<
         if settled {
             return Ok(());
         }
-        if since.elapsed() > WRITER_WAIT {
+        if since.elapsed() > at_most {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_CDC_PREREQUISITE,
                 "pg cdc: a transaction that was open when publication '{name}' last changed is still open, \
