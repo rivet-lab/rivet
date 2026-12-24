@@ -18,9 +18,9 @@ pub mod load {
     };
     pub mod cdc {
         pub use crate::load::cdc::{
-            CompactOrder, DELETE_FLAG_COLUMN, absent_as_deleted_sql, dedup_view_sql, flag_spec,
-            inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality, merge_inputs,
-            meta_column_specs, meta_spec, replace_compact_sql, winners_sql,
+            CompactOrder, CursorKey, DELETE_FLAG_COLUMN, absent_as_deleted_sql, dedup_view_sql,
+            flag_spec, inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality,
+            merge_inputs, meta_column_specs, meta_spec, replace_compact_sql, winners_sql,
         };
     }
     pub mod compact {

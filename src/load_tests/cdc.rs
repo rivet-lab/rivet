@@ -7,6 +7,8 @@ use crate::config::capability::{Capability, EngineCapabilities as _};
 #[cfg(test)]
 use crate::load::cdc::*;
 use crate::load::target::Warehouse;
+#[cfg(test)]
+use crate::types::target::{BqType, ChType, SfType, TargetType};
 
 #[cfg(test)]
 mod tests {
@@ -258,7 +260,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
                 "p.d.orders",
                 "p.d.orders__changes",
                 &["id"],
-                "updated_at",
+                &CursorKey::of("updated_at", &[]),
             );
             assert!(
                 sql.contains(&format!("PARTITION BY {}", wh.quote_ident("id"))),
@@ -282,6 +284,72 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         }
     }
 
+    /// A repaired row ranks at the cursor it was written over, so it beats every version up to there and loses to a later load, whatever its own cursor says.
+    #[test]
+    fn a_repaired_row_ranks_at_the_cursor_it_was_written_over_on_every_dialect() {
+        let cases: [(&dyn Warehouse, TargetType, &str); 3] = [
+            (
+                &crate::bigquery::BigQuery,
+                TargetType::BigQuery(BqType::Timestamp),
+                "SAFE_CAST(__pos AS TIMESTAMP)",
+            ),
+            (
+                &crate::snowflake::Snowflake,
+                TargetType::Snowflake(SfType::TimestampNtz),
+                "TRY_CAST(__pos AS TIMESTAMP_NTZ)",
+            ),
+            (
+                &crate::clickhouse::ClickHouse,
+                TargetType::ClickHouse(ChType::Int64),
+                "accurateCastOrNull(__pos, 'Int64')",
+            ),
+        ];
+        for (wh, ty, parsed) in cases {
+            let cursor = CursorKey {
+                column: "updated_at".into(),
+                ty,
+            };
+            let sql = inc_dedup_view_sql(wh, "p.d.o", "p.d.o__changes", &["id"], &cursor);
+            let cur = wh.quote_ident("updated_at");
+            let rank =
+                format!("CASE WHEN __seq IS NULL THEN {cur} ELSE COALESCE({parsed}, {cur}) END");
+            let order = format!(
+                "ORDER BY {rank} IS NOT NULL DESC, {rank} DESC, __seq IS NOT NULL DESC, __seq DESC"
+            );
+            assert!(sql.contains(&order), "{wh:?}: {sql}");
+        }
+    }
+
+    /// A type the warehouse cannot read back from text keeps the plain cursor order.
+    #[test]
+    fn a_cursor_with_no_text_form_ranks_by_its_value_alone() {
+        let cases: [(&dyn Warehouse, TargetType); 3] = [
+            (
+                &crate::bigquery::BigQuery,
+                TargetType::BigQuery(BqType::Json),
+            ),
+            (
+                &crate::snowflake::Snowflake,
+                TargetType::Snowflake(SfType::Binary),
+            ),
+            (
+                &crate::clickhouse::ClickHouse,
+                TargetType::ClickHouse(ChType::Json),
+            ),
+        ];
+        for (wh, ty) in cases {
+            let cursor = CursorKey {
+                column: "c".into(),
+                ty,
+            };
+            let cur = wh.quote_ident("c");
+            assert_eq!(
+                CompactOrder::Cursor(cursor).order_by(wh),
+                format!("{cur} IS NOT NULL DESC, {cur} DESC")
+            );
+        }
+    }
+
     #[test]
     fn inc_dedup_view_quotes_identifiers_per_dialect() {
         let bq = inc_dedup_view_sql(
@@ -289,7 +357,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "p.d.o",
             "p.d.o__changes",
             &["id"],
-            "ts",
+            &CursorKey::of("ts", &[]),
         );
         assert!(bq.contains("VIEW `p.d.o` AS"));
         assert!(bq.contains("FROM `p.d.o__changes`"));
@@ -298,7 +366,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             "db.sc.o",
             "db.sc.o__changes",
             &["id"],
-            "ts",
+            &CursorKey::of("ts", &[]),
         );
         assert!(!sf.contains('`'), "snowflake bare identifiers: {sf}");
         assert!(sf.contains("VIEW db.sc.o AS"));
@@ -318,13 +386,25 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
     #[test]
     fn identifiers_are_quoted_per_dialect_so_a_reserved_word_column_is_safe() {
-        let bq = inc_dedup_view_sql(&crate::bigquery::BigQuery, "v", "c", &["order"], "end");
+        let bq = inc_dedup_view_sql(
+            &crate::bigquery::BigQuery,
+            "v",
+            "c",
+            &["order"],
+            &CursorKey::of("end", &[]),
+        );
         assert!(bq.contains("PARTITION BY `order`"), "{bq}");
         assert!(
             bq.contains("ORDER BY `end` IS NOT NULL DESC, `end` DESC"),
             "{bq}"
         );
-        let sf = inc_dedup_view_sql(&crate::snowflake::Snowflake, "v", "c", &["order"], "end");
+        let sf = inc_dedup_view_sql(
+            &crate::snowflake::Snowflake,
+            "v",
+            "c",
+            &["order"],
+            &CursorKey::of("end", &[]),
+        );
         assert!(sf.contains("PARTITION BY order"), "{sf}");
         assert!(
             sf.contains("ORDER BY end IS NOT NULL DESC, end DESC"),

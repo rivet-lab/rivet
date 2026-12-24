@@ -4565,6 +4565,16 @@ define_scenarios! {
             test: "inc_dedup_view_orders_by_cursor_and_never_tombstones_on_every_dialect",
         }),
     };
+    LoadIncrementalViewServesARepairedRow => {
+        matrix: LoadMode,
+        id: "incremental_view_serves_a_repaired_row",
+        what: "incremental: on every warehouse a log row with `__pos` and `__seq` set ranks at the cursor in `__pos`, so it wins over the versions up to there and loses to a later load; the ClickHouse live cell is `a_repaired_row_of_an_incremental_log_wins_until_the_next_load`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/load_tests/cdc.rs",
+            test: "a_repaired_row_ranks_at_the_cursor_it_was_written_over_on_every_dialect",
+        }),
+    };
     LoadIncrementalViewQuotesIdentifiers => {
         matrix: LoadMode,
         id: "incremental_view_quotes_identifiers",

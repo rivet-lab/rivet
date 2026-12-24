@@ -17,7 +17,28 @@ pub(crate) fn loadable_engine(source: SourceType) -> anyhow::Result<SourceType> 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactOrder {
     Cdc(SourceType),
-    Cursor(String),
+    Cursor(CursorKey),
+}
+
+/// The cursor column of an incremental load, with the type its values have in the warehouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorKey {
+    pub column: String,
+    /// `Unmapped` when the load does not know it: no repaired row is ranked then.
+    pub ty: TargetType,
+}
+
+impl CursorKey {
+    /// The cursor `column` with its type among `specs`.
+    pub fn of(column: &str, specs: &[TargetColumnSpec]) -> Self {
+        Self {
+            column: column.to_string(),
+            ty: specs
+                .iter()
+                .find(|s| s.column_name == column)
+                .map_or(TargetType::Unmapped, |s| s.target_type.clone()),
+        }
+    }
 }
 
 impl From<SourceType> for CompactOrder {
@@ -44,7 +65,7 @@ impl CompactOrder {
                     .collect::<Vec<_>>()
                     .join(", ")
             }
-            CompactOrder::Cursor(column) => cursor_order_by(warehouse, column),
+            CompactOrder::Cursor(cursor) => cursor_order_by(warehouse, cursor),
         }
     }
 }
@@ -268,21 +289,28 @@ fn build_dedup_view(
     )
 }
 
-/// Build the current-state dedup view for an **incremental** load's change log.
-fn cursor_order_by(warehouse: &dyn Warehouse, cursor_column: &str) -> String {
-    let cur = warehouse.quote_ident(cursor_column);
-    format!("{cur} IS NOT NULL DESC, {cur} DESC")
+/// The greatest cursor wins. A repaired row (`__seq` set) ranks at the cursor it was written over (`__pos`), above the rows of that cursor and below every later one.
+fn cursor_order_by(warehouse: &dyn Warehouse, cursor: &CursorKey) -> String {
+    let cur = warehouse.quote_ident(&cursor.column);
+    let rank = match warehouse.parse_text("__pos", &cursor.ty) {
+        Some(over) => {
+            format!("CASE WHEN __seq IS NULL THEN {cur} ELSE COALESCE({over}, {cur}) END")
+        }
+        None => return format!("{cur} IS NOT NULL DESC, {cur} DESC"),
+    };
+    format!("{rank} IS NOT NULL DESC, {rank} DESC, __seq IS NOT NULL DESC, __seq DESC")
 }
 
+/// Build the current-state dedup view for an **incremental** load's change log.
 pub fn inc_dedup_view_sql(
     warehouse: &dyn Warehouse,
     view_fqtn: &str,
     changes_fqtn: &str,
     pk: &[&str],
-    cursor_column: &str,
+    cursor: &CursorKey,
 ) -> String {
     let partition = quote_partition(warehouse, pk);
-    let order = cursor_order_by(warehouse, cursor_column);
+    let order = cursor_order_by(warehouse, cursor);
     build_dedup_view(
         warehouse,
         view_fqtn,

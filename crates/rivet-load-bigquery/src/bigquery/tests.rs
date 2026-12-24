@@ -1182,7 +1182,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         &fq,
         &changes_fq,
         &["id"],
-        "id",
+        &crate::load::cdc::CursorKey::of("id", &specs),
     );
     let view = adopted
         .as_ref()
@@ -1644,7 +1644,7 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
 fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
     let stand = world(&[], |_| Job::Scalar(0));
     let loader = on(&stand);
-    let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+    let order = crate::load::cdc::CompactOrder::Cursor(crate::load::cdc::CursorKey::of("ts", &[]));
     loader
         .create_current_view("orders", &["id"], &order)
         .unwrap();
@@ -1653,7 +1653,7 @@ fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         &loader.fqtn("orders"),
         &loader.fqtn("orders__changes"),
         &["id"],
-        "ts",
+        &crate::load::cdc::CursorKey::of("ts", &[]),
     );
     assert_eq!(statements(&stand), [want]);
 }

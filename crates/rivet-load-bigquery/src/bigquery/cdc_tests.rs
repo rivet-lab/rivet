@@ -20,7 +20,9 @@ mod compact_tests {
             .filter(|e| trusts_buffer_days(&CompactOrder::Cdc(*e)))
             .collect();
         assert_eq!(trusted, [SourceType::Mysql]);
-        assert!(!trusts_buffer_days(&CompactOrder::Cursor("ts".into())));
+        assert!(!trusts_buffer_days(&CompactOrder::Cursor(
+            crate::load::cdc::CursorKey::of("ts", &[])
+        )));
     }
 
     #[test]
@@ -882,14 +884,23 @@ mod compact_order_tests {
     /// The compaction and the current-state view must rank ONE key the same way, or a compacted base and a view over the same rows disagree about which is latest.
     #[test]
     fn the_cursor_order_is_the_one_the_incremental_view_ranks_by() {
-        let order = CompactOrder::Cursor("updated_at".into()).order_by(&crate::bigquery::BigQuery);
-        assert_eq!(order, "`updated_at` IS NOT NULL DESC, `updated_at` DESC");
+        let cursor = crate::load::cdc::CursorKey {
+            column: "updated_at".into(),
+            ty: BqType::Timestamp.into(),
+        };
+        let order = CompactOrder::Cursor(cursor.clone()).order_by(&crate::bigquery::BigQuery);
+        let rank = "CASE WHEN __seq IS NULL THEN `updated_at` \
+                    ELSE COALESCE(SAFE_CAST(__pos AS TIMESTAMP), `updated_at`) END";
+        assert_eq!(
+            order,
+            format!("{rank} IS NOT NULL DESC, {rank} DESC, __seq IS NOT NULL DESC, __seq DESC")
+        );
         let view = inc_dedup_view_sql(
             &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
-            "updated_at",
+            &cursor,
         );
         assert!(
             view.contains(&order),

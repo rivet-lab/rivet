@@ -934,6 +934,17 @@ impl crate::load::target::Warehouse for Snowflake {
             .sql(rivet_core::facade::change_order::Dialect::Snowflake)
     }
 
+    fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
+        match ty {
+            TargetType::Snowflake(SfType::Variant | SfType::Array | SfType::Binary) => None,
+            TargetType::Snowflake(t) => Some(format!("TRY_CAST({text} AS {t})")),
+            TargetType::BigQuery(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Unmapped => None,
+        }
+    }
+
     fn sorts_null_first_descending(&self) -> bool {
         true
     }
@@ -1517,14 +1528,15 @@ mod tests {
     fn the_current_view_is_sent_as_the_shared_builder_spells_it() {
         let stand = Stand::scripted(&[("VIEW", 0, "[]", "")]);
         let l = stand.loader();
-        let order = crate::load::cdc::CompactOrder::Cursor("ts".into());
+        let order =
+            crate::load::cdc::CompactOrder::Cursor(crate::load::cdc::CursorKey::of("ts", &[]));
         l.create_current_view("orders", &["id"], &order).unwrap();
         let want = crate::load::cdc::inc_dedup_view_sql(
             l.warehouse(),
             &l.fqtn("orders"),
             &l.fqtn("orders__changes"),
             &["id"],
-            "ts",
+            &crate::load::cdc::CursorKey::of("ts", &[]),
         );
         let sent = stand.sent();
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -1986,7 +1998,7 @@ mod tests {
             &fq,
             &changes_fq,
             &["id"],
-            "id",
+            &crate::load::cdc::CursorKey::of("id", &specs),
         );
         let view = adopted
             .as_ref()

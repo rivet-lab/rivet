@@ -37,6 +37,16 @@ fn seeded(prefix: &str, n: i64) -> (String, Table) {
     (tbl, guard)
 }
 
+/// Table `tbl` on the PostgreSQL CDC stand, `(id, v)` holding ids `1..=5`.
+fn pg_cdc_seeded(c: &mut postgres::Client, tbl: &str) -> PgTable {
+    c.batch_execute(&format!(
+        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
+         INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
+    ))
+    .expect("seed");
+    PgTable::adopt_on(postgres_cdc_url(), tbl.to_string())
+}
+
 /// One ClickHouse statement over HTTP; the response body, or a panic naming the SQL.
 fn ch(sql: &str) -> String {
     ch_at(CLICKHOUSE_HTTP_URL.get(), sql)
@@ -231,12 +241,7 @@ fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source()
     let slot = unique_name("rivet_ch_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
-    c.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
-         INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
-    ))
-    .expect("seed");
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = pg_cdc_seeded(&mut c, &tbl);
     let source = |c: &mut postgres::Client| -> Vec<(i64, i64)> {
         c.query(&format!("SELECT id, v FROM {tbl} ORDER BY id"), &[])
             .expect("read source")
@@ -725,6 +730,56 @@ fn an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_
     );
 }
 
+/// A row a repair appends to an incremental change log, stamped with the cursor it is written
+/// over, is the one the view serves, whatever its own cursor; a later repair of the key wins
+/// over it, and so does the next load.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repaired_row_of_an_incremental_log_wins_until_the_next_load() {
+    let (_clickhouse, _gcs, _pg) = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    ensure_gcs_bucket(BUCKET);
+    let (tbl, _t, mut c) = pg_batch_seeded("rivet_ch_fix", 3);
+    let db = Db::new("rivet_chtest");
+    let rig = batch_into_clickhouse(
+        Rig::pg_batch(&tbl)
+            .mode("incremental")
+            .export_line("cursor_column: updated_at"),
+        &db,
+    );
+    let view = format!("{}.{tbl}", db.0);
+    let held = || clickhouse_rows(&format!("SELECT id, v FROM {view} ORDER BY id FORMAT TSV"));
+    let deliver = |c: &mut postgres::Client, day: &str| {
+        c.batch_execute(&format!(
+            "UPDATE {tbl} SET v = v + 10, updated_at = TIMESTAMP '{day}'"
+        ))
+        .expect("change");
+        rig.run_ok();
+        load(&rig);
+    };
+    let repair = |v: i64, own_cursor: &str, rank: i64| {
+        ch(&format!(
+            "INSERT INTO {view}__changes (id, v, updated_at, __pos, __seq) \
+             SELECT id, {v}, {own_cursor}, toString(updated_at), {rank} FROM {view} WHERE id <= 2"
+        ));
+    };
+
+    rig.run_ok();
+    load(&rig);
+    deliver(&mut c, "2026-02-01 10:00:00.123456");
+    assert_eq!(held(), [(1, 11), (2, 12), (3, 13)]);
+
+    repair(70, "toDateTime64('2025-01-01 00:00:00', 6)", 1);
+    assert_eq!(held(), [(1, 70), (2, 70), (3, 13)], "an older cursor");
+    ch(&format!(
+        "INSERT INTO {view}__changes (id, v, updated_at, __pos, __seq) \
+         VALUES (1, 80, '2026-02-01 10:00:00.123456', '2026-02-01 10:00:00.123456', 2)"
+    ));
+    assert_eq!(held(), [(1, 80), (2, 70), (3, 13)], "a second repair");
+
+    deliver(&mut c, "2026-02-01 10:00:00.123457");
+    assert_eq!(held(), pg_rows(&mut c, &tbl), "the next load");
+}
+
 /// `state reset` of an incremental export into ClickHouse: the next run holds the whole
 /// table again, and it is appended to the change log, never landed over it. Rows the source
 /// deleted before the reset stay in the view, on that cycle and the next.
@@ -1107,12 +1162,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_rolling_cdc_runs_part_postgr
     let slot = unique_name("rivet_ch_pggc_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
-    c.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
-         INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
-    ))
-    .expect("seed");
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = pg_cdc_seeded(&mut c, &tbl);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader =
@@ -1190,12 +1240,7 @@ fn a_gc_orphans_load_from_another_state_db_spares_a_cdc_runs_first_part_postgres
     let slot = unique_name("rivet_ch_pgstart_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
-    c.batch_execute(&format!(
-        "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
-         INSERT INTO {tbl} SELECT g, g FROM generate_series(1, 5) g"
-    ))
-    .expect("seed");
-    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _tbl = pg_cdc_seeded(&mut c, &tbl);
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("chload");
     let loader = staged_at(Rig::pg_cdc(&tbl, &slot), &prefix).top_line(&load_line(

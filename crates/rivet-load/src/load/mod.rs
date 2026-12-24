@@ -186,8 +186,8 @@ pub fn create_current_view<L: TargetLoader + ?Sized>(
         cdc::CompactOrder::Cdc(engine) => {
             cdc::dedup_view_sql(loader.warehouse(), &view, &changes, pk, *engine)
         }
-        cdc::CompactOrder::Cursor(column) => {
-            cdc::inc_dedup_view_sql(loader.warehouse(), &view, &changes, pk, column)
+        cdc::CompactOrder::Cursor(cursor) => {
+            cdc::inc_dedup_view_sql(loader.warehouse(), &view, &changes, pk, cursor)
         }
     };
     loader.create_view(table, &sql)
@@ -1086,13 +1086,10 @@ pub fn run_load_incremental(
     let pk = a.pk;
     let table = a.table;
     before_write(cursor_preflight(table, a.specs, cursor_column))?;
+    let cursor = cdc::CursorKey::of(cursor_column, a.specs);
     append_and_view(a, rebuild_changelog, "incremental", |l| {
         let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
-        l.create_current_view(
-            table,
-            &pk_refs,
-            &cdc::CompactOrder::Cursor(cursor_column.to_string()),
-        )
+        l.create_current_view(table, &pk_refs, &cdc::CompactOrder::Cursor(cursor.clone()))
     })
 }
 
