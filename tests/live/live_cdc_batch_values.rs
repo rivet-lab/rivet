@@ -391,6 +391,11 @@ const MYSQL: &[Column] = &[
         &["'\u{2d8}\u{ff71}\u{3042}a'"],
     ),
     (
+        "VARCHAR(9) CHARACTER SET eucjpms",
+        "",
+        &["'a\u{2d8}\u{4e2d}'"],
+    ),
+    (
         "VARCHAR(9) CHARACTER SET gb18030",
         "",
         &["'\u{80}\u{4e2d}a'", "'\u{1f600}\u{10ffff}'"],
