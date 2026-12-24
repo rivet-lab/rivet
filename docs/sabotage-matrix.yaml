@@ -1459,6 +1459,15 @@ scenarios:
     mssql: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_mssql }
     oracle: { test: a_widened_source_column_is_refused_by_the_load_until_its_log_is_widened_oracle }
 
+  - id: source_column_widened_keyset_clickhouse
+    what: "a source column widened from 32 to 64 bits between two loaded runs of a `keyset_incremental` export into ClickHouse, whose change log sorts by nothing: the load is refused on every attempt (RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5) with the warehouse untouched, `rivet validate` leaves the refusal, and the `ALTER TABLE ... MODIFY COLUMN` the refusal prints, run as printed, lets the load deliver the source, a value past 32 bits included"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_chunked]
+    postgres: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_postgres }
+    mysql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mysql }
+    mssql: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_mssql }
+    oracle: { test: a_widened_source_column_is_refused_by_a_keyset_load_until_its_log_is_widened_oracle }
+
   - id: edit_destination_store
     what: "the destination moved to another store (local to s3) between two runs with no reset, an incremental export that ran once: refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); `state reset-chunks` leaves the refusal and `state reset` delivers the source into the bucket"
     varies: none

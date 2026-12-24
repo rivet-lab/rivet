@@ -270,7 +270,12 @@ impl ClickhouseLoader {
             )
         })?;
         match status.is_success() {
-            true => Ok(text.trim().to_string()),
+            true => Ok(seeded!(
+                "clickhouse-unsorted-log-unchecked",
+                text.trim(),
+                text.trim_end_matches('\n')
+            )
+            .to_string()),
             false => Err((
                 Failure::Status(status.as_u16(), code),
                 crate::load::warehouse_http_error(
@@ -3189,6 +3194,52 @@ J10BsZgn5wxFlM4=
                 assert!(
                     text.contains(said) && text.contains("only on the replica"),
                     "{text}"
+                );
+            }
+        }
+    }
+
+    /// An existing log is compared with the load whatever the catalog leaves empty: a log that sorts and partitions by nothing is checked too.
+    #[test]
+    fn a_log_that_sorts_by_nothing_is_checked_before_an_append() {
+        crate::host_env::set("RIVET_CH_LOG_PASSWORD", "x");
+        for (held, sorted, refused) in [
+            ("Nullable(Int32)", "", true),
+            ("Nullable(Int32)", "id", true),
+            ("Nullable(Int64)", "", false),
+        ] {
+            let stand =
+                crate::test_stub::http::Stand::start(move |seen, _| match seen.text.as_str() {
+                    s if s.starts_with("SELECT engine, sorting_key") => {
+                        (200, format!("MergeTree\t{sorted}\t\n"))
+                    }
+                    s if s.starts_with("SELECT name, type") => (200, format!("id\t{held}\n")),
+                    s if s.starts_with("SELECT toTypeName") => (
+                        200,
+                        "Nullable(String)\tNullable(String)\tNullable(Int64)\tNullable(Int64)\n"
+                            .into(),
+                    ),
+                    _ => (200, String::new()),
+                });
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_LOG_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let specs = [spec("id", RivetType::Int64)];
+            let got = loader.append_changelog("t", &specs, &[], &["id".to_string()]);
+            let sent: Vec<String> = stand.seen().into_iter().map(|r| r.text).collect();
+            let case = format!("{held} sorted by {sorted:?}: {sent:#?}");
+            assert_eq!(got.is_err(), refused, "{case}");
+            let writes = sent.iter().any(|s| !s.starts_with("SELECT"));
+            assert_eq!(writes, !refused, "{case}");
+            if let Err(e) = got {
+                assert_eq!(
+                    crate::error::error_code(&e),
+                    Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT"),
+                    "{case}"
                 );
             }
         }

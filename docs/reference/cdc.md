@@ -1117,9 +1117,8 @@ refused at open, and an event written under `MINIMAL` is refused when it is
 read. DDL *between* runs is always fine, because each run resolves the schema
 fresh. A value written before a TYPE change is decoded by the type it was
 written under and lands in the type the column has now; MySQL's `ENUM` and `SET`
-labels are the ones the column had at the write. One gap is left on MySQL: labels
-outside ASCII in a column whose character set is not UTF-8 are read from the
-catalog, so reordering such labels needs a [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery).
+labels are the ones the column had at the write. A MySQL text column retyped to a
+binary one, or back, delivers what the server's own conversion makes of the value.
 A value the new type cannot hold is refused by code, never altered. The rewrite an
 `ALTER` makes of rows already stored is in no change log: run a migration that
 changes stored values, and its backfill, through a re-baseline.

@@ -2647,6 +2647,102 @@ fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(kind: Sour
     }
 }
 
+/// [`Rig::run`] with a directory standing where `prefix` takes its `_SUCCESS`; whether the run named the missing marker and its summary document counts it failed.
+fn run_without_its_marker(rig: &Rig, prefix: &std::path::Path) -> bool {
+    let blocker = prefix.join("_SUCCESS");
+    std::fs::create_dir_all(&blocker).expect("a directory where rivet writes `_SUCCESS`");
+    let doc = rig.config_path().with_file_name("unmarked.json");
+    let out = rig.run_args(&["--summary-output", doc.to_str().expect("utf-8")]);
+    std::fs::remove_dir(&blocker).expect("unblock the destination");
+    assert!(!out.status.success(), "fixture: the marker write fails");
+    let doc = std::fs::read_to_string(&doc).expect("a summary document");
+    let doc: serde_json::Value = serde_json::from_str(&doc).expect("JSON");
+    text(&out).contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]") && doc["failed_count"] == 1
+}
+
+/// Sorted integer keys of every part directly under `dir`.
+fn integer_keys(dir: &std::path::Path, key: &str) -> Vec<i64> {
+    let mut keys: Vec<i64> = read_all_parts(dir)
+        .iter()
+        .flat_map(|b| {
+            let col = b.column_by_name(key).expect("the key column");
+            let col = arrow::compute::cast(col, &arrow::datatypes::DataType::Int64).expect("int");
+            let col = col.as_any().downcast_ref::<arrow::array::Int64Array>();
+            col.expect("Int64").values().to_vec()
+        })
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// A run whose `_SUCCESS` cannot be written delivered its window: it exits by the marker's code and records the load spec, and the next run takes no row again and marks the prefix, `skip_empty` included.
+fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
+    let (rig, key, _held): (Rig, &str, Box<dyn std::any::Any>) = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, guard) = id_v_table(engine, "oc_unmarked", ROWS);
+            let rig = engine
+                .rig(&table)
+                .mode("incremental")
+                .export_line("cursor_column: id");
+            (rig, "id", guard)
+        }
+        LiveSource::Mongo => {
+            let (url, _, guard) = mongo_db("oc_unmarked", ROWS);
+            let rig = Rig::mongo_batch("t").source_url(&url);
+            let rig = rig.mongo("page_size: 10, resume: true");
+            (rig, "_id", Box::new(guard))
+        }
+    };
+    let rig = rig.export_line("skip_empty: true");
+    let out = rig.out_dir();
+    let coded = run_without_its_marker(&rig, &out);
+    let specs =
+        rig.state_count("SELECT COUNT(*) FROM export_load_spec_run WHERE export_name = '{export}'");
+    let empty_coded = run_without_its_marker(&rig, &out);
+    let next = rig.run();
+    assert_eq!(
+        (
+            [coded, empty_coded],
+            specs,
+            next.status.code(),
+            integer_keys(&out, key),
+            out.join("_SUCCESS").is_file()
+        ),
+        ([true, true], 1, Some(0), (1..=ROWS).collect(), true),
+        "([delivery, empty run] coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
+        text(&next)
+    );
+}
+
+/// A CDC baseline or stream whose `_SUCCESS` cannot be written delivered: it exits by the marker's code, and the next run writes the marker without taking the table or the change again.
+fn a_cdc_run_without_its_success_marker_is_a_delivery(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut s = checkpoint_stream(kind, "oc_cdcmark");
+    let key = match LiveSource::of(kind) {
+        LiveSource::Sql(engine) if engine.folds_upper() => "ID",
+        LiveSource::Sql(_) => "id",
+        LiveSource::Mongo => "_id",
+    };
+    s.insert(1);
+    s.insert(3);
+    s.settle();
+    let out = s.rig.out_dir();
+    let snap = out.join("snapshot");
+    let baseline = run_without_its_marker(&s.rig, &snap);
+    s.insert(5);
+    s.settle();
+    let stream = run_without_its_marker(&s.rig, &out);
+    s.rig.run_ok();
+    let mut changes = integer_keys(&out, key);
+    changes.retain(|k| *k == 5);
+    let marked = [&snap, &out].map(|dir| dir.join("_SUCCESS").is_file());
+    assert_eq!(
+        (baseline, stream, integer_keys(&snap, key), changes, marked),
+        (true, true, vec![1, 3], vec![5], [true, true]),
+        "(baseline coded, stream coded, baseline keys, change 5, _SUCCESS of both)"
+    );
+}
+
 /// The operator-contract row `run_validate_exit` on the source `kind`.
 fn run_validate_fails_the_run_over_a_failed_validation(kind: SourceType) {
     match LiveSource::of(kind) {
@@ -6925,6 +7021,78 @@ fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
 fn run_validate_fails_the_run_over_a_failed_validation_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_success_marker_is_a_delivery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_missing_success_marker_is_a_delivery(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_success_marker_is_a_delivery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_missing_success_marker_is_a_delivery(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_success_marker_is_a_delivery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_missing_success_marker_is_a_delivery(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_success_marker_is_a_delivery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_missing_success_marker_is_a_delivery(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_success_marker_is_a_delivery_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_missing_success_marker_is_a_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_without_its_success_marker_is_a_delivery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_without_its_success_marker_is_a_delivery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_without_its_success_marker_is_a_delivery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_without_its_success_marker_is_a_delivery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_without_its_success_marker_is_a_delivery_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_run_without_its_success_marker_is_a_delivery(SourceType::Mongo)
 }
 
 #[test]
