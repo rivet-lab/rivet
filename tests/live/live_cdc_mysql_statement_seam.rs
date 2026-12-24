@@ -179,6 +179,11 @@ fn delivered_ids(rig: &Rig) -> Vec<i64> {
     ids
 }
 
+/// The statement that puts `rows` into `table`.
+fn insert(table: &str, rows: &str) -> String {
+    format!("INSERT INTO `{table}` VALUES {rows}")
+}
+
 /// The statements `steps` run after the baseline, then one run that must stop with `code` and exit 5.
 fn stops(seam: &Seam, table: &str, rows: &str, steps: &[String], code: &str) {
     stops_then(seam, table, rows, steps, code, |_| {});
@@ -197,8 +202,7 @@ fn stops_then(
     let mut rig = seam.rig(table, d.path());
     rig.run_ok();
     let mut c = seam.conn();
-    c.query_drop(format!("INSERT INTO `{table}` VALUES {rows}"))
-        .unwrap();
+    c.query_drop(insert(table, rows)).unwrap();
     for s in steps {
         c.query_drop(s).unwrap();
     }
@@ -242,8 +246,7 @@ fn delivers(seam: &Seam, table: &str, steps: &[String], ids: &[i64]) {
     let rig = seam.rig(table, d.path());
     rig.run_ok();
     let mut c = seam.conn();
-    c.query_drop(format!("INSERT INTO `{table}` VALUES (1,10),(2,20)"))
-        .unwrap();
+    c.query_drop(insert(table, "(1,10),(2,20)")).unwrap();
     for s in steps {
         c.query_drop(s).unwrap();
     }
@@ -436,8 +439,8 @@ fn a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
-fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql() {
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream() {
     declare::<MysqlCdc>();
     let away = "RENAME TABLE kinds TO kinds_o";
     for steps in [
@@ -446,7 +449,7 @@ fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql(
         vec![away, "RENAME TABLES other TO kinds"],
         vec![away, "RENAME TABLE kinds_o TO kinds"],
         vec![
-            "CREATE TABLE _other_gho LIKE kinds",
+            "RENAME TABLE other TO _other_gho",
             "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
         ],
     ] {
@@ -457,8 +460,8 @@ fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql(
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc, or RIVET_TEST_MYSQL_STMT_STAND naming a statement-truth stand"]
-fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running_mysql() {
+#[ignore = "live: requires docker compose stand"]
+fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running() {
     declare::<MysqlCdc>();
     for (copy, old) in [
         ("_kinds_gho", "_kinds_del"),
@@ -467,11 +470,10 @@ fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running_mysql() {
     ] {
         let s = Seam::new("seam_osc");
         let steps = [
-            format!("CREATE TABLE {copy} LIKE kinds"),
+            format!("RENAME TABLE swap TO {copy}"),
             format!("INSERT INTO {copy} SELECT * FROM kinds"),
             format!("RENAME TABLE kinds TO {old}, {copy} TO kinds"),
-            format!("DROP TABLE {old}"),
-            "INSERT INTO kinds VALUES (3,30)".to_string(),
+            insert("kinds", "(3,30)"),
         ];
         delivers(&s, "kinds", &steps, &[1, 2, 3]);
     }

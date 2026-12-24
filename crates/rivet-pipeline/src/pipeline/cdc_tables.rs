@@ -330,7 +330,8 @@ mod tests {
         start(&s, [Some("1"), Some("2")], &[])
             .unwrap()
             .keep(&s.1, &Ok(()));
-        assert!(read().is_err(), "the test engines open no source");
+        let e = read().err().expect("the test engines open no source");
+        assert!(format!("{e:#}").contains("reads nothing"), "{e:#}");
     }
 
     #[test]

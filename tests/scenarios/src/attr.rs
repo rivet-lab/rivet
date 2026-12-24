@@ -3990,7 +3990,7 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
-            test: "a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql",
+            test: "a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
         }),
     };
     CdcMysqlTheCutOverOfGhOstAndPtOscLeavesTheStreamRunning => {
@@ -4000,7 +4000,7 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
-            test: "the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running_mysql",
+            test: "the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
         }),
     };
     CdcMysqlTheSameStatementsOnTablesTheExportDoesNotCaptureLeaveTheStreamRunning => {
@@ -5766,7 +5766,7 @@ define_scenarios! {
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres",
+            test: "a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept",
         }),
     };
     ContractLogGoneBeforeTheFirstChangesRun => {

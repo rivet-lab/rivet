@@ -1755,6 +1755,30 @@ fn run_snapshot_legs(
     }
 }
 
+/// Refuse captured tables this run cannot go on with (another table under a name, mixed `_id` types under a baseline), else what it reads.
+fn hold_tables(
+    opts: &RunOptions<'_>,
+    (config, export, config_path): (&Config, &ExportConfig, &str),
+    state: &StateStore,
+    meta: &mut Option<Box<dyn crate::source::Source>>,
+    pending: &[ExportConfig],
+) -> Result<super::cdc_tables::CapturedNumbers> {
+    let tables = super::cdc_tables::refuse_replaced_tables(
+        opts.engines,
+        config,
+        export,
+        state,
+        config_path,
+        meta.as_deref_mut(),
+        pending,
+    )?;
+    if !pending.is_empty() {
+        let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
+        refuse_mixed_id_types(opts.engines, config, export, config_dir)?;
+    }
+    Ok(tables)
+}
+
 /// A stop before the baseline legs: releases a first run's anchor, notifies and fails the export.
 fn stop_around_baseline(
     config: &Config,
@@ -1808,11 +1832,7 @@ pub fn run_export_job_inner(
         let cdc_config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
         let grants = match super::cdc_job::resolve_grants(opts.engines, config, export) {
             Ok(g) => g,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&export.name, &e);
-                crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-                return (Err(e), summary);
-            }
+            Err(e) => return stop_around_baseline(config, export, state, None, e),
         };
         let mut meta = opts.engines.create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
@@ -1836,27 +1856,18 @@ pub fn run_export_job_inner(
         };
         if let Err(e) = super::cdc_job::refuse_lost_file_anchor(config, export, state, config_path)
         {
-            let summary = synthetic_failed_summary(&export.name, &e);
-            crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-            return (Err(e), summary);
+            return stop_around_baseline(config, export, state, None, e);
         }
-        let tables = match super::cdc_tables::refuse_replaced_tables(
-            opts.engines,
-            config,
-            export,
+        let tables = match hold_tables(
+            opts,
+            (config, export, config_path),
             state,
-            config_path,
-            meta.as_deref_mut(),
+            &mut meta,
             &pending,
         ) {
             Ok(tables) => tables,
             Err(e) => return stop_around_baseline(config, export, state, first_run, e),
         };
-        if !pending.is_empty()
-            && let Err(e) = refuse_mixed_id_types(opts.engines, config, export, cdc_config_dir)
-        {
-            return stop_around_baseline(config, export, state, first_run, e);
-        }
         let meta = if pending.is_empty() { meta } else { None };
         let outcomes = run_snapshot_legs(
             config_path,

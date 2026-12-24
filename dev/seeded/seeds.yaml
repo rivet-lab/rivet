@@ -5598,10 +5598,10 @@ seeds:
     engines:
       postgres:
         switch: cdc-replaced-table-read-on
-        cells: [a_replaced_cdc_table_is_refused_by_code_postgres, a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres]
+        cells: [a_replaced_cdc_table_is_refused_by_code_postgres, a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept]
       mysql:
         switch: mysql-cdc-table-replaced-read-on
-        cells: [a_replaced_cdc_table_is_refused_by_code_mysql, a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream_mysql]
+        cells: [a_replaced_cdc_table_is_refused_by_code_mysql, a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream]
       mssql:
         na: "the capture instance follows the old table object, so the run is refused with RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH before it reads; graded by a_replaced_cdc_table_is_refused_by_code_mssql"
       oracle:

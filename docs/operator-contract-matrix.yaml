@@ -333,7 +333,7 @@ scenarios:
   - id: cdc_copy_swapped_in_accepted
     what: "a copy with the same rows swapped in under a captured name (a schema-change tool) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5) until `rivet state accept` keeps the stream; then the changes made after the swap are delivered. PostgreSQL only: MySQL reads the cut-over of gh-ost and pt-osc on (row `cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running`), and on Oracle and MongoDB the log names the old changes by the name of today or ends the stream, so only the re-baseline is offered"
     varies: none
-    cell: { test: a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres }
+    cell: { test: a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept }
 
   - id: log_gone_before_the_first_changes_run
     what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"

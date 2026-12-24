@@ -2992,7 +2992,7 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
 }
 
 /// SQL Server's capture instance follows the renamed table, so the stream refuses the other table under the configured name, every cycle.
-fn mssql_refuses_the_table_its_capture_instance_does_not_follow() {
+fn the_table_its_capture_instance_does_not_follow_is_refused() {
     let mut s = CdcScenario::mssql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
     s.insert(1);
     s.settle();
@@ -3024,7 +3024,7 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
                 rows_gone_unlogged_are_refused_by_code(s, vanish, |_| {});
             }
             LiveSource::Sql(SqlEngine::Mssql) => {
-                return mssql_refuses_the_table_its_capture_instance_does_not_follow();
+                return the_table_its_capture_instance_does_not_follow_is_refused();
             }
             #[cfg(feature = "oracle")]
             LiveSource::Sql(SqlEngine::Oracle) => {
@@ -6157,7 +6157,7 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
 /// A copy with the same rows, swapped in under the captured name, is refused until `rivet state accept` keeps the stream; then the changes made after the swap are delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres() {
+fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept() {
     needs_stream::<()>(SourceType::Postgres);
     let mut s = CdcScenario::pg("oc_copy", "id BIGINT PRIMARY KEY, v BIGINT");
     s.insert(7);
@@ -6178,6 +6178,8 @@ fn a_copy_swapped_in_for_a_cdc_table_is_read_on_after_state_accept_postgres() {
             }),
         ],
     );
+    let rows = parquet_rows(&s.rig.out_dir());
+    assert_eq!(rows, 2, "row 7 is not delivered again, row 8 is");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
