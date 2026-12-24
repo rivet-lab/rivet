@@ -526,50 +526,50 @@ impl PgChangeStream {
             .collect()
     }
 
-    /// The `(schema, table)` routing elects for the configured name `cfg`, or `None` when no relation answers to it.
-    fn elected_relation(
+    /// The `(schema, table)` the router reads a configured name as; `None` when the catalog holds no match.
+    pub(crate) fn elect_relation(
         client: &mut Client,
         cfg: &str,
         say_note: bool,
     ) -> Result<Option<(String, String)>> {
         let matches: Vec<crate::source::cdc::identity::CatalogMatch> = client
-                .query(
-                    "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
-                            (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
-                              AS capturable \
-                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE c.relkind IN ('r','p','m','v','f') \
-                       AND n.nspname NOT IN ('pg_catalog','information_schema') \
-                       AND n.nspname NOT LIKE 'pg_temp%' \
-                       AND n.nspname NOT LIKE 'pg_toast%' \
-                       AND (c.oid = to_regclass($1) \
-                            OR (position('.' in $1) = 0 AND c.relname = $1) \
-                            OR (position('.' in $1) > 0 \
-                                AND n.nspname = split_part($1, '.', 1) \
-                                AND c.relname = substr($1, position('.' in $1) + 1)))",
-                    &[&cfg],
-                )
-                .map_err(|e| {
-                    if is_unresolvable_name_error(e.code()) {
-                        crate::error::coded(
-                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
-                            format!(
-                                "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
-                            ),
-                        )
-                    } else {
-                        anyhow::Error::new(e)
-                            .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
-                    }
-                })?
-                .iter()
-                .map(|r| crate::source::cdc::identity::CatalogMatch {
-                    schema: r.get(0),
-                    table: r.get(1),
-                    kind: r.get::<_, String>(2),
-                    capturable: r.get::<_, bool>(3),
-                })
-                .collect();
+            .query(
+                "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.relkind::pg_catalog.text, \
+                        (c.relkind IN ('r','m') AND c.relpersistence = 'p') \
+                          AS capturable \
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r','p','m','v','f') \
+                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
+                   AND n.nspname NOT LIKE 'pg_temp%' \
+                   AND n.nspname NOT LIKE 'pg_toast%' \
+                   AND (c.oid = to_regclass($1) \
+                        OR (position('.' in $1) = 0 AND c.relname = $1) \
+                        OR (position('.' in $1) > 0 \
+                            AND n.nspname = split_part($1, '.', 1) \
+                            AND c.relname = substr($1, position('.' in $1) + 1)))",
+                &[&cfg],
+            )
+            .map_err(|e| {
+                if is_unresolvable_name_error(e.code()) {
+                    crate::error::coded(
+                        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                        format!(
+                            "pg cdc: `{cfg}` names a relation in another database, or a relation whose name holds a dot ({e}). `table:` takes `table` or `schema.table` of the connected database, and a dotted `table:` is always read as `schema.table`; a relation whose name holds a dot cannot be captured by name: rename it."
+                        ),
+                    )
+                } else {
+                    anyhow::Error::new(e)
+                        .context(format!("pg cdc: listing catalog matches for `{cfg}`"))
+                }
+            })?
+            .iter()
+            .map(|r| crate::source::cdc::identity::CatalogMatch {
+                schema: r.get(0),
+                table: r.get(1),
+                kind: r.get::<_, String>(2),
+                capturable: r.get::<_, bool>(3),
+            })
+            .collect();
         let matches: Vec<_> = match search_path_schema(client, cfg)? {
             Some(sch) => matches.into_iter().filter(|m| m.schema == sch).collect(),
             None => matches,
@@ -593,7 +593,7 @@ impl PgChangeStream {
     ) -> Result<()> {
         use anyhow::Context as _;
         for cfg in configured {
-            let resolved = Self::elected_relation(client, cfg, say_note)?;
+            let resolved = Self::elect_relation(client, cfg, say_note)?;
             let (rs, rt): (Option<&str>, Option<&str>) = match &resolved {
                 Some((sch, tbl)) => (Some(sch.as_str()), Some(tbl.as_str())),
                 None => (None, None),
@@ -1591,7 +1591,7 @@ pub(crate) fn relation_from_rows(rows: &[Vec<Option<String>>]) -> Option<(String
 
 /// The `oid` of the relation routing elects for `cfg`; a TRUNCATE or a rewrite of the table keeps it.
 pub(crate) fn table_number(client: &mut Client, cfg: &str) -> Result<Option<String>> {
-    let Some((schema, table)) = PgChangeStream::elected_relation(client, cfg, false)? else {
+    let Some((schema, table)) = PgChangeStream::elect_relation(client, cfg, false)? else {
         return Ok(None);
     };
     let row = client.query_one(
