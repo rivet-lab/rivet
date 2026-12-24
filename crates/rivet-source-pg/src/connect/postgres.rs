@@ -101,6 +101,14 @@ pub(crate) fn read_pinned_text<T>(
     read_under(client, EXACT_FLOAT_TEXT, read)
 }
 
+/// [`read_pinned`] with only `pg_catalog` on the search path, so the server spells every other type name with its schema.
+pub(crate) fn read_pinned_qualified<T>(
+    client: &mut Client,
+    read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
+) -> std::result::Result<T, postgres::Error> {
+    read_under(client, "; SET LOCAL search_path = pg_catalog", read)
+}
+
 /// Run `read` between `BEGIN` with the formats and `more`, and `COMMIT`; a failed read rolls back.
 fn read_under<T>(
     client: &mut Client,

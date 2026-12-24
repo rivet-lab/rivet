@@ -11,6 +11,16 @@ axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: a_stream_value_is_the_batch_value
+    what: "a value under a declared type is one value on the change stream and on the batch export of the same table, for each type whose stream and batch readers differ, under `text` and under no override (MongoDB: the document); an integer a `float8` override cannot hold exactly (9007199254740993) is refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) by the stream and never rounded by the batch export; a `columns:` key that names a column in another case is refused RIVET_CONFIG_COLUMN_OVERRIDE_CASE (exit 1) by both. MongoDB takes no override of a field, so only the documents are compared there"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    needs: [mode_cdc]
+    postgres: { test: a_stream_value_is_the_batch_value_postgres }
+    mysql: { test: a_stream_value_is_the_batch_value_mysql }
+    mssql: { test: a_stream_value_is_the_batch_value_mssql }
+    oracle: { test: a_stream_value_is_the_batch_value_oracle }
+    mongo: { test: a_stream_value_is_the_batch_value_mongo }
+
   - id: cdc_initial_snapshot_then_stream
     what: "`initial: snapshot`: the first run's snapshot holds the pre-existing rows. PostgreSQL, MySQL, SQL Server and Oracle also assert that the next run delivers the later insert alone; the MongoDB body asserts the snapshot only (500 documents)."
     needs: [mode_cdc]

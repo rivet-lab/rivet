@@ -50,6 +50,8 @@ pub(crate) struct MongoChangeStream {
     clock: OrdinalClock,
     /// The collections whose events the server filters to a view's fields (`columns_from: grants`).
     projected: Vec<String>,
+    /// The token a bounded drain ended on: every change up to it was handed out.
+    drained: Option<Position>,
 }
 
 /// Counts events sharing one clusterTime from 0; a resume restores it from the checkpoint's `ct` and `ord`.
@@ -524,6 +526,7 @@ impl MongoChangeStream {
             id_types,
             clock,
             projected: super::column_grants::projected_collections(grants),
+            drained: None,
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -894,6 +897,7 @@ impl ChangeStream for MongoChangeStream {
         let id_types = &mut self.id_types;
         let clock = &mut self.clock;
         let projected = &self.projected;
+        let drained = &mut self.drained;
         let mut bound_wait: Option<std::time::Instant> = None;
         loop {
             let cse = if until_current {
@@ -921,6 +925,9 @@ impl ChangeStream for MongoChangeStream {
                                     BOUND_WAIT_CEILING.as_secs()
                                 );
                             }
+                            *drained = stream
+                                .resume_token()
+                                .and_then(|t| encode_resume_token(&t, (clock.ct, clock.ord)).ok());
                             return None;
                         }
                         continue;
@@ -1028,7 +1035,9 @@ impl ChangeStream for MongoChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<Position> {
-        None
+        self.drained
+            .clone()
+            .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true))
     }
 }
 
@@ -1827,7 +1836,7 @@ mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
     use crate::source::mongo::fake_server::FakeMongo;
 
-    /// A Mongo stream reads whole rows and answers no retention warning, resolved identity, readable columns or drained frontier.
+    /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
     #[test]
     fn a_mongo_stream_answers_whole_rows_and_no_retention_identity_or_frontier() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
@@ -1847,5 +1856,8 @@ mod stream_answer_tests {
         assert_eq!(stream.resolved_identity("t"), None);
         assert_eq!(stream.readable_columns("t"), None);
         assert_eq!(stream.drained_frontier(), None);
+        let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
+        stream.drained = Some(end.clone());
+        assert_eq!(stream.drained_frontier(), Some(end));
     }
 }
