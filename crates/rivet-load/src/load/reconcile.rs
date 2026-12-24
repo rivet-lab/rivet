@@ -619,6 +619,7 @@ mod tests {
                     cursor_low: None,
                     cursor_high: None,
                     source_row_count: Some(n),
+                    from_first_key: None,
                 }),
             },
             destination: ManifestDestination {

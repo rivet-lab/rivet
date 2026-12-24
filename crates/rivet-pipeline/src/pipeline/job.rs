@@ -863,6 +863,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         cursor_column: None,
         cursor_low: None,
         cursor_high: None,
+        from_first_key: None,
         open_mappings: None,
         pending_baselines: Default::default(),
         open_primary_key: None,

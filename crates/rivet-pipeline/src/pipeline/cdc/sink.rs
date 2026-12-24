@@ -1126,6 +1126,7 @@ fn build_manifest(
                 cursor_low: None,
                 cursor_high: None,
                 source_row_count: None,
+                from_first_key: None,
             }),
             engine: engine.label().to_string(),
             schema: None,
