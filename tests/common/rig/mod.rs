@@ -1116,6 +1116,7 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
+        scn.settle();
         scn
     }
 
