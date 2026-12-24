@@ -1722,6 +1722,42 @@ seeds:
       oracle:
         cells: [oracle_cdc_first_snapshot_that_failed_validate_is_taken_again]
 
+  - name: failed-reconcile-recorded-as-success
+    class: "`run --reconcile` fails and the run is still recorded a success: `_SUCCESS` is written, and `rivet load` takes the run and refuses every later load over it"
+    history: "see #1346 - a row deleted between the read and the count: exit 3 beside a success manifest, `_SUCCESS` and a success row; `rivet load` then refused RIVET_LOAD_SOURCE_FILE_MISMATCH"
+    scope: source
+    switch: failed-reconcile-recorded-as-success
+    engines:
+      lib:
+        cells: ["lib:a_run_that_does_not_pass_reconcile_is_recorded_failed"]
+      postgres:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres]
+      mysql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql]
+      mssql:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql]
+      mongo:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo]
+      oracle:
+        cells: [a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle]
+
+  - name: cdc-baseline-graded-by-a-later-count
+    class: "`run --reconcile` compares a CDC baseline with a count taken after it was read, so a table that is being written fails its first run and the next run is refused"
+    history: "see #1346 - a row deleted during the first snapshot: exit 3, the anchor released beside `_SUCCESS`, then exit 5 on every run (RIVET_SOURCE_CDC_LOG_GAP or RIVET_SOURCE_CDC_CHECKPOINT_INVALID) on five engines"
+    scope: source
+    switch: cdc-baseline-graded-by-a-later-count
+    engines:
+      postgres:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_postgres]
+      mysql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mysql]
+      mssql:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mssql]
+      mongo:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_mongo]
+      oracle:
+        cells: [a_cdc_baseline_under_reconcile_is_not_counted_oracle]
+
   - name: failed-baseline-stream-runs-anyway
     class: "a CDC run whose baseline leg failed still runs the stream: changes are flushed and the checkpoint moves under a run that reports failure"
     history: "see #1337 - found in review of the fix: the harness dropped everything a run left once one baseline leg had recorded success, so a stream running after a failed baseline graded as refused"
@@ -2786,6 +2822,25 @@ seeds:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
       oracle:
         na: "the peek window over a consuming slot and the drain barrier are PostgreSQL's (pg_logical_slot_peek_changes, pg_logical_emit_message)"
+
+  - name: re-read-message-lowers-the-release-target
+    class: a PostgreSQL re-peek reads a logical message again and moves the release target back to it, so the slot and the checkpoint stop short of a transaction the run already read
+    history: "hosted gate 2026-12-24 (run 51552295968) red twice on `an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres`: a change, the barrier message of another run, then a transaction with no row; on main and on v0.34.0. No row lost or repeated, WAL retained until the next run"
+    scope: source
+    engines:
+      postgres:
+        switch: re-read-message-lowers-the-release-target
+        cells:
+          - an_update_of_hidden_columns_only_advances_the_slot_in_cdc_postgres
+          - "lib:a_message_read_again_never_lowers_the_release_target"
+      mysql:
+        na: "one forward read of the binlog, never read twice in a run; the position saved is the last commit the sink flushed, so nothing can move it back"
+      mssql:
+        na: "the drained position is the open-time bound, taken only when it is past the cursor (drained_frontier); a run reads forward once"
+      mongo:
+        na: "one forward read of the change stream; the token saved is that of the last event the sink flushed"
+      oracle:
+        na: "the drained position is the frontier pinned at the open, taken only when it is past the cursor (frontier_is_due); nothing read later replaces it"
 
   - name: bounded-standby-refused-after-the-baseline
     class: the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline
@@ -6209,6 +6264,23 @@ seeds:
         cells: [chunk_size_past_i64_is_refused_oracle, cdc_rollover_zero_is_refused_on_the_flag_oracle, null_ratio_max_outside_the_unit_interval_is_refused_oracle, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
+
+  - name: config-size-ceiling-unchecked
+    class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"
+    history: "2026-12-24 - found by counting the unchecked arithmetic: eight settings overflowed, a panic in debug and a silent wrong number in release; fixed by Knob::megabytes, Knob::seconds and Knob::workers"
+    scope: source
+    switch: config-size-ceiling-unchecked
+    engines:
+      postgres:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mysql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mssql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      oracle:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mongo:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
 
   - name: key-span-read-in-i64
     class: "the span of a key range and the window over it are computed in 64-bit signed arithmetic, so a `chunk_count` (or a `chunk_size` near i64::MAX) over a key range as wide as bigint overflows: a panic in debug, a refusal that blames a knob already set in release"

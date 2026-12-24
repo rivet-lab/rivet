@@ -35,6 +35,7 @@ const ENGINE_INTERFACE_HOMES: &[&str] = &[
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
 
+const REMEDY_PARTIAL: &str = "inside a home or an engine's own code a question on the engine is one `match` that names every variant: no `==`, `matches!` or catch-all arm";
 const REMEDY_ENGINE: &str = "a decision on the engine belongs behind the engine interface (a trait step, the dialect module or a capability answer), not in shared code";
 
 const REMEDY_EVASION: &str = "an engine enum is named by its own name so the ledger can read it: no alias, rename, re-export, const or qualified path of it";
@@ -1262,7 +1263,7 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
     drift
 }
 
-/// Shared product code branches on no engine, and the reader still finds the branches of the homes.
+/// Shared product code branches on no engine, the homes answer by whole matches, and the reader still finds their branches.
 #[test]
 fn shared_code_branches_on_no_engine() {
     let sources = product_sources();
@@ -1272,14 +1273,29 @@ fn shared_code_branches_on_no_engine() {
         !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
     assert!(!shared.is_empty(), "no shared product file was read");
-    let in_homes: usize = parse_where(&sources, |f| ENGINE_INTERFACE_HOMES.contains(&f))
+    let homes: Vec<(String, String)> = ENGINE_INTERFACE_HOMES
         .iter()
-        .map(|(f, ast)| read_engine_sites(f, ast, &enums).len())
-        .sum();
+        .map(|h| {
+            let text = crate::source_tree::text(&super::nonvacuity::repo_root().join(h));
+            (h.to_string(), text.expect("read a home").to_string())
+        })
+        .collect();
+    let in_homes: Vec<Vec<String>> = parse_all(&homes)
+        .iter()
+        .map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .collect();
     assert!(
-        in_homes > 0,
-        "the reader finds no branch even in the homes, so it is blind and zero would read as green"
+        in_homes.iter().all(|sites| !sites.is_empty()),
+        "the reader finds no branch in one of the homes, so it is blind there and zero would read as green: {in_homes:?}"
     );
+    let in_engines = parse_where(&sources, |f| dirs.iter().any(|d| f.starts_with(d)));
+    let partial: Vec<String> = in_engines
+        .iter()
+        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .chain(in_homes.into_iter().flatten())
+        .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
+        .collect();
+    assert_eq!(partial, Vec::<String>::new(), "{REMEDY_PARTIAL}");
     assert_eq!(
         engine_branch_sites(&shared, &enums),
         Vec::<String>::new(),

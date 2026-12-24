@@ -1,6 +1,6 @@
 # ADR-0042: Engine Interface and Matrices Derived from Code
 
-- **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
+- **Status:** Implemented (2026-12-23): the four conditions of *Done when* hold on main. Step 6 (Mongo parallel export) is outside the closing condition and stays a separate task.
 - Amended 2026-12-10 (owner)
 - Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
 - Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
@@ -472,6 +472,8 @@ ADR-0042 is closed when all of these hold on main:
 2. A decision on an engine is taken only in these places: `crates/rivet-core/src/engine.rs` (the engine identity), `crates/rivet-core/src/sql/dialect.rs` (SQL spelling), `crates/rivet-config/src/config/capability.rs` (capability answers, the URL form), `src/engines.rs` (the engine choice) and `tests/common/readiness.rs` (stand readiness), or in the engine's own directory or crate. `ENGINE_INTERFACE_HOMES` lists exactly these files; it gains no other.
 3. Inside each of those places a question is one exhaustive `match` that names every variant: no `matches!`, `==` or catch-all.
 4. `SourceEngine`, `CdcEngineOpts` and `NanosSource` are deleted. `SourceType` and `SqlEngine`, derived from it, are the only engine enums.
+
+Held on main since 2026-12-23: items 1 to 3 by `shared_code_branches_on_no_engine` in `tests/offline/engine_interface_ratchets.rs` (zero engine branches outside the homes and the engines' own code, no `==`, `matches!` or catch-all on an engine enum inside them, and the reader proven to see the homes' branches); item 4 by `the_engine_enums_are_the_listed_ones_and_their_names_are_unique`.
 
 The owner's choices for the remaining rows:
 

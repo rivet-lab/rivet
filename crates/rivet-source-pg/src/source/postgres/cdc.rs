@@ -924,7 +924,7 @@ impl PgChangeStream {
                 self.frontier_text = seeded!(
                     "message-only-window-ends-the-drain",
                     self.frontier_text.take(),
-                    Some(lsn)
+                    Some(later_lsn(self.frontier_text.take(), lsn))
                 );
             } else if data.starts_with("BEGIN") {
                 tx.clear();
@@ -1407,6 +1407,22 @@ pub(crate) fn is_barrier_line(line: &str, nonce: &str) -> bool {
         return false;
     };
     head.contains(&format!("prefix: {BARRIER_PREFIX},")) && content.trim_end() == nonce
+}
+
+/// The later of the release target held and a message's position: a re-peek reads a message again, and the target must stay past the commits read after it.
+fn later_lsn(held: Option<String>, message: String) -> String {
+    match held {
+        Some(held)
+            if seeded!(
+                "re-read-message-lowers-the-release-target",
+                false,
+                parse_lsn(&held) > parse_lsn(&message)
+            ) =>
+        {
+            held
+        }
+        _ => message,
+    }
 }
 
 /// Whether a WAL position lies past a bounded drain's open-time ceiling; an unbounded drain has none.
@@ -3841,6 +3857,20 @@ mod tests {
         assert_eq!(tx_disposition(11, 11, Some(10)), PastBound);
         assert_eq!(tx_disposition(0, 0, Some(10)), AlreadyYielded);
         assert_eq!(tx_disposition(0, 0, None), AlreadyYielded);
+    }
+
+    #[test]
+    fn a_message_read_again_never_lowers_the_release_target() {
+        let later = |held: Option<&str>, m: &str| later_lsn(held.map(str::to_string), m.into());
+        assert_eq!(later(None, "0/10"), "0/10");
+        assert_eq!(later(Some("0/20"), "0/10"), "0/20");
+        assert_eq!(later(Some("0/10"), "0/20"), "0/20");
+        assert_eq!(
+            later(Some("1/0"), "0/FFFFFFFF"),
+            "1/0",
+            "ordered as positions, not as text"
+        );
+        assert_eq!(later(Some("0/9"), "0/10"), "0/10");
     }
 
     #[test]
