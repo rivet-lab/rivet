@@ -18,9 +18,9 @@ pub mod load {
     };
     pub mod cdc {
         pub use crate::load::cdc::{
-            CompactOrder, DELETE_FLAG_COLUMN, SourceEngine, absent_as_deleted_sql, dedup_view_sql,
-            flag_spec, inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality,
-            merge_inputs, meta_column_specs, meta_spec, replace_compact_sql, winners_sql,
+            CompactOrder, DELETE_FLAG_COLUMN, absent_as_deleted_sql, dedup_view_sql, flag_spec,
+            inc_dedup_view_sql, is_meta_column, is_reserved_column, key_equality, merge_inputs,
+            meta_column_specs, meta_spec, replace_compact_sql, winners_sql,
         };
     }
     pub mod compact {
@@ -79,8 +79,7 @@ pub mod load {
             lookalike_spelling_changes, moving_partition_warning, plan_loads,
             refuse_renamed_shape_column, reject_duplicate_target_tables, resolve_keys,
             resolve_load_prefix, resolve_partition, resolved_deleted_flag, resolved_layout,
-            resolved_partition, retype_plan, source_rename_action, table_load_prefix, units_of,
-            warehouse_table_name,
+            resolved_partition, retype_plan, table_load_prefix, units_of, warehouse_table_name,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::load::plan::{build_plans, test_plan};

@@ -36,21 +36,15 @@ pub(super) fn oracle_type_to_rivet(
     native: &str,
     overrides: &ColumnOverrides,
 ) -> crate::error::Result<RivetType> {
-    crate::types::resolve_column(
-        crate::config::SourceType::Oracle,
-        overrides,
-        meta.name(),
-        native,
-        || {
-            autodetect(
-                OraKind::of(meta),
-                native,
-                meta.precision(),
-                meta.scale(),
-                &native_label(meta),
-            )
-        },
-    )
+    crate::types::resolve_column(&super::OracleEngine, overrides, meta.name(), native, || {
+        autodetect(
+            OraKind::of(meta),
+            native,
+            meta.precision(),
+            meta.scale(),
+            &native_label(meta),
+        )
+    })
 }
 
 /// The common kind a re-projected column of `kind`, declared as `native`, is read as, or `None` for a type this engine alone carries.
@@ -389,11 +383,7 @@ pub(super) fn timestamp_micros(t: &OracleTimestamp) -> Result<i64> {
 
 /// Nanoseconds since the Unix epoch, or the coded refusal naming `name` outside Arrow's 1677..2262 range.
 fn timestamp_nanos(t: &OracleTimestamp, name: &str) -> Result<i64> {
-    crate::types::timestamp_nanos_or_refuse(
-        timestamp_datetime(t)?,
-        crate::types::NanosSource::Oracle,
-        name,
-    )
+    crate::types::timestamp_nanos_or_refuse(timestamp_datetime(t)?, "oracle", "", name)
 }
 
 /// Appends a RAW value that fills exactly `width` bytes, or refuses it by value code naming `name`.
@@ -1316,7 +1306,10 @@ mod tests {
         let far = OracleTimestamp::new_date(9999, 12, 31);
         let err = timestamp_nanos(&far, "T").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
-        assert!(format!("{err:#}").contains("column `T` holds "), "{err:#}");
+        assert_eq!(
+            format!("{err:#}"),
+            "oracle: column `T` holds 9999-12-31 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `T: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
+        );
     }
 
     #[test]

@@ -699,6 +699,12 @@ impl Rig {
         self
     }
 
+    /// Drop every export added beside the first, as an operator who deletes them from the config.
+    pub fn without_other_exports(mut self) -> Self {
+        self.extra_exports.clear();
+        self
+    }
+
     /// A second CDC export over its OWN table, with its own `cdc:` block and its
     /// own checkpoint file.
     ///

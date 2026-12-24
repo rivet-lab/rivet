@@ -1,6 +1,7 @@
 //! The BigQuery `TargetLoader`: a free `LOAD DATA` with the native types declared inline, over the REST API, each job labelled for cost.
 
 use super::bq_rest::BigQueryApi;
+use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::types::target::{BqType, TargetColumnSpec, TargetType};
@@ -997,10 +998,10 @@ impl crate::load::target::Warehouse for BigQuery {
         format!("`{col}`")
     }
 
-    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String> {
+    fn position_order(&self, engine: crate::config::SourceType) -> Vec<String> {
         engine
-            .order_row()
-            .sql(crate::source::cdc::order::Dialect::BigQuery)
+            .change_order()
+            .sql(rivet_core::facade::change_order::Dialect::BigQuery)
     }
 
     fn sorts_null_first_descending(&self) -> bool {

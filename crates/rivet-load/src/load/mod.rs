@@ -1045,7 +1045,7 @@ pub fn adoptable(
 #[allow(private_interfaces)]
 pub fn run_load_cdc(
     a: Append<'_>,
-    engine: cdc::SourceEngine,
+    engine: crate::config::SourceType,
     rebuild_changelog: bool,
 ) -> Result<CdcLoadReport> {
     let pk = a.pk;

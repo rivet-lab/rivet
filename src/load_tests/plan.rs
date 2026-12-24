@@ -1631,6 +1631,38 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         );
     }
 
+    /// A SQL Server rename in a plan's warning carries the recovery of a re-enabled capture.
+    #[test]
+    fn a_planned_sql_server_rename_names_the_checkpoint_recovery() {
+        let cfg = crate::config::Config::from_yaml(
+            "source: { type: mssql, url: \"sqlserver://localhost/test\" }\n\
+             exports:\n\
+             \x20 - name: purchases\n\
+             \x20   table: dbo.purchases\n\
+             \x20   mode: full\n\
+             \x20   format: parquet\n\
+             \x20   destination: { type: gcs, bucket: b, prefix: pa/ }\n\
+             load: { target: bigquery, project: p, dataset: d }\n",
+        )
+        .unwrap();
+        let reports = vec![report(
+            "purchases",
+            vec![col("\u{441}omment", TargetStatus::Ok)],
+        )];
+        let plan = build_plans(&cfg, cfg.load.as_ref().unwrap(), reports)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            plan.rename_warnings.iter().any(|w| {
+                w.contains("EXEC sp_rename N'dbo.purchases.\u{441}omment', N'comment'")
+                    && w.contains(crate::source::cdc::checkpoint_identity::RECOVER)
+            }),
+            "{:?}",
+            plan.rename_warnings
+        );
+    }
+
     #[test]
     fn an_append_load_reserves_the_staging_and_merging_tables_it_creates() {
         for name in ["orders__changes__staging", "orders__changes__merging"] {
@@ -1680,7 +1712,15 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     #[test]
     fn the_warning_names_the_rename_to_run_on_each_source() {
         use crate::config::SourceType;
-        let act = |src, table| source_rename_action(src, table, "\u{441}omment", "comment");
+        use crate::config::capability::EngineCapabilities as _;
+        let act = |src: SourceType, table| {
+            src.rename_column_remedy(
+                table,
+                "\u{441}omment",
+                "comment",
+                crate::source::cdc::checkpoint_identity::RECOVER,
+            )
+        };
         assert_eq!(
             act(SourceType::Mysql, Some("shop.purchases")),
             "ALTER TABLE `shop`.`purchases` RENAME COLUMN `\u{441}omment` TO `comment`; (MySQL \

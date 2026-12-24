@@ -4,6 +4,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 use std::path::Path;
 
+use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
 use crate::source::Source;
@@ -85,23 +86,22 @@ pub(crate) fn admit_incremental_cursor(
 /// Refuses a cursor `column` the export declares `text` over a date, time or timestamp the server renders: its text order is not its time order.
 fn refuse_text_declared_temporal(
     src: &mut dyn Source,
-    config: &Config,
+    types: &dyn crate::types::EngineTypes,
     export: &ExportConfig,
     query: &str,
     column: &str,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
-    use crate::config::SourceType;
-    use crate::types::override_table::server_text_declared;
+    use crate::types::override_table::first_declared_text;
     let Some(target) = overrides.get(column) else {
         return Ok(());
     };
     if seeded!("text-declared-temporal-cursor", true, false) {
         return Ok(());
     }
-    if config.source.source_type != SourceType::Postgres {
+    let Some(unordered) = types.unordered_text_cursor() else {
         return Ok(());
-    }
+    };
     let only = crate::types::ColumnOverrides::from([(column.to_string(), target.clone())]);
     let Ok(detected) = src
         .catalog()
@@ -109,7 +109,7 @@ fn refuse_text_declared_temporal(
     else {
         return Ok(());
     };
-    let Some(declared) = server_text_declared(SourceType::Postgres, &detected, &only) else {
+    let Some(declared) = first_declared_text(&detected, &only, |m| unordered(&m.rivet_type)) else {
         return Ok(());
     };
     crate::rivet_bail!(
@@ -132,7 +132,12 @@ pub(crate) fn admission(
     query: &str,
     column: &str,
 ) -> Result<Admission> {
-    if config.source.source_type == SourceType::Mongo {
+    if config
+        .source
+        .source_type
+        .refusal(Capability::Mode(ExportMode::Incremental))
+        .is_some()
+    {
         return Ok(Admission::Admitted);
     }
     let mut owned: Box<dyn Source>;
@@ -157,7 +162,8 @@ pub(crate) fn admission(
     let Some(mapping) = mappings.iter().find(|m| m.column_name == column) else {
         return Ok(Admission::Admitted);
     };
-    refuse_text_declared_temporal(src, config, export, query, column, &overrides)?;
+    let types = engines(config.source.source_type).types();
+    refuse_text_declared_temporal(src, types, export, query, column, &overrides)?;
     let nullable = match src.catalog().column_nullable(query, column) {
         Ok(n) => n,
         Err(e) => return Ok(unverified(export, column, &e)),
@@ -539,71 +545,5 @@ mod tests {
             Path::new("/nonexistent-dir"),
         );
         assert!(matches!(got[0].verdict, Ok(Admission::Unverified(_))));
-    }
-
-    fn text_declared(config: &Config, detected: RivetType, declared: RivetType) -> Result<()> {
-        let mut probe = describing(detected, Some(false));
-        let overrides = crate::types::ColumnOverrides::from([("k".to_string(), declared)]);
-        refuse_text_declared_temporal(
-            &mut probe,
-            config,
-            &config.exports[0],
-            "SELECT k FROM t",
-            "k",
-            &overrides,
-        )
-    }
-
-    /// A cursor column declared text over a PostgreSQL date is refused by code with the export, the column, the native type and the remedy.
-    #[test]
-    fn a_cursor_declared_text_over_a_postgres_date_is_refused_with_the_remedy() {
-        let err = text_declared(&config_of("postgres"), RivetType::Date, RivetType::String)
-            .expect_err("a server-rendered date declared text");
-        assert_eq!(
-            crate::error::code_of(&err).map(|c| c.id),
-            Some(crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED.id)
-        );
-        let text = format!("{err:#}");
-        assert!(
-            text.contains(
-                "export 'orders': cursor_column 'k' is declared text over a `native` column"
-            ),
-            "{text}"
-        );
-        assert!(text.contains("Remove `k` from `columns:`"), "{text}");
-    }
-
-    /// The inputs next to the refused declaration are admitted: another engine, a column that is not server-rendered text, a declaration that is not text and a column nothing declares.
-    #[test]
-    fn the_inputs_next_to_a_refused_cursor_declaration_are_admitted() {
-        let pg = config_of("postgres");
-        let mut mysql = config_of("postgres");
-        mysql.source.source_type = SourceType::Mysql;
-        assert!(
-            text_declared(&mysql, RivetType::Date, RivetType::String).is_ok(),
-            "a source that is not PostgreSQL"
-        );
-        assert!(
-            text_declared(&pg, RivetType::Int64, RivetType::String).is_ok(),
-            "an integer cursor"
-        );
-        assert!(
-            text_declared(&pg, RivetType::Date, RivetType::Int64).is_ok(),
-            "a declaration that is not text"
-        );
-        let mut probe = describing(RivetType::Date, Some(false));
-        let overrides = crate::types::ColumnOverrides::from([("k".to_string(), RivetType::String)]);
-        assert!(
-            refuse_text_declared_temporal(
-                &mut probe,
-                &pg,
-                &pg.exports[0],
-                "SELECT k FROM t",
-                "other",
-                &overrides,
-            )
-            .is_ok(),
-            "a column nothing declares"
-        );
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::error::Result;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer, replay};
+use crate::source::postgres::cdc::TX_TERMS;
 
 /// An LSN as PostgreSQL prints it (`X/X`, hex halves).
 fn lsn_text(lsn: u64) -> String {
@@ -517,7 +518,7 @@ impl Assembler {
     pub(crate) fn new(spill_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             relations: std::collections::HashMap::new(),
-            tx: TxBuffer::new(crate::config::SourceType::Postgres, spill_dir),
+            tx: TxBuffer::new(&TX_TERMS, spill_dir),
             poisoned: None,
             at: String::new(),
         }
@@ -1324,7 +1325,7 @@ mod tests {
         caps: (usize, usize),
     ) -> Assembler {
         Assembler {
-            tx: TxBuffer::with_caps(crate::config::SourceType::Postgres, spill_dir, caps),
+            tx: TxBuffer::with_caps(&TX_TERMS, spill_dir, caps),
             ..Assembler::new(None)
         }
     }

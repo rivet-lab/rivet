@@ -1,5 +1,6 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
 #[cfg(test)]
@@ -1609,9 +1610,9 @@ fn rebaseline_refusal_text(quoted_changes: &str) -> String {
 
 /// The source engine a CDC plan loads under, or the coded invariant error when none was resolved.
 fn cdc_engine(
-    engine: Option<load::cdc::SourceEngine>,
+    engine: Option<crate::config::SourceType>,
     plan: &load::plan::LoadPlan,
-) -> Result<load::cdc::SourceEngine> {
+) -> Result<crate::config::SourceType> {
     engine.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::INTERNAL_LOAD_INVARIANT,
@@ -1638,7 +1639,7 @@ struct TableRun<'a> {
 fn load_one_cdc(
     run: TableRun<'_>,
     pk: &[String],
-    engine: load::cdc::SourceEngine,
+    engine: crate::config::SourceType,
     ledger_errored: bool,
 ) -> Result<Option<load::CdcLoadReport>> {
     let TableRun {
@@ -1667,10 +1668,10 @@ fn load_one_cdc(
         job,
         |inputs| {
             eprintln!(
-                "  cdc load {} → {} | engine={:?} pk={} manifests={} parquet_files={} expected_delta={}",
+                "  cdc load {} → {} | engine={} pk={} manifests={} parquet_files={} expected_delta={}",
                 plan.table,
                 plan.load.target.name(),
-                engine,
+                engine.change_order().name,
                 pk.join(","),
                 inputs.integrity.manifests,
                 inputs.uris.len(),

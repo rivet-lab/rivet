@@ -67,7 +67,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
-        162,
+        161,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
@@ -75,7 +75,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::run_to_files#1",
-        210,
+        184,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
@@ -132,7 +132,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         154,
     ),
     // 2026-11-17: 257 -> 238, the run-plan and named-check emitters left doctor (see #1041).
-    ("src/preflight/doctor.rs::doctor#1", 238),
+    ("src/preflight/doctor.rs::doctor#1", 235),
     ("src/preflight/mod.rs::check#1", 186),
     (
         "crates/rivet-source-mssql/src/mssql/arrow_convert.rs::build_array#1",

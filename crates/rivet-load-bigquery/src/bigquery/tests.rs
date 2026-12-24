@@ -1282,7 +1282,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             cleanup: None,
             ownership: crate::load::Ownership::Own,
         },
-        crate::load::cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .expect("first CDC append + view build should succeed");
@@ -1297,7 +1297,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
             cleanup: None,
             ownership: crate::load::Ownership::Own,
         },
-        crate::load::cdc::SourceEngine::MySql,
+        crate::config::SourceType::Mysql,
         false,
     )
     .expect("second CDC append (at-least-once) should succeed");

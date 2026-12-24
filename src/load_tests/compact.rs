@@ -45,17 +45,17 @@ mod tests {
 
     #[test]
     fn a_cdc_plan_ranks_by_its_engine_and_any_other_by_its_cursor() {
-        use crate::load::cdc::{CompactOrder, SourceEngine};
+        use crate::load::cdc::CompactOrder;
         use crate::load::plan::LoadMode;
         use crate::load_tests::test_plan;
         let cdc = test_plan(LoadMode::Cdc, "gs://b/");
         assert_eq!(
-            compact_order_of(&cdc, Some(SourceEngine::Postgres)).unwrap(),
-            CompactOrder::Cdc(SourceEngine::Postgres)
+            compact_order_of(&cdc, Some(crate::config::SourceType::Postgres)).unwrap(),
+            CompactOrder::Cdc(crate::config::SourceType::Postgres)
         );
         assert!(compact_order_of(&cdc, None).is_err());
         let mut inc = test_plan(LoadMode::Incremental, "gs://b/");
-        assert!(compact_order_of(&inc, Some(SourceEngine::Postgres)).is_err());
+        assert!(compact_order_of(&inc, Some(crate::config::SourceType::Postgres)).is_err());
         inc.cursor_column = Some("updated_at".into());
         assert_eq!(
             compact_order_of(&inc, None).unwrap(),

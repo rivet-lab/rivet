@@ -1,4 +1,4 @@
-//! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings, value literals and the source clock, the cursor bind marker, the count and row-estimate shapes, and the floors of the memory cap.
+//! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings, value literals and the source clock, the cursor bind marker, the count and row-estimate shapes, the uuid order and the era suffix, and the floors of the memory cap.
 
 use crate::engine::SourceType;
 
@@ -117,12 +117,19 @@ pub fn quote_ident(engine: SqlEngine, name: &str) -> String {
     }
 }
 
-/// Quote `name` for `source`; a source with no SQL dialect (MongoDB) quotes as double quotes, the style its scaffolded text has always carried.
+/// The dialect text for `source` is spelled in; a source with no SQL dialect (MongoDB) is spelled as PostgreSQL, the form its scaffold and its scalar reader have always used.
+pub fn spelled_dialect(source: SourceType) -> SqlEngine {
+    match source {
+        SourceType::Postgres | SourceType::Mongo => SqlEngine::Postgres,
+        SourceType::Mysql => SqlEngine::Mysql,
+        SourceType::Mssql => SqlEngine::Mssql,
+        SourceType::Oracle => SqlEngine::Oracle,
+    }
+}
+
+/// Quote `name` for `source` in the dialect its text is spelled in ([`spelled_dialect`]).
 pub fn quote_for_source(source: SourceType, name: &str) -> String {
-    quote_ident(
-        SqlEngine::try_from(source).unwrap_or(SqlEngine::Postgres),
-        name,
-    )
+    quote_ident(spelled_dialect(source), name)
 }
 
 /// A derived table's alias as referenced (`_rivet.col`); Oracle needs it quoted, since an unquoted identifier may not start with `_`.
@@ -172,6 +179,59 @@ pub fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
         SqlEngine::Mysql => Some("?"),
         SqlEngine::Oracle => Some(":1"),
         SqlEngine::Postgres | SqlEngine::Mssql => None,
+    }
+}
+
+/// One text value that joins the numeric expressions `items` with commas.
+pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
+    let cast = |open: &str, close: &str, plus: &str| {
+        items
+            .iter()
+            .map(|item| format!("{open}{item}{close}"))
+            .collect::<Vec<_>>()
+            .join(plus)
+    };
+    match engine {
+        SqlEngine::Postgres => cast("", "::text", " || ',' || "),
+        SqlEngine::Mysql => format!("CONCAT_WS(',', {})", items.join(", ")),
+        SqlEngine::Mssql => cast("CAST(", " AS varchar(max))", " + ',' + "),
+        SqlEngine::Oracle => cast("TO_CHAR(", ")", " || ',' || "),
+    }
+}
+
+/// The scan-free row estimate the keyset sampler plans by; MySQL's is too rough for a density line, so only the sampler reads it.
+pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
+    match engine {
+        SqlEngine::Mysql => {
+            let (schema, name) = table
+                .split_once('.')
+                .map_or(("DATABASE()".to_string(), table), |(s, t)| {
+                    (format!("'{s}'"), t)
+                });
+            Some(format!(
+                "SELECT TABLE_ROWS FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
+            ))
+        }
+        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
+            row_estimate_sql(engine, table)
+        }
+    }
+}
+
+/// Whether a uuid key is ordered as its text reads; SQL Server orders `uniqueidentifier` by its last bytes first.
+pub fn orders_uuid_as_text(engine: SqlEngine) -> bool {
+    match engine {
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => true,
+        SqlEngine::Mssql => false,
+    }
+}
+
+/// The era suffix a date literal before year 1 is read back with, or `None` when the engine reads no such literal.
+pub fn before_year_one_suffix(engine: SqlEngine) -> Option<&'static str> {
+    match engine {
+        SqlEngine::Postgres => Some(" BC"),
+        SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => None,
     }
 }
 
@@ -580,6 +640,67 @@ mod tests {
                 "LIMIT 5",
                 "OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY",
                 "FETCH FIRST 5 ROWS ONLY"
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_join_into_one_text_per_dialect() {
+        let items = ["a".to_string(), "b".to_string()];
+        assert_eq!(
+            SqlEngine::ALL.map(|e| comma_joined(e, &items)),
+            [
+                "a::text || ',' || b::text",
+                "CONCAT_WS(',', a, b)",
+                "CAST(a AS varchar(max)) + ',' + CAST(b AS varchar(max))",
+                "TO_CHAR(a) || ',' || TO_CHAR(b)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sampler_estimate_is_the_shared_one_where_there_is_one() {
+        for (table, schema, name) in [("t", "DATABASE()", "t"), ("s.t", "'s'", "t")] {
+            let mysql = format!(
+                "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
+            );
+            for engine in SqlEngine::ALL {
+                let shared = crate::sql::row_estimate_sql(engine, table);
+                assert_eq!(
+                    sampler_estimate_sql(engine, table),
+                    shared.or_else(|| Some(mysql.clone())),
+                    "{engine:?} {table}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_sql_server_orders_a_uuid_otherwise_than_its_text() {
+        assert_eq!(
+            SqlEngine::ALL.map(orders_uuid_as_text),
+            [true, true, false, true]
+        );
+    }
+
+    #[test]
+    fn only_postgres_reads_an_era_suffix() {
+        assert_eq!(
+            SqlEngine::ALL.map(before_year_one_suffix),
+            [Some(" BC"), None, None, None]
+        );
+    }
+
+    #[test]
+    fn a_source_without_a_dialect_is_spelled_in_the_postgres_one() {
+        assert_eq!(
+            SourceType::ALL.map(spelled_dialect),
+            [
+                SqlEngine::Postgres,
+                SqlEngine::Mysql,
+                SqlEngine::Mssql,
+                SqlEngine::Oracle,
+                SqlEngine::Postgres
             ]
         );
     }

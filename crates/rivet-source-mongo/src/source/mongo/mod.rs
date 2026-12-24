@@ -21,6 +21,8 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+mod doctor;
+mod engine_types;
 mod init;
 mod interface;
 mod preflight;
@@ -213,7 +215,7 @@ impl MongoSession {
 }
 
 /// MongoDB source over a [`MongoSession`], carrying the resolved `source.mongo:` read options `export` applies.
-pub struct MongoSource {
+pub(crate) struct MongoSource {
     session: MongoSession,
     /// Render the `document` column as canonical (type-tagged) extended JSON.
     canonical_json: bool,
@@ -233,7 +235,11 @@ pub struct MongoSource {
 
 impl MongoSource {
     /// Connect, resolving the optional `source.mongo:` read options (absent ⇒ relaxed JSON, server read concern, cursor kept alive).
-    pub fn connect(url: &str, tls: Option<&TlsConfig>, cfg: Option<&MongoConfig>) -> Result<Self> {
+    pub(crate) fn connect(
+        url: &str,
+        tls: Option<&TlsConfig>,
+        cfg: Option<&MongoConfig>,
+    ) -> Result<Self> {
         let session = MongoSession::connect(url, tls)?;
         let (canonical_json, snapshot, no_cursor_timeout) = match cfg {
             None => (false, false, true),
@@ -300,7 +306,7 @@ impl MongoSource {
     }
 
     /// Read `collection` only as the incarnation (UUID in hex) a stored cursor was written against.
-    pub fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
+    pub(crate) fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
         if let Some(uuid) = bytes_of_hex(incarnation) {
             self.started_as
                 .entry(collection.to_string())
@@ -309,7 +315,7 @@ impl MongoSource {
     }
 
     /// The UUIDs this source has pinned, by collection.
-    pub fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
+    pub(crate) fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
         self.started_as.clone()
     }
 
@@ -435,7 +441,7 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
     .into_iter()
     .map(|(name, native, nullable, detected)| {
         let t = crate::types::override_table::resolve_column(
-            crate::config::SourceType::Mongo,
+            &MongoEngine,
             overrides,
             name,
             native,
@@ -699,8 +705,8 @@ impl Source for MongoSource {
         None
     }
 
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Mongo)
+    fn types(&self) -> &'static dyn crate::types::EngineTypes {
+        &MongoEngine
     }
 
     fn catalog(&mut self) -> &mut dyn Catalog {

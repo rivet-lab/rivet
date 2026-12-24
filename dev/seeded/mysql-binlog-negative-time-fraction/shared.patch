@@ -1,7 +1,7 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -202,7 +202,6 @@ futures-util = "0.3"
- mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
+@@ -181,7 +181,6 @@ futures-util = "0.3"
+ rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
  
  [patch.crates-io]
 -mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "a660b506c230efe91a31d0421e11c7f373533df9" }

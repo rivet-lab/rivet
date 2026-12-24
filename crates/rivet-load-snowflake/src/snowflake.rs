@@ -1,6 +1,7 @@
 //! Snowflake loader.
 
 use super::snowflake_rest::SnowflakeApi;
+use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
@@ -927,10 +928,10 @@ impl crate::load::target::Warehouse for Snowflake {
         col.to_string()
     }
 
-    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String> {
+    fn position_order(&self, engine: crate::config::SourceType) -> Vec<String> {
         engine
-            .order_row()
-            .sql(crate::source::cdc::order::Dialect::Snowflake)
+            .change_order()
+            .sql(rivet_core::facade::change_order::Dialect::Snowflake)
     }
 
     fn sorts_null_first_descending(&self) -> bool {
@@ -2029,7 +2030,7 @@ mod tests {
     }
 
     fn order() -> crate::load::cdc::CompactOrder {
-        crate::load::cdc::CompactOrder::Cdc(crate::load::cdc::SourceEngine::MySql)
+        crate::load::cdc::CompactOrder::Cdc(crate::config::SourceType::Mysql)
     }
 
     fn pos(sql: &str, needle: &str) -> usize {

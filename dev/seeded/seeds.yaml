@@ -1022,8 +1022,8 @@ seeds:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; BigQuery loads through its own client (crates/rivet-load-bigquery/src/bq_rest.rs)"
       snowflake:
         cells:
-          - "snowflake_full_load_that_fails_keeps_the_last_table_postgres"
-          - "snowflake_full_load_that_fails_keeps_the_last_table_mysql"
+          - "snowflake_full_load_that_fails_keeps_the_last_table"
+          - "snowflake_full_load_of_a_mysql_table_that_fails_keeps_the_last_table"
           - "lib:a_full_load_swaps_in_only_a_counted_copy_and_drops_its_staging_table"
       clickhouse:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
@@ -1448,8 +1448,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - apply_config_partitions_like_run_postgres
-          - apply_pool_partitions_like_run_postgres
+          - apply_forms_partition_like_run_postgres
           - a_sealed_plan_of_a_partitioned_export_is_refused_and_its_remedy_works_postgres
       mysql:
         cells: [apply_forms_partition_like_run_mysql]
@@ -2515,7 +2514,7 @@ seeds:
       mssql:
         cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mssql, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mssql]
       mongo:
-        cells: [a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, a_resume_export_whose_format_is_edited_is_refused_and_walked_out_mongo, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo]
+        cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mongo, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_mongo]
       oracle:
         cells: [an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle, an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_oracle, a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_oracle]
       lib:
@@ -2826,15 +2825,15 @@ seeds:
     switch: query-prefix-cut-mid-character
     engines:
       postgres:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_postgres]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_postgres]
       mysql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mysql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mysql]
       mssql:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_mssql]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mssql]
       oracle:
-        cells: [a_query_opening_with_non_ascii_text_delivers_its_rows_oracle]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_oracle]
       mongo:
-        cells: [a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo]
+        cells: [a_query_opening_with_non_ascii_text_reads_like_its_ascii_spelling_mongo]
       lib:
         cells:
           - "lib:a_keyword_prefix_is_stripped_only_from_text_that_starts_with_it"
@@ -2911,7 +2910,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
       oracle:
-        na: "SourceEngine, which orders a change log for the compaction, has no Oracle variant, so no Oracle change log is ordered or compacted by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ordered or compacted by this path"
       lib:
         cells: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
 
@@ -3785,19 +3784,19 @@ seeds:
       postgres:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_postgres
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres
       mysql:
         na: 'MySQL coerces the text cursor to 0 and delivers the table again, so no conversion error reaches the refusal'
       mssql:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql
       mongo:
         na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle
-        - a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle
+        - a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle
   - name: first-cursor-value-is-a-constant
     class: the run's observed cursor floor is a constant instead of the first non-null cursor value, so the recorded cursor_min of a keyset run is wrong
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -3910,7 +3909,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql
@@ -3930,7 +3929,7 @@ seeds:
     engines:
       postgres:
         cells:
-        - run_partitions_the_fixture_postgres
+        - apply_forms_partition_like_run_postgres
       mysql:
         cells:
         - apply_forms_partition_like_run_mysql
@@ -4923,7 +4922,7 @@ seeds:
       mssql:
         cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       mongo:
-        cells: [a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
+        cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       oracle:
         cells: [an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle, "lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
       lib:
@@ -5778,7 +5777,7 @@ seeds:
       mongo:
         cells: [a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_view_snowflake, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_bigquery, a_mongo_log_whose_tokens_run_against_its_stamps_ranks_by_the_stamps_in_the_compact_snowflake]
       oracle:
-        na: "SourceEngine, which orders a change log for a warehouse, has no Oracle variant, so no Oracle change log is ranked by this path"
+        na: "a CDC load refuses Oracle (Capability::CdcLoad), so no Oracle change log is ranked by this path"
       lib:
         cells: ["lib:a_mongo_position_orders_by_cluster_time_then_ordinal_then_token", "lib:mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id"]
 
@@ -6194,7 +6193,7 @@ seeds:
       oracle:
         cells: [check_refuses_a_timestamp_with_a_time_declared_date_oracle]
       mongo:
-        na: "a document source has no declared column wire type: the probe returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no declared column wire type: the probe returns before it reads a row (the source has no SQL dialect)"
 
   - name: check-reprobes-an-admitted-override
     class: "rivet check sends the first-row probe of a `columns:` override again in the preflight for an export its plan already admitted, on a second connection, so one overridden export costs two probes and four source connections instead of one probe and two"
@@ -6211,7 +6210,7 @@ seeds:
       oracle:
         cells: [check_reads_the_first_row_of_an_overridden_export_once_oracle]
       mongo:
-        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (the source has no SQL dialect)"
 
   - name: check-plans-a-name-a-refused-plan-shares
     class: "rivet check treats a declared export as admitted by its plan when a partition_by child of another export holds an Ok plan under the declared export's name (plain, or a declared partition_by export whose own refused plans sit under a longer name), so the preflight skips the export's own first-row probe and prints the advisory Verdicts block, Rejected and note[values-unread] before the refusal the run raises"
@@ -6228,7 +6227,7 @@ seeds:
       oracle:
         cells: [check_probes_a_declared_export_named_like_a_partition_child_oracle, check_probes_a_declared_export_named_like_a_partition_child_declared_first_oracle, check_probes_a_partitioned_export_named_like_a_partition_child_oracle, check_probes_a_partitioned_export_named_like_a_partition_child_declared_first_oracle]
       mongo:
-        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (source_type == Mongo)"
+        na: "a document source has no first-row probe: refuse_override_wire_mismatch returns before it reads a row (the source has no SQL dialect)"
 
   - name: stop-class
     class: "an environment stop (a code of kind Environment, or a wrapper over a driver error) exits by the word its message holds, not by its declaration and the typed verdict of its cause: a relation named login_timeouts or deadlock_log exits 2 retryable for good, a blocked read past its lock timeout exits 1, and a retryable stop recoded by an outer layer loses its verdict"
@@ -6388,7 +6387,7 @@ seeds:
       mongo:
         na: "a document source has no declared column wire type and no builder takes a nanosecond override"
       oracle:
-        na: "the Oracle nanosecond refusal is worded by NanosSource::Oracle, which names no CDC baseline and no stream-only advice"
+        na: "the Oracle nanosecond refusal is worded by the Oracle converter with an empty text-scope clause, which names no CDC baseline and no stream-only advice"
   - name: oracle-object-refusal-names-no-remedy
     class: "the Oracle refusal of an object or collection column names a remedy rivet does not run, or none, so the operator cannot follow it"
     history: "2026-11-28: the text said `select their attributes in a query:` and named nothing for a collection or an SDO_GEOMETRY; it now names the forms a live cell runs and the functions Oracle documents"
@@ -6680,13 +6679,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 

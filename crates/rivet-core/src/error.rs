@@ -57,7 +57,7 @@ macro_rules! test_ensure {
 pub(crate) mod retry;
 mod source_verdict;
 
-pub use source_verdict::{categorize_source_error, source_error_hint};
+pub use source_verdict::{ConnectHints, categorize_source_error, source_error_hint};
 
 /// Machine-actionable exit-code taxonomy.
 ///

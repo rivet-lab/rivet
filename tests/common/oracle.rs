@@ -154,7 +154,7 @@ pub fn seed_oracle_numeric_table(rows: i64) -> OracleTable {
 pub struct OracleLogonUser(String);
 
 impl OracleLogonUser {
-    const PASSWORD: &'static str = "Odd_passw0rd1";
+    pub const PASSWORD: &'static str = "Odd_passw0rd1";
 
     pub fn create(prefix: &str, table: &str, logon_body: &str) -> Self {
         let name = super::unique_name(prefix).to_uppercase();
@@ -171,6 +171,11 @@ impl OracleLogonUser {
             user.0
         ));
         user
+    }
+
+    /// The user's name as the catalog holds it.
+    pub fn name(&self) -> &str {
+        &self.0
     }
 
     pub fn url(&self) -> String {

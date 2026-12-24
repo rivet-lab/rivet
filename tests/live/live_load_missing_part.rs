@@ -271,6 +271,71 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
     assert_eq!(d.served(), d.source(last), "a load after it adds none");
 }
 
+/// The `_id` texts ClickHouse serves from `coll`, sorted.
+fn served_ids(coll: &str) -> Vec<String> {
+    let database = clickhouse_run_sql_json(&format!(
+        "SELECT any(database) AS found FROM system.tables WHERE name = '{coll}'"
+    ));
+    let database = database[0]["found"].as_str().expect("a database");
+    clickhouse_run_sql_json(&format!("SELECT _id FROM {database}.{coll} ORDER BY _id"))
+        .iter()
+        .map(|r| r["_id"].as_str().expect("an _id").to_string())
+        .collect()
+}
+
+/// A MongoDB `resume: true` export, which reads only documents past its last `_id`: the first delta loses a part, two loads refuse with the table unchanged, again after one more run, and the printed remedy delivers the collection.
+fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell) {
+    state.needs_source::<(ClickHouse, FakeGcs)>(SourceType::Mongo);
+    ensure_gcs_bucket(BUCKET);
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "lostresume") else {
+        return;
+    };
+    let (db, coll) = (unique_name("lostresume"), unique_name("lostresume"));
+    let url = mongo_url(SourceType::Mongo, &db);
+    let m = MongoTest::connect_url(&url, &db);
+    let _guard = MongoCollection {
+        db: MongoTest::connect_url(&url, &db),
+        name: coll.clone(),
+    };
+    w.adopt(&coll);
+    let rig = Rig::mongo_batch(&coll)
+        .source_url(&url)
+        .mongo("page_size: 100, resume: true");
+    let mut rig = w.shape(state.rig(rig), "_id").dest_gcs(
+        BUCKET,
+        &unique_name("lostresume"),
+        FAKE_GCS_ENDPOINT,
+    );
+    m.append_objectid(&coll, ROWS);
+    rig.run_ok();
+    w.load(&rig);
+    let first = m.ids(&coll);
+    assert_eq!(served_ids(&coll), first, "the first load is the source");
+
+    m.append_objectid(&coll, ROWS);
+    let wrote = run_in_parts(&rig);
+    let lost = wrote[wrote.len() / 2].clone();
+    let bytes = fake_gcs_bytes(BUCKET, &lost);
+    lose(&rig, &lost);
+    refused_twice(&w, &rig, &coll, &lost);
+    m.append_objectid(&coll, ROWS);
+    run_past_a_lost_part(&rig, &lost, &bytes);
+    refused_twice(&w, &rig, &coll, &lost);
+    assert_eq!(served_ids(&coll), first, "the table keeps what it served");
+
+    into_a_new_prefix(&mut rig);
+    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+    assert!(reset.status.success(), "state reset: {reset:?}");
+    rig.run_ok();
+    w.load(&rig);
+    assert_eq!(
+        served_ids(&coll),
+        m.ids(&coll),
+        "the printed remedy delivers the source"
+    );
+}
+state_cells!(fn a_resume_export_that_lost_a_part_is_refused_and_walked_out);
+
 /// Load a whole run, shorten one part of the next: the load fails twice on the warehouse's own count with the table and its identity unchanged and no staged copy left, and `rivet run`, then load delivers the source.
 fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
     let Some(mut d) = Delivery::of(kind, state, pipeline) else {

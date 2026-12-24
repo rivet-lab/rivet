@@ -1,55 +1,27 @@
 //! CDC current-state view: the latest change per key by `(__pos, __seq)`, a deleted row kept with `__is_deleted`.
 
-use crate::config::capability::EngineCapabilities as _;
+use crate::config::SourceType;
+use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::load::target::Warehouse;
-use crate::source::cdc::order;
 use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
 
-/// The source engine a change log came from — selects how `__pos` is parsed into a sortable key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceEngine {
-    /// `{"file":"binlog.000047","pos":10840633}` — order by file, then numeric pos.
-    MySql,
-    /// `{"lsn":"3D/484A4908"}` — hex `hi/lo`; zero-pad each half to fixed width so a lexical compare equals a numeric one (raw `"9" > "10"` otherwise).
-    Postgres,
-    /// `{"lsn":"0000002d000000d80194"}` — fixed-width hex; lexical == numeric.
-    SqlServer,
-    /// `{"_data":"826A4E0001...","ct":N,"ord":N}`.
-    Mongo,
-}
-
-impl TryFrom<crate::config::SourceType> for SourceEngine {
-    type Error = anyhow::Error;
-
-    /// The change log an engine's stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
-    fn try_from(t: crate::config::SourceType) -> anyhow::Result<Self> {
-        use crate::config::SourceType;
-        use crate::config::capability::Capability;
-        if let Some(refusal) = t.refusal(Capability::CdcLoad) {
-            return Err(refusal.raise());
-        }
-        match t {
-            SourceType::Postgres => Ok(Self::Postgres),
-            SourceType::Mysql => Ok(Self::MySql),
-            SourceType::Mssql => Ok(Self::SqlServer),
-            SourceType::Mongo => Ok(Self::Mongo),
-            SourceType::Oracle => Err(crate::error::coded(
-                crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                "Oracle answers a CDC load as supported but has no change-log layout",
-            )),
-        }
+/// The engine whose change log a stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
+pub(crate) fn loadable_engine(source: SourceType) -> anyhow::Result<SourceType> {
+    match source.refusal(Capability::CdcLoad) {
+        Some(refusal) => Err(refusal.raise()),
+        None => Ok(source),
     }
 }
 
 /// What decides the WINNER when a key appears more than once in a compaction buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactOrder {
-    Cdc(SourceEngine),
+    Cdc(SourceType),
     Cursor(String),
 }
 
-impl From<SourceEngine> for CompactOrder {
-    fn from(e: SourceEngine) -> Self {
+impl From<SourceType> for CompactOrder {
+    fn from(e: SourceType) -> Self {
         CompactOrder::Cdc(e)
     }
 }
@@ -67,7 +39,7 @@ impl CompactOrder {
                 .then(|| "__pos IS NOT NULL".to_string());
                 baseline_last
                     .into_iter()
-                    .chain(engine.order_exprs(warehouse))
+                    .chain(order_exprs(*engine, warehouse))
                     .map(|e| format!("{e} DESC"))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -77,24 +49,13 @@ impl CompactOrder {
     }
 }
 
-impl SourceEngine {
-    /// This engine's position order.
-    pub fn order_row(self) -> &'static order::Row {
-        match self {
-            SourceEngine::MySql => &order::MYSQL,
-            SourceEngine::Postgres => &order::POSTGRES,
-            SourceEngine::SqlServer => &order::SQL_SERVER,
-            SourceEngine::Mongo => &order::MONGO,
-        }
-    }
-
-    /// The `ORDER BY` expressions (most-significant first) that totally-order the change log for this engine in `warehouse`'s SQL dialect.
-    pub(crate) fn order_exprs(self, warehouse: &dyn Warehouse) -> Vec<String> {
-        let pos = warehouse.position_order(self);
-        pos.into_iter()
-            .chain(std::iter::once("__seq".to_string()))
-            .collect()
-    }
+/// The `ORDER BY` expressions (most-significant first) that totally-order `engine`'s change log in `warehouse`'s SQL dialect.
+fn order_exprs(engine: SourceType, warehouse: &dyn Warehouse) -> Vec<String> {
+    warehouse
+        .position_order(engine)
+        .into_iter()
+        .chain(std::iter::once("__seq".to_string()))
+        .collect()
 }
 
 /// The three CDC meta columns rivet's change log carries, typed for `warehouse`.
@@ -253,11 +214,11 @@ pub fn dedup_view_sql(
     view_fqtn: &str,
     changes_fqtn: &str,
     pk: &[&str],
-    engine: SourceEngine,
+    engine: SourceType,
 ) -> String {
     let partition = quote_partition(warehouse, pk);
     let order = std::iter::once("__pos IS NOT NULL".to_string())
-        .chain(engine.order_exprs(warehouse))
+        .chain(order_exprs(engine, warehouse))
         .map(|e| format!("{e} DESC"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -353,32 +314,17 @@ mod tests {
 
     /// Every engine loads from its own change log, and Oracle's preview stream is refused with its coded message.
     #[test]
-    fn a_source_type_derives_its_change_log_and_oracle_is_refused_coded() {
-        use crate::config::SourceType as S;
-        for (t, want) in [
-            (S::Postgres, super::SourceEngine::Postgres),
-            (S::Mysql, super::SourceEngine::MySql),
-            (S::Mssql, super::SourceEngine::SqlServer),
-            (S::Mongo, super::SourceEngine::Mongo),
-        ] {
-            assert_eq!(super::SourceEngine::try_from(t).unwrap(), want, "{t:?}");
+    fn every_engine_loads_its_own_change_log_and_oracle_is_refused_coded() {
+        for source in SourceType::ALL {
+            match source.refusal(Capability::CdcLoad) {
+                None => assert_eq!(loadable_engine(source).unwrap(), source),
+                Some(refusal) => {
+                    let err = loadable_engine(source).unwrap_err();
+                    crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
+                    assert_eq!(err.to_string(), refusal.why);
+                }
+            }
         }
-        for t in S::ALL {
-            assert_eq!(
-                super::SourceEngine::try_from(t).is_ok(),
-                t.refusal(crate::config::capability::Capability::CdcLoad)
-                    .is_none(),
-                "{t:?}: the change-log layout and the CdcLoad answer name the same engines"
-            );
-        }
-        let err = super::SourceEngine::try_from(S::Oracle).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
-        assert_eq!(
-            err.to_string(),
-            S::Oracle
-                .refusal(crate::config::capability::Capability::CdcLoad)
-                .expect("Oracle refuses a CDC load")
-                .why
-        );
+        assert!(loadable_engine(SourceType::Oracle).is_err());
     }
 }

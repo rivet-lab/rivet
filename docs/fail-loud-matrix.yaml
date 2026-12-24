@@ -343,372 +343,6 @@ scenarios:
     varies: none
     cell: { test: a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
 
-  - id: refusal_state_url_tls_required
-    what: "RIVET_STATE_URL_TLS_REQUIRED: a PostgreSQL state URL for a remote host that names no `sslmode`"
-    code: [RIVET_STATE_URL_TLS_REQUIRED]
-    varies: none
-    cell: { test: a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out }
-
-  - id: refusal_state_url_leaves_state_behind
-    what: "RIVET_STATE_URL_LEAVES_STATE_BEHIND: `RIVET_STATE_URL=sqlite:<path>` naming an empty file while the file beside the config holds the state; unsetting the variable delivers, another empty file refuses"
-    code: [RIVET_STATE_URL_LEAVES_STATE_BEHIND]
-    varies: none
-    cell: { test: a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out }
-
-  - id: refusal_source_cdc_checkpoint_shared
-    what: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED: a second config written as a copy of the first (one checkpoint, the destination pointed elsewhere) is refused by code on every run before it reads a change while the first keeps delivering; a checkpoint of its own delivers the source, and deleting the shared file alone leaves the refusal"
-    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
-    varies: none
-    cell: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres }
-
-  - id: refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body."
-    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
-    varies: none
-    cell: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql }
-
-  - id: refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body."
-    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
-    varies: none
-    cell: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql }
-
-  - id: refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo
-    what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body."
-    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
-    varies: none
-    cell: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo }
-
-  - id: refusal_source_cdc_checkpoint_shared__a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_source_cdc_checkpoint_shared`, graded by this body."
-    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
-    varies: none
-    cell: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_copy_target_not_empty
-    what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written"
-    code: [RIVET_STATE_COPY_TARGET_NOT_EMPTY, RIVET_STATE_COPY_COUNT_MISMATCH]
-    varies: none
-    cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
-
-  - id: refusal_source_session_time_zone_not_applied
-    what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
-    code: [RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED]
-    varies: none
-    cell: { test: a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read }
-
-  - id: refusal_state_cursor_owner_mismatch
-    what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal"
-    code: [RIVET_STATE_CURSOR_OWNER_MISMATCH]
-    varies: none
-    cell: { test: a_changed_cursor_column_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_OWNER_MISMATCH]
-    varies: none
-    cell: { test: a_changed_cursor_column_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_OWNER_MISMATCH]
-    varies: none
-    cell: { test: a_changed_cursor_column_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_owner_mismatch__a_changed_cursor_column_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_OWNER_MISMATCH]
-    varies: none
-    cell: { test: a_changed_cursor_column_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_cursor_incomparable
-    what: "RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal"
-    code: [RIVET_STATE_CURSOR_INCOMPARABLE]
-    varies: none
-    cell: { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_incomparable__a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_incomparable`, graded by this body."
-    code: [RIVET_STATE_CURSOR_INCOMPARABLE]
-    varies: none
-    cell: { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_incomparable__a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_incomparable`, graded by this body."
-    code: [RIVET_STATE_CURSOR_INCOMPARABLE]
-    varies: none
-    cell: { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_cursor_past_manifest
-    what: "RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor past the `cursor_high` of the destination's success manifest; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal"
-    code: [RIVET_STATE_CURSOR_PAST_MANIFEST]
-    varies: none
-    cell: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body."
-    code: [RIVET_STATE_CURSOR_PAST_MANIFEST]
-    varies: none
-    cell: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body."
-    code: [RIVET_STATE_CURSOR_PAST_MANIFEST]
-    varies: none
-    cell: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_past_manifest__a_cursor_past_the_manifest_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_past_manifest`, graded by this body."
-    code: [RIVET_STATE_CURSOR_PAST_MANIFEST]
-    varies: none
-    cell: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_cursor_stream_mismatch
-    what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
-    code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
-    varies: none
-    cell: { test: a_repointed_incremental_export_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
-    varies: none
-    cell: { test: a_repointed_incremental_export_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
-    varies: none
-    cell: { test: a_repointed_incremental_export_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_stream_mismatch__a_repointed_incremental_export_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_stream_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
-    varies: none
-    cell: { test: a_repointed_incremental_export_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_interrupted_run_owner_mismatch
-    what: "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run and the export now runs as `incremental`; both named remedies deliver, `state reset` and an emptied destination leave the refusal"
-    code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
-    varies: none
-    cell: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
-    varies: none
-    cell: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
-    varies: none
-    cell: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_interrupted_run_owner_mismatch__an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_interrupted_run_owner_mismatch`, graded by this body."
-    code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
-    varies: none
-    cell: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_chunk_plan_changed
-    what: "RIVET_STATE_CHUNK_PLAN_CHANGED: an unfinished range-chunk run and a run under another `chunk_size`; restoring the settings and `state reset-chunks` deliver, `state reset` leaves the refusal"
-    code: [RIVET_STATE_CHUNK_PLAN_CHANGED]
-    varies: none
-    cell: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres }
-
-  - id: refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql
-    what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body."
-    code: [RIVET_STATE_CHUNK_PLAN_CHANGED]
-    varies: none
-    cell: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql }
-
-  - id: refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql
-    what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body."
-    code: [RIVET_STATE_CHUNK_PLAN_CHANGED]
-    varies: none
-    cell: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql }
-
-  - id: refusal_state_chunk_plan_changed__a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle
-    what: "the condition of row `refusal_state_chunk_plan_changed`, graded by this body."
-    code: [RIVET_STATE_CHUNK_PLAN_CHANGED]
-    varies: none
-    cell: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle }
-
-  - id: refusal_state_run_shape_changed
-    what: "RIVET_STATE_RUN_SHAPE_CHANGED: an unfinished range-chunk run and a run under another `compression`; restoring the setting and `state reset-chunks` deliver, `state reset` leaves the refusal"
-    code: [RIVET_STATE_RUN_SHAPE_CHANGED]
-    varies: none
-    cell: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres }
-
-  - id: refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql
-    what: "the condition of row `refusal_state_run_shape_changed`, graded by this body."
-    code: [RIVET_STATE_RUN_SHAPE_CHANGED]
-    varies: none
-    cell: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql }
-
-  - id: refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql
-    what: "the condition of row `refusal_state_run_shape_changed`, graded by this body."
-    code: [RIVET_STATE_RUN_SHAPE_CHANGED]
-    varies: none
-    cell: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql }
-
-  - id: refusal_state_run_shape_changed__a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle
-    what: "the condition of row `refusal_state_run_shape_changed`, graded by this body."
-    code: [RIVET_STATE_RUN_SHAPE_CHANGED]
-    varies: none
-    cell: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle }
-
-  - id: refusal_state_chunk_windows_broken
-    what: "RIVET_STATE_CHUNK_WINDOWS_BROKEN: an unfinished range-chunk run whose stored windows overlap, and a run; `state reset-chunks` delivers, `state reset` leaves the refusal"
-    code: [RIVET_STATE_CHUNK_WINDOWS_BROKEN]
-    varies: none
-    cell: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres }
-
-  - id: refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql
-    what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body."
-    code: [RIVET_STATE_CHUNK_WINDOWS_BROKEN]
-    varies: none
-    cell: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql }
-
-  - id: refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql
-    what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body."
-    code: [RIVET_STATE_CHUNK_WINDOWS_BROKEN]
-    varies: none
-    cell: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql }
-
-  - id: refusal_state_chunk_windows_broken__broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle
-    what: "the condition of row `refusal_state_chunk_windows_broken`, graded by this body."
-    code: [RIVET_STATE_CHUNK_WINDOWS_BROKEN]
-    varies: none
-    cell: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle }
-
-  - id: refusal_state_keyset_sequential_anchor_unfinished
-    what: "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED: an unfinished sequential keyset-incremental run and the export now runs with `parallel: 2`; `parallel: 1` delivers, `state reset-chunks` leaves the refusal"
-    code: [RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED]
-    varies: none
-    cell: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body."
-    code: [RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED]
-    varies: none
-    cell: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body."
-    code: [RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED]
-    varies: none
-    cell: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_keyset_sequential_anchor_unfinished__an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_keyset_sequential_anchor_unfinished`, graded by this body."
-    code: [RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED]
-    varies: none
-    cell: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_schema_newer
-    what: "RIVET_STATE_SCHEMA_NEWER: a state database at a schema newer than the binary; a state database it created delivers, `state reset` on the newer one leaves the refusal"
-    code: [RIVET_STATE_SCHEMA_NEWER]
-    varies: none
-    cell: { test: a_newer_state_schema_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_schema_newer`, graded by this body."
-    code: [RIVET_STATE_SCHEMA_NEWER]
-    varies: none
-    cell: { test: a_newer_state_schema_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_schema_newer`, graded by this body."
-    code: [RIVET_STATE_SCHEMA_NEWER]
-    varies: none
-    cell: { test: a_newer_state_schema_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_mongo
-    what: "the condition of row `refusal_state_schema_newer`, graded by this body."
-    code: [RIVET_STATE_SCHEMA_NEWER]
-    varies: none
-    cell: { test: a_newer_state_schema_is_refused_and_walked_out_mongo }
-
-  - id: refusal_state_schema_newer__a_newer_state_schema_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_schema_newer`, graded by this body."
-    code: [RIVET_STATE_SCHEMA_NEWER]
-    varies: none
-    cell: { test: a_newer_state_schema_is_refused_and_walked_out_oracle }
-
-  - id: refusal_source_cdc_foreign_checkpoint
-    what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream"
-    code: [RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT]
-    varies: none
-    cell: { test: a_checkpoint_of_another_server_is_refused_by_code_mysql }
-
-  - id: refusal_source_cdc_foreign_checkpoint__a_checkpoint_of_another_database_is_refused_by_code_mssql
-    what: "the condition of row `refusal_source_cdc_foreign_checkpoint`, graded by this body."
-    code: [RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT]
-    varies: none
-    cell: { test: a_checkpoint_of_another_database_is_refused_by_code_mssql }
-
-  - id: refusal_source_cdc_foreign_checkpoint__a_checkpoint_of_another_database_is_refused_by_code_oracle
-    what: "the condition of row `refusal_source_cdc_foreign_checkpoint`, graded by this body."
-    code: [RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT]
-    varies: none
-    cell: { test: a_checkpoint_of_another_database_is_refused_by_code_oracle }
-
-  - id: refusal_source_cdc_log_gap
-    what: "RIVET_SOURCE_CDC_LOG_GAP: the retained log no longer reaches back to the checkpoint"
-    code: [RIVET_SOURCE_CDC_LOG_GAP]
-    varies: none
-    cell: { test: a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle }
-
-  - id: refusal_source_cdc_undecodable
-    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode. The MySQL cell is a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since); the Oracle column is the cell of the row it cites"
-    code: [RIVET_SOURCE_CDC_UNDECODABLE]
-    varies: none
-    cell: { test: a_nameless_backlog_is_refused_by_code_mysql }
-
-  - id: refusal_source_cdc_undecodable_after_an_alter
-    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode, the scenario of refusal_source_cdc_undecodable. The Oracle cell is a change written before an ALTER of its table, which the stream cannot decode against the table as it is now; each other column is the cell of the row it cites"
-    code: [RIVET_SOURCE_CDC_UNDECODABLE]
-    varies: none
-    cell: { test: a_change_older_than_an_alter_is_refused_by_code_oracle }
-
-  - id: refusal_source_cdc_cell_unsupported
-    what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry"
-    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
-    varies: none
-    cell: { test: a_cell_the_stream_cannot_carry_is_refused_by_code_postgres }
-
-  - id: refusal_source_value_unrepresentable
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold. The PostgreSQL cell reads it with no declared type: refused twice, and casting it in the query or declaring it `text` delivers; each other column is the cell of the row it cites"
-    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
-    varies: none
-    cell: { test: an_unrepresentable_value_is_refused_by_code_postgres }
-
-  - id: refusal_source_value_unrepresentable_under_a_declared_type
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MySQL cell is a value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers; each other column is the cell of the row it cites"
-    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
-    varies: none
-    cell: { test: an_unrepresentable_value_is_refused_by_code_mysql }
-
-  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
-    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
-    varies: none
-    cell: { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql }
-
-  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
-    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
-    varies: none
-    cell: { test: a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle }
-
-  - id: refusal_dest_relative_path_moved
-    what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal"
-    code: [RIVET_DEST_RELATIVE_PATH_MOVED]
-    varies: none
-    cell: { test: a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow }
-
   - id: refusal_load_value_out_of_target_range
     what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold"
     code: [RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE]
@@ -731,12 +365,6 @@ scenarios:
     code: [RIVET_LOAD_CHANGELOG_PARTITION_CHANGED]
     varies: none
     cell: { test: each_append_stop_carries_its_code }
-
-  - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
-    code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
-    varies: none
-    cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
 
   - id: refusal_load_column_respelled
     what: "RIVET_LOAD_COLUMN_RESPELLED: a source column renamed between runs that are still unloaded"
@@ -761,12 +389,6 @@ scenarios:
     code: [RIVET_LOAD_EMPTY_RUN_UNSUPPORTED]
     varies: none
     cell: { test: each_snowflake_stop_before_the_copy_carries_its_code }
-
-  - id: refusal_load_cdc_position_unorderable
-    what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
-    code: [RIVET_LOAD_CDC_POSITION_UNORDERABLE]
-    varies: none
-    cell: { test: a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_remedy_loads_it }
 
   - id: refusal_load_run_not_loadable
     what: "RIVET_LOAD_RUN_NOT_LOADABLE: the runs to load are not complete under the prefix: no Success manifest, or parts gone"
@@ -817,6 +439,12 @@ scenarios:
     mssql: { test: refusal_load_lost_part_keyset_incremental_mssql }
     oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
 
+  - id: refusal_load_lost_part__resume
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    code: [RIVET_LOAD_RUN_NOT_LOADABLE]
+    varies: none
+    cell: { test: a_resume_export_that_lost_a_part_is_refused_and_walked_out }
+
   - id: refusal_load_short_part__full
     what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source."
     code: [RIVET_LOAD_COUNT_MISMATCH]
@@ -836,96 +464,6 @@ scenarios:
     mssql: { test: refusal_load_short_part_chunked_mssql }
     oracle: { test: refusal_load_short_part_chunked_oracle }
 
-  - id: refusal_load_key_column_lands_inexact
-    what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused (exit 5) on every attempt and by `rivet check`, and touches no warehouse object; declaring the column `int64` under `columns:` and running the export again then delivers the source, ordered as a number, and reloading without that run is refused again. A PostgreSQL, MySQL or SQL Server numeric lands as an integer or a decimal, never as text; the classification is unit-tested at the shared seam (`preflight::key_admission`)"
-    code: [RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT]
-    varies: none
-    cell: { test: an_oracle_number_cursor_is_refused_into_clickhouse }
-
-  - id: refusal_state_chunk_checkpoint_gone
-    what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal"
-    code: [RIVET_STATE_CHUNK_CHECKPOINT_GONE]
-    varies: none
-    cell: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body."
-    code: [RIVET_STATE_CHUNK_CHECKPOINT_GONE]
-    varies: none
-    cell: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body."
-    code: [RIVET_STATE_CHUNK_CHECKPOINT_GONE]
-    varies: none
-    cell: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_chunk_checkpoint_gone__a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_chunk_checkpoint_gone`, graded by this body."
-    code: [RIVET_STATE_CHUNK_CHECKPOINT_GONE]
-    varies: none
-    cell: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_cursor_destination_mismatch
-    what: "RIVET_STATE_CURSOR_DESTINATION_MISMATCH: `destination.path` edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export); the destination restored continues and `state reset` delivers the source where the config points now, `state reset-chunks` and `state accept` leave the refusal"
-    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
-    varies: none
-    cell: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
-    varies: none
-    cell: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
-    varies: none
-    cell: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_destination_mismatch__a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo
-    what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
-    varies: none
-    cell: { test: a_resume_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo }
-
-  - id: refusal_state_cursor_destination_mismatch__an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_destination_mismatch`, graded by this body."
-    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
-    varies: none
-    cell: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle }
-
-  - id: refusal_state_cursor_source_respelled
-    what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
-    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
-    varies: none
-    cell: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres }
-
-  - id: refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql
-    what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body."
-    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
-    varies: none
-    cell: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql }
-
-  - id: refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql
-    what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body."
-    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
-    varies: none
-    cell: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql }
-
-  - id: refusal_state_cursor_source_respelled__a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo
-    what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body."
-    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
-    varies: none
-    cell: { test: a_resume_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
-
-  - id: refusal_state_cursor_source_respelled__an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle
-    what: "the condition of row `refusal_state_cursor_source_respelled`, graded by this body."
-    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
-    varies: none
-    cell: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
-
   - id: refusal_plan_artifact_stale
     what: "RIVET_PLAN_ARTIFACT_STALE: a plan artifact older than 24 h, or whose cursor snapshot the state no longer matches, applied without `--force`"
     code: [RIVET_PLAN_ARTIFACT_STALE]
@@ -944,54 +482,6 @@ scenarios:
     varies: none
     cell: { test: null_keyed_rows_in_integer_range_bail_not_silently_dropped }
 
-  - id: refusal_plan_cursor_nullable
-    what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
-    code: [RIVET_PLAN_CURSOR_NULLABLE]
-    varies: none
-    cell: { test: nullable_cursor_is_refused_postgres }
-
-  - id: refusal_plan_cursor_nullable__nullable_cursor_is_refused_mysql
-    what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_NULLABLE]
-    varies: none
-    cell: { test: nullable_cursor_is_refused_mysql }
-
-  - id: refusal_plan_cursor_nullable__nullable_cursor_is_refused_mssql
-    what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_NULLABLE]
-    varies: none
-    cell: { test: nullable_cursor_is_refused_mssql }
-
-  - id: refusal_plan_cursor_nullable__nullable_cursor_is_refused_oracle
-    what: "the condition of row `refusal_plan_cursor_nullable`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_NULLABLE]
-    varies: none
-    cell: { test: nullable_cursor_is_refused_oracle }
-
-  - id: refusal_plan_cursor_type_unsupported
-    what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)"
-    code: [RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
-    varies: none
-    cell: { test: unrenderable_cursor_is_refused_postgres }
-
-  - id: refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_mysql
-    what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
-    varies: none
-    cell: { test: unrenderable_cursor_is_refused_mysql }
-
-  - id: refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_mssql
-    what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
-    varies: none
-    cell: { test: unrenderable_cursor_is_refused_mssql }
-
-  - id: refusal_plan_cursor_type_unsupported__unrenderable_cursor_is_refused_oracle
-    what: "the condition of row `refusal_plan_cursor_type_unsupported`, graded by this body."
-    code: [RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
-    varies: none
-    cell: { test: unrenderable_cursor_is_refused_oracle }
-
   - id: refusal_source_keyset_key_coarse
     what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)"
     code: [RIVET_SOURCE_KEYSET_KEY_COARSE]
@@ -1003,36 +493,6 @@ scenarios:
     code: [RIVET_STATE_CHUNK_RUN_UNFINISHED]
     varies: none
     cell: { test: a_repair_refuses_an_unfinished_chunk_run_before_the_manifest_check }
-
-  - id: refusal_dest_committed_part_gone
-    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
-    code: [RIVET_DEST_COMMITTED_PART_GONE]
-    varies: none
-    cell: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }
-
-  - id: refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mysql
-    what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body."
-    code: [RIVET_DEST_COMMITTED_PART_GONE]
-    varies: none
-    cell: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mysql }
-
-  - id: refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mssql
-    what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body."
-    code: [RIVET_DEST_COMMITTED_PART_GONE]
-    varies: none
-    cell: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
-
-  - id: refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_mongo
-    what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body."
-    code: [RIVET_DEST_COMMITTED_PART_GONE]
-    varies: none
-    cell: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
-
-  - id: refusal_dest_committed_part_gone__resume_over_a_finished_export_with_a_gone_part_is_refused_oracle
-    what: "the condition of row `refusal_dest_committed_part_gone`, graded by this body."
-    code: [RIVET_DEST_COMMITTED_PART_GONE]
-    varies: none
-    cell: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
 
   - id: refusal_dest_control_artifact_invalid
     what: "RIVET_DEST_CONTROL_ARTIFACT_INVALID: a manifest at the prefix that does not parse, or is larger than the control-artifact read cap"
@@ -1129,36 +589,6 @@ scenarios:
     code: [RIVET_INIT_CONFIG_EXISTS]
     varies: none
     cell: { test: init_stops_carry_their_codes }
-
-  - id: refusal_dest_prefix_foreign_export
-    what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
-    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
-    varies: none
-    cell: { test: resume_over_another_exports_prefix_is_refused_postgres }
-
-  - id: refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mysql
-    what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body."
-    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
-    varies: none
-    cell: { test: resume_over_another_exports_prefix_is_refused_mysql }
-
-  - id: refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mssql
-    what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body."
-    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
-    varies: none
-    cell: { test: resume_over_another_exports_prefix_is_refused_mssql }
-
-  - id: refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_mongo
-    what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body."
-    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
-    varies: none
-    cell: { test: resume_over_another_exports_prefix_is_refused_mongo }
-
-  - id: refusal_dest_prefix_foreign_export__resume_over_another_exports_prefix_is_refused_oracle
-    what: "the condition of row `refusal_dest_prefix_foreign_export`, graded by this body."
-    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
-    varies: none
-    cell: { test: resume_over_another_exports_prefix_is_refused_oracle }
 
   - id: refusal_load_split_generations_mixed
     what: "RIVET_LOAD_SPLIT_GENERATIONS_MIXED: a Full load over a `--pool --split` prefix whose parts span more than one split generation (a plain snapshot beside split units, two bottom or top windows, or interior bounds that do not tile); the load runs only from a fresh prefix or after the stale generation is cleared"
@@ -1333,3 +763,272 @@ scenarios:
     mysql: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mysql }
     oracle: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_oracle }
     mongo: { test: cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo }
+
+  - id: refusal_state_url_tls_required
+    what: "RIVET_STATE_URL_TLS_REQUIRED: a PostgreSQL state URL for a remote host that names no `sslmode`"
+    code: [RIVET_STATE_URL_TLS_REQUIRED]
+    varies: none
+    cell: { test: a_remote_pg_state_without_tls_is_refused_by_code_and_sslmode_disable_opts_out }
+
+  - id: refusal_state_url_leaves_state_behind
+    what: "RIVET_STATE_URL_LEAVES_STATE_BEHIND: `RIVET_STATE_URL=sqlite:<path>` naming an empty file while the file beside the config holds the state; unsetting the variable delivers, another empty file refuses"
+    code: [RIVET_STATE_URL_LEAVES_STATE_BEHIND]
+    varies: none
+    cell: { test: a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out }
+
+  - id: refusal_source_cdc_checkpoint_shared
+    what: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED: a second config written as a copy of the first (one checkpoint, the destination pointed elsewhere) is refused by code on every run before it reads a change while the first keeps delivering; a checkpoint of its own delivers the source, and deleting the shared file alone leaves the refusal"
+    code: [RIVET_SOURCE_CDC_CHECKPOINT_SHARED]
+    needs: [mode_cdc]
+    postgres: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres }
+    mysql: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql }
+    mssql: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql }
+    oracle: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle }
+    mongo: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_copy_target_not_empty
+    what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written"
+    code: [RIVET_STATE_COPY_TARGET_NOT_EMPTY, RIVET_STATE_COPY_COUNT_MISMATCH]
+    varies: none
+    cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
+
+  - id: refusal_source_session_time_zone_not_applied
+    what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
+    code: [RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED]
+    varies: none
+    cell: { test: a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read }
+
+  - id: refusal_state_cursor_owner_mismatch
+    what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal"
+    code: [RIVET_STATE_CURSOR_OWNER_MISMATCH]
+    needs: [mode_incremental]
+    postgres: { test: a_changed_cursor_column_is_refused_and_walked_out_postgres }
+    mysql: { test: a_changed_cursor_column_is_refused_and_walked_out_mysql }
+    mssql: { test: a_changed_cursor_column_is_refused_and_walked_out_mssql }
+    oracle: { test: a_changed_cursor_column_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_cursor_incomparable
+    what: "RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal. MySQL compares such a cursor as 0 and never refuses: its cell checks that the next run reads the table from its start and delivers the source"
+    code: [RIVET_STATE_CURSOR_INCOMPARABLE]
+    needs: [mode_incremental]
+    postgres: { test: a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_postgres }
+    mysql: { test: a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mysql }
+    mssql: { test: a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_mssql }
+    oracle: { test: a_stored_cursor_of_another_type_is_refused_or_reads_the_table_again_oracle }
+
+  - id: refusal_state_cursor_past_manifest
+    what: "RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor past the `cursor_high` of the destination's success manifest; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal"
+    code: [RIVET_STATE_CURSOR_PAST_MANIFEST]
+    needs: [mode_incremental]
+    postgres: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_postgres }
+    mysql: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mysql }
+    mssql: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
+    oracle: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_cursor_stream_mismatch
+    what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
+    code: [RIVET_STATE_CURSOR_STREAM_MISMATCH]
+    needs: [mode_incremental]
+    postgres: { test: a_repointed_incremental_export_is_refused_and_walked_out_postgres }
+    mysql: { test: a_repointed_incremental_export_is_refused_and_walked_out_mysql }
+    mssql: { test: a_repointed_incremental_export_is_refused_and_walked_out_mssql }
+    oracle: { test: a_repointed_incremental_export_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_interrupted_run_owner_mismatch
+    what: "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH: an unfinished range-chunk run and the export now runs as `incremental`; both named remedies deliver, `state reset` and an emptied destination leave the refusal"
+    code: [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH]
+    needs: [mode_chunked]
+    postgres: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_postgres }
+    mysql: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mysql }
+    mssql: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_mssql }
+    oracle: { test: an_unfinished_chunk_run_under_another_mode_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_chunk_plan_changed
+    what: "RIVET_STATE_CHUNK_PLAN_CHANGED: an unfinished range-chunk run and a run under another `chunk_size`; restoring the settings and `state reset-chunks` deliver, `state reset` leaves the refusal"
+    code: [RIVET_STATE_CHUNK_PLAN_CHANGED]
+    needs: [mode_chunked]
+    postgres: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres }
+    mysql: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql }
+    mssql: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql }
+    oracle: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle }
+
+  - id: refusal_state_run_shape_changed
+    what: "RIVET_STATE_RUN_SHAPE_CHANGED: an unfinished range-chunk run and a run under another `compression`; restoring the setting and `state reset-chunks` deliver, `state reset` leaves the refusal"
+    code: [RIVET_STATE_RUN_SHAPE_CHANGED]
+    needs: [mode_chunked]
+    postgres: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres }
+    mysql: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql }
+    mssql: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql }
+    oracle: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle }
+
+  - id: refusal_state_chunk_windows_broken
+    what: "RIVET_STATE_CHUNK_WINDOWS_BROKEN: an unfinished range-chunk run whose stored windows overlap, and a run; `state reset-chunks` delivers, `state reset` leaves the refusal"
+    code: [RIVET_STATE_CHUNK_WINDOWS_BROKEN]
+    needs: [mode_chunked]
+    postgres: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres }
+    mysql: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql }
+    mssql: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql }
+    oracle: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle }
+
+  - id: refusal_state_keyset_sequential_anchor_unfinished
+    what: "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED: an unfinished sequential keyset-incremental run and the export now runs with `parallel: 2`; `parallel: 1` delivers, `state reset-chunks` leaves the refusal"
+    code: [RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED]
+    needs: [mode_incremental]
+    postgres: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres }
+    mysql: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql }
+    mssql: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql }
+    oracle: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_schema_newer
+    what: "RIVET_STATE_SCHEMA_NEWER: a state database at a schema newer than the binary; a state database it created delivers, `state reset` on the newer one leaves the refusal"
+    code: [RIVET_STATE_SCHEMA_NEWER]
+    postgres: { test: a_newer_state_schema_is_refused_and_walked_out_postgres }
+    mysql: { test: a_newer_state_schema_is_refused_and_walked_out_mysql }
+    mssql: { test: a_newer_state_schema_is_refused_and_walked_out_mssql }
+    oracle: { test: a_newer_state_schema_is_refused_and_walked_out_oracle }
+    mongo: { test: a_newer_state_schema_is_refused_and_walked_out_mongo }
+
+  - id: refusal_source_cdc_foreign_checkpoint
+    what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream. A PostgreSQL slot and a MongoDB resume token belong to their server and the checkpoint keeps no server identity, so there is nothing to refuse: those cells check that it names none and that the stream goes on from it"
+    code: [RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT]
+    needs: [mode_cdc]
+    postgres: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_postgres }
+    mysql: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_mysql }
+    mssql: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_mssql }
+    oracle: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_oracle }
+    mongo: { test: a_checkpoint_of_another_server_is_refused_or_names_no_server_mongo }
+
+  - id: refusal_source_cdc_log_gap
+    what: "RIVET_SOURCE_CDC_LOG_GAP: an Oracle checkpoint older than the redo the server still holds; the re-baseline delivers the source"
+    code: [RIVET_SOURCE_CDC_LOG_GAP]
+    varies: none
+    cell: { test: a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle }
+
+  - id: refusal_source_cdc_undecodable
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode. The MySQL cell is a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since); the Oracle column is the cell of the row it cites"
+    code: [RIVET_SOURCE_CDC_UNDECODABLE]
+    varies: none
+    cell: { test: a_nameless_backlog_is_refused_by_code_mysql }
+
+  - id: refusal_source_cdc_undecodable_after_an_alter
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode, the scenario of refusal_source_cdc_undecodable. The Oracle cell is a change written before an ALTER of its table, which the stream cannot decode against the table as it is now; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_CDC_UNDECODABLE]
+    varies: none
+    cell: { test: a_change_older_than_an_alter_is_refused_by_code_oracle }
+
+  - id: refusal_source_cdc_cell_unsupported
+    what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry"
+    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
+    varies: none
+    cell: { test: a_cell_the_stream_cannot_carry_is_refused_by_code_postgres }
+
+  - id: refusal_source_value_unrepresentable
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold. The PostgreSQL cell reads it with no declared type: refused twice, and casting it in the query or declaring it `text` delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: an_unrepresentable_value_is_refused_by_code_postgres }
+
+  - id: refusal_source_value_unrepresentable_under_a_declared_type
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MySQL cell is a value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: an_unrepresentable_value_is_refused_by_code_mysql }
+
+  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql }
+
+  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle }
+
+  - id: refusal_dest_relative_path_moved
+    what: "RIVET_DEST_RELATIVE_PATH_MOVED: a relative local `destination.path` whose place under the working directory (where a release before 0.32 wrote) alone holds the export's files; moving them beside the config delivers, and `validate` meets the same refusal"
+    code: [RIVET_DEST_RELATIVE_PATH_MOVED]
+    varies: none
+    cell: { test: a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow }
+
+  - id: refusal_load_column_unit_changed
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
+    varies: none
+    cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
+
+  - id: refusal_load_cdc_position_unorderable
+    what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
+    code: [RIVET_LOAD_CDC_POSITION_UNORDERABLE]
+    varies: none
+    cell: { test: a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_remedy_loads_it }
+
+  - id: refusal_load_key_column_lands_inexact
+    what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again"
+    code: [RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT]
+    varies: none
+    cell: { test: an_oracle_number_cursor_is_refused_into_clickhouse }
+
+  - id: refusal_state_chunk_checkpoint_gone
+    what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal"
+    code: [RIVET_STATE_CHUNK_CHECKPOINT_GONE]
+    needs: [mode_chunked]
+    postgres: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres }
+    mysql: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql }
+    mssql: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql }
+    oracle: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle }
+
+  - id: refusal_state_cursor_destination_mismatch
+    what: "RIVET_STATE_CURSOR_DESTINATION_MISMATCH: `destination.path` edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export); the destination restored continues and `state reset` delivers the source where the config points now, `state reset-chunks` and `state accept` leave the refusal"
+    code: [RIVET_STATE_CURSOR_DESTINATION_MISMATCH]
+    postgres: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres }
+    mysql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql }
+    mssql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql }
+    oracle: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle }
+    mongo: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_cursor_source_respelled
+    what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
+    code: [RIVET_STATE_CURSOR_SOURCE_RESPELLED]
+    postgres: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres }
+    mysql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql }
+    mssql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql }
+    oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
+    mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
+
+  - id: refusal_plan_cursor_nullable
+    what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
+    code: [RIVET_PLAN_CURSOR_NULLABLE]
+    needs: [mode_incremental]
+    postgres: { test: nullable_cursor_is_refused_postgres }
+    mysql: { test: nullable_cursor_is_refused_mysql }
+    mssql: { test: nullable_cursor_is_refused_mssql }
+    oracle: { test: nullable_cursor_is_refused_oracle }
+
+  - id: refusal_plan_cursor_type_unsupported
+    what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)"
+    code: [RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
+    needs: [mode_incremental]
+    postgres: { test: unrenderable_cursor_is_refused_postgres }
+    mysql: { test: unrenderable_cursor_is_refused_mysql }
+    mssql: { test: unrenderable_cursor_is_refused_mssql }
+    oracle: { test: unrenderable_cursor_is_refused_oracle }
+
+  - id: refusal_dest_committed_part_gone
+    what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
+    code: [RIVET_DEST_COMMITTED_PART_GONE]
+    postgres: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }
+    mysql: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mysql }
+    mssql: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mssql }
+    oracle: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_oracle }
+    mongo: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mongo }
+
+  - id: refusal_dest_prefix_foreign_export
+    what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
+    code: [RIVET_DEST_PREFIX_FOREIGN_EXPORT]
+    postgres: { test: resume_over_another_exports_prefix_is_refused_postgres }
+    mysql: { test: resume_over_another_exports_prefix_is_refused_mysql }
+    mssql: { test: resume_over_another_exports_prefix_is_refused_mssql }
+    oracle: { test: resume_over_another_exports_prefix_is_refused_oracle }
+    mongo: { test: resume_over_another_exports_prefix_is_refused_mongo }

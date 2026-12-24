@@ -14,17 +14,12 @@ use syn::{
 };
 
 use crate::invariant_ratchets::rel;
-use crate::site_ledger::{hold, number};
+use crate::site_ledger::number;
 use crate::source_tree::product_texts;
-
-// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^[^#[:space:]]+\.rs::
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SourceType", "crates/rivet-core/src/engine.rs"),
-    ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
-    ("SourceEngine", "crates/rivet-load/src/load/cdc.rs"),
-    ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
 
@@ -1267,18 +1262,28 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
     drift
 }
 
+/// Shared product code branches on no engine, and the reader still finds the branches of the homes.
 #[test]
-fn engine_branches_are_each_listed() {
+fn shared_code_branches_on_no_engine() {
     let sources = product_sources();
     let enums = engine_enums_of(&sources);
     let dirs = engine_dirs(&enums);
     let shared = parse_where(&sources, |f| {
         !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
-    hold(
-        "engine-branches",
-        &engine_branch_sites(&shared, &enums),
-        REMEDY_ENGINE,
+    assert!(!shared.is_empty(), "no shared product file was read");
+    let in_homes: usize = parse_where(&sources, |f| ENGINE_INTERFACE_HOMES.contains(&f))
+        .iter()
+        .map(|(f, ast)| read_engine_sites(f, ast, &enums).len())
+        .sum();
+    assert!(
+        in_homes > 0,
+        "the reader finds no branch even in the homes, so it is blind and zero would read as green"
+    );
+    assert_eq!(
+        engine_branch_sites(&shared, &enums),
+        Vec::<String>::new(),
+        "{REMEDY_ENGINE}"
     );
 }
 

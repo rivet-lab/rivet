@@ -50,6 +50,8 @@ const LAYERS: &[(&str, &str)] = &[
         "secret",
         "the credential type every formatting prints as REDACTED",
     ),
+    ("change_order", "the order of a change position, per engine"),
+    ("sql", "dialect SQL text sent to a source"),
     ("tuning", "source tuning profiles and adaptive sizing"),
     ("types", "the internal type system and delivered text forms"),
     (
@@ -68,7 +70,6 @@ const LAYERS: &[(&str, &str)] = &[
         "connect",
         "the source side of the dial: pinned PostgreSQL reads",
     ),
-    ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
     ("mssql", "the SQL Server source engine crate"),
     ("mysql", "the MySQL source engine crate"),

@@ -1,7 +1,8 @@
 //! BigQuery's CDC compaction: the MERGE and the script that fold a change buffer into its base.
 
+use crate::config::capability::{Answer, EngineCapabilities as _};
 use crate::enrich::DELETE_FLAG_COLUMN;
-use crate::load::cdc::{CompactOrder, SourceEngine, key_equality, merge_inputs, winners_sql};
+use crate::load::cdc::{CompactOrder, key_equality, merge_inputs, winners_sql};
 use crate::types::target::{BqType, TargetColumnSpec, TargetType};
 
 /// A half-open window on the partition column, as typed SQL literals.
@@ -115,9 +116,15 @@ fn touched_days_script(
     )
 }
 
-/// Whether a compaction takes its partitions from the buffer alone.
+/// Whether a compaction takes its partitions from the buffer alone: only where the stream refuses an UPDATE without its old partition.
 pub(crate) fn trusts_buffer_days(order: &CompactOrder) -> bool {
-    matches!(order, CompactOrder::Cdc(SourceEngine::MySql))
+    match order {
+        CompactOrder::Cdc(engine) => match engine.partition_move_without_old_value() {
+            Answer::Supported => false,
+            Answer::Refused(_) => true,
+        },
+        CompactOrder::Cursor(_) => false,
+    }
 }
 
 /// The partition column as a `DATE`.
