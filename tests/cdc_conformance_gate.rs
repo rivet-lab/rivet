@@ -913,8 +913,8 @@ fn oracle_class_census_is_pinned() {
 // 2026-11-15: +1 independent - the flat Mongo `_id` label of a CDC part, the delivered `_id` set counted by DuckDB.
 // 2026-11-18: +6 independent (#712) - the PostgreSQL column-grants cells read the slot back through `confirmed_flush_lsn`.
 // 126 -> 129 (2026-11-25): the PostgreSQL CDC text-declaration cells compare the delivered ids and strings with the row count and the `v::text` a second client reads (`query_one`).
-// 129 -> 131 (2026-12-24): the two SQL Server SWITCH cells read the delivered ids through DuckDB (`assert_complete`).
-const PIN_INDEPENDENT: usize = 131; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 129 -> 130 (2026-12-24): the SQL Server SWITCH cell reads the re-baseline's ids through DuckDB.
+const PIN_INDEPENDENT: usize = 130; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

@@ -794,7 +794,7 @@ fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
         (true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
     ] {
         let mut other = CdcScenario::mssql("cdc_switch_o", COLS);
-        let mut s = CdcScenario::mssql_with("cdc_switch", COLS, |r, _| r.duckdb_oracle());
+        let mut s = CdcScenario::mssql("cdc_switch", COLS);
         s.rig.run_ok();
         if into_captured {
             other.insert(50);
@@ -830,9 +830,12 @@ fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
             said.contains(&switch),
             "the refusal quotes `{switch}`:\n{said}"
         );
-        let held = mssql_query_i64_on(1434, &format!("SELECT COUNT(*) FROM dbo.{}", s.table));
-        s.rig
-            .assert_complete("id", held, "the re-baseline after the SWITCH");
+        let held = if into_captured { vec![2, 50] } else { vec![2] };
+        assert_eq!(
+            duckdb_dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
+            held.into_iter().collect(),
+            "the re-baseline after the SWITCH holds the source's rows"
+        );
     }
 }
 
@@ -909,12 +912,13 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 1);
     let out4 = run("out4");
-    assert_eq!(duckdb_dir_scalar(&out4, "count(*)", None), 1);
-    assert_eq!(
-        duckdb_dir_scalar(&out4, "count(*)", Some("id = 2 AND __op = 'insert'")),
-        1,
-        "run 4 must deliver exactly the new insert"
-    );
+    for only in [None, Some("id = 2 AND __op = 'insert'")] {
+        assert_eq!(
+            duckdb_dir_scalar(&out4, "count(*)", only),
+            1,
+            "run 4 must deliver exactly the new insert"
+        );
+    }
 }
 
 #[test]

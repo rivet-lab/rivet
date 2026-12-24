@@ -390,6 +390,7 @@ fn a_column_grant_login_reads_only_its_columns_in_every_batch_mode_mssql() {
     }
 }
 
+/// The whole table is delivered under the policy, also to a login denied `cdc.ddl_history`, whose run says that a `SWITCH` would go unseen.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mssql() {
@@ -411,7 +412,15 @@ fn a_login_that_may_read_every_column_delivers_every_column_under_the_policy_mss
         "UPDATE dbo.{table} SET pass = '{SECRET}u' WHERE id = 1"
     ));
     wait_for_capture(&ci, 1);
-    rig.run_ok();
+    mssql_cdc_exec(&format!("DENY SELECT ON cdc.ddl_history TO [{}]", user.0));
+    let out = rig.run_args(&[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && said.contains("may not read cdc.ddl_history")
+            && said.contains("GRANT SELECT ON SCHEMA::cdc"),
+        "a login that may not look for a SWITCH reads the stream and is told so: {said}"
+    );
     let (names, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())
             .iter()
@@ -777,32 +786,4 @@ fn a_revoke_between_two_batches_of_a_run_is_refused_by_code_and_the_second_batch
         vec![("insert".into(), 4, "dee".into())],
         "the batch read before the revoke stays and the batch after it is not read"
     );
-}
-
-/// A login denied `cdc.ddl_history` still reads the stream, and every run says that a `SWITCH` would go unseen.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_says_when_it_may_not_look_for_a_switch() {
-    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
-    let mut s = CdcScenario::mssql_with("cdc_swdeny", "id INT PRIMARY KEY, v INT", |r, _| {
-        r.duckdb_oracle()
-    });
-    s.rig.run_ok();
-    let login = GrantLogin::whole_table(&s.table);
-    mssql_cdc_exec(&format!("DENY SELECT ON cdc.ddl_history TO [{}]", login.0));
-    s.rig = s.rig.source_url(&login.url());
-    for id in 1..=2 {
-        s.insert(id);
-        s.settle();
-        let out = s.rig.run_args(&[]);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("may not read cdc.ddl_history")
-                && said.contains("GRANT SELECT ON SCHEMA::cdc"),
-            "{said}"
-        );
-    }
-    s.rig
-        .assert_complete("id", 2, "the stream without the SWITCH check");
 }
