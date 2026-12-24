@@ -1654,7 +1654,7 @@ mod tests {
     // ── x-goog-user-project: per credential shape ────────────────────────────
 
     fn blocking_source(creds: AdcCredentials) -> BlockingAdcTokenSource {
-        BlockingAdcTokenSource::new(creds, crate::test_stub::http::client())
+        BlockingAdcTokenSource::new(creds, crate::http::test_client())
     }
 
     /// A USER credential is not billable on its own, so the header is always
@@ -1860,7 +1860,7 @@ mod tests {
             .unwrap();
         let src = Arc::new(BlockingAdcTokenSource::new(
             creds,
-            crate::test_stub::http::client(),
+            crate::http::test_client(),
         ));
         const WORKERS: usize = 8;
         let start = Arc::new(Barrier::new(WORKERS));
@@ -1930,7 +1930,7 @@ mod token_endpoint_tests {
 
     fn mint_blocking(creds: AdcCredentials) -> Result<String> {
         within(move || {
-            let source = BlockingAdcTokenSource::new(creds, crate::test_stub::http::client());
+            let source = BlockingAdcTokenSource::new(creds, crate::http::test_client());
             source.access_token().map(|t| t.expose().to_string())
         })
     }
@@ -2162,7 +2162,7 @@ mod token_endpoint_tests {
 
     #[test]
     fn a_send_that_could_not_connect_alone_is_transient() {
-        let err = crate::test_stub::http::client()
+        let err = crate::http::test_client()
             .get("http://127.0.0.1:1/")
             .send()
             .unwrap_err();
@@ -2173,10 +2173,7 @@ mod token_endpoint_tests {
     #[test]
     fn a_send_that_failed_as_a_request_alone_is_transient() {
         let url = silent_listener(b"");
-        let err = crate::test_stub::http::client()
-            .get(url)
-            .send()
-            .unwrap_err();
+        let err = crate::http::test_client().get(url).send().unwrap_err();
         assert!(err.is_request() && !err.is_connect() && !err.is_timeout());
         assert!(is_transient(send_failed(err)));
     }
@@ -2232,7 +2229,7 @@ mod token_endpoint_tests {
 
     #[test]
     fn an_unsendable_request_and_an_unreadable_reply_are_coded_without_the_reply_text() {
-        let err = crate::test_stub::http::client()
+        let err = crate::http::test_client()
             .post("http://127.0.0.1:1/token?client_secret=URL-SECRET")
             .header("Bad\nHeader", "x")
             .send()

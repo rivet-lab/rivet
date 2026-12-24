@@ -32,6 +32,14 @@ pub fn shared_client() -> reqwest::Result<reqwest::Client> {
     Ok(HTTP.get_or_init(|| built).clone())
 }
 
+/// A blocking client for a test, set up as the product's are.
+#[cfg(any(test, feature = "testkit"))]
+pub fn test_client() -> reqwest::blocking::Client {
+    blocking_client(Vec::new())
+        .and_then(reqwest::blocking::ClientBuilder::build)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

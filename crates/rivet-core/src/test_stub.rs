@@ -120,13 +120,6 @@ pub(crate) mod http {
             })
     }
 
-    /// A client set up as the product's are.
-    pub fn client() -> reqwest::blocking::Client {
-        crate::http::blocking_client(Vec::new())
-            .and_then(reqwest::blocking::ClientBuilder::build)
-            .unwrap_or_default()
-    }
-
     /// The token URL on this stand.
     pub fn url_of(stand: &Stand) -> String {
         format!("{}/token", stand.endpoint())

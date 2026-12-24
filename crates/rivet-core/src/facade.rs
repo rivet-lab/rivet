@@ -130,6 +130,8 @@ pub mod gcp_auth {
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
 pub mod http {
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::http::test_client;
     pub use crate::http::{blocking_client, shared_client};
 }
 #[cfg(any(test, feature = "testkit"))]
@@ -202,7 +204,7 @@ pub mod test_stub {
     pub use crate::test_stub::{Listener, bind};
     pub mod http {
         pub use crate::test_stub::http::{
-            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, client, json, url_of, within,
+            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
         };
     }
     pub mod pg_wire {
