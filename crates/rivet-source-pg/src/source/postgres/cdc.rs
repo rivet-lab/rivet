@@ -7590,7 +7590,7 @@ mod tests {
                 return now;
             }
             last = now;
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(std::time::Duration::from_millis(700));
         }
         last
     }
@@ -7624,7 +7624,7 @@ mod tests {
         let mut c = Client::connect(&conn, NoTls).unwrap();
         c.batch_execute("CREATE DOMAIN d AS date; CREATE TABLE t (id int PRIMARY KEY, b d)")
             .unwrap();
-        drop(open(DrainMode::Continuous));
+        text_slot(&conn, &db);
         settle_the_horizon(&mut c, &db);
         for batch in 0..4 {
             c.batch_execute(&format!(
@@ -7692,59 +7692,65 @@ mod tests {
     /// The transactions an autovacuum visit may add to a database's count.
     const STRAY_TRANSACTIONS: i64 = 3;
 
-    /// Live: a value written while an unbounded drain runs, under a name another type took meanwhile, is read by the type that wrote it.
+    /// Live: in both readers, a value written while an unbounded drain runs, under a name another type took meanwhile, is read by the type that wrote it.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_type_that_changes_while_an_unbounded_drain_runs_is_read_as_it_is_now() {
-        let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = crate::object_name::unique_name("rivet_pgd_follow");
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+        for text in [true, false] {
+            let mut admin = Client::connect(CONN, NoTls).unwrap();
+            let db = crate::object_name::unique_name("rivet_pgd_follow");
+            admin
+                .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+                .unwrap();
+            admin
+                .batch_execute(&format!("CREATE DATABASE {db}"))
+                .unwrap();
+            let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
+            let mut c = Client::connect(&conn, NoTls).unwrap();
+            c.batch_execute("CREATE DOMAIN d AS int; CREATE TABLE t (id int PRIMARY KEY, b d)")
+                .unwrap();
+            if text {
+                text_slot(&conn, &db);
+            }
+            let mut stream = PgChangeStream::open(
+                &conn,
+                &db,
+                PriorRun::default(),
+                None,
+                crate::source::cdc::PeekBound::Sized(1),
+                DrainMode::Continuous,
+                &["public.t".to_string()],
+                None,
+                None,
+                None,
+            )
             .unwrap();
-        admin
-            .batch_execute(&format!("CREATE DATABASE {db}"))
-            .unwrap();
-        let conn = format!("{}/{db}", CONN.rsplit_once('/').unwrap().0);
-        let mut c = Client::connect(&conn, NoTls).unwrap();
-        c.batch_execute("CREATE DOMAIN d AS int; CREATE TABLE t (id int PRIMARY KEY, b d)")
-            .unwrap();
-        let mut stream = PgChangeStream::open(
-            &conn,
-            &db,
-            PriorRun::default(),
-            None,
-            crate::source::cdc::PeekBound::Sized(1),
-            DrainMode::Continuous,
-            &["public.t".to_string()],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
-        let first = stream.next_change().unwrap().unwrap();
-        stream.ack(&first.position).unwrap();
-        c.batch_execute(
-            "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
+            c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
+            let first = stream.next_change().unwrap().unwrap();
+            stream.ack(&first.position).unwrap();
+            c.batch_execute(
+                "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
              ALTER TABLE t ALTER COLUMN b TYPE d; INSERT INTO t VALUES (2, '007')",
-        )
-        .unwrap();
-        let second = stream.next_change().unwrap().unwrap();
-        drop(stream);
-        drop(c);
-        admin
-            .execute("SELECT pg_drop_replication_slot($1)", &[&db])
-            .ok();
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+            )
             .unwrap();
-        assert_eq!(
-            [&first, &second].map(|e| (e.poison.clone(), last_cell(e))),
-            [
-                (None, RivetValue::Int(42)),
-                (None, RivetValue::Bytes(b"007".to_vec()))
-            ]
-        );
+            let second = stream.next_change().unwrap().unwrap();
+            drop(stream);
+            drop(c);
+            admin
+                .execute("SELECT pg_drop_replication_slot($1)", &[&db])
+                .ok();
+            admin
+                .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
+                .unwrap();
+            assert_eq!(
+                [&first, &second].map(|e| (e.poison.clone(), last_cell(e))),
+                [
+                    (None, RivetValue::Int(42)),
+                    (None, RivetValue::Bytes(b"007".to_vec()))
+                ],
+                "text reader: {text}"
+            );
+        }
     }
 
     /// Live: a session that opens and then reads 300 rows carrying the label of a composite type renamed after the open and 300 carrying the label of one dropped after it commits a handful of transactions, counted once every backend of the database has exited and flushed its statistics.
