@@ -1379,7 +1379,7 @@ pub(crate) fn is_barrier_line(line: &str, nonce: &str) -> bool {
 }
 
 /// The later of the release target held and a message's position: a re-peek reads a message again, and the target must stay past the commits read after it.
-fn later_lsn(held: Option<String>, message: String) -> String {
+pub(super) fn later_lsn(held: Option<String>, message: String) -> String {
     match held {
         Some(held)
             if seeded!(

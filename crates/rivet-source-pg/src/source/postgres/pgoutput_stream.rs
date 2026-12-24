@@ -8,8 +8,9 @@ use postgres::Client;
 use postgres::error::SqlState;
 
 use super::cdc::{
-    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, owed_after_yield, parse_lsn,
-    past_the_bound, routes, slot_plugin_refusal, truncate_refusal_message, tx_disposition,
+    PgChangeStream, SlotPlugin, TxDisposition, is_a_foreign_twin, later_lsn, owed_after_yield,
+    parse_lsn, past_the_bound, routes, slot_plugin_refusal, truncate_refusal_message,
+    tx_disposition,
 };
 use super::pgoutput::{Assembler, ForeignTwin, KeepColumns, Message, decode, is_our_barrier};
 use super::publication::{self, server_version_num};
@@ -323,7 +324,7 @@ impl PgChangeStream {
                 self.exhausted = true;
                 return Ok(Step::Stop);
             }
-            self.frontier_text = Some(lsn);
+            self.frontier_text = Some(later_lsn(self.frontier_text.take(), lsn));
             return Ok(Step::Next);
         }
         if let Message::Truncate { relation_ids } = &msg {
@@ -891,15 +892,24 @@ mod tests {
         assert!((seen[1] - seen[0]).abs() <= 2, "{seen:?}");
     }
 
-    /// Live: traffic of other tables only still moves the slot, so it does not pin the log.
+    /// Live: traffic of other tables still moves the slot past itself, alone or after a delivered change and a logical message.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_foreign_traffic_alone_moves_the_slot() {
         let ddl = "CREATE TABLE k (id int PRIMARY KEY); CREATE TABLE other (id int);";
         let mut p = Pair::new("foreign", ddl, "public.k");
         let fill = "INSERT INTO other SELECT generate_series(1, 1000)";
-        for mode in [DrainMode::BoundedAtOpen, DrainMode::Continuous] {
-            p.client.batch_execute(fill).unwrap();
+        let own = "INSERT INTO k SELECT count(*) FROM k";
+        let note = "SELECT pg_logical_emit_message(false, 'app', 'note'), txid_current()";
+        for (mode, writes) in [
+            (DrainMode::BoundedAtOpen, vec![fill]),
+            (DrainMode::Continuous, vec![fill]),
+            (DrainMode::BoundedAtOpen, vec![own, note, fill]),
+            (DrainMode::Continuous, vec![own, note, fill]),
+        ] {
+            for sql in &writes {
+                p.client.batch_execute(sql).unwrap();
+            }
             let end: String = p
                 .client
                 .query_one("SELECT pg_current_wal_lsn()::pg_catalog.text", &[])
@@ -918,10 +928,18 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert!(stream.next_change().is_none(), "{mode:?}");
+            let mut delivered = 0;
+            while let Some(change) = stream.next_change() {
+                stream.ack(&change.unwrap().position).unwrap();
+                delivered += 1;
+            }
+            assert_eq!(delivered, writes.len() / 3, "{mode:?}");
             drop(stream);
             let at = p.confirmed("new");
-            assert!(at >= parse_lsn(&end).unwrap(), "{mode:?}: {at:X} < {end}");
+            assert!(
+                at >= parse_lsn(&end).unwrap(),
+                "{mode:?} {writes:?}: {at:X} < {end}"
+            );
         }
     }
 
