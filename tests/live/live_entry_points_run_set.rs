@@ -175,6 +175,7 @@ fn every_apply_form_partitions_like_run(kind: SourceType) {
     assert_apply_partitions(&*rig_of, col, &[]);
     assert_apply_partitions(&*rig_of, col, &["--pool", "2"]);
     assert_apply_partitions(&*rig_of, col, &["--parallel-export-processes"]);
+    a_renamed_partitioned_export_is_refused_until_the_old_name_is_back(kind);
 }
 
 /// The PostgreSQL partition fixture.
@@ -255,6 +256,43 @@ fn oracle_partition_fixture() -> OracleTable {
         table.name()
     ));
     table
+}
+
+/// A `partition_by` export that keeps a cursor per partition, renamed: every run is refused with RIVET_STATE_EXPORT_RENAMED before a part is written, and the old name put back delivers no row twice.
+fn a_renamed_partitioned_export_is_refused_until_the_old_name_is_back(kind: SourceType) {
+    let (rig_of, col) = partition_fixture(kind);
+    let root = tempfile::tempdir().unwrap();
+    let rig = partitioned(rig_of().mode("incremental"), col, root.path()).export_line(
+        if kind == SourceType::Oracle {
+            "cursor_column: ID"
+        } else {
+            "cursor_column: id"
+        },
+    );
+    let delivered = || -> usize {
+        let dirs = std::fs::read_dir(root.path()).expect("destination root");
+        dirs.flatten().map(|d| part_ids(&d.path()).len()).sum()
+    };
+    let rows = usize::try_from(ROWS).unwrap();
+    let old = rig.export_name().to_string();
+    let first = rig.run_args(&[]);
+    assert!(first.status.success(), "{}", text_of(&first));
+    assert_eq!(delivered(), rows, "every row once");
+    let rig = rig.export_named(&format!("{old}_v2"));
+    for cycle in 1..=2 {
+        let out = rig.run_args(&[]);
+        assert!(!out.status.success(), "cycle {cycle}: {}", text_of(&out));
+        let said = text_of(&out);
+        assert!(
+            said.contains("RIVET_STATE_EXPORT_RENAMED") && said.contains("put the old name"),
+            "cycle {cycle}: {said}"
+        );
+        assert_eq!(delivered(), rows, "cycle {cycle}: nothing written");
+    }
+    let back = rig.export_named(&old).run_args(&[]);
+    assert!(back.status.success(), "{}", text_of(&back));
+    assert_eq!(delivered(), rows, "the old name goes on from its cursors");
+    assert_eq!(delivered_tree(root.path()), fixture_tree(col));
 }
 
 /// `plan --output` of a `partition_by` export is refused and writes no artifact; the preview `plan` prints is refused by `apply`, and the remedy delivers the partition tree.

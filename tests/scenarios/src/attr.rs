@@ -92,6 +92,10 @@ define_matrix! {
         slug: "cross-config",
         header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A row per leaf field of the config schema is ADR-0042's target and still owed.\n\n"
     };
+    TypeFidelity => {
+        slug: "type-fidelity",
+        header: "# Type-fidelity matrix: a source column's value and type survive a batch export to Parquet, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `CommonKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# Columns = `SourceType::ALL`. A `type_*` row with `reads:` is a kind of `CommonKind::ALL` (tests/scenarios/src/kind.rs) and has a cell per engine whose type table reads a column as that kind;\n# an absent engine has no native type of the kind. MongoDB has no typed column: a value rides inside the extended-JSON `document`, graded by the `mongo_*` rows.\n# Every other row runs once: it names one test and claims only what it asserts, so a new engine does not force a test for it.\n# `oracle:` is the strength of the cell's reader: `independent` reads source and Parquet with something other than rivet's decoder.\n# The CDC side is docs/cdc-type-fidelity-matrix.yaml; which native type an engine maps to which kind is docs/type-capability-matrix.yaml.\n\n"
+    };
 }
 
 /// What a row varies over, read off its body: nothing, or the columns of a product enum.
@@ -194,7 +198,8 @@ pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
         | Matrix::ModeTransition
         | Matrix::Resilience
         | Matrix::Sabotage
-        | Matrix::CrossConfig => ("SourceType", Axis::Source.columns()),
+        | Matrix::CrossConfig
+        | Matrix::TypeFidelity => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -323,7 +328,7 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities, the engines whose test or stand is still missing, the engines whose cell needs more than the stand, and body.
+/// What a scenario row declares: its matrix, the further matrices that list it, id, the CLI flag it grades, prose, codes, needed capabilities, the engines whose test or stand is still missing, the engines whose cell needs more than the stand, the strength of its reader where the matrix grades one, and body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
@@ -335,6 +340,7 @@ pub struct Decl {
     pub needs: &'static [Capability],
     pub gaps: &'static [(SourceType, &'static str)],
     pub stands: &'static [(SourceType, &'static str)],
+    pub oracle: Option<&'static str>,
     pub body: Body,
 }
 
@@ -587,7 +593,7 @@ macro_rules! also_of {
     };
 }
 
-/// The `flag:` of a row, none when the row declares none.
+/// The `flag:` or `oracle:` of a row, none when the row declares none.
 macro_rules! flag_of {
     () => {
         None
@@ -628,6 +634,7 @@ macro_rules! define_scenarios {
         $(needs: $needs:expr,)?
         $(gaps: $gaps:expr,)?
         $(stands: $stands:expr,)?
+        $(oracle: $oracle:literal,)?
         body: $body:expr $(,)?
     };)+) => {
         /// One scenario row: the registry of every scenario-sourced matrix.
@@ -660,6 +667,7 @@ macro_rules! define_scenarios {
                         needs: needs_of!($($needs)?),
                         gaps: engines_of!($($gaps)?),
                         stands: engines_of!($($stands)?),
+                        oracle: flag_of!($($oracle)?),
                         body: $body,
                     }),+
                 }
@@ -8607,6 +8615,14 @@ define_scenarios! {
         codes: &[codes::STATE_CURSOR_SOURCE_RESPELLED],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out", stem: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateExportRenamed => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_export_renamed",
+        what: "RIVET_STATE_EXPORT_RENAMED: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran once, then only its `name:` edited and three new source rows; `state accept` moves the progress and the run continues, the old name put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal",
+        codes: &[codes::STATE_EXPORT_RENAMED],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_renamed_export_is_refused_and_walked_out", stem: "a_renamed_export_is_refused_and_walked_out" }),
+    };
     SabotageRefusalStateProgressLost => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -9487,6 +9503,248 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-config/src/config/export.rs",
             test: "resolve_query_file_with_params_substitutes",
+        }),
+    };
+    TypePgPaymentDecimals => {
+        matrix: TypeFidelity,
+        id: "pg_payment_decimals",
+        what: "PostgreSQL: `numeric(18,2)` payments sum to the exact total and are stored as Decimal128",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "golden_decimal_payments_exact_sums_and_decimal128_types",
+        }),
+    };
+    TypeMysqlPaymentDecimals => {
+        matrix: TypeFidelity,
+        id: "mysql_payment_decimals",
+        what: "MySQL: `decimal(18,2)` payments sum to the exact total and are stored as Decimal128",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_decimal_payments_exact_sums_and_decimal128_types",
+        }),
+    };
+    TypeMssqlDecimalScaleAfterANullBatch => {
+        matrix: TypeFidelity,
+        id: "mssql_decimal_scale_after_a_null_batch",
+        what: "SQL Server: a decimal keeps its declared scale when its first batch holds only NULL",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/roast_mssql_decimal_scale.rs",
+            test: "roast_mssql_decimal_scale_survives_all_null_first_batch",
+        }),
+    };
+    TypePgUuidBytes => {
+        matrix: TypeFidelity,
+        id: "pg_uuid_bytes",
+        what: "PostgreSQL: a `uuid` is 16 fixed bytes in canonical order",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "golden_uuid_fixed_size_binary_roundtrip_canonical_bytes",
+        }),
+    };
+    TypeMysqlUuidInText => {
+        matrix: TypeFidelity,
+        id: "mysql_uuid_in_text",
+        what: "MySQL: a uuid kept in `char(36)` stays the lower-case text it was written as",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_uuid_varchar_utf8_expected_canonical_lower",
+        }),
+    };
+    TypePgNaiveAndZonedTimestamps => {
+        matrix: TypeFidelity,
+        id: "pg_naive_and_zoned_timestamps",
+        what: "PostgreSQL: `timestamp` and `timestamptz` keep their microseconds, one with no zone and one in UTC",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics",
+        }),
+    };
+    TypeMysqlDatetimeAndTimestamp => {
+        matrix: TypeFidelity,
+        id: "mysql_datetime_and_timestamp",
+        what: "MySQL: `datetime` and `timestamp` keep their microseconds, one with no zone and one in UTC",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_datetime_vs_timestamp_parquet_microsecond_semantics",
+        }),
+    };
+    TypeMssqlDatetimeoffsetInstant => {
+        matrix: TypeFidelity,
+        id: "mssql_datetimeoffset_instant",
+        what: "SQL Server: a `datetimeoffset` with an offset is delivered as its UTC instant",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/roast_mssql_decimal_scale.rs",
+            test: "mssql_batch_datetimeoffset_exports_the_utc_instant",
+        }),
+    };
+    TypePgByteaBytes => {
+        matrix: TypeFidelity,
+        id: "pg_bytea_bytes",
+        what: "PostgreSQL: a `bytea` with every awkward byte is delivered byte for byte",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "golden_bytea_exact_binary_roundtrip",
+        }),
+    };
+    TypeMysqlFixedBinary => {
+        matrix: TypeFidelity,
+        id: "mysql_fixed_binary",
+        what: "MySQL: `binary(4)` is Arrow Binary, not text",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live_type_golden.rs",
+            test: "mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8",
+        }),
+    };
+    TypePgJsonSourceBytes => {
+        matrix: TypeFidelity,
+        id: "pg_json_source_bytes",
+        what: "PostgreSQL: a `json` column keeps the source's own bytes, key order and spacing included",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/roast_pg_json_fidelity.rs",
+            test: "roast_pg_json_column_preserves_source_bytes_through_parquet",
+        }),
+    };
+    TypeMysqlJsonContent => {
+        matrix: TypeFidelity,
+        id: "mysql_json_content",
+        what: "MySQL: a `json` document keeps its content through the edge values",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            test: "mysql_edge_json_content_round_trip",
+        }),
+    };
+    TypePgTextExtremes => {
+        matrix: TypeFidelity,
+        id: "pg_text_extremes",
+        what: "PostgreSQL: empty, blank, 100 KB and non-ASCII text round-trips",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/pg_edge_cases.rs",
+            test: "pg_edge_string_extremes_round_trip",
+        }),
+    };
+    TypeMysqlTextExtremes => {
+        matrix: TypeFidelity,
+        id: "mysql_text_extremes",
+        what: "MySQL: empty, blank, 100 KB and non-ASCII text round-trips",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            test: "mysql_edge_string_extremes_round_trip",
+        }),
+    };
+    TypePgNullProfile => {
+        matrix: TypeFidelity,
+        id: "pg_null_profile",
+        what: "PostgreSQL: every column of the type table holds as many NULLs in Parquet as in the source",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/duckdb_load.rs",
+            test: "duckdb_pg_matrix_per_column_null_profile_matches_source",
+        }),
+    };
+    TypeMysqlNullProfile => {
+        matrix: TypeFidelity,
+        id: "mysql_null_profile",
+        what: "MySQL: every column of the type table holds as many NULLs in Parquet as in the source",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/duckdb_load.rs",
+            test: "duckdb_mysql_matrix_per_column_null_profile_matches_source",
+        }),
+    };
+    TypeMssqlTypeTable => {
+        matrix: TypeFidelity,
+        id: "mssql_type_table",
+        what: "SQL Server: DuckDB reads every column of the type table with its type and its values",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/type_roundtrip/duckdb_load.rs",
+            test: "duckdb_validates_mssql_type_matrix_parquet",
+        }),
+    };
+    TypeOracleOwnRendering => {
+        matrix: TypeFidelity,
+        id: "oracle_own_rendering",
+        what: "Oracle: a full export of every type equals the database's own rendering of each value",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "oracle_full_export_matches_the_databases_own_rendering_for_every_type",
+        }),
+    };
+    TypePgArrayColumns => {
+        matrix: TypeFidelity,
+        id: "pg_array_columns",
+        what: "PostgreSQL: an array is an Arrow List and each element reaches the value checksum; no other engine has an array column",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_keyset.rs",
+            test: "array_columns_reach_the_value_checksum",
+        }),
+    };
+    TypeMongoDocumentVerbatim => {
+        matrix: TypeFidelity,
+        id: "mongo_document_verbatim",
+        what: "MongoDB: the `document` column is the extended JSON of the stored document, a large int64, a decimal128 and a nested value included",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_type_fidelity_document_is_verbatim_extjson",
+        }),
+    };
+    TypeMongoIdObjectidAndString => {
+        matrix: TypeFidelity,
+        id: "mongo_id_objectid_and_string",
+        what: "MongoDB: an ObjectId `_id` and a string `_id` are delivered as written, read in parallel",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_parallel_objectid_and_string_id",
+        }),
+    };
+    TypeMongoFlatIdLabel => {
+        matrix: TypeFidelity,
+        id: "mongo_flat_id_label",
+        what: "MongoDB: the flat `_id` column's `rivet.native_type` and `rivet.fidelity` name the BSON types the collection holds, in batch and CDC parts",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds",
         }),
     };
 }
