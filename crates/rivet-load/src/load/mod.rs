@@ -155,7 +155,7 @@ pub trait TargetLoader {
         order: &cdc::CompactOrder,
     ) -> Result<()>;
 
-    /// Does `<table>__changes` already hold REAL change rows (`__pos IS NOT NULL`)?
+    /// Whether `<table>__changes` holds a row of an earlier load, a baseline row or a change.
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool>;
 
     /// What `table` currently is: absent, a table, a view, or another object.

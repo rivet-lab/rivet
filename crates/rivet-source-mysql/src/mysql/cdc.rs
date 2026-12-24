@@ -80,12 +80,33 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
     }
 }
 
-/// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
+/// One table map and what its optional metadata says of the columns, parsed once.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,
     Option<std::sync::Arc<[String]>>,
     Option<std::sync::Arc<[WireLabels]>>,
+    Option<std::sync::Arc<[String]>>,
 );
+
+/// What `tme` says of its columns, read once.
+fn cached_table_map(tme: TableMapEvent<'static>) -> CachedTableMap {
+    let names = super::table_map_labels::column_names(&tme);
+    let labels = names
+        .as_deref()
+        .and_then(|n| super::table_map_labels::of(&tme, n));
+    let types = names
+        .as_deref()
+        .map(|n| super::table_map_labels::types(&tme, n.len()));
+    (std::sync::Arc::new(tme), names, labels, types)
+}
+
+/// The entries of `all` at the positions `keep`; every one when there is no projection.
+fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::Arc<[String]> {
+    match keep {
+        Some(k) => k.iter().map(|&i| all[i].clone()).collect(),
+        None => all,
+    }
+}
 
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
 const FILE_STARTED: &str = "file_started";
@@ -1284,12 +1305,7 @@ impl MysqlChangeStream {
             Some(EventData::TableMapEvent(tme)) => {
                 let tme = tme.into_owned();
                 self.note_foreign_text(&tme)?;
-                let names = super::table_map_labels::column_names(&tme);
-                let labels = names
-                    .as_deref()
-                    .and_then(|n| super::table_map_labels::of(&tme, n));
-                self.tables
-                    .insert(tme.table_id(), (std::sync::Arc::new(tme), names, labels));
+                self.tables.insert(tme.table_id(), cached_table_map(tme));
             }
             Some(EventData::RowsEvent(re)) => {
                 #[expect(clippy::wildcard_enum_match_arm)]
@@ -1308,7 +1324,7 @@ impl MysqlChangeStream {
                         return Ok(true);
                     }
                 };
-                let Some((tme, image_names, image_labels)) =
+                let Some((tme, image_names, image_labels, image_types)) =
                     self.tables.get(&re.table_id()).cloned()
                 else {
                     return Ok(true);
@@ -1362,10 +1378,8 @@ impl MysqlChangeStream {
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
                 let all_names = image_names.clone();
-                let image_names: std::sync::Arc<[String]> = match &keep {
-                    Some(k) => k.iter().map(|&i| image_names[i].clone()).collect(),
-                    None => image_names,
-                };
+                let image_names = kept_of(image_names, keep.as_deref());
+                let image_types = image_types.map(|t| kept_of(t, keep.as_deref()));
                 let project = |r| match &keep {
                     Some(k) => grants::project_row(r, k),
                     None => r,
@@ -1417,6 +1431,7 @@ impl MysqlChangeStream {
                         before_names: None,
                         before_poison: None,
                         image_labels: image_labels.clone(),
+                        image_types: image_types.clone(),
                     };
                     self.tx.push(
                         ev,
@@ -1605,6 +1620,7 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
         before_names: None,
         before_poison: None,
         image_labels: None,
+        image_types: None,
     }
 }
 
@@ -3074,6 +3090,13 @@ mod tests {
 
     /// The words of the tx-buffer refusal, the spill lines and the spill file, which live tests and the soak parse.
     #[test]
+    fn a_projection_keeps_the_entries_at_its_positions() {
+        let all: std::sync::Arc<[String]> = vec!["a".to_string(), "b".into(), "c".into()].into();
+        assert_eq!(kept_of(all.clone(), None), all);
+        assert_eq!(kept_of(all, Some(&[0, 2]))[..], ["a", "c"]);
+    }
+
+    #[test]
     fn the_tx_buffer_is_named_in_the_engines_own_words() {
         let t = super::TX_TERMS;
         assert_eq!(
@@ -4134,7 +4157,7 @@ mod tests {
             .iter()
             .map(|(id, db, table)| {
                 let tme = table_map_event(*id, db, table);
-                (*id, (std::sync::Arc::new(tme), None, None))
+                (*id, (std::sync::Arc::new(tme), None, None, None))
             })
             .collect()
     }
