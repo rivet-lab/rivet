@@ -6112,6 +6112,23 @@ seeds:
       mongo:
         cells: [mongo_page_size_zero_is_refused, cdc_rollover_zero_is_refused_on_the_flag_mongo, null_ratio_max_outside_the_unit_interval_is_refused_mongo, "lib:zero_and_past_i64_are_refused_by_the_knobs_own_code", "lib:a_ratio_is_a_number_from_zero_to_one"]
 
+  - name: config-size-ceiling-unchecked
+    class: "a megabyte, second or worker setting is read without its upper bound, so its bytes, milliseconds or ranges overflow: `max_value_mb: 17592186044416` becomes a ceiling of 0 MB, `target_row_group_mb` a group of 1000 rows"
+    history: "2026-12-24 - found by counting the unchecked arithmetic: eight settings overflowed, a panic in debug and a silent wrong number in release; fixed by Knob::megabytes, Knob::seconds and Knob::workers"
+    scope: source
+    switch: config-size-ceiling-unchecked
+    engines:
+      postgres:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mysql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mssql:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      oracle:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+      mongo:
+        cells: ["lib:a_setting_past_what_rivet_can_compute_with_is_refused_at_load"]
+
   - name: key-span-read-in-i64
     class: "the span of a key range and the window over it are computed in 64-bit signed arithmetic, so a `chunk_count` (or a `chunk_size` near i64::MAX) over a key range as wide as bigint overflows: a panic in debug, a refusal that blames a knob already set in release"
     history: "2026-11-03 - found by the seam packaging (HCF-8): rivet plan and run panicked at detect.rs and preflight/analysis.rs on a table holding i64::MIN and i64::MAX; fixed by Knob::key_span and the 128-bit windows"
