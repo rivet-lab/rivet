@@ -63,14 +63,15 @@ fn built_in(oid: u32) -> Option<WireType> {
     if super::arrow_convert::pg_server_text(&ty) {
         return Some(WireType::ServerText(oid));
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    Some(match ty.kind() {
-        Kind::Array(elem) if *elem == Type::NUMERIC => WireType::ServerText(oid),
-        Kind::Array(elem) => WireType::List {
-            array: oid,
-            elem: Box::new(WireType::Native(elem.oid())),
-        },
-        _ => WireType::Native(oid),
+    let Kind::Array(elem) = ty.kind() else {
+        return Some(WireType::Native(oid));
+    };
+    if *elem == Type::NUMERIC {
+        return Some(WireType::ServerText(oid));
+    }
+    Some(WireType::List {
+        array: oid,
+        elem: Box::new(WireType::Native(elem.oid())),
     })
 }
 
