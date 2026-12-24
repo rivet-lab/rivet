@@ -81,6 +81,8 @@ pub struct Domains {
     non_domains: std::collections::HashSet<String>,
     proven: HashMap<String, String>,
     slot: String,
+    /// Whether a change says the type each cell was written under: only a run whose columns can change under it needs it.
+    says_types: bool,
 }
 
 impl Domains {
@@ -811,6 +813,7 @@ impl PgChangeStream {
         } = load_domains(&mut client, configured_tables, &bare_schema)?;
         let domains = Domains {
             slot: slot.to_string(),
+            says_types: !mode.is_bounded(),
             ..domains
         };
         Ok(Self {
@@ -966,6 +969,7 @@ impl PgChangeStream {
         }
         self.domains = Domains {
             slot: std::mem::take(&mut self.domains.slot),
+            says_types: self.domains.says_types,
             ..Domains::default()
         };
         self.known_labels.clear();
@@ -1755,6 +1759,12 @@ fn decode_line<'a>(
         td_line::LineOp::Delete => ChangeOp::Delete,
     };
     let current = domains.current(&schema, &table);
+    let written: Vec<(String, String)> = if domains.says_types {
+        let of = |c: &td_line::RawColumn| (c.name.clone(), c.typ.clone());
+        line.new.iter().map(of).collect()
+    } else {
+        Vec::new()
+    };
     let mut named = map_columns(line.new, domains, current);
     let mut old_named = line.old.map(|o| map_columns(o, domains, current));
     let keep = keep.and_then(|of| of(&schema, &table));
@@ -1805,6 +1815,13 @@ fn decode_line<'a>(
     });
 
     let names: std::sync::Arc<[String]> = named.iter().map(|c| c.name.clone()).collect();
+    let image_types = domains.says_types.then(|| {
+        written
+            .into_iter()
+            .filter(|(n, _)| names.contains(n))
+            .map(|(_, t)| t)
+            .collect()
+    });
     let cols: Vec<RivetValue> = named.into_iter().map(|c| c.value).collect();
     let old: Option<(Vec<RivetValue>, std::sync::Arc<[String]>)> = old_named.map(|o| {
         let kept: Vec<ParsedColumn> = o.into_iter().filter(|c| !c.toast_unchanged).collect();
@@ -1863,6 +1880,7 @@ fn decode_line<'a>(
         before_names,
         before_poison,
         image_labels: None,
+        image_types,
     }))
 }
 

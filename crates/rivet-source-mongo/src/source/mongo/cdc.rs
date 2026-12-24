@@ -736,6 +736,7 @@ fn to_change_event(
         before_names: None,
         before_poison: None,
         image_labels: None,
+        image_types: None,
     };
     crate::source::cdc::TxnFramer::single_event_commit(&mut ev);
     Ok(ev)
@@ -843,6 +844,7 @@ fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Resu
         before_names: None,
         before_poison: None,
         image_labels: None,
+        image_types: None,
     };
     crate::source::cdc::TxnFramer::single_event_commit(&mut ev);
     Ok(ev)

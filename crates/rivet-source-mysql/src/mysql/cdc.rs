@@ -71,12 +71,33 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
     }
 }
 
-/// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
+/// One table map and what its optional metadata says of the columns, parsed once.
 type CachedTableMap = (
     std::sync::Arc<TableMapEvent<'static>>,
     Option<std::sync::Arc<[String]>>,
     Option<std::sync::Arc<[WireLabels]>>,
+    Option<std::sync::Arc<[String]>>,
 );
+
+/// What `tme` says of its columns, read once.
+fn cached_table_map(tme: TableMapEvent<'static>) -> CachedTableMap {
+    let names = super::table_map_labels::column_names(&tme);
+    let labels = names
+        .as_deref()
+        .and_then(|n| super::table_map_labels::of(&tme, n));
+    let types = names
+        .as_deref()
+        .map(|n| super::table_map_labels::types(&tme, n.len()));
+    (std::sync::Arc::new(tme), names, labels, types)
+}
+
+/// The entries of `all` at the positions `keep`; every one when there is no projection.
+fn kept_of(all: std::sync::Arc<[String]>, keep: Option<&[usize]>) -> std::sync::Arc<[String]> {
+    match keep {
+        Some(k) => k.iter().map(|&i| all[i].clone()).collect(),
+        None => all,
+    }
+}
 
 /// How long the server keeps the binlog dump open while rivet is busy flushing a roll to the store (the server default is 60 s).
 const DUMP_WRITE_TIMEOUT_SECS: u32 = 3600;
@@ -1123,12 +1144,7 @@ impl MysqlChangeStream {
             }
             Some(EventData::TableMapEvent(tme)) => {
                 let tme = tme.into_owned();
-                let names = super::table_map_labels::column_names(&tme);
-                let labels = names
-                    .as_deref()
-                    .and_then(|n| super::table_map_labels::of(&tme, n));
-                self.tables
-                    .insert(tme.table_id(), (std::sync::Arc::new(tme), names, labels));
+                self.tables.insert(tme.table_id(), cached_table_map(tme));
             }
             Some(EventData::RowsEvent(re)) => {
                 #[expect(clippy::wildcard_enum_match_arm)]
@@ -1147,7 +1163,7 @@ impl MysqlChangeStream {
                         return Ok(true);
                     }
                 };
-                let Some((tme, image_names, image_labels)) =
+                let Some((tme, image_names, image_labels, image_types)) =
                     self.tables.get(&re.table_id()).cloned()
                 else {
                     return Ok(true);
@@ -1200,10 +1216,8 @@ impl MysqlChangeStream {
                 );
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
-                let image_names: std::sync::Arc<[String]> = match &keep {
-                    Some(k) => k.iter().map(|&i| image_names[i].clone()).collect(),
-                    None => image_names,
-                };
+                let image_names = kept_of(image_names, keep.as_deref());
+                let image_types = image_types.map(|t| kept_of(t, keep.as_deref()));
                 let project = |r| match &keep {
                     Some(k) => grants::project_row(r, k),
                     None => r,
@@ -1260,6 +1274,7 @@ impl MysqlChangeStream {
                         before_names: None,
                         before_poison: None,
                         image_labels: image_labels.clone(),
+                        image_types: image_types.clone(),
                     };
                     self.tx.push(
                         ev,
@@ -1400,6 +1415,7 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
         before_names: None,
         before_poison: None,
         image_labels: None,
+        image_types: None,
     }
 }
 
@@ -3833,7 +3849,7 @@ mod tests {
             .iter()
             .map(|(id, db, table)| {
                 let tme = table_map_event(*id, db, table);
-                (*id, (std::sync::Arc::new(tme), None, None))
+                (*id, (std::sync::Arc::new(tme), None, None, None))
             })
             .collect()
     }

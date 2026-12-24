@@ -1085,18 +1085,27 @@ transactions, or through `mode: full`/`initial: snapshot` (the batch path stream
 
 **DDL inside a capture window: safe where the engine names its columns, a
 LOUD ERROR where it does not.** PostgreSQL (wire text) and SQL Server (change
-tables) always name every image column, so rivet maps values by NAME: a
-`DROP COLUMN` or `RENAME` landing between runs captures correctly, and an
-equal-arity `DROP a` + `ADD c` leaves `c` NULL for the older images rather than
-filling it with a neighbour's value (unless the dropped column sat at `c`'s
-position, which looks exactly like a rename and is read as one). A column ADDED while a run is open
+tables) always name every image column, so rivet maps values by NAME and never
+by position: after a `DROP COLUMN` between runs the older changes are delivered
+without the dropped value. When the table has a new column where the change
+carries one that is gone, the log cannot tell a `RENAME` from a `DROP` and an
+`ADD`, so PostgreSQL and MySQL refuse the change as
+`RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) instead of guessing whose value it is.
+To deliver every change, add the old column back with the type it had, run the
+export until it has caught up, then drop it again: each value lands under the
+name it was written by. To rename a captured column without a stop, let the
+export catch up right before the `RENAME`, with no writes between the two.
+A column ADDED while a run is open
 (a continuous run, `until_current: false`) shows up in the first change that carries it: the run
 closes the table's part under the old schema, reads the table's columns again, judges the change by
 `on_schema_drift` (`fail` stops the run there, before the change is acknowledged), and continues in
 a new part with the new column, so none of its values is dropped. One run's parts then carry two
 schemas; `rivet load` takes both into one change log (a part without the column reads it as
-NULL). A bounded run (`until_current: true`, the default) resolves its schema after its read
-bound, so it never meets such a change. SQL Server is the exception: a capture instance carries
+NULL). A column RETYPED while a run is open is met the same way: the part under the old type is
+closed, and the changes written after the retype continue in a new part under the new type, so
+text written into a column that was an integer lands as written. A bounded run
+(`until_current: true`, the default) resolves its schema after its read bound, so it never meets
+either change. SQL Server is the exception: a capture instance carries
 the columns it was created with, so a column added after it never reaches the change table; a run
 that sees its table outgrow the instance stops with `RIVET_SOURCE_CDC_PREREQUISITE`, the refusal a
 run opening on that instance meets, instead of ending clean — re-enable the table with the full
@@ -1106,8 +1115,14 @@ which rivet requires (see [MySQL — the binlog grants](#mysql--the-binlog-grant
 same. rivet never maps a binlog image by position: a server at `MINIMAL` is
 refused at open, and an event written under `MINIMAL` is refused when it is
 read. DDL *between* runs is always fine, because each run resolves the schema
-fresh. Same-arity TYPE changes remain undetectable without schema history
-(roadmap): run type migrations and their backfills through a [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery).
+fresh. A value written before a TYPE change is decoded by the type it was
+written under and lands in the type the column has now; MySQL's `ENUM` and `SET`
+labels are the ones the column had at the write. One gap is left on MySQL: labels
+outside ASCII in a column whose character set is not UTF-8 are read from the
+catalog, so reordering such labels needs a [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery).
+A value the new type cannot hold is refused by code, never altered. The rewrite an
+`ALTER` makes of rows already stored is in no change log: run a migration that
+changes stored values, and its backfill, through a re-baseline.
 
 **The value checksum runs on CDC too.** The same always-on two-ended check the
 batch export performs — an independent fold of the decoded cells vs a fold of

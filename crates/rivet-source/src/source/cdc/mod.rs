@@ -250,8 +250,10 @@ pub struct ChangeEvent {
     pub before_names: Option<std::sync::Arc<[String]>>,
     /// A deferred refusal of an undecodable old-image cell, raised only where the old image is written.
     pub before_poison: Option<String>,
-    /// Labels of the ENUM and SET columns whose catalog spelling cannot be trusted, read from the binlog table map (MySQL only).
+    /// Labels of the ENUM and SET columns as they stood at the write, read from the binlog table map (MySQL only).
     pub image_labels: Option<std::sync::Arc<[value::WireLabels]>>,
+    /// The type each cell of `image_names` was written under, as the log names it; `None` where the stream does not say.
+    pub image_types: Option<std::sync::Arc<[String]>>,
 }
 
 /// Stamps each change with its intra-transaction ordinal ([`ChangeEvent::seq`]).
@@ -362,6 +364,11 @@ impl ChangeEvent {
                 a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
             own / std::sync::Arc::strong_count(a).max(1)
         });
+        let types = self.image_types.as_ref().map_or(0, |a| {
+            let own: usize =
+                a.len() * std::mem::size_of::<String>() + a.iter().map(String::len).sum::<usize>();
+            own / std::sync::Arc::strong_count(a).max(1)
+        });
         let labels = self.image_labels.as_ref().map_or(0, |a| {
             let own: usize = a
                 .iter()
@@ -386,6 +393,7 @@ impl ChangeEvent {
             + names
             + before_names
             + labels
+            + types
             + img(&self.before)
             + img(&self.after)
     }
@@ -1674,6 +1682,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut seq = TxnSeq::default();
 
@@ -1716,6 +1725,7 @@ mod mod_decisions {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let empty = mk(None, None).estimated_bytes();
         assert_eq!(
@@ -2162,6 +2172,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let mut stream = Fake(
             [
@@ -2336,6 +2347,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2458,6 +2470,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         }
     }
 
@@ -2817,6 +2830,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let names = super::ChangeEvent {
@@ -2860,6 +2874,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let base = bare.estimated_bytes();
         let labels: std::sync::Arc<[super::value::WireLabels]> = vec![
@@ -2881,6 +2896,7 @@ mod tests {
             + "bcd".len();
         let ev = super::ChangeEvent {
             image_labels: Some(labels.clone()),
+            image_types: None,
             ..bare
         };
         drop(labels);
@@ -2912,6 +2928,7 @@ mod tests {
             before_names: Some(vec!["id".to_string()].into()),
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         assert_eq!(
             super::ndjson_line(&ev),
@@ -2925,6 +2942,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
             before: Some(vec![RivetValue::Bytes(b"a".to_vec()), RivetValue::Int(1)]),
             ..ev
         };
@@ -3016,6 +3034,7 @@ mod tests {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         let payload = ev.payload_bytes();
         assert_eq!(
