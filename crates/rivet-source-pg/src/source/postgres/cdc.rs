@@ -2339,6 +2339,7 @@ fn declared_text_is_server_text(base: &str) -> bool {
         || base == "time without time zone"
         || base.starts_with("timestamp")
         || base.ends_with("[]")
+        || is_vector(base)
 }
 
 /// The cells of a row with each date, time, timestamp and array column of `text` relabelled as text, so it keeps the server's own spelling.
@@ -2434,6 +2435,12 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
             RivetValue::Array,
         ));
     }
+    if is_vector(typ) && seeded!("pg-cdc-vector-refused", false, true) {
+        let items = val
+            .split_whitespace()
+            .map(|n| n.parse().ok().map(RivetValue::Int));
+        return items.collect::<Option<_>>().map(RivetValue::Array);
+    }
     let t = typ;
     if t == "integer" || t == "bigint" || t == "smallint" || t == "oid" {
         return val.parse::<i64>().ok().map(RivetValue::Int);
@@ -2490,6 +2497,11 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
         return Some(RivetValue::Bytes(val.as_bytes().to_vec()));
     }
     Some(RivetValue::Bytes(val.as_bytes().to_vec()))
+}
+
+/// Whether the type is one of the catalog's vectors, lists of integers the server prints with spaces between.
+fn is_vector(typ: &str) -> bool {
+    matches!(typ, "int2vector" | "oidvector")
 }
 
 /// True when an array of `inner` becomes a CDC list column; a `numeric` array travels as the server's own literal text.
@@ -2722,7 +2734,7 @@ mod tests {
     fn a_column_declared_text_keeps_the_servers_text() {
         let line = "table public.t: INSERT: id[integer]:1 d[date]:'2024-02-29' \
                     z[timestamp with time zone]:'2024-02-29 13:14:15.5+00' \
-                    l[integer[]]:'{1,NULL}' x[timestamp without time zone]:'2024-02-29 13:14:15.5'";
+                    l[integer[]]:'{1,NULL}' v[int2vector]:'1 2' x[timestamp without time zone]:'2024-02-29 13:14:15.5'";
         let cells = |declared: &[&str]| {
             let overrides = declared
                 .iter()
@@ -2736,17 +2748,18 @@ mod tests {
         };
         let text = |s: &str| RivetValue::Bytes(s.as_bytes().to_vec());
         assert_eq!(
-            cells(&["d", "z", "l"])[..4],
+            cells(&["d", "z", "l", "v"])[..5],
             [
                 RivetValue::Int(1),
                 text("2024-02-29"),
                 text("2024-02-29 13:14:15.5+00"),
                 text("{1,NULL}"),
+                text("1 2"),
             ]
         );
         for declared in [&["d"][..], &[]] {
             assert!(
-                matches!(cells(declared)[4], RivetValue::DateTime(_)),
+                matches!(cells(declared)[5], RivetValue::DateTime(_)),
                 "{declared:?}"
             );
         }
@@ -3317,6 +3330,30 @@ mod tests {
             why.contains("public.t_child") && why.contains('1'),
             "the warning must name the children and how many: {why}"
         );
+    }
+
+    /// A catalog vector is a list of integers, empty or not; under a declared text it stays the server's text.
+    #[test]
+    fn a_vector_is_a_list_of_its_integers() {
+        let ints = |v: &[i64]| {
+            Some(RivetValue::Array(
+                v.iter().map(|i| RivetValue::Int(*i)).collect(),
+            ))
+        };
+        assert_eq!(
+            map_pg_value("int2vector", "1 -2 32767", true),
+            ints(&[1, -2, 32767])
+        );
+        assert_eq!(
+            map_pg_value("oidvector", "4294967295", true),
+            ints(&[4_294_967_295])
+        );
+        assert_eq!(map_pg_value("oidvector", "", true), ints(&[]));
+        assert_eq!(
+            map_pg_value("int2vector", "null", false),
+            Some(RivetValue::Null)
+        );
+        assert_eq!(map_pg_value("int2vector", "1 x", true), None);
     }
 
     #[test]

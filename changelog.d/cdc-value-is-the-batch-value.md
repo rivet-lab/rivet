@@ -16,3 +16,6 @@
 - **A batch export delivered a PostgreSQL 17 infinite `interval` as a duration of 178956970 years, where
   the change stream delivers `infinity`.** **Now** both deliver `infinity` or `-infinity`. **What to do:**
   nothing.
+- **A PostgreSQL `int2vector` or `oidvector` column stopped the change stream (exit 5), while the batch
+  export delivers it as a list of integers.** **Now** the stream delivers the same list. **What to do:**
+  nothing.
