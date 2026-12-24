@@ -2194,7 +2194,7 @@ mod tests {
             table(
                 &keyed("orders"),
                 "oracle://u:p@localhost/db",
-                &bq,
+                &sf,
                 Some("cdc"),
             ),
             table(&decimal, pg, &none, None),
