@@ -169,7 +169,8 @@ fn replaced_refusal(table: &str, old: &str, new: &str) -> anyhow::Error {
 /// The types a table's columns were last seen written under.
 #[derive(Default)]
 struct WrittenTypes {
-    image: Option<(Arc<[String]>, Arc<[String]>)>,
+    names: Arc<[String]>,
+    types: Arc<[String]>,
     by_column: std::collections::HashMap<String, String>,
 }
 
@@ -180,14 +181,10 @@ impl WrittenTypes {
             return false;
         };
         let same = |a: &Arc<[String]>, b: &Arc<[String]>| Arc::ptr_eq(a, b) || a == b;
-        if self
-            .image
-            .as_ref()
-            .is_some_and(|(n, t)| same(n, names) && same(t, types))
-        {
+        if same(&self.names, names) && same(&self.types, types) {
             return false;
         }
-        self.image = Some((Arc::clone(names), Arc::clone(types)));
+        (self.names, self.types) = (Arc::clone(names), Arc::clone(types));
         let mut moved = false;
         for (name, ty) in names.iter().zip(types.iter()) {
             match self.by_column.insert(name.clone(), ty.clone()) {
