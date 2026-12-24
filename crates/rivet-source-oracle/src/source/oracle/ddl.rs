@@ -97,6 +97,35 @@ pub(crate) struct RowMove {
     pub(crate) truncate: bool,
 }
 
+/// Whether the statement drops a cluster with its tables, none of which it or LogMiner names.
+fn drops_cluster(tokens: &[Token]) -> bool {
+    words_at(tokens, 0, &["DROP", "CLUSTER"])
+        && (0..tokens.len()).any(|i| words_at(tokens, i, &["INCLUDING", "TABLES"]))
+}
+
+/// Remembers a cluster dropped with its tables, so a table created after it is known to replace one.
+#[derive(Debug, Default)]
+pub(crate) struct DdlReader {
+    cluster_dropped: bool,
+}
+
+impl DdlReader {
+    /// [`row_move`] of the next statement in commit order, a table created again after its cluster was dropped included.
+    pub(crate) fn read(&mut self, sql: &str) -> Option<RowMove> {
+        let t = tokens(sql);
+        self.cluster_dropped |= drops_cluster(&t);
+        if self.cluster_dropped && words_at(&t, 0, &["CREATE", "TABLE"]) {
+            return Some(RowMove {
+                tables: Vec::new(),
+                reaches_children: false,
+                cascade: false,
+                truncate: false,
+            });
+        }
+        row_move(sql)
+    }
+}
+
 /// The row move `sql` makes, or `None` for a DDL that leaves every table's rows as they were.
 pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
     let t = tokens(sql);
@@ -130,6 +159,9 @@ pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
             false,
             false,
         );
+    }
+    if drops_cluster(&t) {
+        return made(2, None, true, false);
     }
     let to_recycle_bin = |to: usize| {
         t.get(to)
@@ -294,6 +326,28 @@ mod tests {
                 "{sql}"
             );
         }
+    }
+
+    #[test]
+    fn a_table_created_after_its_cluster_was_dropped_replaces_it() {
+        let made = "CREATE TABLE t (id NUMBER)";
+        let mut reader = DdlReader::default();
+        assert_eq!(reader.read(made), None);
+        assert_eq!(reader.read("DROP CLUSTER c"), None);
+        assert_eq!(reader.read(made), None);
+        let dropped = reader.read("DROP CLUSTER s.c INCLUDING TABLES CASCADE CONSTRAINTS");
+        assert_eq!(
+            dropped.map(|m| (m.tables, m.reaches_children)),
+            Some((
+                vec![Named {
+                    schema: Some("S".into()),
+                    table: "C".into()
+                }],
+                true
+            ))
+        );
+        assert!(reader.read(made).is_some_and(|m| m.tables.is_empty()));
+        assert_eq!(reader.read("CREATE INDEX i ON t (id)"), None);
     }
 
     #[test]

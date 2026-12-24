@@ -5858,7 +5858,17 @@ fn an_oracle_cdc_config_init_writes_loads_as_written() {
     let path = dir.path().join("rivet.yaml");
     let written = std::fs::read_to_string(&path).expect("the scaffold");
     std::fs::write(&path, on_fake_gcs(&written)).expect("the scaffold on the stand's bucket");
-    let changes: [fn(&mut CdcScenario); 3] = [|_| {}, |s| s.update(5), |s| s.delete(1)];
+    let changes: [fn(&mut CdcScenario); 4] = [
+        |_| {},
+        |s| s.update(5),
+        |s| s.delete(1),
+        |s| {
+            s.sql(&format!(
+                "INSERT /*+ APPEND */ INTO {0} (id, v) SELECT id + 100, v FROM {0}",
+                s.table
+            ))
+        },
+    ];
     for change in changes {
         change(&mut s);
         rivet(&["check", "-c", "rivet.yaml"]);

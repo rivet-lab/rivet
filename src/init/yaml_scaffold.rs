@@ -2827,8 +2827,7 @@ mod tests {
         let url = "oracle://u@localhost:1521/FREEPDB1";
         let mut blob = make_table(vec![col("ID", "bigint")]);
         blob.table = "DOCS".into();
-        blob.cdc_unmineable =
-            Some("oracle cdc: `APP.DOCS` cannot be captured in this preview: B BLOB".into());
+        blob.cdc_unmineable = Some("oracle cdc: `APP.DOCS` cannot be captured: B BLOB".into());
         let mut plain = make_table(vec![col("ID", "bigint")]);
         plain.table = "ORDERS".into();
         let scaffold = |mode: Option<&str>| {

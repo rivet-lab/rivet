@@ -585,7 +585,7 @@ impl EngineCapabilities for SourceType {
                     codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     format!(
                         "loading an Oracle CDC stream into {} is not supported yet: the \
-                             Oracle CDC preview loads into ClickHouse and BigQuery only \
+                             stream loads into ClickHouse and BigQuery only \
                              (ADR-0037); load its parts with your own tooling",
                         target.label()
                     ),

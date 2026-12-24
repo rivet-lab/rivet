@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use oracledb::{Connection, Cursor, Row};
 
-use super::ddl::{RowMove, row_move};
+use super::ddl::{DdlReader, RowMove};
 use super::{Ora, connect};
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
@@ -82,7 +82,7 @@ pub(crate) enum ColKind {
 }
 
 impl ColKind {
-    /// The kind for an `ALL_TAB_COLUMNS.DATA_TYPE`, or `None` for a type the preview does not capture.
+    /// The kind for an `ALL_TAB_COLUMNS.DATA_TYPE`, or `None` for a type rivet does not capture.
     pub(crate) fn of(data_type: &str) -> Option<Self> {
         let t = data_type.to_ascii_uppercase();
         Some(match t.as_str() {
@@ -581,7 +581,7 @@ struct Captured {
     names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     rowid_stable: bool,
-    /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key: schema, and name when the account may read it.
+    /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
     parents: Vec<(String, Option<String>)>,
 }
 
@@ -702,7 +702,7 @@ pub fn catalog_columns_sql(owner_pred: &str, table_pred: &str) -> String {
 pub const MAJOR_VERSION_SQL: &str = "SELECT TO_CHAR(MAX(TO_NUMBER(REGEXP_SUBSTR(version, '^[0-9]+')))) \
      FROM product_component_version";
 
-/// Why LogMiner cannot capture `owner.table` whole in this preview, or `None` when it can.
+/// Why LogMiner cannot capture `owner.table` whole, or `None` when it can.
 pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) -> Option<String> {
     if owner.len() > MAX_MINED_NAME || table.len() > MAX_MINED_NAME {
         return Some(format!(
@@ -730,7 +730,7 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
     }
     if !refused.is_empty() {
         return Some(format!(
-            "oracle cdc: `{owner}.{table}` cannot be captured in this preview: {}. Supported: NUMBER, \
+            "oracle cdc: `{owner}.{table}` cannot be captured: {}. Supported: NUMBER, \
              FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP (any zone form), VARCHAR2, NVARCHAR2, \
              CHAR, NCHAR, RAW. Export the table in batch, or capture a table without them.",
             refused.join(", ")
@@ -738,7 +738,7 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
     }
     if cols.len() > MAX_COLUMNS {
         return Some(format!(
-            "oracle cdc: `{owner}.{table}` has {} columns; the preview mines at most {MAX_COLUMNS}",
+            "oracle cdc: `{owner}.{table}` has {} columns; rivet mines at most {MAX_COLUMNS}",
             cols.len()
         ));
     }
@@ -927,15 +927,17 @@ fn resolve_tables(
     Ok(out)
 }
 
-/// The tables one step up from `owner.table` over a cascading or partitioning foreign key.
+/// The tables one step up from `owner.table` over a cascading or partitioning foreign key, and its cluster.
 fn parents_sql(owner: &str, table: &str) -> String {
     let (owner, table) = (lit(owner), lit(table));
     format!(
-        "SELECT DISTINCT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
+        "SELECT c.r_owner, p.table_name FROM all_constraints c LEFT JOIN all_constraints p \
          ON p.owner = c.r_owner AND p.constraint_name = c.r_constraint_name \
          WHERE c.owner = {owner} AND c.table_name = {table} AND c.constraint_type = 'R' \
          AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
-         FROM all_part_tables WHERE owner = {owner} AND table_name = {table}))"
+         FROM all_part_tables WHERE owner = {owner} AND table_name = {table})) \
+         UNION SELECT cluster_owner, cluster_name FROM all_tables \
+         WHERE owner = {owner} AND table_name = {table} AND cluster_name IS NOT NULL"
     )
 }
 
@@ -1314,6 +1316,8 @@ pub(crate) struct OracleChangeStream {
     pending_truncate: Option<String>,
     /// An event was handed out since the last ack, so a TRUNCATE must wait for it to be flushed.
     yielded_since_ack: bool,
+    /// The DDL read so far in this window.
+    ddl: DdlReader,
     /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
     mined_through: u64,
     /// Re-plans spent on a redo log set that changed under LogMiner.
@@ -1428,6 +1432,7 @@ impl OracleChangeStream {
             outstanding: None,
             pending_truncate: None,
             yielded_since_ack: false,
+            ddl: DdlReader::default(),
             mined_through: from.commit_scn,
             remines: 0,
             unverified: Vec::new(),
@@ -1480,7 +1485,7 @@ impl OracleChangeStream {
                 let stmt = text(8)?.unwrap_or_default();
                 let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
                 let user = text(11)?.unwrap_or_default();
-                let moved = row_move(&stmt);
+                let moved = self.ddl.read(&stmt);
                 let moved = seeded!(
                     "cdc-partition-data-change-not-refused",
                     moved.filter(|m| m.truncate),
@@ -2443,7 +2448,7 @@ mod tests {
         child.parents = vec![("APP".into(), Some("PAR".into())), ("HID".into(), None)];
         let tables = [captured("APP", "T", &["ID"]), child];
         let hit = |sql: &str, filed: (&str, &str), user: &str| {
-            row_move(sql)
+            crate::source::oracle::ddl::row_move(sql)
                 .and_then(|m| moved_table(&tables, &m, filed, user))
                 .map(|t| t.table.clone())
         };
@@ -2501,7 +2506,7 @@ mod tests {
             ]
         );
         let sql = parents_sql("O'X", "T");
-        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 2, "{sql}");
+        assert_eq!(sql.matches("owner = 'O''X' AND").count(), 3, "{sql}");
         assert!(sql.contains("c.delete_rule = 'CASCADE'"), "{sql}");
     }
 
