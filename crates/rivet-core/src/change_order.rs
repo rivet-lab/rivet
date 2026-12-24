@@ -88,6 +88,8 @@ pub(crate) struct ChArm {
 /// One engine's position order.
 #[derive(Debug)]
 pub struct Row {
+    /// The engine's name in the CDC load's progress line.
+    pub name: &'static str,
     sniff: Sniff,
     pub parts: &'static [Part],
     pub(crate) clickhouse: Option<ChArm>,
@@ -132,6 +134,7 @@ const MSSQL_LSN: Part = Part {
 
 /// MySQL `{file, pos}`.
 pub const MYSQL: Row = Row {
+    name: "MySql",
     sniff: Sniff::StrWithKey("file", "pos"),
     parts: &[FILE, POS],
     clickhouse: Some(ChArm {
@@ -142,7 +145,8 @@ pub const MYSQL: Row = Row {
 };
 
 /// Oracle `{low_water, commit_scn}`, ordered by the commit SCN; not loadable.
-pub(crate) const ORACLE: Row = Row {
+pub const ORACLE: Row = Row {
+    name: "Oracle",
     sniff: Sniff::Str("commit_scn"),
     parts: &[Part {
         field: "commit_scn",
@@ -153,6 +157,7 @@ pub(crate) const ORACLE: Row = Row {
 
 /// Mongo `{_data, rt, ct, ord}`: every consumer orders by `(ct, ord)`, the warehouse views then by the resume token keystring.
 pub const MONGO: Row = Row {
+    name: "Mongo",
     sniff: Sniff::Str("_data"),
     parts: &[MONGO_STAMP_CT, MONGO_STAMP_ORD, MONGO_DATA],
     clickhouse: Some(ChArm {
@@ -169,6 +174,7 @@ const MONGO_LEGACY_REFUSAL: &str = "rivet: this MongoDB __pos carries no cluster
 
 /// PostgreSQL `{lsn: "hi/lo"}`.
 pub const POSTGRES: Row = Row {
+    name: "Postgres",
     sniff: Sniff::StrContaining("lsn", '/'),
     parts: &[PG_LSN],
     clickhouse: Some(ChArm {
@@ -180,6 +186,7 @@ pub const POSTGRES: Row = Row {
 
 /// SQL Server `{lsn: <fixed-width hex>}`.
 pub const SQL_SERVER: Row = Row {
+    name: "SqlServer",
     sniff: Sniff::Str("lsn"),
     parts: &[MSSQL_LSN],
     clickhouse: Some(ChArm {

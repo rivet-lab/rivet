@@ -10,6 +10,7 @@ use arrow::record_batch::RecordBatch;
 use chrono::Datelike;
 
 use crate::config::SourceType;
+use crate::sql::dialect::{SqlEngine, before_year_one_suffix};
 
 /// Return the last row's value of `cursor_column` as a normalized string.
 pub(crate) fn extract_last_cursor_value(
@@ -79,7 +80,7 @@ pub(crate) fn extract_key_tuple(
     serde_json::to_string(&values).ok()
 }
 
-/// A PostgreSQL date or timestamp before year 1 in the `BC` text the server reads back; `None` for a year from 1 or any other engine.
+/// A date or timestamp before year 1 in the era text `source` reads back; `None` for a year from 1 or a source that reads none.
 fn bc_year_text(
     source: SourceType,
     date: chrono::NaiveDate,
@@ -88,12 +89,10 @@ fn bc_year_text(
     if date.year() > 0 {
         return None;
     }
+    let era = before_year_one_suffix(SqlEngine::try_from(source).ok()?)?;
     let (y, m, d) = (1 - date.year(), date.month(), date.day());
-    match (source, clock) {
-        (SourceType::Postgres, None) => Some(format!("{y:04}-{m:02}-{d:02} BC")),
-        (SourceType::Postgres, Some(c)) => Some(format!("{y:04}-{m:02}-{d:02} {c} BC")),
-        _ => None,
-    }
+    let clock = clock.map(|c| format!(" {c}")).unwrap_or_default();
+    Some(format!("{y:04}-{m:02}-{d:02}{clock}{era}"))
 }
 
 /// A date or timestamp of `dt` as text: the engine's own BC form before year 1, chrono's ISO text otherwise.

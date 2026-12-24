@@ -25,7 +25,7 @@ cargo test
 # → example: cargo test: ~1360 passed, ~60 ignored (~32 suites, ~3s) — counts drift; check your local footer
 ```
 
-Each integration file under `tests/` maps to one domain:
+Each integration file under `tests/` or `crates/*/tests/` maps to one domain:
 
 | File | Domain | QA backlog task |
 |------|--------|-----------------|
@@ -73,7 +73,7 @@ cargo test -- --ignored
 | [`type_roundtrip`](https://github.com/rivet-lab/rivet/tree/main/tests/type_roundtrip) (`make test-types` / `make test-types-live`) | 0.18.0 type matrix: offline YAML contracts + live PG/MySQL × Parquet/CSV | [`docs/type-mapping.md`](../type-mapping.md) |
 | [`live_type_golden.rs`](#trust-milestone-type-golden-round-trip) | Trust & reproducibility: **paired** Postgres *and* MySQL golden pipelines | Trust milestone §1 (“Golden E2E for type safety”); complements `live_parquet_roundtrip.rs` |
 | `live_parquet_roundtrip.rs` | Postgres → rivet → Parquet → reader; schema/row-count/nullability/unicode/empty-dataset contracts; `--validate` flag | Task 2.2 |
-| `live_cross_db_parity.rs` | Same dataset via Postgres vs MySQL under full and chunked modes; row-count and id-set equivalence | Task 3.3 |
+| `live_cross_db_parity.rs` | One seed via PostgreSQL, MySQL, SQL Server and Oracle under full and chunked modes; every engine delivers the same rows | Task 3.3 |
 | `live_destination_parity.rs` | Local vs S3 (MinIO) vs GCS (fake-gcs); per-backend file materialisation + parity row-count | Task 6.3 |
 | `live_resume.rs` | Full-mode file accumulation across runs; incremental cursor round-trip; `--resume` gate message | Task 1.2 |
 | `live_retry_and_faults.rs` | Baseline via Toxiproxy; latency toxic tolerated; proxy disable → clean non-zero exit; mid-stream proxy disable/enable → recovery via retries; permanent-error short-circuit | Task 4.1, 4.2 |
@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < host_env < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
+`engine < host_env < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < test_arrow < test_stub < scalar < resource < workers < runner < url_text < unreachable < redact < secret < change_order < sql < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < source < mssql < mysql < engines < format < destination < manifest < load_settings < rollover < type_report < key_admission < plan < preflight < init < load < bq_rest < bigquery < snowflake_rest < snowflake < clickhouse < targets < load_tests < notify < pipeline < pipeline_tests < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde

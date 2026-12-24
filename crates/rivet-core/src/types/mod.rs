@@ -5,6 +5,7 @@ pub(crate) mod characterization;
 mod cursor;
 pub(crate) mod decimal;
 mod delivery;
+pub(crate) mod engine_types;
 mod fidelity;
 pub(crate) mod ident;
 pub(crate) mod kind;
@@ -14,6 +15,7 @@ mod mapping;
 pub(crate) mod narrowing;
 mod outcome;
 pub(crate) mod override_table;
+pub use engine_types::{CdcText, EngineTypes, UnreadTypes};
 mod override_type;
 pub(crate) mod policy;
 mod rivet_type;
@@ -53,46 +55,11 @@ pub fn is_time_of_day(us: i64) -> bool {
 /// The dates a nanosecond timestamp holds, in the words of every refusal of a value outside them.
 pub const NANOSECOND_RANGE: &str = "1677-09-21..2262-04-11";
 
-/// The source whose nanosecond refusal is being worded: each names only the remedies its engine admits.
-#[derive(Clone, Copy, Debug)]
-pub enum NanosSource {
-    Mssql,
-    MssqlOffset,
-    Oracle,
-}
-
-impl NanosSource {
-    /// The engine name the refusal starts with.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Mssql | Self::MssqlOffset => "mssql",
-            Self::Oracle => "oracle",
-        }
-    }
-
-    /// The closing clause naming where `text` is refused, or nothing for an engine that admits it everywhere.
-    fn text_scope(self) -> &'static str {
-        match self {
-            Self::Mssql => {
-                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
-                 the baseline leg and on a stream-only export alike); a `mode: cdc` export declares \
-                 `timestamp` or `timestamp_tz`."
-            }
-            Self::MssqlOffset => {
-                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
-                 the baseline leg and on a stream-only export alike). `timestamp_tz` keeps \
-                 microseconds and drops a finer part silently; a `mode: cdc` export declares \
-                 `timestamp_tz`."
-            }
-            Self::Oracle => "",
-        }
-    }
-}
-
-/// Nanoseconds since the Unix epoch of `dt` read as UTC, or the coded refusal naming `column` when `dt` is outside Arrow's 1677-09-21..2262-04-11.
+/// Nanoseconds since the Unix epoch of `dt` read as UTC, or the coded refusal naming `label` and `column` and ending with `text_scope` when `dt` is outside Arrow's 1677-09-21..2262-04-11.
 pub fn timestamp_nanos_or_refuse(
     dt: chrono::NaiveDateTime,
-    source: NanosSource,
+    label: &'static str,
+    text_scope: &'static str,
     column: &str,
 ) -> anyhow::Result<i64> {
     dt.and_utc().timestamp_nanos_opt().ok_or_else(|| {
@@ -106,8 +73,8 @@ pub fn timestamp_nanos_or_refuse(
                  server's own text for every row. Declare the column `timestamp` (microseconds, \
                  full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's \
                  `query:`.{}",
-                source.name(),
-                source.text_scope()
+                label,
+                text_scope
             ),
         )
     })
@@ -267,54 +234,16 @@ mod tests {
             .unwrap()
     }
 
-    /// The Oracle refusal names `text` and the microsecond declarations and says nothing about SQL Server or a CDC baseline.
+    /// The refusal starts with the caller's label, names the column and its remedies, and ends with the caller's text scope.
     #[test]
-    fn the_oracle_nanosecond_refusal_offers_text_without_a_sql_server_clause() {
-        let err = timestamp_nanos_or_refuse(at(2300, 1, 1, 0, 0, 0, 0), NanosSource::Oracle, "T9")
-            .unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
-        let text = format!("{err:#}");
-        assert!(
-            text.starts_with("oracle: column `T9` holds 2300-01-01 00:00:00, outside")
-                && text.contains(
-                    "Declare `T9: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
-                )
-                && !text.contains("SQL Server")
-                && !text.contains("CDC")
-                && !text.contains("baseline"),
-            "{text}"
-        );
-    }
-
-    /// The SQL Server refusal is the exact text it carried before the engines were told apart.
-    #[test]
-    fn the_sql_server_nanosecond_refusal_text_is_pinned() {
+    fn the_nanosecond_refusal_is_the_callers_label_the_column_the_remedies_and_the_callers_scope() {
         let err =
-            timestamp_nanos_or_refuse(at(2300, 1, 1, 0, 0, 0, 0), NanosSource::Mssql, "event_ts")
+            timestamp_nanos_or_refuse(at(2300, 1, 1, 0, 0, 0, 0), "enginex", " Scope.", "event_ts")
                 .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert_eq!(
             format!("{err:#}"),
-            "mssql: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`."
-        );
-    }
-
-    /// A `datetimeoffset` refusal advises `text` for a batch export only and says what `timestamp_tz` keeps; its head is the SQL Server one.
-    #[test]
-    fn the_datetimeoffset_nanosecond_refusal_says_text_is_a_batch_declaration_and_what_timestamp_tz_keeps()
-     {
-        let when = at(2300, 1, 1, 0, 0, 0, 0);
-        let plain = timestamp_nanos_or_refuse(when, NanosSource::Mssql, "event_ts").unwrap_err();
-        let offset =
-            timestamp_nanos_or_refuse(when, NanosSource::MssqlOffset, "event_ts").unwrap_err();
-        crate::error::assert_coded(&offset, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
-        let (plain, offset) = (format!("{plain:#}"), format!("{offset:#}"));
-        let head = |t: &str| t[..t.find(" `text` is for a batch").unwrap()].to_string();
-        assert_eq!(head(&plain), head(&offset));
-        assert!(
-            offset.ends_with(
-                " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`."
-            ),
-            "{offset}"
+            "enginex: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. Scope."
         );
     }
 
@@ -325,20 +254,15 @@ mod tests {
             at(2262, 4, 11, 23, 47, 16, 854_775_807),
         );
         assert_eq!(
-            timestamp_nanos_or_refuse(min, NanosSource::Mssql, "c").unwrap(),
+            timestamp_nanos_or_refuse(min, "e", "", "c").unwrap(),
             i64::MIN
         );
         assert_eq!(
-            timestamp_nanos_or_refuse(max, NanosSource::Mssql, "c").unwrap(),
+            timestamp_nanos_or_refuse(max, "e", "", "c").unwrap(),
             i64::MAX
         );
         assert_eq!(
-            timestamp_nanos_or_refuse(
-                at(1970, 1, 1, 0, 0, 1, 123_456_700),
-                NanosSource::Mssql,
-                "c"
-            )
-            .unwrap(),
+            timestamp_nanos_or_refuse(at(1970, 1, 1, 0, 0, 1, 123_456_700), "e", "", "c").unwrap(),
             1_123_456_700
         );
         for past in [
@@ -349,17 +273,11 @@ mod tests {
             at(9999, 12, 31, 23, 59, 59, 999_999_900),
             at(1, 1, 1, 0, 0, 0, 0),
         ] {
-            let err = timestamp_nanos_or_refuse(past, NanosSource::Mssql, "event_ts").unwrap_err();
+            let err = timestamp_nanos_or_refuse(past, "e", "", "event_ts").unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
             let text = format!("{err:#}");
             assert!(
-                text.contains("column `event_ts` holds ")
-                    && text.contains(
-                        "Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp`"
-                    )
-                    && text.contains(
-                        "`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`."
-                    ),
+                text.starts_with("e: column `event_ts` holds ") && text.ends_with("`query:`."),
                 "{text}"
             );
         }

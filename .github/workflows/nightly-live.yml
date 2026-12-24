@@ -270,7 +270,7 @@ jobs:
       - name: Run Mongo live tests
         # Every live_suite test whose path names mongo, by the same `mongo` substring
         # the e2e and live-full jobs SKIP on — the live_mongo* / live_cdc_mongo modules,
-        # the chunking_stand `stand_*_mongo` cells and the mongo cases of the
+        # the live_cross_config `*_mongo` cells and the mongo cases of the
         # engine-agnostic modules (full cycle, compact, init, shape drift, soak).
         # An explicit name list here once left 14 of them with no CI runner at all.
         # `and not`: the one mongo test that also needs mssql-cdc, which this slim
@@ -492,6 +492,9 @@ jobs:
     needs: start
     timeout-minutes: 150
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -505,6 +508,12 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+      - name: Sample the runner off the runner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SAMPLER_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}.${{ github.run_attempt }}
+        run: python3 .github/scripts/runner_sampler.py start "mysql-statement-truth run $RUN_ID" "$RUNNER_TEMP/sampler"
       - name: Start the statement-truth stand
         run: uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt
       - name: Regenerate the corpus from the servers and diff it against the fixtures
@@ -522,6 +531,9 @@ jobs:
       - name: Stop the stand
         if: always()
         run: python3 dev/pytools/statement_truth.py mysql down
+      - name: Stop the sampler
+        if: always()
+        run: python3 .github/scripts/runner_sampler.py stop "$RUNNER_TEMP/sampler"
 
   e2e-build:
     name: E2E build (nextest archive)
@@ -600,6 +612,9 @@ jobs:
     needs: e2e-build
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      checks: write
     strategy:
       fail-fast: false
       matrix:
@@ -626,6 +641,14 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+
+      - name: Sample the runner off the runner
+        if: ${{ matrix.leg == 'pre' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SAMPLER_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}.${{ github.run_attempt }}
+        run: python3 .github/scripts/runner_sampler.py start "e2e-pre run $RUN_ID" "$RUNNER_TEMP/sampler"
 
       - name: Start services (in the background)
         run: |
@@ -772,6 +795,10 @@ jobs:
       - name: Stop services
         if: always()
         run: docker compose down -v --remove-orphans
+
+      - name: Stop the sampler
+        if: ${{ always() && matrix.leg == 'pre' }}
+        run: python3 .github/scripts/runner_sampler.py stop "$RUNNER_TEMP/sampler"
 
   e2e-matrix:
     name: E2E matrix

@@ -4,7 +4,7 @@ use crate::config::capability::EngineCapabilities as _;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::capability::Capability;
+use crate::config::capability::{Capability, KeysetFanOut};
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::SqlEngine;
@@ -20,31 +20,6 @@ use crate::source::{missing_relation_refusal, names_a_missing_relation};
 pub use crate::types::parse_column_overrides as parse_column_overrides_pub;
 use crate::types::parse_column_overrides;
 pub(crate) use rivet_load::facade::load_settings::{continued_key, keyset_continued_key};
-
-/// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
-const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \
-     range-chunk an integer `chunk_column:`, or use `mode: full`.";
-
-/// The remedy a SQL Server keyset key refusal ends with, where an override delivers a finer timestamp in nanoseconds.
-const MSSQL_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
-     (a timestamp finer than a microsecond needs the `timestamp_ns` / `timestamp_tz_ns` \
-     column override), range-chunk an integer `chunk_column:`, or use `mode: full`.";
-
-/// The remedy an Oracle keyset key refusal ends with, where no `columns:` override lifts the catalog's refusal.
-const ORACLE_KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column \
-     (a TIMESTAMP finer than a microsecond, a NUMBER with a scale and a FLOAT stay refused \
-     whatever `columns:` delivers them as: key on a TIMESTAMP(6), a whole-number NUMBER or a text \
-     column), range-chunk an integer `chunk_column:`, or use `mode: full`.";
-
-/// The remedy a keyset key refusal on `source` ends with.
-fn keyset_key_remedy(source: crate::config::SourceType) -> &'static str {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match source {
-        crate::config::SourceType::Mssql => MSSQL_KEYSET_KEY_REMEDY,
-        crate::config::SourceType::Oracle => ORACLE_KEYSET_KEY_REMEDY,
-        _ => KEYSET_KEY_REMEDY,
-    }
-}
 
 /// Build a [`ResolvedRunPlan`] from config and CLI flags.
 pub(crate) fn partition_rollover_of(
@@ -387,8 +362,8 @@ pub fn export_as_planned(export: &ExportConfig, strategy: &ExtractionStrategy) -
 
 /// The strategy for `mode: full`.
 fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
-    if config.source.source_type == crate::config::SourceType::Mongo
-        && let Some(mongo) = config.source.mongo.as_ref()
+    let source_type = config.source.source_type;
+    if let Some(mongo) = source_type.honoured_mongo_options(config.source.mongo.as_ref())
         && let Some(page) = mongo.page_size
     {
         return ExtractionStrategy::Keyset(KeysetPlan {
@@ -400,7 +375,7 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
             key_rest: Vec::new(),
         });
     }
-    if config.source.source_type == crate::config::SourceType::Mongo
+    if source_type.keyset_fan_out() == KeysetFanOut::IdRanges
         && crate::config::parallel_fans_out(export.parallel)
     {
         log::warn!(target: "rivet::plan::build",
@@ -484,7 +459,7 @@ fn introspect_table(
     let pages_by_key = export.chunk_by_key.is_some()
         || (export.chunk_column.is_none()
             && introspection.single_int_pk.is_none()
-            && source_type == crate::config::SourceType::Mysql);
+            && source_type.keyset_rules().pages_unique_key_without_int_pk);
     if !composite && pages_by_key && !introspection.keyset_keys.is_empty() {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
         let mappings = src
@@ -814,30 +789,18 @@ fn refuse_mysql_uuid_keyset_key(
                 Ok(crate::types::RivetType::Uuid)
             )
     });
-    if source_type == crate::config::SourceType::Mysql && uuid_override {
+    if let Some(cause) = source_type.keyset_rules().uuid_override_refusal
+        && uuid_override
+    {
         crate::config_bail!(
             crate::error::codes::CONFIG_KEYSET_KEY_UUID_OVERRIDE,
-            "export '{}': keyset key '{}' carries a `uuid` override in `columns:` — on MySQL the \
-             seek would bind the rendered hex text against the stored bytes (or a case-sensitive \
-             collation) and skip or repeat rows. Key the keyset on another unique column, or use \
-             `mode: full` for this table.",
+            "export '{}': keyset key '{}' carries a `uuid` override in `columns:` — {cause}. Key \
+             the keyset on another unique column, or use `mode: full` for this table.",
             export.name,
             key
         );
     }
     Ok(())
-}
-
-/// The key types the engine's keyset cursor reads, as the refusal lists them.
-fn keyset_key_types(source_type: crate::config::SourceType) -> &'static str {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match source_type {
-        crate::config::SourceType::Oracle => {
-            "on Oracle: integer NUMBER / VARCHAR2 / NVARCHAR2 / CHAR / NCHAR / DATE / TIMESTAMP(0..6) \
-             without time zone — not BINARY_FLOAT/BINARY_DOUBLE, a zoned TIMESTAMP or TIMESTAMP(7..9)"
-        }
-        _ => "integer / float / string / timestamp / date / uuid",
-    }
 }
 
 /// What a `mode: chunked` export with no `chunk_by_key` pages by.
@@ -872,7 +835,9 @@ fn implicit_key<'a>(
     if let Some(pk) = introspection.single_int_pk.as_deref() {
         return Some(ImplicitKey::IntPk(pk));
     }
-    (source_type == crate::config::SourceType::Mysql)
+    source_type
+        .keyset_rules()
+        .pages_unique_key_without_int_pk
         .then(|| introspection.auto_keyset_key())
         .flatten()
         .map(ImplicitKey::UniqueKey)
@@ -1015,9 +980,9 @@ fn chunked_strategy_from_introspection(
                 export.name,
                 key,
                 tbl,
-                keyset_key_types(source_type),
+                source_type.keyset_rules().types,
                 key,
-                keyset_key_remedy(source_type)
+                source_type.keyset_rules().remedy
             );
         }
         log::info!(target: "rivet::plan::build",
@@ -1886,13 +1851,7 @@ mod tests {
                     assert!(text.contains(cause), "{text}");
                     assert!(text.contains("or use `mode: full`"), "{text}");
                     if explicit {
-                        let remedy = match source {
-                            SourceType::Mssql => MSSQL_KEYSET_KEY_REMEDY,
-                            SourceType::Postgres
-                            | SourceType::Mysql
-                            | SourceType::Oracle
-                            | SourceType::Mongo => KEYSET_KEY_REMEDY,
-                        };
+                        let remedy = source.keyset_rules().remedy;
                         assert!(text.contains(remedy), "{text}");
                     }
                 }
@@ -1932,7 +1891,8 @@ mod tests {
         let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let docs = squash(include_str!("../../../../docs/modes/chunked.md"));
         assert!(docs.contains(&squash(&err.to_string())), "{err}");
-        for remedy in [MSSQL_KEYSET_KEY_REMEDY, ORACLE_KEYSET_KEY_REMEDY] {
+        for engine in [SourceType::Mssql, SourceType::Oracle] {
+            let remedy = engine.keyset_rules().remedy;
             let (from, to) = (
                 remedy.find('(').expect("an engine remedy carries a clause"),
                 remedy
@@ -2015,7 +1975,10 @@ mod tests {
                             text.contains("whatever type `columns:` delivers it as"),
                             "{text}"
                         );
-                        assert!(text.contains(ORACLE_KEYSET_KEY_REMEDY), "{text}");
+                        assert!(
+                            text.contains(SourceType::Oracle.keyset_rules().remedy),
+                            "{text}"
+                        );
                         assert!(!text.contains("timestamp_ns"), "{text}");
                     }
                 }
@@ -3220,6 +3183,23 @@ mod tests {
                 ExtractionStrategy::Keyset(_)
             ),
             "mongo full + parallel WITH page_size must engage the _id-range Keyset runner"
+        );
+    }
+
+    /// A `source.mongo:` block on a SQL source pages nothing: the export stays one snapshot.
+    #[test]
+    fn a_mongo_block_on_a_sql_source_does_not_page_a_full_export() {
+        let yaml = "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:5432/db\", \
+                    mongo: { page_size: 500 } }\nexports:\n  - name: e\n    table: t\n    mode: full\n    \
+                    format: parquet\n    destination: { type: local, path: ./o }\n";
+        let cfg = crate::config::Config::from_yaml(yaml).expect("parses");
+        assert!(
+            matches!(
+                full_strategy(&cfg, &cfg.exports[0]),
+                ExtractionStrategy::Snapshot
+            ),
+            "{:?}",
+            full_strategy(&cfg, &cfg.exports[0])
         );
     }
 

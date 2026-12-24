@@ -7,9 +7,10 @@ use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType,
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
-    ensure_checkpoint_anchor, opts_of_another_engine, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, ORACLE_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes, no_key_ranges,
@@ -22,6 +23,10 @@ pub struct OracleEngine;
 impl EngineInterface for OracleEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Oracle
+    }
+
+    fn types(&self) -> &dyn crate::types::EngineTypes {
+        &OracleEngine
     }
 
     fn init(&self) -> crate::source::init::InitEngine {
@@ -77,38 +82,30 @@ impl EngineInterface for OracleEngine {
         )
     }
 
+    fn cdc_cell_rules(&self) -> &'static CellRules {
+        &super::cdc::CELL_RULES
+    }
+
     fn open_change_stream(
         &self,
         url: &str,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
-        match &cfg.engine {
-            CdcEngineOpts::Oracle {
-                configured_tables,
-                resolved_grants,
-            } => {
-                if let Some(p) = cfg.checkpoint.as_deref() {
-                    Position::load(p)?;
-                }
-                Ok(Box::new(
-                    super::cdc::OracleChangeStream::open(
-                        url,
-                        cfg.tls.as_ref(),
-                        cfg.checkpoint.as_deref(),
-                        configured_tables,
-                        resolved_grants.clone(),
-                    )
-                    .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
-                ))
-            }
-            other @ (CdcEngineOpts::Mysql { .. }
-            | CdcEngineOpts::Postgres { .. }
-            | CdcEngineOpts::Mssql { .. }
-            | CdcEngineOpts::Mongo { .. }) => {
-                Err(opts_of_another_engine(SourceType::Oracle, other))
-            }
+        let opts = &cfg.opts;
+        if let Some(p) = cfg.checkpoint.as_deref() {
+            Position::load(p)?;
         }
+        Ok(Box::new(
+            super::cdc::OracleChangeStream::open(
+                url,
+                cfg.tls.as_ref(),
+                cfg.checkpoint.as_deref(),
+                &opts.configured_tables,
+                opts.resolved_grants.clone(),
+            )
+            .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
+        ))
     }
     fn refuse_unloadable_checkpoint_keys(
         &self,

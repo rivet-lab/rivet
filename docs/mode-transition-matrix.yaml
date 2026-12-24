@@ -140,6 +140,22 @@ scenarios:
     oracle: { test: source_url_without_its_default_port_continues_oracle }
     mongo: { test: source_url_without_its_default_port_continues_mongo }
 
+  - id: incremental_source_credentials_changed
+    what: "the password of the source login is rotated, then the URL names another login under which the bare table name reads the same table: each run continues from the cursor and delivers only the new rows (the stored source key holds no user and no password); the old password is refused at connect (RIVET_SOURCE_CONNECT_FAILED) and delivers none of the rows that wait. A login that resolves the name to another schema's table is `incremental_login_picks_another_schema`"
+    needs: [mode_incremental]
+    postgres: { test: incremental_source_credentials_changed_postgres }
+    mysql: { test: incremental_source_credentials_changed_mysql }
+    mssql: { test: incremental_source_credentials_changed_mssql }
+    oracle: { test: incremental_source_credentials_changed_oracle }
+
+  - id: incremental_source_url_moved_between_slots
+    what: "the same source URL moved from `url:` to `url_file:` and then to `url_env:` between runs: each run continues from the cursor and delivers only the new rows"
+    needs: [mode_incremental]
+    postgres: { test: incremental_source_url_moved_between_slots_postgres }
+    mysql: { test: incremental_source_url_moved_between_slots_mysql }
+    mssql: { test: incremental_source_url_moved_between_slots_mssql }
+    oracle: { test: incremental_source_url_moved_between_slots_oracle }
+
   - id: incremental_query_filter_edited
     what: "MT8 — an edited `query:` filter under the same FROM is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the filter restored continues, `state reset` delivers the new filter's rows in full, `state accept` keeps the cursor (the new filter's rows above it only, journaled, and the run after it continues), another destination is refused again"
     needs: [mode_incremental]
@@ -173,14 +189,22 @@ scenarios:
     oracle: { test: incremental_query_param_value_changes_between_runs_oracle }
 
   - id: incremental_other_schema_same_table_refusal
-    what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here"
+    what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the row is `incremental_login_picks_another_schema`"
     varies: none
     cell: { test: same_table_in_another_schema_is_refused_twice_postgres }
 
   - id: incremental_other_schema_same_table
-    what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the stream identity does not hold it: a login change is not refused and the next run skips the other schema's rows below the cursor, a known defect with no cell here"
+    what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again. One cell: PostgreSQL's `search_path`. On MySQL the schema is the database, which is part of the source's identity. Where the login chooses the schema (SQL Server, Oracle, PostgreSQL's default `$user`) the row is `incremental_login_picks_another_schema`"
     varies: none
     cell: { test: same_table_in_another_schema_is_another_stream_postgres }
+
+  - id: incremental_login_picks_another_schema
+    what: "MT8 — only the login of the source URL changes and the table is named without a schema: where the login picks the schema (PostgreSQL's default `$user`, SQL Server's default schema, an Oracle user) that is another stream and is refused like another `search_path`; on MySQL the database is in the URL, so the run continues from the cursor"
+    needs: [mode_incremental]
+    postgres: { gap: "no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run" }
+    mysql: { gap: "no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run" }
+    mssql: { gap: "no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run" }
+    oracle: { gap: "no cell changes to a login that picks another schema yet; run by hand on 2026-12-23 on PostgreSQL, SQL Server and Oracle, the second run was not refused: it exited 0 and skipped the other schema's rows at or below the stored cursor (an open product defect); MySQL was not run" }
 
   - id: incremental_repointed_at_another_table
     what: "one config repointed in place (table:): refused twice; full pass of the new table after state reset"

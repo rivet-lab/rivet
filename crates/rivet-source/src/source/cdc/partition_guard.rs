@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use super::value::{RivetValue, mysql_cell_fix};
+use super::value::{CellRules, RivetValue};
 use super::{ChangeEvent, ChangeOp, SourceType};
 use crate::config::capability::{Answer, EngineCapabilities as _};
 use crate::config::load::{Granularity, PartitionForm};
@@ -138,13 +138,14 @@ pub fn split_move(
     guard: Option<&PartitionGuard>,
     columns: &[TypeMapping],
     engine: SourceType,
+    cells: &CellRules,
 ) -> Result<Option<(ChangeEvent, ChangeEvent)>> {
     if ev.op != ChangeOp::Update {
         return Ok(None);
     }
     let moved = seeded!("pk-move-without-delete", false, key_moves(ev, key))
         || match guard {
-            Some(g) => partition_moves(ev, g, columns, engine)?,
+            Some(g) => partition_moves(ev, g, columns, engine, cells)?,
             None => false,
         };
     if !moved {
@@ -289,6 +290,7 @@ fn partition_moves(
     guard: &PartitionGuard,
     columns: &[TypeMapping],
     engine: SourceType,
+    cells: &CellRules,
 ) -> Result<bool> {
     let table = &ev.table;
     let col = &guard.column;
@@ -316,7 +318,7 @@ fn partition_moves(
         .iter()
         .find(|m| m.column_name == *col)
         .map_or("", |m| m.source_native_type.as_str());
-    let fixed = |v: RivetValue| match mysql_cell_fix(engine, native) {
+    let fixed = |v: RivetValue| match (cells.fix)(native) {
         Some(fix) => fix.apply(&v).ok(),
         None => Some(v),
     };
@@ -459,6 +461,12 @@ mod tests {
         }
     }
 
+    /// The rules that apply the MySQL wire fixes.
+    const FIXED: CellRules = CellRules {
+        fix: crate::source::cdc::value::mysql_cell_fix,
+        ..CellRules::AS_READ
+    };
+
     fn day_guard() -> PartitionGuard {
         PartitionGuard {
             column: "created_at".into(),
@@ -471,7 +479,7 @@ mod tests {
     fn a_mysql_timestamp_update_splits_only_when_its_utc_day_changes() {
         let (cols, g) = (ts_col(), day_guard());
         let ev = update(Some("1704067199"), "1704067200");
-        let (delete, insert) = split_move(&ev, &[], Some(&g), &cols, SourceType::Mysql)
+        let (delete, insert) = split_move(&ev, &[], Some(&g), &cols, SourceType::Mysql, &FIXED)
             .unwrap()
             .expect("a day boundary crossed");
         assert_eq!(
@@ -496,7 +504,7 @@ mod tests {
         );
         let same_day = update(Some("1704067200"), "1704153599");
         assert!(
-            split_move(&same_day, &[], Some(&g), &cols, SourceType::Mysql)
+            split_move(&same_day, &[], Some(&g), &cols, SourceType::Mysql, &FIXED)
                 .unwrap()
                 .is_none(),
             "the same UTC day is an ordinary update"
@@ -513,6 +521,7 @@ mod tests {
             Some(&g),
             &cols,
             SourceType::Mysql,
+            &FIXED,
         )
         .expect_err("no before-image");
         assert_eq!(
@@ -533,7 +542,8 @@ mod tests {
                 &[],
                 Some(&g),
                 &cols,
-                SourceType::Postgres
+                SourceType::Postgres,
+                &CellRules::AS_READ,
             )
             .unwrap()
             .is_none(),
@@ -585,8 +595,15 @@ mod tests {
                 };
                 let want = a_old.is_some() && b_old.is_some() && (sa != "equal" || sb != "equal");
                 assert_eq!(key_moves(&ev, &key), want, "a {sa}, b {sb}");
-                if let Some((delete, _)) =
-                    split_move(&ev, &key, None, &[], SourceType::Postgres).unwrap()
+                if let Some((delete, _)) = split_move(
+                    &ev,
+                    &key,
+                    None,
+                    &[],
+                    SourceType::Postgres,
+                    &CellRules::AS_READ,
+                )
+                .unwrap()
                 {
                     let names = delete.image_names.clone().unwrap();
                     let old = delete.before.clone().unwrap();
@@ -643,7 +660,14 @@ mod tests {
                         before_poison: undecodable.then(|| "old cell undecodable".to_string()),
                         ..update(None, "0")
                     };
-                    let got = split_move(&ev, &key, None, &[], SourceType::Postgres);
+                    let got = split_move(
+                        &ev,
+                        &key,
+                        None,
+                        &[],
+                        SourceType::Postgres,
+                        &CellRules::AS_READ,
+                    );
                     let case = format!(
                         "key cell {undecodable_is_key}, key changes {key_changes}, undecodable {undecodable}"
                     );
@@ -758,9 +782,16 @@ mod tests {
         };
         for (guard, after_p) in [(None, 5), (Some(&range), 5), (Some(&range), 55)] {
             let ev = row(&["id", "p"], Some(vec![1, 5]), vec![2, after_p]);
-            let (delete, insert) = split_move(&ev, &key, guard, &[], SourceType::Postgres)
-                .unwrap()
-                .expect("a key move");
+            let (delete, insert) = split_move(
+                &ev,
+                &key,
+                guard,
+                &[],
+                SourceType::Postgres,
+                &CellRules::AS_READ,
+            )
+            .unwrap()
+            .expect("a key move");
             assert_eq!(
                 (delete.op, delete.before, delete.after, delete.committed),
                 (ChangeOp::Delete, ev.before.clone(), None, false)
@@ -772,9 +803,16 @@ mod tests {
         }
         let same_key = row(&["id", "p"], Some(vec![1, 5]), vec![1, 6]);
         assert!(
-            split_move(&same_key, &key, Some(&range), &[], SourceType::Postgres)
-                .unwrap()
-                .is_none(),
+            split_move(
+                &same_key,
+                &key,
+                Some(&range),
+                &[],
+                SourceType::Postgres,
+                &CellRules::AS_READ
+            )
+            .unwrap()
+            .is_none(),
             "neither the key nor the partition moved"
         );
         let insert = ChangeEvent {
@@ -782,9 +820,16 @@ mod tests {
             ..row(&["id", "p"], Some(vec![1, 5]), vec![2, 5])
         };
         assert!(
-            split_move(&insert, &key, None, &[], SourceType::Postgres)
-                .unwrap()
-                .is_none(),
+            split_move(
+                &insert,
+                &key,
+                None,
+                &[],
+                SourceType::Postgres,
+                &CellRules::AS_READ
+            )
+            .unwrap()
+            .is_none(),
             "only an UPDATE moves"
         );
     }
@@ -816,7 +861,16 @@ mod tests {
                 ev.after = None;
             }
             seq.stamp(&mut ev);
-            match split_move(&ev, &key, None, &[], SourceType::Oracle).unwrap() {
+            match split_move(
+                &ev,
+                &key,
+                None,
+                &[],
+                SourceType::Oracle,
+                &CellRules::AS_READ,
+            )
+            .unwrap()
+            {
                 Some((delete, mut insert)) => {
                     insert.seq = seq.next(&insert.position);
                     moved.push(&mut buf, delete, &key, false);

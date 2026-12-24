@@ -4296,25 +4296,51 @@ fn a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql() {
     );
 }
 
-/// The checkpoint field that names the server a stream of the source `kind` read, and a value no server holds; `None` where the stream keeps no such identity.
-fn checkpoint_identity(kind: SourceType) -> Option<(&'static str, &'static str)> {
+/// The checkpoint field that names the server a stream of the source `kind` read, and a value no server holds; `Err` with every field of the checkpoint where none names a server.
+fn checkpoint_identity(
+    kind: SourceType,
+) -> Result<(&'static str, &'static str), &'static [&'static str]> {
     const NO_SERVER: &str = "00000000-0000-0000-0000-000000000000";
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) | LiveSource::Mongo => None,
-        LiveSource::Sql(SqlEngine::Mysql) => Some(("server_uuid", NO_SERVER)),
-        LiveSource::Sql(SqlEngine::Mssql) => Some(("family_guid", NO_SERVER)),
+        LiveSource::Sql(SqlEngine::Pg) => Err(&["lsn", "confirmed_first"]),
+        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord"]),
+        LiveSource::Sql(SqlEngine::Mysql) => Ok(("server_uuid", NO_SERVER)),
+        LiveSource::Sql(SqlEngine::Mssql) => Ok(("family_guid", NO_SERVER)),
         #[cfg(feature = "oracle")]
-        LiveSource::Sql(SqlEngine::Oracle) => Some(("dbid", "1")),
+        LiveSource::Sql(SqlEngine::Oracle) => Ok(("dbid", "1")),
     }
 }
 
+/// A PostgreSQL slot or a MongoDB resume token belongs to the server it came from, so the checkpoint holds `fields_without_a_server` alone and the stream goes on from it.
+fn a_checkpoint_names_no_server(s: &mut CdcScenario, fields_without_a_server: &[&str]) {
+    s.insert(1);
+    s.rig.run_ok();
+    s.insert(2);
+    s.rig.run_ok();
+    let text = std::fs::read_to_string(s.rig.checkpoint()).expect("the checkpoint file");
+    let checkpoint: serde_json::Value = serde_json::from_str(&text).expect("a JSON checkpoint");
+    let fields: Vec<&str> = checkpoint
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields, fields_without_a_server,
+        "a new field may be the identity of a server, which a run then has to compare"
+    );
+    s.insert(3);
+    s.rig.run_ok();
+}
+
 /// A checkpoint of the source `kind` whose identity names another server is refused as `RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT` (exit 5) on every run; the checkpoint deleted alone is refused under the baseline; the re-baseline recipe as printed delivers the source.
-fn a_checkpoint_of_another_server_is_refused_by_code(kind: SourceType) {
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server(kind: SourceType) {
     needs_stream::<()>(kind);
-    let Some((field, foreign)) = checkpoint_identity(kind) else {
-        no_cell(kind)
-    };
     let mut s = checkpoint_stream(kind, "oc_foreign");
+    let (field, foreign) = match checkpoint_identity(kind) {
+        Ok(identity) => identity,
+        Err(fields) => return a_checkpoint_names_no_server(&mut s, fields),
+    };
     s.insert(1);
     s.settle();
     s.rig.run_ok();
@@ -6071,24 +6097,24 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
     resume_after_load_mongo();
 }
 
-// @generated begin: python3 -m dev.pytools.contract_cells --write
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
-#[ignore = "live: requires docker compose pg18-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql2022-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mssql)
@@ -6096,57 +6122,71 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo80-cdc"]
+#[ignore = "live: requires docker compose stand"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql80-cdc"]
-fn a_checkpoint_of_another_server_is_refused_by_code_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_checkpoint_of_another_server_is_refused_by_code(SourceType::Mysql)
+#[ignore = "live: requires docker compose stand"]
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_checkpoint_of_another_server_is_refused_or_names_no_server(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql2022-cdc"]
-fn a_checkpoint_of_another_database_is_refused_by_code_mssql() {
+#[ignore = "live: requires docker compose stand"]
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_checkpoint_of_another_server_is_refused_or_names_no_server(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    a_checkpoint_of_another_server_is_refused_by_code(SourceType::Mssql)
+    a_checkpoint_of_another_server_is_refused_or_names_no_server(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_checkpoint_of_another_database_is_refused_by_code_oracle() {
+#[ignore = "live: requires docker compose stand"]
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    a_checkpoint_of_another_server_is_refused_by_code(SourceType::Oracle)
+    a_checkpoint_of_another_server_is_refused_or_names_no_server(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
+fn a_checkpoint_of_another_server_is_refused_or_names_no_server_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_checkpoint_of_another_server_is_refused_or_names_no_server(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_export_with_a_gone_part_is_refused_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     resume_over_a_finished_export_with_a_gone_part_is_refused(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_export_with_a_gone_part_is_refused_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     resume_over_a_finished_export_with_a_gone_part_is_refused(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_export_with_a_gone_part_is_refused_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     resume_over_a_finished_export_with_a_gone_part_is_refused(SourceType::Mssql)
@@ -6154,35 +6194,35 @@ fn resume_over_a_finished_export_with_a_gone_part_is_refused_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_export_with_a_gone_part_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     resume_over_a_finished_export_with_a_gone_part_is_refused(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_a_finished_export_with_a_gone_part_is_refused_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     resume_over_a_finished_export_with_a_gone_part_is_refused(SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_another_exports_prefix_is_refused_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     resume_over_another_exports_prefix_is_refused(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_another_exports_prefix_is_refused_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     resume_over_another_exports_prefix_is_refused(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_another_exports_prefix_is_refused_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     resume_over_another_exports_prefix_is_refused(SourceType::Mssql)
@@ -6190,22 +6230,18 @@ fn resume_over_another_exports_prefix_is_refused_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_another_exports_prefix_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     resume_over_another_exports_prefix_is_refused(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn resume_over_another_exports_prefix_is_refused_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     resume_over_another_exports_prefix_is_refused(SourceType::Mongo)
 }
-
-// @generated end
-
-// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

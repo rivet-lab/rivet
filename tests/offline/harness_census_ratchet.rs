@@ -32,7 +32,8 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 4023 -> 3766 (2026-12-22): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 3685 -> 3657 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its new arms share one rig builder.
 // 3657 -> 3050 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; six chunked crash twins and three rapid-run twins became shared bodies.
-const COPIED_LINE_CEILING: u64 = 3050; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 3050 -> 2968 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the codec, CSV, store, reconcile, meta-column and partition tests are one body each.
+const COPIED_LINE_CEILING: u64 = 2968; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -53,7 +54,9 @@ const COPIED_CRASH_LINE_CEILING: u64 = 733; // ratchet-pin: harness-copied-crash
 // 342 -> 300 (2026-12-23): docs/operator-contract-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
 // 300 -> 288 (2026-12-23): docs/mode-transition-matrix.yaml is generated from the scenario registry; the 12 prose na cells of its four one-engine rows are now the text of those rows.
 // 288 -> 276 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the 12 prose na cells of its three one-engine rows are now the text of those rows.
-const PROSE_NA_CEILING: u64 = 276; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 276 -> 248 (2026-12-23): docs/sabotage-matrix.yaml is generated from the scenario registry; its prose na cells are deleted.
+// 248 -> 232 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; their prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 232; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -75,7 +78,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 250 -> 249 (2026-12-22): docs/url-safety-matrix.yaml is generated from the scenario registry; the census counts only rows naming two or more tests, and no test was deleted.
 // 249 -> 246 (2026-12-23): the stale-estimate cells are generated (-4); the MongoDB log-gone cell of the CDC row is a hand test again (+1).
 // 246 -> 236 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the parallel keyset and rapid-run cells and a MongoDB arm are generated; two Oracle sweeps are rows that run once, which the census does not count, and no test was deleted.
-const HAND_CELL_CEILING: u64 = 236; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 236 -> 181 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine tests are generated cells, and rows that run once left the count because the census counts only rows naming two or more tests.
+const HAND_CELL_CEILING: u64 = 181; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
@@ -87,7 +91,8 @@ const HAND_CELL_CEILING: u64 = 236; // ratchet-pin: harness-hand-cells (review 2
 // 1334 -> 1332 (2026-12-22): the time-window cells call one body through generated cells.
 // 1332 -> 1322 (2026-12-22): the preflight probes live in the engine modules.
 // 1322 -> 1318 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; three parallel keyset tests and one Oracle rapid-run test are generated cells now.
-const ENGINE_NAMED_FN_CEILING: u64 = 1318; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1318 -> 1276 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the per-engine hand tests of its rows call one body through generated cells.
+const ENGINE_NAMED_FN_CEILING: u64 = 1276; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
