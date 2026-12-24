@@ -123,7 +123,7 @@ fn replaced_column<'a>(
     ev: &'a ChangeEvent,
 ) -> Option<(&'a str, &'a str)> {
     let names = ev.image_names.as_deref()?;
-    if gone.is_empty() || !names.iter().any(|n| gone.contains(n)) {
+    if !names.iter().any(|n| gone.contains(n)) {
         return None;
     }
     let has = |n: &str| columns.iter().any(|c| c.column_name == n);
@@ -180,8 +180,7 @@ impl WrittenTypes {
         let (Some(names), Some(types)) = (&ev.image_names, &ev.image_types) else {
             return false;
         };
-        let same = |a: &Arc<[String]>, b: &Arc<[String]>| Arc::ptr_eq(a, b) || a == b;
-        if same(&self.names, names) && same(&self.types, types) {
+        if self.names == *names && self.types == *types {
             return false;
         }
         (self.names, self.types) = (Arc::clone(names), Arc::clone(types));
