@@ -144,11 +144,12 @@ mod tests {
         );
     }
 
-    /// The child of [`both_outputs_are_written`]; alone it only prints.
+    /// The child of [`both_outputs_are_written`]: it prints, and loses nothing.
     #[test]
     fn a_note_on_each_output() {
         crate::println!("to stdout");
         crate::eprintln!("to stderr");
+        assert_eq!(LOST.get().map(io::Error::kind), None);
     }
 
     #[test]
