@@ -46,7 +46,7 @@ pub(crate) struct Carried {
 
 /// What the catalog holds for one publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Observed {
+pub(crate) struct ObservedPublication {
     pub(crate) every_operation: bool,
     pub(crate) carried: Vec<Carried>,
     /// What rivet recorded on it, when rivet created it.
@@ -65,7 +65,7 @@ pub(crate) struct Shortfall {
 }
 
 /// Name every way `observed` would keep a change of a `desired` table from arriving whole; more tables than asked are fine.
-pub(crate) fn shortfall(desired: &[PubTable], observed: &Observed) -> Shortfall {
+pub(crate) fn shortfall(desired: &[PubTable], observed: &ObservedPublication) -> Shortfall {
     let mut out = Shortfall::default();
     if !observed.every_operation {
         out.narrows
@@ -175,7 +175,7 @@ pub(crate) fn server_version_num(client: &mut Client) -> Result<i32> {
 const NARROWED_FROM: i32 = 150_000;
 
 /// Read one publication from the catalog; `None` when it does not exist.
-fn observe(client: &mut Client, name: &str) -> Result<Option<Observed>> {
+fn observe(client: &mut Client, name: &str) -> Result<Option<ObservedPublication>> {
     let Some(head) = client.query_opt(
         "SELECT pubinsert AND pubupdate AND pubdelete AND pubtruncate, \
                 obj_description(oid, 'pg_publication') \
@@ -211,7 +211,7 @@ fn observe(client: &mut Client, name: &str) -> Result<Option<Observed>> {
         ),
         &[&name],
     )?;
-    Ok(Some(Observed {
+    Ok(Some(ObservedPublication {
         every_operation: head.get(0),
         ours: Mark::read(head.get(1)),
         carried: rows
@@ -523,8 +523,8 @@ mod tests {
         }
     }
 
-    fn seen(tables: Vec<PubTable>) -> Observed {
-        Observed {
+    fn seen(tables: Vec<PubTable>) -> ObservedPublication {
+        ObservedPublication {
             every_operation: true,
             ours: None,
             carried: tables
