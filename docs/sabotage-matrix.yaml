@@ -618,6 +618,30 @@ scenarios:
     mssql: { test: a_stream_load_over_an_emptied_table_mssql }
     mongo: { test: a_stream_load_over_an_emptied_table_mongo }
 
+  - id: warehouse_log_on_one_replica__incremental
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of an incremental export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_a_log_on_one_replica_postgres }
+    mysql: { test: an_incremental_load_over_a_log_on_one_replica_mysql }
+    mssql: { test: an_incremental_load_over_a_log_on_one_replica_mssql }
+    oracle: { test: an_incremental_load_over_a_log_on_one_replica_oracle }
+
+  - id: warehouse_log_on_one_replica__resume
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a MongoDB `resume: true` export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    varies: none
+    cell: { test: a_resume_load_over_a_log_on_one_replica }
+
+  - id: warehouse_log_on_one_replica__cdc
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of a change stream is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, a new `destination.prefix`, `rivet run`, then load deliver the source to both replicas"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_cdc, cdc_load]
+    postgres: { test: a_stream_load_over_a_log_on_one_replica_postgres }
+    mysql: { test: a_stream_load_over_a_log_on_one_replica_mysql }
+    mssql: { test: a_stream_load_over_a_log_on_one_replica_mssql }
+    mongo: { test: a_stream_load_over_a_log_on_one_replica_mongo }
+
   - id: refusal_load_target_not_rivets
     what: "RIVET_LOAD_TARGET_NOT_RIVETS: a warehouse object this state database has no record of loading"
     code: [RIVET_LOAD_TARGET_NOT_RIVETS]

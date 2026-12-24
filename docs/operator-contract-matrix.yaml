@@ -566,6 +566,36 @@ scenarios:
     oracle: { test: a_load_serves_every_row_of_equal_parts_oracle }
     mongo: { test: a_load_serves_every_row_of_equal_parts_mongo }
 
+  - id: replicated_database__full
+    what: "a full export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    needs: [mode_full]
+    postgres: { test: a_full_load_into_a_replicated_database_postgres }
+    mysql: { test: a_full_load_into_a_replicated_database_mysql }
+    mssql: { test: a_full_load_into_a_replicated_database_mssql }
+    oracle: { test: a_full_load_into_a_replicated_database_oracle }
+    mongo: { test: a_full_load_into_a_replicated_database_mongo }
+
+  - id: replicated_database__incremental
+    what: "an incremental export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_into_a_replicated_database_postgres }
+    mysql: { test: an_incremental_load_into_a_replicated_database_mysql }
+    mssql: { test: an_incremental_load_into_a_replicated_database_mssql }
+    oracle: { test: an_incremental_load_into_a_replicated_database_oracle }
+
+  - id: replicated_database__resume
+    what: "a MongoDB `resume: true` export into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    varies: none
+    cell: { test: a_resume_load_into_a_replicated_database }
+
+  - id: replicated_database__cdc
+    what: "a change stream into a ClickHouse database with `ENGINE = Replicated` on two servers: after two loaded rounds both serve every row of the source"
+    needs: [mode_cdc, cdc_load]
+    postgres: { test: a_stream_load_into_a_replicated_database_postgres }
+    mysql: { test: a_stream_load_into_a_replicated_database_mysql }
+    mssql: { test: a_stream_load_into_a_replicated_database_mssql }
+    mongo: { test: a_stream_load_into_a_replicated_database_mongo }
+
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
     needs: [mode_incremental]

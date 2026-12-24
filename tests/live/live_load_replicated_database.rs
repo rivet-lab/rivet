@@ -179,4 +179,154 @@ fn a_resume_load_over_a_log_on_one_replica() {
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_into_a_replicated_database_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_load_into_a_replicated_database(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_into_a_replicated_database_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_load_into_a_replicated_database(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_into_a_replicated_database_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_full_load_into_a_replicated_database(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_into_a_replicated_database_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_full_load_into_a_replicated_database(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_full_load_into_a_replicated_database_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_full_load_into_a_replicated_database(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_a_replicated_database_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_into_a_replicated_database(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_a_replicated_database_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_into_a_replicated_database(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_a_replicated_database_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_into_a_replicated_database(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_into_a_replicated_database_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_into_a_replicated_database(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_a_replicated_database_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_into_a_replicated_database(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_a_replicated_database_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_into_a_replicated_database(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_a_replicated_database_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_into_a_replicated_database(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_into_a_replicated_database_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_into_a_replicated_database(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_log_on_one_replica_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_over_a_log_on_one_replica(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_log_on_one_replica_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_over_a_log_on_one_replica(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_log_on_one_replica_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_over_a_log_on_one_replica(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_log_on_one_replica_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_over_a_log_on_one_replica(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_log_on_one_replica_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_over_a_log_on_one_replica(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_log_on_one_replica_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_over_a_log_on_one_replica(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_log_on_one_replica_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_over_a_log_on_one_replica(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_log_on_one_replica_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_over_a_log_on_one_replica(SourceType::Mongo)
+}
+
 // @generated end
