@@ -320,6 +320,27 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         }
     }
 
+    /// The cursor takes its own column's type, and none when the load does not list it.
+    #[test]
+    fn a_cursor_key_has_the_type_of_its_own_column() {
+        let specs = [
+            meta_spec("id", BqType::Int64.into()),
+            meta_spec("ts", BqType::Timestamp.into()),
+        ];
+        let key = |column: &str, ty| CursorKey {
+            column: column.into(),
+            ty,
+        };
+        assert_eq!(
+            CursorKey::of("ts", &specs),
+            key("ts", BqType::Timestamp.into())
+        );
+        assert_eq!(
+            CursorKey::of("gone", &specs),
+            key("gone", TargetType::Unmapped)
+        );
+    }
+
     /// A type the warehouse cannot read back from text keeps the plain cursor order.
     #[test]
     fn a_cursor_with_no_text_form_ranks_by_its_value_alone() {
