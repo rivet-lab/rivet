@@ -140,137 +140,43 @@ fn full_export(kind: SourceType) -> Option<Served> {
     Served::batch_export(kind, |e, rig| Pipeline::Full.stage(e, rig))
 }
 
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_full_postgres() {
-    both_replicas_serve(full_export(SourceType::Postgres));
+/// A `full` export whose target database has two replicas.
+fn a_full_load_into_a_replicated_database(kind: SourceType) {
+    both_replicas_serve(full_export(kind));
+}
+
+/// An incremental export whose target database has two replicas.
+fn an_incremental_load_into_a_replicated_database(kind: SourceType) {
+    both_replicas_serve(Served::incremental_export(kind));
+}
+
+/// A change stream whose target database has two replicas.
+fn a_stream_load_into_a_replicated_database(kind: SourceType) {
+    both_replicas_serve(Served::stream_export(kind));
+}
+
+/// An incremental export over a change log that keeps its rows on one replica.
+fn an_incremental_load_over_a_log_on_one_replica(kind: SourceType) {
+    a_log_on_one_replica_is_walked_out(Served::incremental_export(kind));
+}
+
+/// A change stream over a change log that keeps its rows on one replica.
+fn a_stream_load_over_a_log_on_one_replica(kind: SourceType) {
+    a_log_on_one_replica_is_walked_out(Served::stream_export(kind));
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_full_mysql() {
-    both_replicas_serve(full_export(SourceType::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_full_mssql() {
-    both_replicas_serve(full_export(SourceType::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-#[cfg(feature = "oracle")]
-fn both_replicas_serve_full_oracle() {
-    both_replicas_serve(full_export(SourceType::Oracle));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_incremental_postgres() {
-    both_replicas_serve(Served::incremental_export(SourceType::Postgres));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_incremental_mysql() {
-    both_replicas_serve(Served::incremental_export(SourceType::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_incremental_mssql() {
-    both_replicas_serve(Served::incremental_export(SourceType::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-#[cfg(feature = "oracle")]
-fn both_replicas_serve_incremental_oracle() {
-    both_replicas_serve(Served::incremental_export(SourceType::Oracle));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_stream_postgres() {
-    both_replicas_serve(Served::stream_export(SourceType::Postgres));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_stream_mysql() {
-    both_replicas_serve(Served::stream_export(SourceType::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_stream_mssql() {
-    both_replicas_serve(Served::stream_export(SourceType::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_stream_mongo() {
-    both_replicas_serve(Served::stream_export(SourceType::Mongo));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn both_replicas_serve_resume_mongo() {
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_into_a_replicated_database() {
     both_replicas_serve(Served::resume_export());
 }
 
 #[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_incremental_postgres() {
-    a_log_on_one_replica_is_walked_out(Served::incremental_export(SourceType::Postgres));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_incremental_mysql() {
-    a_log_on_one_replica_is_walked_out(Served::incremental_export(SourceType::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_incremental_mssql() {
-    a_log_on_one_replica_is_walked_out(Served::incremental_export(SourceType::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-#[cfg(feature = "oracle")]
-fn a_log_on_one_replica_is_walked_out_incremental_oracle() {
-    a_log_on_one_replica_is_walked_out(Served::incremental_export(SourceType::Oracle));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_stream_postgres() {
-    a_log_on_one_replica_is_walked_out(Served::stream_export(SourceType::Postgres));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_stream_mysql() {
-    a_log_on_one_replica_is_walked_out(Served::stream_export(SourceType::Mysql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_stream_mssql() {
-    a_log_on_one_replica_is_walked_out(Served::stream_export(SourceType::Mssql));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_stream_mongo() {
-    a_log_on_one_replica_is_walked_out(Served::stream_export(SourceType::Mongo));
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile replica (clickhouse :8123 and clickhouse-replica :8126)"]
-fn a_log_on_one_replica_is_walked_out_resume_mongo() {
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_over_a_log_on_one_replica() {
     a_log_on_one_replica_is_walked_out(Served::resume_export());
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+// @generated end
