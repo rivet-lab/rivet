@@ -31,6 +31,13 @@ pub fn is_run_unique_manifest_name(name: &str) -> bool {
     name.starts_with("manifest-") && name.ends_with(".json")
 }
 
+/// The keys at the root of `dest` that hold a run's manifest: the pointer and the per-run copies.
+pub fn manifest_keys(dest: &dyn crate::destination::Destination) -> anyhow::Result<Vec<String>> {
+    let mut keys: Vec<String> = dest.list_prefix("")?.into_iter().map(|o| o.key).collect();
+    keys.retain(|key| key == MANIFEST_FILENAME || is_run_unique_manifest_name(key));
+    Ok(keys)
+}
+
 /// Infix of the export name of the CDC `initial: snapshot` leg: `{parent}__snapshot_{table}`.
 pub const SNAPSHOT_LEG_INFIX: &str = "__snapshot_";
 

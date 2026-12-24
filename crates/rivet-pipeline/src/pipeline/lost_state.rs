@@ -1,7 +1,6 @@
 //! An export the state database knows nothing of, over a destination that still holds what it delivered.
 
 use crate::error::Result;
-use crate::manifest::{ManifestStatus, RunManifest};
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressKey, StateStore};
 
@@ -15,19 +14,8 @@ struct Delivered {
 
 /// The newest successful run of `plan`'s export that left a cursor in a manifest at its destination.
 fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
-    use super::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
-    use crate::manifest::{MANIFEST_FILENAME, is_run_unique_manifest_name};
-    let dest = crate::destination::create_destination(&plan.destination).ok()?;
-    if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
-        return None;
-    }
-    dest.list_prefix("")
-        .ok()?
-        .iter()
-        .filter(|o| o.key == MANIFEST_FILENAME || is_run_unique_manifest_name(&o.key))
-        .filter_map(|o| read_capped(&*dest, &o.key, MANIFEST_MAX_BYTES).ok())
-        .filter_map(|bytes| serde_json::from_slice::<RunManifest>(&bytes).ok())
-        .filter(|m| m.status == ManifestStatus::Success && m.export_name == plan.export_name)
+    super::finalize::success_manifests(&plan.destination, &plan.export_name)
+        .into_iter()
         .filter_map(|m| {
             let extraction = m.source.extraction?;
             Some(Delivered {

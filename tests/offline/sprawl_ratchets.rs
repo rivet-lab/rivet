@@ -79,7 +79,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/apply_cmd.rs::run_apply_command#1",
-        239,
+        238,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::run_to_files#1",

@@ -1160,6 +1160,8 @@ struct TailPolicy<'a> {
     family: &'a str,
     /// Where the run report lands.
     config_path: &'a str,
+    /// The config the export is declared in; an apply that cannot read it has none.
+    config: Option<&'a Config>,
     /// What the runners receive as their config-path argument.
     runner_config_path: &'a str,
     chunk_source: chunked::ChunkSource,
@@ -1169,10 +1171,8 @@ struct TailPolicy<'a> {
     allow_reconcile: bool,
     /// Run-path notifications; apply sends none.
     notifications: Option<&'a crate::config::NotificationsConfig>,
-    /// Whether the run records what a load needs.
-    record_load_spec: bool,
     /// Whether the config has a `load:` block.
-    loaded: bool,
+    record_load_spec: bool,
     /// Plan (rule, message) warnings the run path journals as `PlanWarning` events.
     plan_warnings: Vec<(String, String)>,
     /// `--strict`: a lossy or unsupported column refuses the run; apply warns.
@@ -1315,7 +1315,7 @@ fn warn_nulled_cells(cells: &[(String, u64)]) {
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
-    (loaded, force): (bool, bool),
+    tail: &TailPolicy<'_>,
 ) -> Result<(
     ProgressClaim<'s>,
     crate::state::LoadLease<'s>,
@@ -1327,8 +1327,9 @@ fn claim_export_run<'s>(
             None => state_not_writable(&plan.export_name, &e),
         })?;
     let progress = state.claim(plan.progress_key())?;
+    let loaded = tail.config.is_some_and(|c| c.load.is_some());
     super::lost_state::refuse_lost_state(Some(state), plan, loaded)?;
-    let recovered = chunked::recover_checkpoint_run(plan, &progress, force)?;
+    let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.force)?;
     seeded!(
         "cursor-past-manifest-continued",
         (),
@@ -1428,14 +1429,13 @@ fn execute_resolved_plan(
         }
     };
     let plan = bound.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) =
-        match claim_export_run(state, plan, (tail.loaded, tail.force)) {
-            Ok(claim) => claim,
-            Err(e) => {
-                let summary = synthetic_failed_summary(&plan.export_name, &e);
-                return (Err(e), summary);
-            }
-        };
+    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
+        Ok(claim) => claim,
+        Err(e) => {
+            let summary = synthetic_failed_summary(&plan.export_name, &e);
+            return (Err(e), summary);
+        }
+    };
     let plan = recovered.as_ref().unwrap_or(plan);
     let start = std::time::Instant::now();
     let rss_before = crate::resource::get_rss_mb();
@@ -1957,21 +1957,20 @@ pub fn run_export_job_inner(
         })
         .map(|d| (d.rule.to_string(), d.message.clone()))
         .collect();
-    let family = export.family();
     execute_resolved_plan(
         &plan,
         state,
         TailPolicy {
             kind: "export",
-            family: &family,
+            family: &export.family(),
             config_path,
+            config: Some(config),
             runner_config_path: config_path,
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
             allow_reconcile: true,
             notifications: config.notifications.as_ref(),
             record_load_spec: true,
-            loaded: config.load.is_some(),
             plan_warnings,
             strict: opts.strict,
             force: opts.force,
@@ -1997,8 +1996,8 @@ pub(crate) fn run_export_job_with_chunk_source(
     state: &StateStore,
     chunk_source: chunked::ChunkSource,
     config_path: &str,
+    config: Option<&Config>,
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
-    record_load_spec: bool,
 ) -> (Result<()>, RunSummary) {
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &validate_plan(plan)) {
         let summary = synthetic_failed_summary(&plan.export_name, &err);
@@ -2018,13 +2017,13 @@ pub(crate) fn run_export_job_with_chunk_source(
             kind: "apply",
             family: &plan.export_name,
             config_path,
+            config,
             runner_config_path: "",
             chunk_source,
             apply_context,
             allow_reconcile: false,
             notifications: None,
-            record_load_spec,
-            loaded: record_load_spec,
+            record_load_spec: config.is_some_and(|c| c.load.is_some()),
             plan_warnings: Vec::new(),
             strict: false,
             force: false,
@@ -2089,13 +2088,13 @@ mod snapshot_leg_tests {
                     kind: "apply",
                     family: "orders",
                     config_path: &config,
+                    config: None,
                     runner_config_path: "",
                     chunk_source: chunked::ChunkSource::Detect,
                     apply_context: None,
                     allow_reconcile: false,
                     notifications: None,
                     record_load_spec: false,
-                    loaded: false,
                     plan_warnings: Vec::new(),
                     strict: false,
                     force: false,
@@ -2136,13 +2135,13 @@ mod snapshot_leg_tests {
                 kind: "export",
                 family: "orders",
                 config_path: &config,
+                config: None,
                 runner_config_path: &config,
                 chunk_source: chunked::ChunkSource::Detect,
                 apply_context: None,
                 allow_reconcile: false,
                 notifications: None,
                 record_load_spec: false,
-                loaded: false,
                 plan_warnings: Vec::new(),
                 strict: false,
                 force: false,
