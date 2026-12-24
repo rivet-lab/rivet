@@ -15,7 +15,9 @@ use serde_json::{Value as Json, json};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::mysql::column_charset::{Charset, ColumnCharsets, foreign_collations, into_utf8};
+use crate::mysql::column_charset::{
+    Charset, ColumnCharsets, HeldNow, foreign_collations, held_now, into_utf8, read_by,
+};
 use crate::mysql::column_grants::NAMES_MATCH;
 use crate::mysql::statement::{SqlMode, Tok, tokens};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
@@ -89,11 +91,14 @@ type CachedTableMap = (
 );
 
 /// What `tme` says of its columns, read once.
-fn cached_table_map(tme: TableMapEvent<'static>) -> CachedTableMap {
+fn cached_table_map(
+    tme: TableMapEvent<'static>,
+    charsets: &HashMap<u16, std::sync::Arc<Charset>>,
+) -> CachedTableMap {
     let names = super::table_map_labels::column_names(&tme);
     let labels = names
         .as_deref()
-        .and_then(|n| super::table_map_labels::of(&tme, n));
+        .and_then(|n| super::table_map_labels::of(&tme, n, charsets));
     let types = names
         .as_deref()
         .map(|n| super::table_map_labels::types(&tme, n.len()));
@@ -228,6 +233,8 @@ pub(crate) struct MysqlChangeStream {
     charsets: HashMap<u16, std::sync::Arc<Charset>>,
     /// The captured tables with a column whose text is not UTF-8, by the id of the table map.
     foreign_text: HashMap<u64, ColumnCharsets>,
+    /// What the text and binary columns of a captured table are now, by the id of the table map.
+    held_now: HashMap<u64, HashMap<String, HeldNow>>,
     /// `(file, position)` of the first privilege statement not yet answered by a re-read.
     grants_pending: Option<(String, u64)>,
     /// Whether the binlog is between a `BEGIN` and the commit that closes it: no privilege statement can sit inside.
@@ -743,38 +750,74 @@ impl MysqlChangeStream {
         }
     }
 
-    /// Keeps the character sets of `tme`'s columns whose text is not UTF-8, when the table is captured; a set seen for the first time is read from the server.
+    /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
+    fn keep_table_map(&mut self, tme: TableMapEvent<'static>) -> Result<()> {
+        self.note_foreign_text(&tme)?;
+        let map = (tme.table_id(), cached_table_map(tme, &self.charsets));
+        self.tables.extend([map]);
+        Ok(())
+    }
+
+    /// Keeps the character sets `tme`'s text and labels read by, when the table is captured.
     fn note_foreign_text(&mut self, tme: &TableMapEvent<'_>) -> Result<()> {
         let id = tme.table_id();
         self.foreign_text.remove(&id);
         let (schema, table) = (tme.database_name(), tme.table_name());
-        let captured = undecodable_event_is_ours(Some((&schema, &table)), &self.configured_tables);
+        if !undecodable_event_is_ours(Some((&schema, &table)), &self.configured_tables) {
+            return Ok(());
+        }
+        let names = super::table_map_labels::column_names(tme).unwrap_or_default();
+        let mut conn = None;
+        if !seeded!("mysql-cdc-foreign-label-from-the-catalog", true, false) {
+            for collation in super::table_map_labels::foreign_label_collations(tme, &names) {
+                self.charset(&mut conn, collation)?;
+            }
+        }
         let foreign = foreign_collations(tme);
-        let Some((last, _)) = foreign.last().filter(|_| captured) else {
+        let Some((last, _)) = foreign.last() else {
             return Ok(());
         };
         if seeded!("mysql-cdc-column-charset-unread", true, false) {
             return Ok(());
         }
-        let mut columns = vec![None; last + 1];
-        let mut conn = None;
-        for (at, collation) in foreign {
-            let charset = match self.charsets.get(&collation) {
-                Some(known) => known.clone(),
-                None => {
-                    let conn = match &mut conn {
-                        Some(open) => open,
-                        None => conn.insert(connect_conn(&self.dial.0, self.dial.1.as_ref())?),
-                    };
-                    let read = std::sync::Arc::new(Charset::read(conn, collation)?);
-                    self.charsets.insert(collation, read.clone());
-                    read
-                }
-            };
-            columns[at] = Some(charset);
+        if !self.held_now.contains_key(&id) {
+            let held = held_now(self.question(&mut conn)?, &schema, &table)?;
+            self.held_now.insert(id, held);
         }
-        self.foreign_text.insert(id, columns.into());
+        let mut columns = vec![None; last + 1];
+        for (at, written) in foreign {
+            let held = self.held_now.get(&id);
+            let now = names.get(at).and_then(|n| held?.get(n)).copied();
+            if let Some(collation) = read_by(written, now) {
+                columns[at] = Some(self.charset(&mut conn, collation)?);
+            }
+        }
+        if columns.iter().any(Option::is_some) {
+            self.foreign_text.insert(id, columns.into());
+        }
         Ok(())
+    }
+
+    /// The connection the questions about one table map share, opened at the first.
+    fn question<'c>(&self, conn: &'c mut Option<mysql::Conn>) -> Result<&'c mut mysql::Conn> {
+        match conn {
+            Some(open) => Ok(open),
+            None => Ok(conn.insert(connect_conn(&self.dial.0, self.dial.1.as_ref())?)),
+        }
+    }
+
+    /// The character set of `collation`, read from the server when it is met for the first time.
+    fn charset(
+        &mut self,
+        conn: &mut Option<mysql::Conn>,
+        collation: u16,
+    ) -> Result<std::sync::Arc<Charset>> {
+        if let Some(known) = self.charsets.get(&collation) {
+            return Ok(known.clone());
+        }
+        let read = std::sync::Arc::new(Charset::read(self.question(conn)?, collation)?);
+        self.charsets.insert(collation, read.clone());
+        Ok(read)
     }
 
     /// Re-read the grants for the privilege statements met since the last re-read.
@@ -950,6 +993,7 @@ impl MysqlChangeStream {
             dial,
             charsets: HashMap::new(),
             foreign_text: HashMap::new(),
+            held_now: HashMap::new(),
             grants_pending: None,
             in_transaction: false,
             fold_names,
@@ -1303,9 +1347,7 @@ impl MysqlChangeStream {
                 self.file = re.name().to_string();
             }
             Some(EventData::TableMapEvent(tme)) => {
-                let tme = tme.into_owned();
-                self.note_foreign_text(&tme)?;
-                self.tables.insert(tme.table_id(), cached_table_map(tme));
+                self.keep_table_map(tme.into_owned())?;
             }
             Some(EventData::RowsEvent(re)) => {
                 #[expect(clippy::wildcard_enum_match_arm)]
@@ -6279,6 +6321,40 @@ mod quiet_end_tests {
         assert!(stream.refuse_changed_grants().is_ok(), "no change met");
         stream.grants_pending = met;
         assert!(stream.refuse_changed_grants().is_err(), "a change met");
+    }
+
+    /// A captured table whose text, labels or bytes may read by another character set is not passed over when the server cannot be asked; another table, or one of UTF-8 alone, asks nothing.
+    #[test]
+    fn a_table_in_another_character_set_stops_the_stream_when_the_server_cannot_be_asked() {
+        use crate::mysql::table_map_labels::tests::{table_map, tlv};
+        let url = crate::mysql::fake_server::dumping_quiet_files(
+            ("binlog.000007", "400"),
+            &[("binlog.000007", 60)],
+        );
+        let mut stream = super::MysqlChangeStream::open_on(
+            crate::mysql::dial_conn(&url, None).unwrap(),
+            ("mysql://root@127.0.0.1:1/db".into(), None),
+            7,
+            ("binlog.000007".into(), 157),
+            crate::source::cdc::DrainMode::BoundedAtOpen,
+            ("uuid".into(), String::new()),
+            vec!["db.t".into()],
+        )
+        .unwrap();
+        let name = tlv(4, vec![1, b'c']);
+        let text = |collation: u8| table_map("v", [tlv(2, vec![collation]), name.clone()].concat());
+        let label = [tlv(6, vec![1, 1, 0xE9]), tlv(10, vec![8]), name.clone()].concat();
+        assert!(stream.note_foreign_text(&text(45)).is_ok(), "utf8mb4");
+        assert!(stream.note_foreign_text(&text(8)).is_err(), "latin1");
+        assert!(stream.note_foreign_text(&text(63)).is_err(), "binary");
+        assert!(
+            stream.note_foreign_text(&table_map("e", label)).is_err(),
+            "a latin1 label"
+        );
+        assert!(stream.keep_table_map(text(8)).is_err(), "nor kept");
+        assert!(stream.keep_table_map(text(45)).is_ok() && stream.tables.len() == 1);
+        stream.configured_tables = vec!["db.other".into()];
+        assert!(stream.note_foreign_text(&text(8)).is_ok(), "not captured");
     }
 
     /// Only a commit that hands something out moves the held file.
