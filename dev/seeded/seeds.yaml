@@ -8860,7 +8860,7 @@ seeds:
       mssql:
         na: "the capture of a column in another code page than the database's is refused with RIVET_SOURCE_CDC_PREREQUISITE, since the change table holds '?' in place of its characters"
       mongo:
-        na: "BSON strings are UTF-8"
+        na: "a BSON string is UTF-8 by the format, on the change stream as in a read"
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
   - name: mysql-cdc-bytes-under-text-delivered
