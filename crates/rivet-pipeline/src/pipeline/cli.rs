@@ -382,12 +382,15 @@ fn reset_family(
 
 /// What `state reset` prints: the export it reset (first in `family`) and, when it holds any, the partition children cleared with it.
 fn reset_report(family: &[String]) -> String {
-    let mut report = format!("State reset for export '{}'", family[0]);
-    if family.len() > 1 {
+    let Some((export, children)) = family.split_first() else {
+        return "Nothing to reset".to_string();
+    };
+    let mut report = format!("State reset for export '{export}'");
+    if !children.is_empty() {
         report.push_str(&format!(
             "\n  and its {} partition(s): {}",
-            family.len() - 1,
-            family[1..].join(", ")
+            children.len(),
+            children.join(", ")
         ));
     }
     report
@@ -427,8 +430,7 @@ pub fn accept_state(
             parent.name,
         );
     }
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode == crate::config::ExportMode::Cdc {
         println!(
             "Export '{export_name}' is a cdc export: it stores a log position, not a cursor, so `state accept` has nothing to keep for it; nothing changed."

@@ -239,7 +239,9 @@ fn close_runs(evs: &mut [ChangeEvent], tail_first: Option<&Position>) {
     let mut seen = 0;
     for group in evs.chunk_by_mut(|a, b| a.position == b.position) {
         seen += group.len();
-        let commit = group[0].position.clone();
+        let Some(commit) = group.first().map(|ev| ev.position.clone()) else {
+            continue;
+        };
         let continues = head_group_continues_on_disk(&commit, seen == n, tail_first);
         TxnFramer::close_head_of_group(group, &commit, usize::from(continues));
     }

@@ -97,6 +97,24 @@ fn highest_range_max(range_maxes: Vec<Option<String>>) -> Option<String> {
     range_maxes.into_iter().rev().flatten().next()
 }
 
+/// Keep `key` as the highest key range `at` delivered.
+fn record_range_max(
+    maxes: &std::sync::Mutex<Vec<Option<String>>>,
+    at: usize,
+    key: Option<String>,
+) -> Result<()> {
+    let mut maxes = maxes.lock().unwrap_or_else(|e| e.into_inner());
+    let planned = maxes.len();
+    let slot = maxes.get_mut(at).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("keyset: range {at} finished, but {planned} were planned"),
+        )
+    })?;
+    *slot = key;
+    Ok(())
+}
+
 /// The per-range high-water keys a run starts from.
 fn seeded_range_max(total: usize, committed: Vec<(usize, Option<String>)>) -> Vec<Option<String>> {
     let mut max = vec![None; total];
@@ -667,7 +685,9 @@ fn balance_by_density(
     let points = m.min(PROBE_POINTS);
     let mut sampled = Vec::with_capacity(points);
     for j in 0..points {
-        let s = spans[j * m / points];
+        let Some(s) = spans.get(j * m / points) else {
+            continue;
+        };
         sampled.push(probe_density(src, plan, key, fence, s.start, s.end)?);
     }
     let (min, max) = sampled
@@ -917,7 +937,6 @@ fn plan_unread_tail(
     let Some(tail) = unread_tail(ranges) else {
         return Ok(());
     };
-    let last = ranges.len() - 1;
     match tail {
         UnreadTail::Past(top) => {
             #[expect(clippy::as_conversions)]
@@ -932,7 +951,10 @@ fn plan_unread_tail(
             });
         }
         UnreadTail::Again => {
-            let index = ranges[last].range_index;
+            let Some(range) = ranges.last_mut() else {
+                return Ok(());
+            };
+            let index = range.range_index;
             let parts: Vec<String> = st
                 .list_files_for_run(run_id)?
                 .into_iter()
@@ -941,7 +963,7 @@ fn plan_unread_tail(
                 .collect();
             st.forget_parts(run_id, &parts)?;
             st.reopen_keyset_range(export_name, run_id, index)?;
-            ranges[last].done = false;
+            range.done = false;
         }
     }
     log::info!(
@@ -1272,7 +1294,7 @@ pub(crate) fn run_keyset_parallel(
                     "keyset_parallel_range_committed",
                     ridx as i64,
                 );
-                rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
+                record_range_max(rmax_r, ridx, rmax)?;
                 for c in local_checks {
                     fan_r.contribute(unit, c);
                 }
@@ -2030,6 +2052,22 @@ mod tests {
         );
         let (again, _) = plan(&unrecorded);
         assert_eq!(again, ranges, "a range left to read is no tail");
+    }
+
+    /// A finished range keeps its highest key; a range outside the plan is refused with a code.
+    #[test]
+    fn a_range_max_is_kept_at_its_range_and_refused_outside_the_plan() {
+        let maxes = std::sync::Mutex::new(vec![None, None]);
+        record_range_max(&maxes, 1, Some("k9".to_string())).unwrap();
+        let err = record_range_max(&maxes, 2, None).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(crate::error::codes::INTERNAL_RUN_INVARIANT)
+        );
+        assert_eq!(
+            maxes.into_inner().unwrap(),
+            vec![None, Some("k9".to_string())]
+        );
     }
 
     #[test]

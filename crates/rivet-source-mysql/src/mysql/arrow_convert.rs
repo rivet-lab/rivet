@@ -487,7 +487,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         self.rows.len()
     }
     fn boolean(&self, col: usize, row: usize) -> Option<bool> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(v) => flag_int(v, self.is_bit(col)).and_then(|n| {
                 seeded!(
                     "mysql-checksum-flag-any-nonzero",
@@ -499,7 +499,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => Some(*v as i16),
             #[expect(clippy::as_conversions)]
@@ -510,7 +510,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn int32(&self, col: usize, row: usize) -> Option<i32> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => Some(*v as i32),
             #[expect(clippy::as_conversions)]
@@ -521,7 +521,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn int64(&self, col: usize, row: usize) -> Option<i64> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Int(v)) => Some(*v),
             #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => Some(*v as i64),
@@ -530,7 +530,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn uint64(&self, col: usize, row: usize) -> Option<u64> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::UInt(v)) => Some(*v),
             #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) if *v >= 0 => Some(*v as u64),
@@ -542,7 +542,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn float32(&self, col: usize, row: usize) -> Option<f32> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Float(v)) => Some(*v),
             #[expect(clippy::as_conversions)]
             Some(Value::Double(v)) => Some(*v as f32),
@@ -563,7 +563,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn float64(&self, col: usize, row: usize) -> Option<f64> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             #[expect(clippy::as_conversions)]
             Some(Value::Float(v)) => Some(*v as f64),
             Some(Value::Double(v)) => Some(*v),
@@ -585,7 +585,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     }
     fn decimal128(&self, col: usize, row: usize, scale: i8) -> Option<i128> {
         use bigdecimal::{BigDecimal, RoundingMode, num_traits::ToPrimitive};
-        let bd: BigDecimal = match self.rows[row].as_ref(col) {
+        let bd: BigDecimal = match self.rows.get(row)?.as_ref(col) {
             Some(Value::Bytes(bv)) => bytes_to_str(bv)?.parse().ok()?,
             Some(Value::Int(v)) => BigDecimal::from(*v),
             Some(Value::UInt(v)) => BigDecimal::from(*v),
@@ -598,7 +598,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
             .to_i128()
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
-        let d = match self.rows[row].as_ref(col) {
+        let d = match self.rows.get(row)?.as_ref(col) {
             Some(Value::Date(y, m, d, _, _, _, _)) => date_of(*y, *m, *d),
             Some(Value::Bytes(bv)) => bytes_to_str(bv).and_then(|s| {
                 chrono::NaiveDate::parse_from_str(s.split(' ').next().unwrap_or(s), "%Y-%m-%d").ok()
@@ -611,7 +611,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         Some((d - epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
-        let dt = match self.rows[row].as_ref(col) {
+        let dt = match self.rows.get(row)?.as_ref(col) {
             Some(Value::Date(y, mo, d, h, mi, sx, us)) => {
                 datetime_of(*y, *mo, *d, *h, *mi, *sx, *us)
             }
@@ -622,14 +622,14 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         Some(dt.and_utc().timestamp_micros())
     }
     fn binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Bytes(bv)) => Some(Cow::Borrowed(bv.as_slice())),
             _ => None,
         }
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
         if self.wkb.get(col).copied().unwrap_or(false) {
-            let Some(Value::Bytes(bv)) = self.rows[row].as_ref(col) else {
+            let Some(Value::Bytes(bv)) = self.rows.get(row)?.as_ref(col) else {
                 return None;
             };
             return wkb_hex_of_internal(bv, BATCH_SRID_REMEDY)
@@ -637,12 +637,12 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
                 .map(|h| Cow::Owned(h.into_bytes()));
         }
         if is_time_wire(self.rows.first().map(|r| r.columns_ref()), col) {
-            let us = mysql_time_micros(self.rows[row].as_ref(col))
+            let us = mysql_time_micros(self.rows.get(row)?.as_ref(col))
                 .ok()
                 .flatten()?;
             return Some(Cow::Owned(crate::types::time_beyond_day(us).into_bytes()));
         }
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Bytes(bv)) => Some(match bytes_to_str(bv) {
                 Some(s) => Cow::Borrowed(s.as_bytes()),
                 None => Cow::Owned(String::from_utf8_lossy(bv).into_owned().into_bytes()),
@@ -658,10 +658,11 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
         }
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
-        mysql_time_of_day(self.rows[row].as_ref(col)).ok().flatten()
+        let cell = self.rows.get(row)?.as_ref(col);
+        mysql_time_of_day(cell).ok().flatten()
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Bytes(bv)) if bv.len() == 16 => Some(Cow::Borrowed(bv.as_slice())),
             Some(Value::Bytes(bv)) => bytes_to_str(bv)
                 .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok())
@@ -671,7 +672,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     }
     fn decimal256(&self, col: usize, row: usize, scale: i8) -> Option<arrow::datatypes::i256> {
         use crate::types::decimal::decimal_str_to_scaled_i256;
-        match self.rows[row].as_ref(col) {
+        match self.rows.get(row)?.as_ref(col) {
             Some(Value::Bytes(bv)) => {
                 bytes_to_str(bv).and_then(|s| decimal_str_to_scaled_i256(s.trim(), scale))
             }
@@ -793,13 +794,12 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
     } else {
         (false, s)
     };
-    let (hms, us_part) = if let Some(pos) = rest.find('.') {
-        let us_str = &rest[pos + 1..];
+    let (hms, us_part) = if let Some((hms, us_str)) = rest.split_once('.') {
         let us_digits = us_str.len().min(6);
-        let us = us_str[..us_digits].parse::<i64>().ok()?;
+        let us = us_str.get(..us_digits)?.parse::<i64>().ok()?;
         #[expect(clippy::as_conversions)]
         let scale = 10i64.pow((6 - us_digits) as u32);
-        (&rest[..pos], us * scale)
+        (hms, us * scale)
     } else {
         (rest, 0i64)
     };

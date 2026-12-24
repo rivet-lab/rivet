@@ -170,7 +170,7 @@ fn migrate_upgrade_labels(
         {
             continue;
         }
-        if !is_upgrade_label_migration(at.map(|i| &out[i]), m) {
+        if !is_upgrade_label_migration(at.and_then(|i| out.get(i)), m) {
             continue;
         }
         let Some(field) = crate::types::build_arrow_field(m) else {
@@ -190,8 +190,8 @@ fn migrate_upgrade_labels(
                 _ => "native",
             }
         );
-        match at {
-            Some(i) => out[i] = col,
+        match at.and_then(|i| out.get_mut(i)) {
+            Some(held) => *held = col,
             None => out.push(col),
         }
         moved = true;

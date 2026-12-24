@@ -802,19 +802,15 @@ fn dest_retries_row() -> Option<Row> {
 }
 
 fn summarize_parallel_chunk_errors(raw: &str) -> Option<String> {
-    let header_pos = raw.find("parallel checkpoint worker errors:")?;
-    let prefix = raw[..header_pos].trim_end_matches(": ").trim_end();
-    let tail = &raw[header_pos + "parallel checkpoint worker errors:".len()..];
+    let (before, tail) = raw.split_once("parallel checkpoint worker errors:")?;
+    let prefix = before.trim_end_matches(": ").trim_end();
 
     let chunk_lines: Vec<&str> = tail
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("chunk "))
         .collect();
-    if chunk_lines.is_empty() {
-        return None;
-    }
-    let first_chunk_full = chunk_lines[0];
+    let first_chunk_full = chunk_lines.first()?;
     let first_chunk_short = clamp_chars(first_chunk_full, 140);
     let prefix = if prefix.is_empty() {
         String::new()

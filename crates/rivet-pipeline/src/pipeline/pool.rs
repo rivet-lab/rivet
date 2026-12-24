@@ -170,7 +170,7 @@ fn newest_generation(prior: &[UnitHistory]) -> Vec<&UnitHistory> {
     for (taken, u) in by_recency.iter().enumerate() {
         seen.insert(u.ordinal);
         if seen.last() == Some(&(seen.len() - 1)) {
-            return by_recency[..=taken].to_vec();
+            return by_recency.get(..=taken).unwrap_or_default().to_vec();
         }
     }
     by_recency
@@ -295,14 +295,10 @@ pub(crate) fn predicted_makespan_secs(items: &[PoolItem], workers: usize) -> f64
         .map(|i| (i.name.as_str(), i.predicted_secs))
         .collect();
     for name in &order {
-        let d = by_name[name.as_str()];
-        let i = slots
-            .iter()
-            .enumerate()
-            .min_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        slots[i] += d;
+        let d = by_name.get(name.as_str()).copied().unwrap_or(0.0);
+        if let Some(slot) = slots.iter_mut().min_by(|a, b| a.total_cmp(b)) {
+            *slot += d;
+        }
     }
     let greedy = slots.into_iter().fold(0.0, f64::max);
     let heavy: f64 = items
@@ -344,12 +340,11 @@ pub(crate) fn split_factor(
 
 /// Rewrite the item set with the single dominating export split into N equal sub-units (`<name>#0..<name>#N-1`, each `predicted/N`), summing to the original.
 pub(crate) fn split_dominating(items: &[PoolItem], r: f64, max_split: usize) -> Vec<PoolItem> {
-    if items.len() < 2 {
-        return items.to_vec();
-    }
     let mut sorted: Vec<&PoolItem> = items.iter().collect();
     sorted.sort_by(|a, b| b.predicted_secs.total_cmp(&a.predicted_secs));
-    let (longest, second) = (sorted[0], sorted[1]);
+    let [longest, second, ..] = sorted.as_slice() else {
+        return items.to_vec();
+    };
     let Some(n) = split_factor(longest.predicted_secs, second.predicted_secs, r, max_split) else {
         return items.to_vec();
     };

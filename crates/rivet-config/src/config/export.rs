@@ -24,12 +24,12 @@ impl ChunkKey {
 
     /// The first column, which orders the seek and names the cursor.
     pub fn lead(&self) -> &str {
-        &self.0[0]
+        self.0.first().map_or("", String::as_str)
     }
 
     /// The columns after the lead, empty for a single-column key.
     pub fn rest(&self) -> &[String] {
-        &self.0[1..]
+        self.0.get(1..).unwrap_or_default()
     }
 
     /// Every key column in order.
@@ -793,7 +793,7 @@ pub(crate) fn parse_settle_after(raw: &str) -> crate::error::Result<u64> {
         'd' => 86_400,
         _ => return Err(bad()),
     };
-    let digits = &s[..s.len() - unit.len_utf8()];
+    let digits = s.strip_suffix(unit).unwrap_or_default();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(bad());
     }

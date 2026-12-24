@@ -86,20 +86,20 @@ impl<'a> Reader<'a> {
         Self { b, i: 0 }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.i + n > self.b.len() {
+        let end = self.i.saturating_add(n);
+        let Some(s) = self.b.get(self.i..end) else {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                 "pgoutput: message truncated — wanted {n} byte(s) at offset {}, have {}",
                 self.i,
                 self.b.len()
             );
-        }
-        let s = &self.b[self.i..self.i + n];
-        self.i += n;
+        };
+        self.i = end;
         Ok(s)
     }
     fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        Ok(self.take(1)?.first().copied().unwrap_or_default())
     }
     fn u16(&mut self) -> Result<u16> {
         #[expect(clippy::expect_used)]
@@ -120,18 +120,16 @@ impl<'a> Reader<'a> {
     /// A NUL-terminated string.
     fn cstr(&mut self) -> Result<String> {
         let start = self.i;
-        while self.i < self.b.len() && self.b[self.i] != 0 {
-            self.i += 1;
-        }
-        if self.i >= self.b.len() {
+        let tail = self.b.get(start..).unwrap_or_default();
+        let mut ends = tail.splitn(2, |b| *b == 0);
+        let (Some(text), Some(_)) = (ends.next(), ends.next()) else {
             crate::rivet_bail!(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                 "pgoutput: unterminated string at offset {start}"
             );
-        }
-        let s = String::from_utf8_lossy(&self.b[start..self.i]).into_owned();
-        self.i += 1;
-        Ok(s)
+        };
+        self.i += text.len() + 1;
+        Ok(String::from_utf8_lossy(text).into_owned())
     }
     fn tuple(&mut self) -> Result<Vec<Cell>> {
         #[expect(clippy::as_conversions)]

@@ -37,7 +37,7 @@ impl HistorySnapshot {
         let total_retries: i64 = metrics.iter().map(|m| m.retries).sum();
         #[expect(clippy::as_conversions)]
         let avg_duration_ms = metrics.iter().map(|m| m.duration_ms).sum::<i64>() / n as i64;
-        let last_status = match metrics[0].status.as_str() {
+        let last_status = match metrics.first().map_or("", |m| m.status.as_str()) {
             "completed" => Some(LastStatus::Succeeded),
             "skipped" => Some(LastStatus::Skipped),
             "failed" | "error" => Some(LastStatus::Failed),

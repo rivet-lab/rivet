@@ -447,7 +447,7 @@ pub(super) fn is_number_infinity_text(text: &str) -> bool {
     digits.len() == 126
         && match negative {
             true => zeros(digits),
-            false => digits.starts_with('1') && zeros(&digits[1..]),
+            false => digits.strip_prefix('1').is_some_and(zeros),
         }
 }
 

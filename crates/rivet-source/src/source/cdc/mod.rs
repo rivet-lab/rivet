@@ -500,8 +500,11 @@ pub(crate) fn ndjson_line(ev: &ChangeEvent) -> serde_json::Value {
         "pos": ev.position.json(),
         "seq": ev.seq,
     });
-    if let Some(names) = &ev.before_names {
-        line["before_columns"] = serde_json::json!(names.as_ref());
+    if let (Some(names), Some(fields)) = (&ev.before_names, line.as_object_mut()) {
+        fields.insert(
+            "before_columns".to_string(),
+            serde_json::json!(names.as_ref()),
+        );
     }
     line
 }

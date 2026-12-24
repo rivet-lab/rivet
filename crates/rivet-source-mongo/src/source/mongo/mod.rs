@@ -357,13 +357,14 @@ impl MongoSource {
     ) -> Result<Vec<TypeMapping>> {
         let mut mappings = blob_mappings(overrides)?;
         if let Some(c) = collection
-            && mappings[0].rivet_type == RivetType::String
+            && let Some(id) = mappings.first_mut()
+            && id.rivet_type == RivetType::String
             && let Some((lo, hi)) = self.id_span(c)?
             && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
         {
             let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
-            mappings[0].source_native_type = native.to_string();
-            mappings[0].fidelity = fidelity;
+            id.source_native_type = native.to_string();
+            id.fidelity = fidelity;
         }
         Ok(mappings)
     }
@@ -421,13 +422,15 @@ impl MongoSource {
         }
         let mut bounds = vec![Bson::MinKey];
         for i in 1..n {
-            bounds.push(ids[i * ids.len() / n].clone());
+            bounds.extend(ids.get(i * ids.len() / n).cloned());
         }
         bounds.push(Bson::MaxKey);
         Ok(bounds
             .windows(2)
-            .filter(|w| w[0] != w[1])
-            .map(|w| (w[0].clone(), w[1].clone()))
+            .filter_map(|pair| {
+                let [lo, hi] = pair else { return None };
+                (lo != hi).then(|| (lo.clone(), hi.clone()))
+            })
             .collect())
     }
 }
@@ -602,7 +605,7 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
     (0..s.len())
         .step_by(2)
         .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| {
+            u8::from_str_radix(s.get(i..i + 2).unwrap_or_default(), 16).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::STATE_CURSOR_INCOMPARABLE,
                     e.to_string(),
@@ -909,7 +912,8 @@ impl Source for MongoSource {
 fn last_from_identifier(sql: &str) -> Option<&str> {
     const MARKER: &str = "from ";
     let start = sql.to_ascii_lowercase().rfind(MARKER)? + MARKER.len();
-    let ident = sql[start..]
+    let ident = sql
+        .get(start..)?
         .trim_start()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
         .next()?;

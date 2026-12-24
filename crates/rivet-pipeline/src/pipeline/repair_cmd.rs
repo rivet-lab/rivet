@@ -46,8 +46,7 @@ pub fn run_repair_command(
         .parent()
         .unwrap_or_else(|| Path::new("."));
 
-    let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
-    let export = &run_set.declared()[0];
+    let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
     let mut plan = super::planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
@@ -212,8 +211,12 @@ pub fn execute_repair(
         match outcome {
             Ok(()) => {
                 let rows = summary.total_rows - rows_before;
-                let mut chunk_parts: Vec<ManifestPart> =
-                    summary.manifest_parts[parts_before..].to_vec();
+                let mut chunk_parts: Vec<ManifestPart> = summary
+                    .manifest_parts
+                    .iter()
+                    .skip(parts_before)
+                    .cloned()
+                    .collect();
 
                 for p in &mut chunk_parts {
                     if let Some(renamed) = relabel_repair_chunk_index(&p.path, a.chunk_index) {
@@ -350,7 +353,9 @@ fn record_repair_parts_in_manifest(
     let superseded = superseded_parts(&manifest, repaired, chunk_run_id);
     let removed = superseded_checksums(&*dest, &manifest, &superseded);
     for &i in &superseded {
-        manifest.parts[i].status = PartStatus::Superseded;
+        if let Some(part) = manifest.parts.get_mut(i) {
+            part.status = PartStatus::Superseded;
+        }
     }
 
     let mut next_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0) + 1;
@@ -453,7 +458,7 @@ fn superseded_checksums(
     }
     let mut tmps = Vec::with_capacity(superseded.len());
     for &i in superseded {
-        let path = &manifest.parts[i].path;
+        let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
             let mut tmp = tempfile::NamedTempFile::new()?;
             tmp.write_all(&body)?;
@@ -540,14 +545,8 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
     if original_chunk_index == 0 {
         return None;
     }
-    let token = "_chunk0_";
-    let at = path.rfind(token)?;
-    Some(format!(
-        "{}_chunk{}_{}",
-        &path[..at],
-        original_chunk_index,
-        &path[at + token.len()..],
-    ))
+    let (head, tail) = path.rsplit_once("_chunk0_")?;
+    Some(format!("{head}_chunk{original_chunk_index}_{tail}"))
 }
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
@@ -675,7 +674,9 @@ pub mod test_support {
             .map(|c| {
                 parts
                     .iter()
-                    .fold(0u64, |a, p| a.wrapping_add(p[c]))
+                    .fold(0u64, |a, p| {
+                        a.wrapping_add(p.get(c).copied().unwrap_or_default())
+                    })
                     .to_string()
             })
             .collect()
@@ -756,7 +757,8 @@ pub mod test_support {
         pub fn repair(&self, run: &str, name: Option<String>) -> Result<(String, Vec<u64>)> {
             let name = name.unwrap_or_else(|| chunk_part_filename("orders", 1, "parquet"));
             let sums = write_part(&self.exp(), &name, 4..=6)?;
-            let repair = [("id".to_string(), sums[0]), ("v".to_string(), sums[1])].into();
+            let names = ["id", "v"].map(str::to_string);
+            let repair = names.into_iter().zip(sums.iter().copied()).collect();
             record_repair_parts_in_manifest(
                 &dest_cfg(&self.exp()),
                 &[(1, vec![mpart(0, &name, 3)])],

@@ -261,11 +261,13 @@ impl MovedIn {
         };
         match (ev.op, self.held.remove(&k)) {
             (ChangeOp::Delete, Some(mut h)) if another_row(&h, &names, &ev) => {
-                std::mem::swap(&mut buf[h.at].seq, &mut ev.seq);
-                let mover = std::mem::replace(&mut buf[h.at], ev);
+                if let Some(slot) = buf.get_mut(h.at) {
+                    std::mem::swap(&mut slot.seq, &mut ev.seq);
+                    std::mem::swap(slot, &mut ev);
+                }
                 h.at = buf.len();
                 self.held.insert(k, h);
-                buf.push(mover);
+                buf.push(ev);
             }
             (ChangeOp::Delete, _) => buf.push(ev),
             (_, held) => {

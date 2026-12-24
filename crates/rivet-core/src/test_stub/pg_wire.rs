@@ -163,7 +163,8 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
             };
             let reply: Vec<u8> = match (tag[0], &answer) {
                 (b'Q', _) => {
-                    let sql = String::from_utf8_lossy(&body[..body.len() - 1]).to_string();
+                    let sql = String::from_utf8_lossy(body.strip_suffix(b"\0").unwrap_or(&body))
+                        .to_string();
                     let mut reply = if sql.contains("fail") {
                         error("XX000")
                     } else {

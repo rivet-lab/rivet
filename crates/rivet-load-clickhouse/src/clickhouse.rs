@@ -1427,9 +1427,10 @@ fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaDat
         .len()
         .checked_sub(TAIL + len)
         .context("the Parquet footer is longer than the file")?;
-    Ok(ParquetMetaDataReader::decode_metadata(
-        &file[start..file.len() - TAIL],
-    )?)
+    let footer = file
+        .get(start..file.len() - TAIL)
+        .context("the Parquet footer is longer than the file")?;
+    Ok(ParquetMetaDataReader::decode_metadata(footer)?)
 }
 
 /// The row count a Parquet footer declares.

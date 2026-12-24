@@ -82,13 +82,16 @@ fn rows(doc: &str) -> Result<Vec<Row>, String> {
             .split('|')
             .map(|c| c.trim().to_string())
             .collect();
-        if cells.len() != 6 {
+        let [kind, delivered, engines @ ..] = cells.as_slice() else {
+            return Err(format!("a row has {} cells, not 6: {line}", cells.len()));
+        };
+        if engines.len() != 4 {
             return Err(format!("a row has {} cells, not 6: {line}", cells.len()));
         }
         rows.push(Row {
-            kind: cells[0].clone(),
-            delivered: cells[1].trim_matches('`').to_string(),
-            cells: cells[2..].to_vec(),
+            kind: kind.clone(),
+            delivered: delivered.trim_matches('`').to_string(),
+            cells: engines.to_vec(),
         });
     }
     Ok(rows)
@@ -127,7 +130,7 @@ fn check_engine(doc: &str, engine: SourceType, seen: &[CommonKind]) -> Result<()
         SourceType::Mongo => return Err("Mongo has no column in the by-kind table".into()),
     };
     for (row, kind) in rows(doc)?.iter().zip(ALL) {
-        let cell = &row.cells[column];
+        let cell = row.cells.get(column).map_or("", String::as_str);
         let in_doc = !cell.starts_with("none");
         let in_code = seen.contains(&kind);
         if in_doc != in_code {

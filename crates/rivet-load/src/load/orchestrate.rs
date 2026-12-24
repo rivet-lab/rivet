@@ -69,7 +69,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
         || reconnect(state_ref.as_ref(), "load").map(|s| (s, ledger_errored)),
         |worker, idx, plan| {
             let (state, ledger_errored) = (&worker.0, worker.1);
-            let journal = &journals[idx];
+            let journal = journal_at(&journals, idx)?;
             if load::pool::reconnect_failure_is_fatal(parent_had_state, state.is_some()) {
                 crate::rivet_bail!(
                     crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -241,6 +241,22 @@ pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJourn
         .iter()
         .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
         .collect()
+}
+
+/// The journal of the plan `idx`, from the list [`journals_of`] built over the same plans.
+pub(crate) fn journal_at(
+    journals: &[load::result::JobJournal],
+    idx: usize,
+) -> Result<&load::result::JobJournal> {
+    journals.get(idx).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_LOAD_INVARIANT,
+            format!(
+                "load: plan {idx} has no job journal ({} were made)",
+                journals.len()
+            ),
+        )
+    })
 }
 
 /// The typo warning for a prefix with no manifests.

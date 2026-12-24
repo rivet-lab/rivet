@@ -34,11 +34,9 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
         return None;
     }
 
-    let negative = s.starts_with('-');
-    let s = if negative {
-        &s[1..]
-    } else {
-        s.trim_start_matches('+')
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.trim_start_matches('+')),
     };
 
     if scale < 0 {
@@ -62,11 +60,7 @@ pub fn decimal_str_to_scaled_i128(s: &str, scale: i8) -> Option<i128> {
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;
 
-    let (int_part, frac_part) = if let Some(dot) = s.find('.') {
-        (&s[..dot], &s[dot + 1..])
-    } else {
-        (s, "")
-    };
+    let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
 
     let int_val: i128 = if int_part.is_empty() {
         0
@@ -113,11 +107,9 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
     if s.is_empty() {
         return None;
     }
-    let negative = s.starts_with('-');
-    let s = if negative {
-        &s[1..]
-    } else {
-        s.trim_start_matches('+')
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.trim_start_matches('+')),
     };
 
     if scale < 0 {
@@ -130,10 +122,7 @@ pub fn decimal_str_to_scaled_i256(s: &str, scale: i8) -> Option<i256> {
 
     #[expect(clippy::as_conversions)]
     let scale_u = scale as u32;
-    let (int_part, frac_part) = match s.find('.') {
-        Some(dot) => (&s[..dot], &s[dot + 1..]),
-        None => (s, ""),
-    };
+    let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
     let int_val = if int_part.is_empty() {
         i256::ZERO
     } else {
@@ -238,10 +227,9 @@ pub const F64_DECIMAL_DIGITS: u8 = 15;
 /// The sign, significant digits and base-10 exponent of the leading digit of plain or `e` decimal text; `None` for any other text.
 fn decimal_parts(s: &str) -> Option<(bool, String, i64)> {
     let s = s.trim();
-    let (neg, s) = match s.as_bytes().first()? {
-        b'-' => (true, &s[1..]),
-        b'+' => (false, &s[1..]),
-        _ => (false, s),
+    let (neg, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     let (mantissa, exp) = match s.split_once(['e', 'E']) {
         Some((m, e)) => (m, e.parse::<i64>().ok()?),

@@ -415,8 +415,8 @@ pub(crate) fn statement_body(sql: &str, context: &Context) -> Value {
         ("schema", Some(context.schema.as_str())),
         ("role", context.role.as_deref()),
     ] {
-        if let Some(v) = value.filter(|v| !v.is_empty()) {
-            body[key] = Value::String(v.to_string());
+        if let (Some(v), Some(fields)) = (value.filter(|v| !v.is_empty()), body.as_object_mut()) {
+            fields.insert(key.to_string(), Value::String(v.to_string()));
         }
     }
     body

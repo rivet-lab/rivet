@@ -387,7 +387,8 @@ fn ensure_single_source(keyed: &[(String, RunManifest)]) -> Result<()> {
             }
             !keyed.iter().any(|(_, other)| {
                 let o = crate::manifest::identity_source(other);
-                o.len() > s.len() && o.starts_with(s.as_str()) && o.as_bytes()[s.len()] == b':'
+                o.strip_prefix(s.as_str())
+                    .is_some_and(|tail| tail.starts_with(':'))
             })
         })
         .collect();

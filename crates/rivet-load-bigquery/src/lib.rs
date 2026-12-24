@@ -1,6 +1,9 @@
 //! Rivet's bigquery load target (ADR-0044): its loader, SQL dialect and type and partition rules.
 
-#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]

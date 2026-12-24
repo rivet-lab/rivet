@@ -332,8 +332,10 @@ impl RunManifest {
         let mut ids: Vec<u32> = self.parts.iter().map(|p| p.part_id).collect();
         ids.sort_unstable();
         for w in ids.windows(2) {
-            if w[0] == w[1] {
-                return Err(ManifestInconsistency::DuplicatePartId(w[0]));
+            if let [a, b] = w
+                && a == b
+            {
+                return Err(ManifestInconsistency::DuplicatePartId(*a));
             }
         }
         Ok(())

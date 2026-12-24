@@ -801,7 +801,8 @@ pub(crate) fn stop_class(err: &anyhow::Error) -> Option<ExitClass> {
 /// exits the process on the scariest reason rather than whichever export happened
 /// to fail first. Returns `None` for an empty slice.
 pub fn representative_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
-    (0..failures.len()).max_by_key(|&i| failure_rank(&failures[i]))
+    let ranked = failures.iter().enumerate();
+    ranked.max_by_key(|(_, e)| failure_rank(e)).map(|(i, _)| i)
 }
 
 /// The [`ExitClass::stop_rank`] of the class `err` exits by.
@@ -811,14 +812,16 @@ fn failure_rank(err: &anyhow::Error) -> u8 {
 
 /// Index of the most stop-worthy failure that carries a code or a typed class (the last of equals), `None` when none does.
 pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
-    (0..failures.len())
-        .filter(|&i| {
-            let e = &failures[i];
+    failures
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
             error_code(e).is_some()
                 || stop_class(e).is_some()
                 || e.downcast_ref::<PreclassifiedExit>().is_some()
         })
-        .max_by_key(|&i| failure_rank(&failures[i]))
+        .max_by_key(|(_, e)| failure_rank(e))
+        .map(|(i, _)| i)
 }
 
 /// Stable, greppable error codes carried by [`CodedError`]. A scheduler / CI step

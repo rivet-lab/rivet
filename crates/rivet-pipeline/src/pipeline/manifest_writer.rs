@@ -210,8 +210,9 @@ pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
         if n == 0 {
             break;
         }
-        xxh.update(&buf[..n]);
-        md5.update(&buf[..n]);
+        let read = buf.get(..n).unwrap_or(&buf);
+        xxh.update(read);
+        md5.update(read);
     }
     Ok((
         format!("xxh3:{:016x}", xxh.digest()),

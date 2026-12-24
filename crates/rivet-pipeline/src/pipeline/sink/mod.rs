@@ -131,12 +131,13 @@ fn column_buckets(
     use crate::plan::rollover::{NULL_BUCKET, bucket_of, to_epoch_seconds};
     let raw = partition_values(col)?;
     Some(
-        (0..col.len())
-            .map(|row| {
+        raw.iter()
+            .enumerate()
+            .map(|(row, &value)| {
                 if col.is_null(row) {
                     NULL_BUCKET
                 } else {
-                    bucket_of(to_epoch_seconds(raw[row], unit), granularity)
+                    bucket_of(to_epoch_seconds(value, unit), granularity)
                 }
             })
             .collect(),
@@ -618,12 +619,12 @@ impl ExportSink {
             Some(k) => arrow_batch_checksums_keyed(batch, k),
             None => arrow_batch_checksums(batch),
         };
-        for (i, field) in batch.schema().fields().iter().enumerate() {
+        for (field, sum) in batch.schema().fields().iter().zip(sums) {
             let e = self
                 .column_checksums
                 .entry(field.name().clone())
                 .or_insert(0);
-            *e = e.wrapping_add(sums[i]);
+            *e = e.wrapping_add(sum);
         }
     }
 
@@ -698,17 +699,13 @@ impl ExportSink {
             return self.write_batch_part(dest_batch);
         }
         let mut offset = 0;
-        while offset < buckets.len() {
-            let fit = crate::plan::rollover::rows_that_fit(
-                self.partition.held(),
-                &buckets[offset..],
-                cap,
-            );
+        while let Some(left) = buckets.get(offset..).filter(|left| !left.is_empty()) {
+            let fit = crate::plan::rollover::rows_that_fit(self.partition.held(), left, cap);
             if fit == 0 {
                 self.split_now()?;
                 continue;
             }
-            self.partition.spend(&buckets[offset..offset + fit]);
+            self.partition.spend(left.get(..fit).unwrap_or(left));
             self.write_batch_part(&dest_batch.slice(offset, fit))?;
             offset += fit;
         }

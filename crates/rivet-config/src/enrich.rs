@@ -84,7 +84,7 @@ pub fn enrich_schema(schema: &SchemaRef, meta: &MetaColumns) -> Result<SchemaRef
     if meta.row_hash.enabled() {
         fields.push(Arc::new(Field::new(COL_ROW_HASH, DataType::Int64, false)));
     }
-    for added in &fields[schema.fields().len()..] {
+    for added in fields.iter().skip(schema.fields().len()) {
         if let Some(src) = schema
             .fields()
             .iter()
@@ -230,7 +230,9 @@ fn write_leaf(
     let _ = write!(buf, "{}", fmt.value(row));
     #[expect(clippy::as_conversions)]
     let len = (buf.len() - len_at - 4) as u32;
-    buf[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
+    if let Some(slot) = buf.get_mut(len_at..len_at + 4) {
+        slot.copy_from_slice(&len.to_le_bytes());
+    }
 }
 
 /// Which gate is canonicalizing a cell; it decides the refusal's label and remedy.

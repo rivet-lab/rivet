@@ -164,6 +164,18 @@ struct SinkRun<'a> {
 }
 
 impl<'a> TableSink<'a> {
+    /// Whether this table's `running` marker has still to be written.
+    fn owes_marker(&self) -> bool {
+        seeded!("cdc-run-start-marker", false, !self.marked)
+    }
+
+    /// Go on with the columns `fresh` in a new part.
+    fn take_columns(&mut self, fresh: Vec<TypeMapping>) {
+        self.out.columns = fresh;
+        self.schema = None;
+        self.gone.clear();
+    }
+
     /// An empty sink for one table's output.
     fn new(out: TableOutput<'a>) -> Self {
         TableSink {
@@ -321,6 +333,17 @@ impl TableSink<'_> {
     }
 }
 
+/// The sink at `at`, an index found among the same `sinks`.
+fn sink_at<'s, 'a>(sinks: &'s mut [TableSink<'a>], at: usize) -> Result<&'s mut TableSink<'a>> {
+    let held = sinks.len();
+    sinks.get_mut(at).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("cdc: a change was routed to table sink {at} of {held}"),
+        )
+    })
+}
+
 /// The **durable sequence** for one roll — the invariant that makes the run at-least-once.
 pub(crate) fn roll_wrote_a_part(part_counts: &[usize]) -> bool {
     part_counts.iter().any(|&n| n > 0)
@@ -334,20 +357,15 @@ fn roll_all(
     last_commit: &Option<Position>,
     unacked_commit: &mut bool,
 ) -> Result<()> {
-    let pending: Vec<usize> = (0..sinks.len())
-        .filter(|&i| !sinks[i].buf.is_empty())
-        .collect();
-    for &i in &pending {
-        sinks[i].prepare_schema()?;
+    let mut pending: Vec<&mut TableSink<'_>> =
+        sinks.iter_mut().filter(|s| !s.buf.is_empty()).collect();
+    for sink in &mut pending {
+        sink.prepare_schema()?;
     }
-    let unmarked: Vec<usize> = pending
+    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = pending
         .iter()
-        .copied()
-        .filter(|&i| seeded!("cdc-run-start-marker", false, !sinks[i].marked))
-        .collect();
-    let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = unmarked
-        .iter()
-        .map(|&i| (sinks[i].out.dest, sinks[i].running_marker(run)))
+        .filter(|s| s.owes_marker())
+        .map(|s| (s.out.dest, s.running_marker(run)))
         .collect();
     crate::workers::run_each(&markers, |(dest, marker)| {
         write_manifest_as(*dest, marker, Commit::RunCopyOnly).map(|_| ())
@@ -355,21 +373,21 @@ fn roll_all(
     .into_iter()
     .collect::<Result<()>>()?;
     drop(markers);
-    for i in unmarked {
-        sinks[i].marked = true;
+    for sink in pending.iter_mut().filter(|s| s.owes_marker()) {
+        sink.marked = true;
     }
     let uploaded = {
-        let view: Vec<&TableSink<'_>> = pending.iter().map(|&i| &sinks[i]).collect();
+        let view: Vec<&TableSink<'_>> = pending.iter().map(|s| &**s).collect();
         let (cells, format, run_token) = (run.cells, run.format, run.run_token);
         crate::workers::run_each(&view, |s| Ok(s.encode_and_upload(cells, format, run_token)))
     };
     let mut first_err = None;
     let mut part_counts = Vec::new();
-    for (i, flushed) in pending.into_iter().zip(uploaded) {
+    for (sink, flushed) in pending.into_iter().zip(uploaded) {
         let (parts, outcome) = flushed.unwrap_or_else(|panicked| (Vec::new(), Err(panicked)));
         part_counts.push(parts.len());
         for (part, sums, nulled) in parts {
-            sinks[i].record_part(
+            sink.record_part(
                 part,
                 sums,
                 nulled,
@@ -390,12 +408,13 @@ fn roll_all(
         crate::test_hook::maybe_pause_at("cdc_after_parts_before_ack");
     }
     if *unacked_commit && let Some(p) = last_commit {
-        let dirty: Vec<usize> = (0..sinks.len())
-            .filter(|&i| sinks[i].parts.len() != sinks[i].manifested_parts)
+        let mut dirty: Vec<&mut TableSink<'_>> = sinks
+            .iter_mut()
+            .filter(|s| s.parts.len() != s.manifested_parts)
             .collect();
         let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
             .iter()
-            .map(|&i| (sinks[i].out.dest, sinks[i].manifest(run)))
+            .map(|s| (s.out.dest, s.manifest(run)))
             .collect();
         crate::workers::run_each(&pending, |(dest, manifest)| {
             write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
@@ -403,8 +422,8 @@ fn roll_all(
         .into_iter()
         .collect::<Result<()>>()?;
         drop(pending);
-        for i in dirty {
-            sinks[i].manifested_parts = sinks[i].parts.len();
+        for sink in &mut dirty {
+            sink.manifested_parts = sink.parts.len();
         }
         if let Some(ck) = run.checkpoint {
             stream.checkpoint_of(p).save(ck)?;
@@ -478,13 +497,14 @@ pub(crate) fn run_to_files(
                     .position(|s| table_matches(cfg.engine, &s.out.table, &ev.schema, &ev.table))
                 {
                     ev.raise_poison()?;
+                    let sink = sink_at(&mut sinks, at)?;
                     let lacking = seeded!(
                         "cdc-hot-added-column-dropped",
                         Vec::<String>::new(),
-                        columns_the_schema_lacks(&sinks[at].out.columns, &sinks[at].gone, &ev)
+                        columns_the_schema_lacks(&sink.out.columns, &sink.gone, &ev)
                     );
                     if !lacking.is_empty() {
-                        let table = sinks[at].out.table.clone();
+                        let table = sink.out.table.clone();
                         let fresh = match reschema.as_mut() {
                             Some(re) => Some(re(&table)?),
                             None => None,
@@ -493,7 +513,7 @@ pub(crate) fn run_to_files(
                         let Ok((added, gone)) = place_lacking(
                             &lacking,
                             fresh.as_deref(),
-                            sinks[at].out.columns.len(),
+                            sink.out.columns.len(),
                             image_arity,
                         ) else {
                             crate::rivet_bail!(
@@ -509,7 +529,7 @@ pub(crate) fn run_to_files(
                                  longer has (renamed or dropped while the run read them)",
                                 gone.join(", ")
                             );
-                            sinks[at].gone.extend(gone);
+                            sink.gone.extend(gone);
                         }
                         if let (false, Some(fresh)) = (added.is_empty(), fresh) {
                             roll_all(&mut sinks, stream, &run, &last_commit, &mut unacked_commit)?;
@@ -521,12 +541,10 @@ pub(crate) fn run_to_files(
                                  in a new part with them",
                                 added.join(", ")
                             );
-                            sinks[at].out.columns = fresh;
-                            sinks[at].schema = None;
-                            sinks[at].gone.clear();
+                            sink_at(&mut sinks, at)?.take_columns(fresh);
                         }
                     }
-                    let sink = &mut sinks[at];
+                    let sink = sink_at(&mut sinks, at)?;
                     #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
                         ev.payload_bytes() as u64,

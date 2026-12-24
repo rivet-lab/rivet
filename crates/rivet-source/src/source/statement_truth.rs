@@ -303,13 +303,19 @@ pub(super) fn grade_ledger(corpus: &Corpus, t: &Tally, ledger: &[Known]) -> Resu
         (Direction::Wrong, &t.wrong),
     ] {
         for id in ids {
-            let row = by_id[id.as_str()];
+            let row = by_id
+                .get(id.as_str())
+                .ok_or_else(|| format!("no row holds the id {id}"))?;
             let case = row.case.as_str();
             match ledger
                 .iter()
                 .position(|k| k.covers(server, case, direction))
             {
-                Some(i) => used[i] += 1,
+                Some(i) => {
+                    if let Some(times) = used.get_mut(i) {
+                        *times += 1;
+                    }
+                }
                 None => {
                     let e = loose
                         .entry((direction, case))

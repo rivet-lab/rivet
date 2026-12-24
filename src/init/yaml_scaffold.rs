@@ -266,7 +266,7 @@ pub(super) fn scaffold_schema(
             false,
             infos.len() == 1,
             ordinal,
-            Some(&idents[ordinal]),
+            idents.get(ordinal).map(String::as_str),
             &mut d,
         ));
     }
@@ -372,21 +372,21 @@ fn wrap_comments(yaml: &str) -> String {
 fn comment_split(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
     if let Some(rest) = trimmed.strip_prefix('#') {
-        let prefix = &line[..line.len() - trimmed.len()];
+        let prefix = line.strip_suffix(trimmed).unwrap_or_default();
         return Some((prefix, rest.trim_start()));
     }
     let (mut in_s, mut in_d, mut in_bt, mut brackets) = (false, false, false, 0usize);
     let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
+    for (i, &c) in bytes.iter().enumerate() {
         let quoted = in_s || in_d || in_bt || brackets > 0;
-        match bytes[i] {
+        match c {
             b'\'' if !in_d && !in_bt => in_s = !in_s,
             b'"' if !in_s && !in_bt => in_d = !in_d,
             b'`' if !in_s && !in_d => in_bt = !in_bt,
             b'[' if !in_s && !in_d && !in_bt => brackets += 1,
             b']' if !in_s && !in_d && !in_bt => brackets = brackets.saturating_sub(1),
-            b'#' if !quoted && i > 0 && bytes[i - 1] == b' ' => {
-                return Some((&line[..i], line[i + 1..].trim_start()));
+            b'#' if !quoted && line.get(..i).is_some_and(|head| head.ends_with(' ')) => {
+                return Some((line.get(..i)?, line.get(i + 1..)?.trim_start()));
             }
             _ => {}
         }
@@ -601,7 +601,11 @@ fn needs_yaml_quoting(v: &str) -> bool {
         if matches!(c, '[' | ']' | '{' | '}' | ',' | '"' | '\'' | '\\' | '\t') {
             return true;
         }
-        if *c == '#' && i > 0 && bytes[i - 1].is_whitespace() {
+        let after_blank = bytes
+            .get(..i)
+            .and_then(<[char]>::last)
+            .is_some_and(|p| p.is_whitespace());
+        if *c == '#' && after_blank {
             return true;
         }
         if *c == ':' {
@@ -1352,7 +1356,7 @@ fn cdc_multiplex_export_lines(
 ) -> Vec<String> {
     d.has_delta = true;
     d.has_baseline = true;
-    let schema = &infos[0].schema;
+    let schema = infos.first().map_or("", |i| i.schema.as_str());
     let name = if schema.is_empty() {
         "cdc".to_string()
     } else {

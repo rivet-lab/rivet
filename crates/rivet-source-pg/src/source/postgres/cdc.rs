@@ -1367,35 +1367,32 @@ fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
 
 /// Inverse of [`encode_wire_row`].
 fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
-    if rec.len() < 4 {
+    let Some((width, body)) = rec.split_first_chunk() else {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SPILL,
             "pg cdc spill: a record of {} bytes holds no frame",
             rec.len()
         );
-    }
+    };
     #[expect(clippy::as_conversions)]
-    let n = u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
-    let end = 4usize
-        .checked_add(n)
-        .filter(|e| *e <= rec.len())
-        .ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::INTERNAL_SPILL,
-                format!(
-                    "pg cdc spill: a record declares a {n}-byte lsn the {}-byte frame \
+    let n = u32::from_be_bytes(*width) as usize;
+    let (lsn, data) = body.split_at_checked(n).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SPILL,
+            format!(
+                "pg cdc spill: a record declares a {n}-byte lsn the {}-byte frame \
                  does not hold",
-                    rec.len()
-                ),
-            )
-        })?;
-    let lsn = std::str::from_utf8(&rec[4..end]).map_err(|e| {
+                rec.len()
+            ),
+        )
+    })?;
+    let lsn = std::str::from_utf8(lsn).map_err(|e| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SPILL,
             format!("pg cdc spill: the lsn is not utf-8: {e}"),
         )
     })?;
-    let data = std::str::from_utf8(&rec[end..]).map_err(|e| {
+    let data = std::str::from_utf8(data).map_err(|e| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SPILL,
             format!("pg cdc spill: the row is not utf-8: {e}"),
@@ -1748,9 +1745,12 @@ fn decode_line<'a>(
                     before.zip(before_names).map(|(v, bn)| {
                         names
                             .iter()
-                            .map(|n| match bn.iter().position(|b| b == n) {
-                                Some(i) => v[i].clone(),
-                                None => RivetValue::Null,
+                            .map(|n| {
+                                let at = bn.iter().position(|b| b == n);
+                                match at.and_then(|i| v.get(i)) {
+                                    Some(old) => old.clone(),
+                                    None => RivetValue::Null,
+                                }
                             })
                             .collect::<Vec<RivetValue>>()
                     }),
@@ -2467,17 +2467,11 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
         if b.get(i) == Some(&b'"') {
             let mut elem = String::new();
             i += 1;
-            while i < b.len() && b[i] != b'"' {
-                if b[i] == b'\\' && i + 1 < b.len() {
-                    let n = utf8_len(b[i + 1]);
-                    let end = (i + 1 + n).min(b.len());
-                    elem.push_str(&body[i + 1..end]);
-                    i = end;
-                } else {
-                    let n = utf8_len(b[i]);
-                    elem.push_str(&body[i..i + n]);
-                    i += n;
-                }
+            while let Some(&c) = b.get(i).filter(|c| **c != b'"') {
+                let escaped = b.get(i + 1).filter(|_| c == b'\\');
+                let start = i + usize::from(escaped.is_some());
+                i = (start + utf8_len(*escaped.unwrap_or(&c))).min(b.len());
+                elem.push_str(body.get(start..i)?);
             }
             i += 1;
             out.push(map_pg_value(inner_type, &elem, true)?);
@@ -2489,8 +2483,9 @@ fn parse_pg_array_literal(inner_type: &str, val: &str) -> Option<Vec<RivetValue>
         } else if b.get(i) == Some(&b'{') {
             return None;
         } else {
-            let end = body[i..].find(',').map(|p| i + p).unwrap_or(body.len());
-            let tok = &body[i..end];
+            let rest = body.get(i..)?;
+            let tok = rest.split(',').next().unwrap_or(rest);
+            let end = i + tok.len();
             out.push(if tok == "NULL" {
                 RivetValue::Null
             } else {
@@ -2587,7 +2582,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
     }
     (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
         .collect()
 }
 

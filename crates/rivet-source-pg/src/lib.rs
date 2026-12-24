@@ -1,6 +1,9 @@
 //! Rivet's PostgreSQL source engine (ADR-0044): its reader, decoders, CDC reader, catalog SQL text and the pinned PostgreSQL reads.
 
-#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
 #![deny(clippy::disallowed_methods)]
 

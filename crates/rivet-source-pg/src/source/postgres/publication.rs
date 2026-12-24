@@ -86,9 +86,9 @@ pub(crate) fn create_statement(name: &str, tables: &[PubTable]) -> String {
 }
 
 /// The statements that bring a drifted publication to `tables`.
-pub(crate) fn repair_statements(name: &str, tables: &[PubTable]) -> Vec<String> {
+pub(crate) fn repair_statements(name: &str, tables: &[PubTable]) -> [String; 2] {
     let q = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, name);
-    vec![
+    [
         format!("ALTER PUBLICATION {q} SET TABLE {}", table_clause(tables)),
         format!("ALTER PUBLICATION {q} SET (publish = 'insert, update, delete, truncate')"),
     ]
@@ -167,12 +167,11 @@ fn describe(cols: &Option<Vec<String>>) -> String {
 
 /// The refusal text for a publication that differs from the stream's need, with the exact repair.
 pub(crate) fn drift_refusal(name: &str, why: &[String], tables: &[PubTable]) -> String {
+    let [set_tables, set_operations] = repair_statements(name, tables);
     format!(
         "pg cdc: publication '{name}' exists but differs from what this stream reads: {}. \
-         rivet does not alter a publication it did not just create. Apply `{}` (and `{}` when it does not publish every operation), then re-run.",
+         rivet does not alter a publication it did not just create. Apply `{set_tables}` (and `{set_operations}` when it does not publish every operation), then re-run.",
         why.join("; "),
-        repair_statements(name, tables)[0],
-        repair_statements(name, tables)[1],
     )
 }
 

@@ -669,6 +669,15 @@ fn mint_token_via_gcloud_cli() -> Result<Secret> {
     Ok(token)
 }
 
+/// The `jobReference` of a `jobs.insert` body, with the location when one is set.
+fn job_reference(project: &str, job_id: &str, location: Option<&str>) -> Value {
+    let mut reference = serde_json::Map::new();
+    reference.insert("projectId".to_string(), json!(project));
+    reference.insert("jobId".to_string(), json!(job_id));
+    reference.extend(location.map(|loc| ("location".to_string(), json!(loc))));
+    Value::Object(reference)
+}
+
 /// The `jobs.insert` body for a query job: the statement, `useLegacySql:false` (the CLI's `--use_legacy_sql=false`), and the cost-attribution labels in `configuration.labels`.
 pub(crate) fn query_job_body(
     sql: &str,
@@ -677,17 +686,13 @@ pub(crate) fn query_job_body(
     location: Option<&str>,
     job_id: &str,
 ) -> Value {
-    let mut body = json!({
+    json!({
         "configuration": {
             "query": { "query": sql, "useLegacySql": false },
             "labels": labels,
         },
-        "jobReference": { "projectId": project, "jobId": job_id },
-    });
-    if let Some(loc) = location {
-        body["jobReference"]["location"] = json!(loc);
-    }
-    body
+        "jobReference": job_reference(project, job_id, location),
+    })
 }
 
 /// The `jobs.insert` body for a copy job appending `(project, dataset, source, dest)`'s source into its dest.
@@ -698,7 +703,7 @@ pub(crate) fn copy_append_job_body(
     job_id: &str,
 ) -> Value {
     let table = |t: &str| json!({ "projectId": project, "datasetId": dataset, "tableId": t });
-    let mut body = json!({
+    json!({
         "configuration": {
             "copy": {
                 "sourceTable": table(source),
@@ -708,12 +713,8 @@ pub(crate) fn copy_append_job_body(
             },
             "labels": labels,
         },
-        "jobReference": { "projectId": project, "jobId": job_id },
-    });
-    if let Some(loc) = location {
-        body["jobReference"]["location"] = json!(loc);
-    }
-    body
+        "jobReference": job_reference(project, job_id, location),
+    })
 }
 
 /// A job id unique to this process and moment.

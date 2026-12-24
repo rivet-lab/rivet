@@ -135,14 +135,14 @@ pub(crate) fn stored_windows(
         windows.push((start, end));
     }
     windows.sort_unstable();
-    match windows.windows(2).find(|pair| {
-        pair[1].0 <= pair[0].1 && seeded!("resume-accepts-overlapping-windows", false, true)
-    }) {
-        Some(pair) => Err(format!(
-            "put keys {}..={} in two windows",
-            pair[1].0,
-            pair[0].1.min(pair[1].1)
-        )),
+    let shared = windows.windows(2).find_map(|pair| match pair {
+        [a, b] if b.0 <= a.1 && seeded!("resume-accepts-overlapping-windows", false, true) => {
+            Some((b.0, a.1.min(b.1)))
+        }
+        _ => None,
+    });
+    match shared {
+        Some((from, to)) => Err(format!("put keys {from}..={to} in two windows")),
         None => Ok(windows),
     }
 }

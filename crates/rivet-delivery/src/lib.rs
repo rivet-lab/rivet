@@ -1,6 +1,9 @@
 //! Rivet's delivery layer (ADR-0044): the file formats, the storage destinations and the run manifest.
 
-#![cfg_attr(not(test), deny(clippy::unreachable))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unreachable, clippy::indexing_slicing, clippy::string_slice)
+)]
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]

@@ -82,7 +82,8 @@ pub(super) fn cell_text(c: &ColumnData<'_>) -> Option<String> {
         if digits == 0 {
             return String::new();
         }
-        format!(".{}", &format!("{nanos:09}")[..usize::from(digits.min(9))])
+        let all = format!("{nanos:09}");
+        format!(".{all:.0$}", usize::from(digits.min(9)))
     };
     let date = |days_from_ce: i64| {
         NaiveDate::from_num_days_from_ce_opt(i32::try_from(days_from_ce + 1).ok()?)
@@ -640,6 +641,11 @@ fn decimal_scale_from_rows(idx: usize, rows: &[Row]) -> Option<u8> {
     })
 }
 
+/// The wire type of column `idx`, read from the first of `rows`.
+fn wire_type(rows: &[Row], idx: usize) -> Option<ColumnType> {
+    Some(rows.first()?.columns().get(idx)?.column_type())
+}
+
 /// A `Float64` column: an f64 cell as is, a MONEY cell as its double when the double prints back the same digits, any other cell refused.
 fn float64_array(
     idx: usize,
@@ -647,9 +653,7 @@ fn float64_array(
     column: &str,
     declared: Option<&RivetType>,
 ) -> Result<ArrayRef> {
-    let money = rows
-        .first()
-        .is_some_and(|r| is_money(r.columns()[idx].column_type()));
+    let money = wire_type(rows, idx).is_some_and(is_money);
     let mut b = Float64Builder::with_capacity(rows.len());
     for row in rows {
         match cell(row, idx) {
@@ -758,11 +762,7 @@ fn build_array(
         DataType::Int64 => simple!(Int64Builder, Some(ColumnData::I64(Some(v))) => *v),
         DataType::Float32 => simple!(Float32Builder, Some(ColumnData::F32(Some(v))) => *v),
         DataType::Float64 => float64_array(idx, rows, column, declared)?,
-        DataType::Utf8
-            if rows
-                .first()
-                .is_some_and(|r| utf8_is_rendered(r.columns()[idx].column_type())) =>
-        {
+        DataType::Utf8 if wire_type(rows, idx).is_some_and(utf8_is_rendered) => {
             let mut b = StringBuilder::new();
             for row in rows {
                 let c = cell(row, idx);
@@ -1144,13 +1144,13 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         self.rows.len()
     }
     fn boolean(&self, col: usize, row: usize) -> Option<bool> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::Bit(Some(v))) => Some(*v),
             _ => None,
         }
     }
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::I16(Some(v))) => Some(*v),
             #[expect(clippy::as_conversions)]
             Some(ColumnData::U8(Some(v))) => Some(*v as i16),
@@ -1158,13 +1158,13 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn int32(&self, col: usize, row: usize) -> Option<i32> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::I32(Some(v))) => Some(*v),
             _ => None,
         }
     }
     fn int64(&self, col: usize, row: usize) -> Option<i64> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::I64(Some(v))) => Some(*v),
             _ => None,
         }
@@ -1173,13 +1173,13 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         None
     }
     fn float32(&self, col: usize, row: usize) -> Option<f32> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::F32(Some(v))) => Some(*v),
             _ => None,
         }
     }
     fn float64(&self, col: usize, row: usize) -> Option<f64> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::F64(Some(v))) => Some(*v),
             Some(ColumnData::Numeric(Some(n))) => Some(numeric_to_f64(n)),
             _ => None,
@@ -1191,7 +1191,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         let target_scale = scale.max(0) as i64;
         #[expect(clippy::as_conversions)]
         let int = |v: i128| v.checked_mul(10i128.pow(target_scale as u32));
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::Numeric(Some(n))) =>
             {
                 #[expect(clippy::as_conversions)]
@@ -1209,17 +1209,24 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
-        let d = self.rows[row].try_get::<NaiveDate, _>(col).ok().flatten()?;
+        let r = self.rows.get(row)?;
+        let d = r.try_get::<NaiveDate, _>(col).ok().flatten()?;
         #[expect(clippy::unwrap_used)]
         let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
         #[expect(clippy::as_conversions)]
         Some((d - epoch).num_days() as i32 + UNIX_EPOCH_DAY)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
-        let legacy = matches!(cell(&self.rows[row], col), Some(ColumnData::DateTime(_)));
-        match self.rows[row].try_get::<NaiveDateTime, _>(col) {
+        let legacy = matches!(
+            cell(self.rows.get(row)?, col),
+            Some(ColumnData::DateTime(_))
+        );
+        match self.rows.get(row)?.try_get::<NaiveDateTime, _>(col) {
             Ok(v) => v.map(|dt| naive_micros(dt, legacy)),
-            Err(_) => match self.rows[row].try_get::<chrono::DateTime<chrono::FixedOffset>, _>(col)
+            Err(_) => match self
+                .rows
+                .get(row)?
+                .try_get::<chrono::DateTime<chrono::FixedOffset>, _>(col)
             {
                 Ok(v) => v.map(|dt| dt.timestamp_micros()),
                 Err(_) => None,
@@ -1227,14 +1234,14 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
         }
     }
     fn binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::Binary(Some(v))) => Some(Cow::Borrowed(v.as_ref())),
             _ => None,
         }
     }
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        let r = &self.rows[row];
-        if utf8_is_rendered(r.columns()[col].column_type()) {
+        let r = self.rows.get(row)?;
+        if utf8_is_rendered(r.columns().get(col)?.column_type()) {
             return cell(r, col)
                 .and_then(cell_text)
                 .map(|s| Cow::Owned(s.into_bytes()));
@@ -1246,7 +1253,8 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn time64_micros(&self, col: usize, row: usize) -> Option<i64> {
         #[expect(clippy::as_conversions)]
-        self.rows[row]
+        self.rows
+            .get(row)?
             .try_get::<chrono::NaiveTime, _>(col)
             .ok()
             .flatten()
@@ -1255,7 +1263,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
             })
     }
     fn fixed_binary(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        match cell(&self.rows[row], col) {
+        match cell(self.rows.get(row)?, col) {
             Some(ColumnData::Guid(Some(g))) => Some(Cow::Owned(g.as_bytes().to_vec())),
             Some(ColumnData::String(Some(s))) => uuid::Uuid::parse_str(s.trim())
                 .ok()

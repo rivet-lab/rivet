@@ -1200,8 +1200,8 @@ impl MysqlChangeStream {
                 );
                 let keep = captured_keep.map(Option::unwrap_or_default);
                 let full_arity = image_names.len();
-                let image_names: std::sync::Arc<[String]> = match &keep {
-                    Some(k) => k.iter().map(|&i| image_names[i].clone()).collect(),
+                let image_names = match &keep {
+                    Some(k) => project_names(&image_names, k)?,
                     None => image_names,
                 };
                 let project = |r| match &keep {
@@ -1661,13 +1661,25 @@ pub(crate) fn classify_mysql_routing(
     }
 }
 
+/// The column `names` at the positions `keep`.
+fn project_names(names: &[String], keep: &[usize]) -> Result<std::sync::Arc<[String]>> {
+    keep.iter()
+        .map(|&i| names.get(i).cloned())
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+                format!(
+                    "positions {keep:?} were kept of a row of {} columns",
+                    names.len()
+                ),
+            )
+        })
+}
+
 /// The `sql_mode` a QUERY event was logged under; the default lexing when the event carries none.
 fn event_mode(qe: &QueryEvent<'_>) -> SqlMode {
-    mode_of(seeded!(
-        "cdc-sql-mode-not-read",
-        &qe.status_vars_raw()[..0],
-        qe.status_vars_raw()
-    ))
+    mode_of(seeded!("cdc-sql-mode-not-read", &[], qe.status_vars_raw()))
 }
 
 /// The `sql_mode` among the raw status variables of a QUERY event; the default lexing when there is none.
@@ -2193,7 +2205,8 @@ pub(crate) fn drop_table_targets(
     }
     let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
     Some(
-        toks[at..]
+        toks.get(at..)
+            .unwrap_or_default()
             .split(|t| *t == Tok::Punct(','))
             .map(|group| {
                 let group = match group {
@@ -2350,8 +2363,9 @@ pub(crate) fn statement_dml_target(
         "load" => return Some(None),
         _ => return None,
     };
-    let at = 1 + toks[1..]
+    let at = 1 + toks
         .iter()
+        .skip(1)
         .take_while(
             |t| matches!(t, Tok::Word(w) if skip.contains(&w.to_ascii_lowercase().as_str())),
         )
@@ -5800,6 +5814,18 @@ mod refusal_text_tests {
 #[cfg(test)]
 mod error_code_tests {
     use super::*;
+
+    /// Names are cut to the kept positions in order, and a position past the row is refused with a code.
+    #[test]
+    fn names_follow_the_kept_positions_and_a_position_past_the_row_is_refused() {
+        let names = ["id", "secret", "note"].map(str::to_string);
+        assert_eq!(*project_names(&names, &[0, 2]).unwrap(), ["id", "note"]);
+        let err = project_names(&names, &[0, 3]).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
+        );
+    }
 
     /// An anchor refused because the identity query failed keeps the query's own code when it has one, else the query-failed code.
     #[test]

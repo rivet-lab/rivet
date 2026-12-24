@@ -331,7 +331,9 @@ pub(crate) fn resolve_grants(
             continue;
         };
         if seeded!("cdc-capture-wider-than-grants-accepted", false, true)
-            && let Some(why) = capture_refusal(c, &readable[cfg].columns)
+            && let Some(why) = readable
+                .get(cfg)
+                .and_then(|r| capture_refusal(c, &r.columns))
         {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }

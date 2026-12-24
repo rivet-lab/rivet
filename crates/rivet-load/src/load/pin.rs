@@ -199,7 +199,7 @@ pub fn runs_older_than<'a>(
         .iter()
         .position(|(_, id)| id == pinned)
         .map_or(newest_first.len(), |i| i + 1);
-    &newest_first[start..]
+    newest_first.get(start..).unwrap_or_default()
 }
 
 /// The older runs this load will read alongside the pinned one.

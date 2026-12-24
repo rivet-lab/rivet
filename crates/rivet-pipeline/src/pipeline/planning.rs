@@ -441,7 +441,9 @@ pub mod test_support {
     }
 
     pub fn stream_leg(config: &Config) -> ExportConfig {
-        let mut export = config.exports[0].clone();
+        let Some(mut export) = config.exports.first().cloned() else {
+            rivet_core::test_panic!("the config declares no export");
+        };
         export.snapshot_parent = Some("parent".into());
         export
     }
@@ -493,7 +495,9 @@ pub mod test_support {
     /// A PostgreSQL config whose column `d` is declared `string`, and its baseline leg under `parent`.
     pub fn declared_text_leg(parent: &str) -> Result<(Config, ExportConfig)> {
         let mut config = one_export_config("postgres", "")?;
-        config.exports[0].columns = [("d".to_string(), "string".to_string())].into();
+        for export in &mut config.exports {
+            export.columns = [("d".to_string(), "string".to_string())].into();
+        }
         let leg = named_leg(&config, parent);
         Ok((config, leg))
     }

@@ -434,9 +434,9 @@ pub fn reread_column_checksums(
                 .iter()
                 .map(|c| column_xxh3_with(c.as_ref(), key_arr.as_deref(), fold))
                 .collect();
-            for (i, f) in batch.schema().fields().iter().enumerate() {
+            for (f, sum) in batch.schema().fields().iter().zip(sums) {
                 let e = actual.entry(f.name().clone()).or_insert(0);
-                *e = fold.combine(*e, sums[i]);
+                *e = fold.combine(*e, sum);
             }
         }
     }

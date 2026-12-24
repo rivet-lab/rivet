@@ -574,9 +574,10 @@ pub fn initial_snapshot_pending(
             .captured_tables(&capture, &capture_dest)?
             .unwrap_or_else(|| tables.clone())
     );
-    if let Some(i) = rejoins_over_a_baseline(&captured, &tables, &done_flags) {
-        let t = &tables[i];
-        let snap = super::finalize::destination_uri_for_manifest(&targets[i].dcfg);
+    if let Some((t, target)) = rejoins_over_a_baseline(&captured, &tables, &done_flags)
+        .and_then(|i| Some((tables.get(i)?, targets.get(i)?)))
+    {
+        let snap = super::finalize::destination_uri_for_manifest(&target.dcfg);
         let snap = snap.trim_end_matches('/');
         let dir = snap.strip_suffix("/snapshot").unwrap_or(snap);
         crate::rivet_bail!(
@@ -632,10 +633,16 @@ pub fn initial_snapshot_pending(
         .map(|p| p.0.to_string());
     let mut pending = Vec::new();
     for idx in pending_idx {
+        let target = targets.get(idx).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("cdc: no target for captured table {idx}, which owes a baseline"),
+            )
+        })?;
         pending.push(snapshot_leg(
             config,
             export,
-            &targets[idx],
+            target,
             &recipes,
             grants,
             anchor_pos.as_deref(),
@@ -729,7 +736,8 @@ fn snapshot_plan(
 
 /// The first table that joins a stream whose last run did not capture it while its baseline is recorded done.
 fn rejoins_over_a_baseline(captured: &[String], tables: &[String], done: &[bool]) -> Option<usize> {
-    (0..tables.len()).find(|&i| done[i] && crate::state::joins_capture(captured, &tables[i]))
+    let mut baselines = tables.iter().zip(done);
+    baselines.position(|(table, done)| *done && crate::state::joins_capture(captured, table))
 }
 
 pub(crate) use crate::destination::dest_for_table;
