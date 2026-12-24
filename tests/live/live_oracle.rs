@@ -160,16 +160,11 @@ fn ts_fmt(col: &str) -> String {
     format!("TO_CHAR({col}, 'SYYYY-MM-DD\"T\"HH24:MI:SS.FF6')")
 }
 
-/// The parts under `dir` hold `expected` rows and as many distinct values of `key`, read by DuckDB: no row lost, none twice.
-fn each_key_once(dir: &std::path::Path, key: &str, expected: i64, what: &str) {
-    assert_eq!(
-        (
-            i64::try_from(duckdb_total_parquet_rows(dir)).unwrap(),
-            duckdb_dir_scalar(dir, &format!("count(DISTINCT \"{key}\")"), None)
-        ),
-        (expected, expected),
-        "{what}: (rows, distinct {key})"
-    );
+/// The rows under `dir` and the distinct values of `key` in them, read by DuckDB: equal when no row was read twice.
+fn rows_and_keys(dir: &std::path::Path, key: &str) -> (i64, i64) {
+    let rows = i64::try_from(duckdb_total_parquet_rows(dir)).unwrap();
+    let keys = duckdb_dir_scalar(dir, &format!("count(DISTINCT \"{key}\")"), None);
+    (rows, keys)
 }
 
 #[test]
@@ -338,7 +333,11 @@ fn keyset_over_a_bare_number_pk_reads_every_row_once() {
         .unwrap()
         .parse()
         .unwrap();
-    each_key_once(out.path(), "ID", source, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
+    );
 }
 
 /// The ids in one parquet file, with multiplicity.
@@ -529,7 +528,11 @@ fn an_init_generated_config_keysets_a_number_19_key_past_i64() {
         String::from_utf8_lossy(&run.stderr)
     );
     let out = dir.path().join("output").join(t.name());
-    each_key_once(&out, "ID", 150_001, "the export");
+    assert_eq!(
+        rows_and_keys(&out, "ID"),
+        (150_001, 150_001),
+        "every row once"
+    );
 }
 
 /// `rivet init` on a large table keyed only by a column Oracle cannot seek or cursor scaffolds a config that runs.
@@ -628,7 +631,11 @@ fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
         .unwrap()
         .parse()
         .unwrap();
-    each_key_once(out.path(), "ID", source, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
+    );
 }
 
 /// Types past Arrow's direct reach: s > p, negative scale, YEAR(9) and DAY(9) intervals, BC dates, XMLTYPE, VECTOR.
@@ -741,7 +748,11 @@ fn a_linguistic_session_default_does_not_lose_keyset_rows() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    each_key_once(out.path(), "K", 1200, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "K"),
+        (1200, 1200),
+        "every row once"
+    );
 }
 
 /// A TIMESTAMP(9) key is read at microseconds, so keyset on it is refused rather than looping.
@@ -841,7 +852,11 @@ fn chunk_by_days_over_a_region_named_tstz_reads_every_row() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    each_key_once(out.path(), "ID", 100, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "ID"),
+        (100, 100),
+        "every row once"
+    );
 }
 
 /// An unaliased ROWID cannot be re-read from an outer query; rivet says to alias it.
@@ -871,7 +886,7 @@ fn assert_every_row_once(out: &Path, table: &str, ctx: &str) {
         .unwrap()
         .parse()
         .unwrap();
-    each_key_once(out, "ID", source, ctx);
+    assert_eq!(rows_and_keys(out, "ID"), (source, source), "{ctx}");
 }
 
 fn assert_ok(run: &std::process::Output, ctx: &str) {
@@ -1081,7 +1096,11 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         .parse()
         .unwrap();
     assert_eq!(source, 40_000);
-    each_key_once(out.path(), "ID", source, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "ID"),
+        (source, source),
+        "every row once"
+    );
 }
 
 /// The doctor advisory for a user that cannot read the harm and governor views, verbatim.
@@ -1906,7 +1925,11 @@ fn parallel_keyset_over_a_date_key_reads_every_row_once() {
         "stderr:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    each_key_once(out.path(), "ID", 3000, "the export");
+    assert_eq!(
+        rows_and_keys(out.path(), "ID"),
+        (3000, 3000),
+        "every row once"
+    );
 }
 
 /// `rivet check` on init's own column-list scaffold still finds the cursor's index.
