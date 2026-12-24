@@ -6256,6 +6256,18 @@ define_scenarios! {
             stem: "reserved_column_is_refused_into_clickhouse",
         }),
     };
+    ContractEqualPartsAllLandClickhouse => {
+        matrix: OperatorContract,
+        id: "equal_parts_all_land_clickhouse",
+        what: "a full export whose rows repeat (a `query:` without the key), loaded into ClickHouse in several equal parts: a server that drops an insert equal to an earlier one of the table, as ClickHouse Cloud and replicated tables do, still ends with every row of every part",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Full)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_missing_part.rs",
+            body: "a_full_load_of_equal_parts",
+            stem: "a_load_serves_every_row_of_equal_parts",
+        }),
+    };
     ContractReservedSourceColumnBigquery => {
         matrix: OperatorContract,
         id: "reserved_source_column_bigquery",
