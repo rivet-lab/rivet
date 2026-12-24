@@ -3,7 +3,7 @@
 use postgres::Client;
 
 use super::cdc::{SlotPlugin, slot_exists_on, slot_plugin_on, slot_plugin_refusal};
-use super::pgoutput_stream::{BINARY_FROM, SlotRef};
+use super::pgoutput_stream::{SlotRef, sends_binary};
 use super::publication::{self, server_version_num};
 use crate::error::Result;
 use crate::source::engine_interface::SlotMove;
@@ -108,7 +108,7 @@ pub(crate) fn move_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotMove
 fn refuse_an_unmovable_slot(client: &mut Client, at: SlotRef<'_>) -> Result<()> {
     let slot = at.slot;
     let version = server_version_num(client)?;
-    if version < BINARY_FROM {
+    if !sends_binary(version) {
         return Err(refused(&format!(
             "a 'pgoutput' slot is read on PostgreSQL 14 and newer, and this server is {version}."
         )));

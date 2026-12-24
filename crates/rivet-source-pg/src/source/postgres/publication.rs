@@ -288,16 +288,25 @@ fn refuse_keyless(client: &mut Client, tables: &[PubTable]) -> Result<()> {
     )
 }
 
+/// What stopped the server from publishing, when `code` is something its operator can change.
+fn why_not_published(code: &SqlState) -> Option<&'static str> {
+    if *code == SqlState::INSUFFICIENT_PRIVILEGE {
+        Some(
+            "this account may not publish the captured tables (that takes CREATE on the database and ownership of each table)",
+        )
+    } else if *code == SqlState::READ_ONLY_SQL_TRANSACTION {
+        Some("this server is read-only, so the publication has to be created on the primary")
+    } else {
+        None
+    }
+}
+
 /// Run `statement` and write `mark` on the publication, in one transaction; a refusal for want of rights names the statement.
 fn publish(client: &mut Client, name: &str, statement: &str, mark: &Mark) -> Result<()> {
     let Err(e) = client.batch_execute(&format!("{statement}; {}", mark.statement(name))) else {
         return Ok(());
     };
-    let why = if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
-        "this account may not publish the captured tables (that takes CREATE on the database and ownership of each table)"
-    } else if e.code() == Some(&SqlState::READ_ONLY_SQL_TRANSACTION) {
-        "this server is read-only, so the publication has to be created on the primary"
-    } else {
+    let Some(why) = e.code().and_then(why_not_published) else {
         return Err(e.into());
     };
     crate::rivet_bail!(
@@ -619,6 +628,22 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part} missing from {text}");
         }
+        assert!(!text.contains("SET (publish"), "nothing narrows it: {text}");
+        let narrowed = Shortfall {
+            narrows: vec!["it does not publish every operation".to_string()],
+            ..Shortfall::default()
+        };
+        let text = format!("{:#}", refuse_shortfall("p", &narrowed).unwrap_err());
+        assert!(text.contains("SET (publish"), "{text}");
         assert!(refuse_shortfall("p", &Shortfall::default()).is_ok());
+    }
+
+    /// Only a missing right and a read-only server are said to the operator as such.
+    #[test]
+    fn a_failed_publication_is_explained_only_when_the_operator_can_help() {
+        let told = |code: SqlState| why_not_published(&code);
+        assert!(told(SqlState::INSUFFICIENT_PRIVILEGE).is_some_and(|w| w.contains("ownership")));
+        assert!(told(SqlState::READ_ONLY_SQL_TRANSACTION).is_some_and(|w| w.contains("primary")));
+        assert_eq!(told(SqlState::SYNTAX_ERROR), None);
     }
 }

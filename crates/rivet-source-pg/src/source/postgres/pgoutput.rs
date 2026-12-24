@@ -1699,6 +1699,111 @@ mod tests {
         );
     }
 
+    /// A `bigint` column, and a relation of them.
+    fn bigints(names: &[&str]) -> Message {
+        let columns = names
+            .iter()
+            .map(|n| Column {
+                name: n.to_string(),
+                type_oid: 20,
+                type_modifier: -1,
+                is_key: true,
+            })
+            .collect();
+        Message::Relation {
+            relation_id: 1,
+            namespace: "public".into(),
+            name: "t".into(),
+            columns,
+        }
+    }
+
+    /// A row of `bigint` cells.
+    fn cells(values: &[i64]) -> Vec<Cell> {
+        let cell = |v: &i64| Cell::Binary(v.to_be_bytes().to_vec());
+        values.iter().map(cell).collect()
+    }
+
+    /// Under column grants only the readable columns arrive, each with its type, and an update of an unreadable one alone is no change.
+    #[test]
+    fn a_column_the_run_may_not_read_never_leaves_the_assembler() {
+        let keep: KeepColumns = Box::new(|_, _| Some(vec!["id".to_string(), "v".to_string()]));
+        let mut a = Assembler::default()
+            .draining(crate::source::cdc::DrainMode::Continuous)
+            .keeping(Some(keep), Box::new(|_, _| false));
+        a.push(bigints(&["id", "secret", "v"])).unwrap();
+        let update = |before: &[i64], after: &[i64]| Message::Update {
+            relation_id: 1,
+            before: Some(cells(before)),
+            after: cells(after),
+        };
+        a.push(update(&[1, 7, 3], &[1, 8, 3])).unwrap();
+        a.push(update(&[1, 8, 3], &[1, 8, 4])).unwrap();
+        a.push(Message::Delete {
+            relation_id: 1,
+            before: cells(&[1, 8, 4]),
+        })
+        .unwrap();
+        let commit = Message::Commit {
+            commit_lsn: 1,
+            end_lsn: 2,
+        };
+        let seen = events(a.push(commit).unwrap());
+        let ops: Vec<_> = seen.iter().map(|e| e.op).collect();
+        use crate::source::cdc::ChangeOp;
+        assert_eq!(ops, [ChangeOp::Update, ChangeOp::Delete]);
+        for ev in &seen {
+            assert_eq!(ev.image_names.as_deref().unwrap(), ["id", "v"]);
+            assert_eq!(ev.image_types.as_deref().unwrap(), ["20:-1", "20:-1"]);
+        }
+    }
+
+    /// A batch read again starts clean: what the last one left open is not in its way.
+    #[test]
+    fn a_reopened_assembler_forgets_the_open_transaction() {
+        let begin = || Message::Begin {
+            final_lsn: 1,
+
+            xid: 1,
+        };
+        let mut a = Assembler::default();
+        a.push(bigints(&["id"])).unwrap();
+        a.push(begin()).unwrap();
+        a.push(Message::Insert {
+            relation_id: 1,
+            after: cells(&[1]),
+        })
+        .unwrap();
+        assert!(a.push(begin()).is_err(), "a row is still open");
+        a.reopen();
+        a.push(begin()).unwrap();
+    }
+
+    /// A cell of a type with a binary form that arrives as text is refused, not delivered in the session's format.
+    #[test]
+    fn a_text_cell_of_a_binary_type_is_refused() {
+        let mut a = Assembler::default();
+        a.push(bigints(&["id"])).unwrap();
+        let err = a
+            .push(Message::Insert {
+                relation_id: 1,
+                after: vec![Cell::Text(b"1".to_vec())],
+            })
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("arrived in TEXT form"),
+            "{err:#}"
+        );
+    }
+
+    /// PostgreSQL 17's infinite intervals keep the server's word.
+    #[test]
+    fn an_infinite_interval_is_named() {
+        assert_eq!(interval_text(i32::MAX, i32::MAX, i64::MAX), "infinity");
+        assert_eq!(interval_text(i32::MIN, i32::MIN, i64::MIN), "-infinity");
+        assert_eq!(interval_text(0, 1, 0), "P1D");
+    }
+
     /// A barrier is recognised by rivet's prefix and the run's nonce, and by nothing else.
     #[test]
     fn a_barrier_is_recognised_by_prefix_and_nonce_and_by_nothing_else() {

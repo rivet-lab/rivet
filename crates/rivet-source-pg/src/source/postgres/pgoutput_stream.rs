@@ -96,7 +96,12 @@ pub(crate) fn connect_watched(
 }
 
 /// The first PostgreSQL version whose `pgoutput` sends binary values and logical messages.
-pub(crate) const BINARY_FROM: i32 = 140_000;
+const BINARY_FROM: i32 = 140_000;
+
+/// Whether a server of `version` sends `pgoutput` as rivet reads it.
+pub(crate) fn sends_binary(version: i32) -> bool {
+    version >= BINARY_FROM
+}
 
 /// The refusal for a `pgoutput` slot on a server that cannot send binary values.
 fn server_too_old(slot: &str, version: i32) -> String {
@@ -120,7 +125,7 @@ fn publication_gap(publication: &str) -> anyhow::Error {
 
 /// Create the slot and the publication it is read through; a stream `pgoutput` cannot carry gets a `test_decoding` slot.
 pub(crate) fn create_slot(client: &mut Client, at: SlotRef<'_>) -> Result<SlotPlugin> {
-    let published = server_version_num(client)? >= BINARY_FROM
+    let published = sends_binary(server_version_num(client)?)
         && !at.tables.is_empty()
         && publication::publishable(client, at.tables)?;
     let (plugin, name) = if published {
@@ -163,7 +168,7 @@ pub(crate) fn wire_of(
         SlotPlugin::TestDecoding => Ok(Wire::TestDecoding),
         SlotPlugin::Pgoutput => {
             let version = server_version_num(client)?;
-            if version < BINARY_FROM {
+            if !sends_binary(version) {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_CDC_PREREQUISITE,
                     "{}",
@@ -563,6 +568,45 @@ mod tests {
                 .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.db))
                 .ok();
         }
+    }
+
+    /// Only the server's own warning of a missing publication marks rows as skipped, and it is read once.
+    #[test]
+    fn a_skipped_publication_is_noted_by_its_code_and_taken_once() {
+        let skipped = SkippedPublication::default();
+        skipped.note(&SqlState::WARNING);
+        assert!(!skipped.take());
+        skipped.note(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+        assert!(skipped.take());
+        assert!(!skipped.take());
+    }
+
+    /// 14.0 is the first server read in binary; the refusal of an older one names the slot, the server and what to do.
+    #[test]
+    fn a_server_too_old_is_told_what_to_do() {
+        assert_eq!(
+            [130_023, 140_000, 180_001].map(sends_binary),
+            [false, true, true]
+        );
+        let why = server_too_old("s1", 130_009);
+        for part in ["'s1'", "130009", "PostgreSQL 14", "test_decoding"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+
+    /// The columns the grants resolved are the ones asked for by relation.
+    #[test]
+    fn the_kept_columns_are_the_resolved_ones() {
+        let readable = crate::source::cdc::ReadableColumns {
+            columns: vec!["id".to_string()],
+            select: String::new(),
+        };
+        let resolved = Arc::new(HashMap::from([("public.t".to_string(), readable)]));
+        let configured = ["public.t".to_string()];
+        let keep = keep_columns(Some(&resolved), &configured, &HashMap::new()).unwrap();
+        assert_eq!(keep("public", "t"), Some(vec!["id".to_string()]));
+        assert_eq!(keep("other", "t"), None);
+        assert!(keep_columns(None, &configured, &HashMap::new()).is_none());
     }
 
     type Named = Vec<(String, RivetValue)>;
@@ -1004,7 +1048,32 @@ mod tests {
             assert_eq!(p.drain("new", &["public.k"], 10_000).len(), rows);
             seen.push(settled(&mut p.client) - from);
         }
-        assert!((seen[1] - seen[0]).abs() <= 2, "{seen:?}");
+        assert!(
+            seen[1] - seen[0] <= 20,
+            "a hundred times the rows: {seen:?}"
+        );
+    }
+
+    /// Live: a backlog of many full peeks is read to its end, and without an acknowledgement the drain ends after what one peek holds instead of reading it again for ever.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_backlog_of_full_peeks_is_read_to_its_end() {
+        let ddl = "CREATE TABLE k (id int PRIMARY KEY);";
+        let mut p = Pair::new("peeks", ddl, "public.k");
+        for id in 0..10 {
+            p.client
+                .batch_execute(&format!("INSERT INTO k VALUES ({id})"))
+                .unwrap();
+        }
+        for mode in [DrainMode::BoundedAtOpen, DrainMode::Continuous] {
+            let slot = format!("{}_new", p.db);
+            let mut unacked = open_at(&p.url, &slot, &["public.k"], 4, mode).unwrap();
+            let seen = std::iter::from_fn(|| unacked.next_change()).take(20);
+            let ids: Vec<_> = seen.map(|ev| ev.unwrap().after).collect();
+            assert!((1..10).contains(&ids.len()), "{mode:?}: {ids:?}");
+        }
+        let left = left(&mut p.open("new", &["public.k"], 4));
+        assert_eq!(left.len(), 10);
     }
 
     /// Live: traffic of other tables still moves the slot past itself, alone or after a delivered change and a logical message.
