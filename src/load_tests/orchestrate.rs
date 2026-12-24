@@ -3543,16 +3543,17 @@ mod live_only_decisions {
             first,
         ];
         let cuts: Vec<_> = runs_by_pass(&runs)
-            .map(|(runs, rereads)| (ids(runs), rereads))
+            .map(|(runs, rereads)| (ids(runs).join(" "), rereads))
             .collect();
         assert_eq!(
             cuts,
             [
-                (vec!["d1", "d2"], false),
-                (vec!["k3", "d4"], true),
-                (vec!["w5", "k6"], true),
-                (vec!["k7"], true)
+                ("d1 d2", false),
+                ("k3 d4", true),
+                ("w5 k6", true),
+                ("k7", true)
             ]
+            .map(|(runs, rereads)| (runs.to_string(), rereads))
         );
     }
 
