@@ -935,6 +935,15 @@ scenarios:
     oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle }
     mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo }
 
+  - id: refusal_state_export_renamed
+    what: "RIVET_STATE_EXPORT_RENAMED: an incremental export (MongoDB: a `resume: true` export; SQL engines also `keyset_incremental`) that ran once, then only its `name:` edited and three new source rows; `state accept` moves the progress and the run continues, the old name put back continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
+    code: [RIVET_STATE_EXPORT_RENAMED]
+    postgres: { test: a_renamed_export_is_refused_and_walked_out_postgres }
+    mysql: { test: a_renamed_export_is_refused_and_walked_out_mysql }
+    mssql: { test: a_renamed_export_is_refused_and_walked_out_mssql }
+    oracle: { test: a_renamed_export_is_refused_and_walked_out_oracle }
+    mongo: { test: a_renamed_export_is_refused_and_walked_out_mongo }
+
   - id: refusal_plan_cursor_nullable
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
     code: [RIVET_PLAN_CURSOR_NULLABLE]

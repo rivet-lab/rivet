@@ -1193,6 +1193,11 @@ pub(crate) mod codes {
             "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
             "if the two sources are one server, `rivet state accept -c <config> --export <name>` moves the progress onto the source the config names now and the next run continues from it; if they are two servers, `rivet state accept` followed by `rivet state reset -c <config> --export <name>` starts the export over with a full pass (the progress held on the other source is discarded), or give the export a destination of its own",
         );
+        /// An export with no progress finds the progress of a name its config no longer declares, stored for the same rows and the same destination: a renamed export would read the whole table again.
+        pub const STATE_EXPORT_RENAMED: Code = refusal(
+            "RIVET_STATE_EXPORT_RENAMED",
+            "if the export was renamed, `rivet state accept -c <config> --export <new name>` moves the progress to the new name and the next run continues from it, or put the old name back (the only way for an export with `partition_by`); to start over with a full pass, `rivet state accept` followed by `rivet state reset -c <config> --export <new name>` over an emptied destination; if it is another export, give it a destination of its own",
+        );
         /// An export met an unfinished checkpointed run it does not continue: another mode opened it, its checkpoint setting is off now, or its parts are in another format.
         pub const STATE_INTERRUPTED_RUN_OWNER_MISMATCH: Code = refusal(
             "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH",

@@ -4896,6 +4896,25 @@ seeds:
       lib:
         cells: ["lib:a_host_respelled_with_the_same_destination_is_refused_every_time_until_the_progress_is_accepted"]
 
+  - name: renamed-export-read-from-the-start
+    class: an export whose name was edited finds no progress under the new name and reads the whole table again beside what the old name delivered, exit 0
+    history: "missed-scenario walk K07, 2026-12-23: only `name:` edited, 13 source rows delivered as 23 with a WARN and exit 0 on five engines"
+    scope: source
+    switch: renamed-export-read-from-the-start
+    engines:
+      postgres:
+        cells: [a_renamed_export_is_refused_and_walked_out_postgres, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mysql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mysql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mssql:
+        cells: [a_renamed_export_is_refused_and_walked_out_mssql, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      mongo:
+        cells: [a_renamed_export_is_refused_and_walked_out_mongo, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      oracle:
+        cells: [a_renamed_export_is_refused_and_walked_out_oracle, "lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+      lib:
+        cells: ["lib:progress_of_an_undeclared_name_stops_the_renamed_export_and_names_the_way_on"]
+
   - name: reserved-column-checked-on-the-unpinned-plan-only
     class: the refusal of a source column named like one rivet owns in a delta load's tables is raised only on the path that has no recorded run to type the plan from, so the normal load after a run loads the colliding column
     history: "2026-10-29 Snowflake bughunt F1 - `__op` and `__is_deleted` source columns passed a pinned load on Snowflake and BigQuery, exit 0, and a compact deleted live rows"

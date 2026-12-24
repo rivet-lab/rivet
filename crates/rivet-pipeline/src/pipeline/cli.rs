@@ -12,13 +12,13 @@ fn require_config(config_path: &str) -> Result<Config> {
 }
 
 /// Who owns a stored export name: a declared export, or the `partition_by` export whose child (`<parent>__<value>`) it is.
-enum Owner {
+pub(super) enum Owner {
     Declared(crate::config::ExportConfig),
     PartitionChild(crate::config::ExportConfig),
 }
 
 /// The owner of `name`: an exact declared name first, else the `partition_by` export whose child label (`<parent>__<label>` of any granularity, or `__null`) it carries.
-fn owner_of(config: &Config, name: &str) -> Option<Owner> {
+pub(super) fn owner_of(config: &Config, name: &str) -> Option<Owner> {
     if let Ok(found) = crate::config::declared_exports(config, Some(name)) {
         return found.into_iter().next().map(Owner::Declared);
     }
@@ -457,7 +457,11 @@ pub fn accept_state(
         "accept its edited query",
     )?;
     let bound = super::incarnation::bound_to_collection(engines, &plan)?;
-    let kept = match state.accept(&bound.as_ref().unwrap_or(&plan).progress_key())? {
+    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    if let Some(message) = super::renamed::accept_renamed(&config, &state, &key)? {
+        return journal_acceptance(&state, export_name, message);
+    }
+    let kept = match state.accept(&key)? {
         crate::state::Accepted::NoProgress => {
             println!(
                 "Export '{export_name}' holds no stored progress on this source that a run would continue from; nothing to accept."
@@ -477,24 +481,30 @@ pub fn accept_state(
             "stored progress ({held}) held on source `{from}` is moved onto source `{source}` by `rivet state accept`"
         )),
     };
-    if let Some(message) = kept {
-        let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
-        let mut journal =
-            crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
-        journal.record(RunEvent::Warning {
-            context: ACCEPTED.into(),
-            message: message.clone(),
-        });
-        journal.record(RunEvent::RunCompleted {
-            status: ACCEPTED.into(),
-            error_message: None,
-            duration_ms: 0,
-        });
-        state.store_journal(&journal)?;
-        println!(
-            "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
-        );
+    match kept {
+        Some(message) => journal_acceptance(&state, export_name, message),
+        None => Ok(()),
     }
+}
+
+/// Journal what `rivet state accept` kept for `export_name` and print it.
+fn journal_acceptance(state: &StateStore, export_name: &str, message: String) -> Result<()> {
+    let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
+    let mut journal =
+        crate::journal::RunJournal::new(format!("{export_name}_accept_{at}"), export_name);
+    journal.record(RunEvent::Warning {
+        context: ACCEPTED.into(),
+        message: message.clone(),
+    });
+    journal.record(RunEvent::RunCompleted {
+        status: ACCEPTED.into(),
+        error_message: None,
+        duration_ms: 0,
+    });
+    state.store_journal(&journal)?;
+    println!(
+        "Accepted for export '{export_name}': {message}. The next run continues from it; `rivet journal -c <config> --export {export_name}` shows this acceptance."
+    );
     Ok(())
 }
 

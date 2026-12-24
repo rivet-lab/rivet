@@ -143,6 +143,20 @@ guarantees:
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(same_place(dated, \"s3://b/2026-10-08/orders/\"));" }
 
+  - id: a_renamed_export_does_not_read_its_table_again
+    stated:
+      - file: docs/reference/config.md
+        sentence: "is refused (`RIVET_STATE_EXPORT_RENAMED`, exit 5): the export was renamed"
+    held_by:
+      postgres: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mysql: { test: a_renamed_export_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mssql: { test: a_renamed_export_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      mongo: { test: a_renamed_export_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      oracle: { test: a_renamed_export_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      plan_and_apply: { test: plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted_postgres, asserts: "a refused plan writes no artifact" }
+      partitions: { test: a_renamed_partitioned_export_is_refused_until_the_old_name_is_back_postgres, asserts: "said.contains(\"RIVET_STATE_EXPORT_RENAMED\")" }
+      a_loaded_query_export: { test: a_rename_that_renames_the_warehouse_table_is_not_accepted, asserts: "assert_eq!(accepted.is_ok(), moves" }
+
   - id: a_cursor_is_not_continued_under_another_source_key_of_the_same_destination
     stated:
       - file: docs/reference/config.md
