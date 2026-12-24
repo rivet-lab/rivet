@@ -379,7 +379,7 @@ fn record_repair_parts_in_manifest(
         removed.as_ref(),
     );
 
-    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?;
+    crate::pipeline::manifest_writer::write_manifest(&*dest, &manifest)?.stop()?;
     Ok(())
 }
 

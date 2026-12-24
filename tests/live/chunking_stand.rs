@@ -475,7 +475,30 @@ fn run_pool_split_rerun_with(
         (n + grown, n + grown),
         "a re-run, resumed or fresh, declares every current id exactly once"
     );
+    assert_an_unmarkable_prefix_stops_by_code(&rig);
     assert_validate_ignores_a_collected_failed_unit(&rig);
+}
+
+/// `apply --pool --split --resume` over whole units whose prefix `_SUCCESS` cannot be written stops by the marker's code; the marker is put back after.
+fn assert_an_unmarkable_prefix_stops_by_code(rig: &Rig) {
+    let cfg = rig.config_path();
+    let marker = rig.out_dir().join("_SUCCESS");
+    let body = std::fs::read(&marker).expect("a whole split prefix is marked");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    let args = ["apply", cfg.to_str().unwrap(), "--pool", "2", "--split"];
+    let blocked = run_rivet_env(&[&args[..], &["--resume"]].concat(), &[]);
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::write(&marker, body).unwrap();
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert_eq!(
+        (
+            blocked.status.success(),
+            stderr.contains("[RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]")
+        ),
+        (false, true),
+        "(exit 0, coded)\n{stderr}"
+    );
 }
 
 /// A failed attempt of a unit whose parts were collected must not fail `validate --depth full` on a prefix whose successes are whole.

@@ -300,14 +300,16 @@ pub enum Marker {
     Withheld,
     /// The body a `--validate` run publishes once its verdict passes.
     Held(String),
+    /// Only the `_SUCCESS` write failed; the operator text says what the prefix holds.
+    Missing(String),
 }
 
 /// The one verdict on what a run's manifest write left at the prefix; every reader of "was it delivered" asks this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
-    /// The writes the run owed landed, so the data is consumable as the run leaves it.
+    /// The manifest the run owed landed, so the data is consumable; its `_SUCCESS` may be [`Marker::Missing`].
     Delivered { marker: Marker },
-    /// The manifest or its `_SUCCESS` did not land: the prefix holds parts no manifest names, or no `_SUCCESS` marks it complete.
+    /// The manifest did not land: the prefix holds parts no manifest names.
     NotDelivered { why: String },
 }
 
@@ -334,7 +336,12 @@ impl Delivery {
                 marker: Marker::Streaming,
             } => true,
             Self::Delivered {
-                marker: Marker::Written | Marker::NotOwed | Marker::Withheld | Marker::Held(_),
+                marker:
+                    Marker::Written
+                    | Marker::NotOwed
+                    | Marker::Withheld
+                    | Marker::Held(_)
+                    | Marker::Missing(_),
             }
             | Self::NotDelivered { .. } => false,
         }
@@ -347,9 +354,32 @@ impl Delivery {
                 marker: Marker::Written,
             } => true,
             Self::Delivered {
-                marker: Marker::NotOwed | Marker::Streaming | Marker::Withheld | Marker::Held(_),
+                marker:
+                    Marker::NotOwed
+                    | Marker::Streaming
+                    | Marker::Withheld
+                    | Marker::Held(_)
+                    | Marker::Missing(_),
             }
             | Self::NotDelivered { .. } => false,
+        }
+    }
+
+    /// The text of a delivered run whose `_SUCCESS` is missing.
+    pub fn marker_missing(&self) -> Option<&str> {
+        match self {
+            Self::Delivered {
+                marker: Marker::Missing(why),
+            } => Some(why),
+            Self::Delivered {
+                marker:
+                    Marker::Written
+                    | Marker::NotOwed
+                    | Marker::Streaming
+                    | Marker::Withheld
+                    | Marker::Held(_),
+            }
+            | Self::NotDelivered { .. } => None,
         }
     }
 
@@ -361,14 +391,22 @@ impl Delivery {
         }
     }
 
-    /// The coded stop of a run whose manifest did not land, else Ok.
+    /// The coded stop of a run whose manifest or `_SUCCESS` did not land, else Ok.
     pub fn stop(&self) -> Result<()> {
+        use crate::error::{coded, codes};
         match self {
-            Self::NotDelivered { why } => Err(crate::error::coded(
-                crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-                why.clone(),
-            )),
-            Self::Delivered { .. } => Ok(()),
+            Self::NotDelivered { why } => Err(coded(codes::DEST_MANIFEST_NOT_WRITTEN, why.clone())),
+            Self::Delivered {
+                marker: Marker::Missing(why),
+            } => Err(coded(codes::DEST_SUCCESS_MARKER_NOT_WRITTEN, why.clone())),
+            Self::Delivered {
+                marker:
+                    Marker::Written
+                    | Marker::NotOwed
+                    | Marker::Streaming
+                    | Marker::Withheld
+                    | Marker::Held(_),
+            } => Ok(()),
         }
     }
 
@@ -404,11 +442,12 @@ impl Delivery {
                 Some(read_back),
             ),
             Err(e) => (
-                Self::NotDelivered {
-                    why: format!(
-                        "--validate passed but _SUCCESS could not be written, so the prefix is not marked \
-                         complete; run the export again: {e:#}"
-                    ),
+                Self::Delivered {
+                    marker: Marker::Missing(marker_missing_text(
+                        "--validate passed but _SUCCESS could not be written",
+                        RERUN_REMEDY,
+                        &e,
+                    )),
                 },
                 None,
             ),
@@ -434,7 +473,7 @@ pub fn write_manifest(dest: &dyn Destination, manifest: &RunManifest) -> Result<
     write_manifest_as(dest, manifest, Commit::Plain)
 }
 
-/// The manifest write `how` says; `Err` when `manifest.json`, the run copy or the `_SUCCESS` it owes did not land.
+/// The manifest write `how` says; `Err` when `manifest.json` or the run copy did not land.
 pub fn write_manifest_as(
     dest: &dyn Destination,
     manifest: &RunManifest,
@@ -493,8 +532,13 @@ fn write_manifest_staged(
         Commit::Plain => {
             put_canonical(!success)?;
             if success {
-                publish_marker(dest, &body, staging)?;
-                Marker::Written
+                publish_marker(dest, &body, staging).map_or_else(
+                    |e| {
+                        let lead = "_SUCCESS could not be written";
+                        Marker::Missing(marker_missing_text(lead, RERUN_REMEDY, &e))
+                    },
+                    |()| Marker::Written,
+                )
             } else {
                 Marker::NotOwed
             }
@@ -526,6 +570,31 @@ fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile) -
     Ok(())
 }
 
+/// What a rerun does about a missing `_SUCCESS` after a run that took what is new.
+const RERUN_REMEDY: &str =
+    "A rerun is safe: it takes what is new since this run and writes the marker";
+
+/// What the prefix holds when only `_SUCCESS` failed: `lead` says what failed, `remedy` what the operator does.
+pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -> String {
+    format!(
+        "{lead}; the data is delivered: manifest.json names its durable parts and `rivet load` reads them. \
+         {remedy}: {e:#}"
+    )
+}
+
+/// Whether `stop` is the coded stop of a delivery whose only missing piece is `_SUCCESS`.
+pub(crate) fn is_unmarked_stop(stop: &anyhow::Error) -> bool {
+    crate::error::error_code(stop) == Some(crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id)
+}
+
+/// Whether a run that ended in `result` delivered: it passed, or only its `_SUCCESS` is missing.
+pub(crate) fn landed(result: &Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(stop) => is_unmarked_stop(stop),
+    }
+}
+
 /// Seal the prefix at `dest` with the `_SUCCESS` that the `manifest.json` bytes name.
 pub(crate) fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8]) -> Result<()> {
     publish_marker(
@@ -544,7 +613,12 @@ impl Delivery {
                 marker: Marker::Held(body),
             } => Some(body),
             Self::Delivered {
-                marker: Marker::Written | Marker::NotOwed | Marker::Streaming | Marker::Withheld,
+                marker:
+                    Marker::Written
+                    | Marker::NotOwed
+                    | Marker::Streaming
+                    | Marker::Withheld
+                    | Marker::Missing(_),
             }
             | Self::NotDelivered { .. } => None,
         }
@@ -790,9 +864,9 @@ mod tests {
         b.finalize(status)
     }
 
-    /// A `_SUCCESS` that cannot be staged after `manifest.json` and the run copy landed is an `Err`, as a failed manifest write is.
+    /// A `_SUCCESS` that cannot be staged after `manifest.json` and the run copy landed is a delivery with its marker missing.
     #[test]
-    fn a_success_marker_that_cannot_be_staged_is_an_error_after_the_manifest_landed() {
+    fn a_success_marker_that_cannot_be_staged_is_missing_from_a_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let dest = local_dest(dir.path());
         let m = build_manifest(ManifestStatus::Success);
@@ -804,8 +878,9 @@ mod tests {
                 _ => Err(std::io::Error::other("no space left on the temp dir")),
             }
         };
-        let err = write_manifest_staged(&dest, &m, Commit::Plain, &staging).unwrap_err();
-        assert!(format!("{err:#}").ends_with("no space left on the temp dir"));
+        let unmarked = write_manifest_staged(&dest, &m, Commit::Plain, &staging).unwrap();
+        let why = unmarked.marker_missing().unwrap_or_default();
+        assert!(why.ends_with("no space left on the temp dir"), "{why}");
         assert!(dir.path().join(MANIFEST_FILENAME).exists());
         assert!(
             dir.path()
@@ -864,21 +939,48 @@ mod tests {
         }
     }
 
-    /// A held `_SUCCESS` whose destination cannot be opened leaves the run not delivered, worded as the `--validate` stop.
+    /// A held `_SUCCESS` whose destination cannot be opened is a delivery with its marker missing, worded as the `--validate` stop.
     #[test]
-    fn a_held_marker_that_cannot_be_published_is_not_delivered() {
+    fn a_held_marker_that_cannot_be_published_is_missing_from_a_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let m = build_manifest(ManifestStatus::Success);
         let held = write_manifest_as(&local_dest(dir.path()), &m, Commit::HoldMarker).unwrap();
         let (released, read_back) = held.release_marker(true, || Err(test_anyhow!("no route")));
-        let why = released.not_delivered().unwrap_or_default();
+        assert!(released.delivered() && !released.marker_written());
+        let why = released.marker_missing().unwrap_or_default();
         assert!(
             why.starts_with("--validate passed but _SUCCESS could not be written")
-                && why.ends_with("run the export again: no route"),
+                && why.ends_with("and writes the marker: no route"),
             "{why}"
         );
         assert_eq!(read_back, None);
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
+    }
+
+    /// A `_SUCCESS` that cannot be written leaves the manifest a success, and stops the run by its own code; a manifest that cannot be written is no delivery.
+    #[test]
+    fn only_the_marker_failing_is_a_delivery_with_its_own_stop() {
+        let m = build_manifest(ManifestStatus::Success);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(SUCCESS_FILENAME)).unwrap();
+        let unmarked = write_manifest(&local_dest(dir.path()), &m).unwrap();
+        assert!(unmarked.delivered() && !unmarked.marker_written());
+        assert_eq!(unmarked.not_delivered(), None);
+        let stop = unmarked.stop();
+        assert!(landed(&stop) && landed(&Ok(())));
+        crate::error::assert_coded(
+            &stop.unwrap_err(),
+            "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
+            1,
+        );
+        let written = std::fs::read(dir.path().join(MANIFEST_FILENAME)).unwrap();
+        let written: RunManifest = serde_json::from_slice(&written).unwrap();
+        assert_eq!(written.status, ManifestStatus::Success);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(MANIFEST_FILENAME)).unwrap();
+        let unwritten = write_manifest(&local_dest(dir.path()), &m).map(|_| ());
+        assert!(!landed(&unwritten), "{unwritten:?}");
     }
 
     /// A manifest that did not land stops the run under its code, with the text of `why` as the message.

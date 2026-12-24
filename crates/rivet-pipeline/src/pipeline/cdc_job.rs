@@ -169,6 +169,11 @@ pub(super) fn run_cdc_export(
     );
 
     let (manifests, outcome) = result;
+    let delivered = seeded!(
+        "unmarked-stream-recorded-failed",
+        outcome.is_ok(),
+        super::manifest_writer::landed(&outcome)
+    );
     let bytes_read = read_bytes.load(std::sync::atomic::Ordering::Relaxed);
     let bytes: u64 = manifests
         .iter()
@@ -179,13 +184,17 @@ pub(super) fn run_cdc_export(
     let mut summary = cdc_summary(
         &run_id,
         export,
-        if outcome.is_ok() { "success" } else { "failed" },
+        if delivered { "success" } else { "failed" },
         manifests.iter().map(|m| m.row_count).sum(),
         manifests.iter().map(|m| m.part_count as usize).sum(),
         bytes,
         bytes_read,
         duration_ms,
-        outcome.as_ref().err().map(crate::redact::redact_error),
+        outcome
+            .as_ref()
+            .err()
+            .filter(|_| !delivered)
+            .map(crate::redact::redact_error),
     );
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
@@ -320,7 +329,7 @@ pub(super) fn refuse_lost_file_anchor(
     }
 }
 
-/// Record after a successful run that the stream's checkpoint file exists.
+/// Record after a run that delivered that the stream's checkpoint file exists.
 pub(super) fn record_file_anchor(
     config: &Config,
     export: &ExportConfig,
@@ -328,8 +337,8 @@ pub(super) fn record_file_anchor(
     config_path: &str,
     outcome: &Result<()>,
 ) {
-    let Some((ckpt, key, dest)) =
-        file_anchor_of(config, export, config_path).filter(|_| outcome.is_ok())
+    let Some((ckpt, key, dest)) = file_anchor_of(config, export, config_path)
+        .filter(|_| super::manifest_writer::landed(outcome))
     else {
         return;
     };
@@ -529,6 +538,10 @@ pub fn pending_snapshot_legs(
     Ok(legs)
 }
 
+/// What a rerun does about a baseline whose `_SUCCESS` is missing.
+const UNMARKED_BASELINE_REMEDY: &str =
+    "A rerun is safe: it keeps the baseline already delivered and writes the marker";
+
 /// The baseline legs this run executes, each table's done flag read from the state row or the destination marker.
 pub fn initial_snapshot_pending(
     config: &Config,
@@ -557,13 +570,16 @@ pub fn initial_snapshot_pending(
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
         let dest = crate::destination::create_destination(&target.dcfg)?;
-        done_flags.push(
-            seeded!(
-                "bucket-cleanup-retakes-the-baseline",
-                false,
-                state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
-            ) || dest.head("_SUCCESS")?.is_some(),
+        let recorded = seeded!(
+            "bucket-cleanup-retakes-the-baseline",
+            false,
+            state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())?
         );
+        let marked = dest.head("_SUCCESS")?.is_some();
+        if recorded && !marked && dest.head(crate::manifest::MANIFEST_FILENAME)?.is_some() {
+            super::finalize::seal_prefix_marker(&target.dcfg, UNMARKED_BASELINE_REMEDY)?;
+        }
+        done_flags.push(recorded || marked);
     }
     let capture = crate::state::ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
     let capture_dest = export.destination.state_key();

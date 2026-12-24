@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
-use super::manifest_writer::{Commit, Delivery, write_manifest_as};
+use super::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
 use super::summary::RunSummary;
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -394,6 +394,9 @@ fn write_run_manifest(
                 "{}",
                 manifest_landed_line(kind, &summary.export_name, &manifest, &delivery)
             );
+            if let Some(why) = delivery.marker_missing() {
+                log::error!("{} '{}': {}", kind, summary.export_name, why);
+            }
             delivery
         }
         Err(e) => {
@@ -471,7 +474,7 @@ pub(super) fn release_held_marker(
             summary.export_name
         );
     }
-    if let Some(why) = released.not_delivered() {
+    if let Some(why) = released.marker_missing() {
         log::error!("{kind} '{}': {why}", summary.export_name);
     }
     released
@@ -551,16 +554,28 @@ pub(super) fn finalize_validate_manifest(
     }
 }
 
-/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8).
-pub(crate) fn write_split_success_marker(
+/// What an operator does about a split giant whose prefix `_SUCCESS` is missing.
+pub(crate) const SPLIT_SEAL_REMEDY: &str =
+    "`rivet apply --pool --split --resume` writes the marker once every unit is complete";
+
+/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8); the coded stop with `remedy` when it cannot be written.
+pub(crate) fn seal_prefix_marker(
     dest_config: &crate::config::DestinationConfig,
+    remedy: &str,
 ) -> Result<()> {
-    let dest = crate::destination::create_destination(dest_config)?;
-    if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
-        return Ok(());
-    }
-    let manifest_bytes = dest.read(crate::manifest::MANIFEST_FILENAME)?;
-    crate::pipeline::manifest_writer::seal_manifest_bytes(&*dest, &manifest_bytes)
+    use crate::pipeline::manifest_writer::{marker_missing_text, seal_manifest_bytes};
+    let seal = || -> Result<()> {
+        let dest = crate::destination::create_destination(dest_config)?;
+        if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
+            return Ok(());
+        }
+        seal_manifest_bytes(&*dest, &dest.read(crate::manifest::MANIFEST_FILENAME)?)
+    };
+    seal().or_else(|e| {
+        let lead = "the prefix _SUCCESS could not be written";
+        let missing = Marker::Missing(marker_missing_text(lead, remedy, &e));
+        Delivery::Delivered { marker: missing }.stop()
+    })
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -671,11 +686,11 @@ pub(super) fn warn_if_prefix_has_completed_run(plan: &ResolvedRunPlan) {
 pub(crate) fn repair_missing_split_marker(
     dest_config: &crate::config::DestinationConfig,
     family: &str,
-) {
+) -> Result<()> {
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(family);
     let expanded = crate::destination::placeholder::expand_destination(dest_config.clone(), &ctx);
     if destination_has_success(&expanded) {
-        return;
+        return Ok(());
     }
     if !crate::pipeline::split::completed_units_tile(dest_config, family) {
         log::warn!(
@@ -685,18 +700,14 @@ pub(crate) fn repair_missing_split_marker(
              possible gap. Re-run the giant into a fresh prefix, or clear the stale \
              generation's manifests."
         );
-        return;
+        return Ok(());
     }
-    match write_split_success_marker(&expanded) {
-        Ok(()) => log::info!(
-            "apply --pool --split: every unit of '{family}' is complete but the prefix \
-             _SUCCESS was missing (a crash between the last unit and the marker) — wrote it"
-        ),
-        Err(e) => log::warn!(
-            "apply --pool --split: prefix _SUCCESS for '{family}' is missing and could \
-             not be repaired: {e:#}"
-        ),
-    }
+    seal_prefix_marker(&expanded, SPLIT_SEAL_REMEDY)?;
+    log::info!(
+        "apply --pool --split: every unit of '{family}' is complete but the prefix \
+         _SUCCESS was missing (a crash between the last unit and the marker) — wrote it"
+    );
+    Ok(())
 }
 
 /// False when `resume` is set and the export's prefix, expanded for today, is `Complete` for a snapshot or checkpointed export (logged as a skip by `who`).
@@ -1993,6 +2004,33 @@ pub(crate) mod tests {
         );
     }
 
+    /// A repair whose marker cannot be written stops with the coded error rather than a warning.
+    #[test]
+    fn a_split_marker_repair_that_cannot_write_is_the_coded_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
+        std::fs::write(dir.path().join("manifest.json"), b"{\"parts\":[]}").unwrap();
+        for (run, name, lo, hi) in [
+            ("u0", "orders#0", None, Some("m")),
+            ("u1", "orders#1", Some("m"), None),
+        ] {
+            let mut m = split_unit_success(run, name);
+            m.split_window = Some(crate::manifest::SplitWindow {
+                key_column: "id".into(),
+                lo: lo.map(str::to_string),
+                hi: hi.map(str::to_string),
+            });
+            std::fs::write(
+                dir.path().join(format!("manifest-{run}.json")),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir(dir.path().join("_SUCCESS")).unwrap();
+        let stop = repair_missing_split_marker(&cfg, "orders").unwrap_err();
+        crate::error::assert_coded(&stop, "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN", 1);
+    }
+
     /// The crash-in-[last unit → marker] window repair.
     #[test]
     fn repair_missing_split_marker_writes_only_when_absent() {
@@ -2016,14 +2054,14 @@ pub(crate) mod tests {
             .unwrap();
         }
         assert!(!destination_has_success(&cfg), "fixture: marker absent");
-        repair_missing_split_marker(&cfg, "orders");
+        repair_missing_split_marker(&cfg, "orders").unwrap();
         assert!(
             destination_has_success(&cfg),
             "every unit complete + no marker -> the resume path must repair it"
         );
         let body = std::fs::read_to_string(dir.path().join("_SUCCESS")).unwrap();
         std::fs::write(dir.path().join("manifest.json"), b"{\"parts\":[1]}").unwrap();
-        repair_missing_split_marker(&cfg, "orders");
+        repair_missing_split_marker(&cfg, "orders").unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("_SUCCESS")).unwrap(),
             body,
@@ -2049,7 +2087,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         }
-        repair_missing_split_marker(&cfg, "orders");
+        repair_missing_split_marker(&cfg, "orders").unwrap();
         assert!(
             !destination_has_success(&cfg),
             "non-tiling completed windows must never mint a _SUCCESS"

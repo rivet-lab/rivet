@@ -679,8 +679,11 @@ fn resolve_final_result(
     if failed {
         return run_result;
     }
-    delivery.stop()?;
-    gates.into_iter().collect()
+    if delivery.not_delivered().is_some() {
+        return delivery.stop();
+    }
+    gates.into_iter().collect::<crate::error::Result<()>>()?;
+    delivery.stop()
 }
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
@@ -963,14 +966,19 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
     )
 }
 
-/// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
+/// Whether the incremental cursor may advance: only a successful run whose manifest landed (its `_SUCCESS` may be missing) and whose `--validate` did not fail.
 fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    summary.status == "success" && delivery.delivered() && validated
+    let delivered = seeded!(
+        "unmarked-delivery-holds-cursor",
+        delivery.delivered() && delivery.marker_missing().is_none(),
+        delivery.delivered()
+    );
+    summary.status == "success" && delivered && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -1714,7 +1722,16 @@ fn record_snapshot_done(
     }
 }
 
-/// Run a CDC export's pending snapshot legs, recording each that succeeded; a serial run stops at the first failure.
+/// Whether a baseline leg's outcome leaves its table's snapshot done: it succeeded, or it delivered and failed only at its `_SUCCESS`.
+fn baseline_landed(result: &Result<()>) -> bool {
+    seeded!(
+        "unmarked-baseline-is-retaken",
+        result.is_ok(),
+        super::manifest_writer::landed(result)
+    )
+}
+
+/// Run a CDC export's pending snapshot legs, recording each that landed; a serial run stops at the first failure.
 fn run_snapshot_legs(
     config_path: &str,
     config: &Config,
@@ -1731,7 +1748,7 @@ fn run_snapshot_legs(
         let legs: Vec<&ExportConfig> = pending.iter().collect();
         let (outcomes, workers) = super::run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(own, export_name, synth, &outcome.1);
             }
             outcome
@@ -1742,7 +1759,7 @@ fn run_snapshot_legs(
         let mut done = Vec::with_capacity(pending.len());
         for synth in pending {
             let outcome = run_export_job(config_path, config, synth, state, config_dir, opts);
-            if outcome.0.is_ok() {
+            if baseline_landed(&outcome.0) {
                 record_snapshot_done(state, export_name, synth, &outcome.1);
             }
             let stop = outcome.0.is_err();
@@ -2422,6 +2439,38 @@ mod tests {
         Delivery::NotDelivered {
             why: "the manifest write FAILED".into(),
         }
+    }
+
+    /// A delivery whose only missing piece is `_SUCCESS`.
+    fn marker_missing() -> Delivery {
+        Delivery::Delivered {
+            marker: crate::pipeline::manifest_writer::Marker::Missing("no `_SUCCESS`".into()),
+        }
+    }
+
+    /// A run whose only missing piece is `_SUCCESS` delivered: the cursor moves, the baseline is done and the run stops by the marker's code, after every gate.
+    #[test]
+    fn a_delivered_run_with_a_missing_marker_moves_on_and_exits_by_code() {
+        let mut summary = RunSummary::stub_for_testing("r", "orders");
+        summary.status = "success".into();
+        assert!(cursor_may_advance(&summary, &marker_missing()));
+        assert!(!keyset_anchor_survives(
+            &outcome(false, &marker_missing()),
+            false
+        ));
+        let pass = || [Ok(()), Ok(()), Ok(())];
+        let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());
+        assert!(baseline_landed(&unmarked) && baseline_landed(&Ok(())));
+        crate::error::assert_coded(
+            &unmarked.unwrap_err(),
+            "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN",
+            1,
+        );
+        let gates = [Ok(()), Err(test_anyhow!("a gate")), Ok(())];
+        let gated = resolve_final_result(false, Ok(()), &marker_missing(), gates);
+        assert_eq!(gated.as_ref().unwrap_err().to_string(), "a gate");
+        let unwritten = resolve_final_result(false, Ok(()), &not_delivered(), pass());
+        assert!(!baseline_landed(&gated) && !baseline_landed(&unwritten));
     }
 
     /// A run that broke off mid-data.

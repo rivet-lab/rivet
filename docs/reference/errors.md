@@ -181,6 +181,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_MANIFEST_MISSING` | usage | 1 | finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair` |
 | `RIVET_DEST_MANIFEST_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again; until a run completes, no manifest names the parts already there |
 | `RIVET_DEST_OBJECT_NOT_FOUND` | environment | 2 | run again: the object vanished between rivet's two reads of it; if it repeats, check what else writes to the prefix |
+| `RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | restore write access to the destination prefix and run again: the data is delivered and `manifest.json` names it, so a rerun is safe and writes `_SUCCESS` |
 | `RIVET_DEST_UPLOAD_CORRUPTED` | environment | 2 | run again: the part is uploaded afresh; if it repeats, check the network path and any proxy in front of the destination |
 | `RIVET_DEST_PREFIX_UNLISTABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination prefix and retry the resume |
 | `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` | environment | 2 if its cause is transient, else 1 | restore list access to the destination and run again; if the message names parts that could not be removed, delete those files by hand before the next run, which does not look for them again |
