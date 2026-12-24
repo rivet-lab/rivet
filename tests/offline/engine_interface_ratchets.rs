@@ -1273,21 +1273,28 @@ fn shared_code_branches_on_no_engine() {
         !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
     assert!(!shared.is_empty(), "no shared product file was read");
-    let in_homes: usize = parse_where(&sources, |f| ENGINE_INTERFACE_HOMES.contains(&f))
+    let homes: Vec<(String, String)> = ENGINE_INTERFACE_HOMES
         .iter()
-        .map(|(f, ast)| read_engine_sites(f, ast, &enums).len())
-        .sum();
+        .map(|h| {
+            let text = crate::source_tree::text(&super::nonvacuity::repo_root().join(h));
+            (h.to_string(), text.expect("read a home").to_string())
+        })
+        .collect();
+    let in_homes: Vec<Vec<String>> = parse_all(&homes)
+        .iter()
+        .map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .collect();
     assert!(
-        in_homes > 0,
-        "the reader finds no branch even in the homes, so it is blind and zero would read as green"
+        in_homes.iter().all(|sites| !sites.is_empty()),
+        "the reader finds no branch in one of the homes, so it is blind there and zero would read as green: {in_homes:?}"
     );
-    let partial: Vec<String> = parse_where(&sources, |f| {
-        ENGINE_INTERFACE_HOMES.contains(&f) || dirs.iter().any(|d| f.starts_with(d))
-    })
-    .iter()
-    .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
-    .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
-    .collect();
+    let in_engines = parse_where(&sources, |f| dirs.iter().any(|d| f.starts_with(d)));
+    let partial: Vec<String> = in_engines
+        .iter()
+        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .chain(in_homes.into_iter().flatten())
+        .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
+        .collect();
     assert_eq!(partial, Vec::<String>::new(), "{REMEDY_PARTIAL}");
     assert_eq!(
         engine_branch_sites(&shared, &enums),
