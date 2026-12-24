@@ -779,6 +779,147 @@ fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
     );
 }
 
+/// Drops what a `SWITCH` cell made beside its captured table: the other table, then the partition scheme and function of the same name.
+struct SwitchObjects(String);
+
+impl SwitchObjects {
+    /// An empty `dbo.<name>(id, v)`, and a partition function and scheme `<name>` with a boundary at 100.
+    fn new() -> Self {
+        let name = unique_name("rivet_cdc_sw");
+        let made = Self(name.clone());
+        mssql_cdc_exec(&format!(
+            "CREATE PARTITION FUNCTION {name}(int) AS RANGE RIGHT FOR VALUES (100)"
+        ));
+        mssql_cdc_exec(&format!(
+            "CREATE PARTITION SCHEME {name} AS PARTITION {name} ALL TO ([PRIMARY])"
+        ));
+        mssql_cdc_exec(&format!(
+            "CREATE TABLE dbo.{name}(id INT NOT NULL PRIMARY KEY, v INT)"
+        ));
+        made
+    }
+}
+
+impl Drop for SwitchObjects {
+    fn drop(&mut self) {
+        let name = &self.0;
+        mssql_cdc_try_exec(&format!("DROP TABLE IF EXISTS dbo.{name}"));
+        mssql_cdc_try_exec(&format!("DROP PARTITION SCHEME {name}"));
+        mssql_cdc_try_exec(&format!("DROP PARTITION FUNCTION {name}"));
+    }
+}
+
+/// Rows moved by `ALTER TABLE ... SWITCH`, out of or into a captured table, partitioned or not, stop the stream on every run, and the printed re-baseline delivers the source.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
+fn mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows() {
+    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    const TRUNCATED: Refused = Refused::by_code("RIVET_SOURCE_CDC_TRUNCATED", 5);
+    for (partitioned, fill_other, switch) in [
+        (false, false, "ALTER TABLE dbo.{t} SWITCH TO dbo.{o}"),
+        (false, true, "ALTER TABLE dbo.{o} SWITCH TO dbo.{t}"),
+        (
+            true,
+            false,
+            "alter table [dbo].[{t}] /* out */ switch partition 1 to dbo.{o}",
+        ),
+    ] {
+        let other = SwitchObjects::new();
+        let on = match partitioned {
+            true => format!("ON {}(id)", other.0),
+            false => String::new(),
+        };
+        let cols = format!("id INT NOT NULL PRIMARY KEY {on}, v INT");
+        let mut s = CdcScenario::mssql_with("cdc_switch", &cols, |r, _| r);
+        s.rig.run_ok();
+        if fill_other {
+            mssql_cdc_exec(&format!("INSERT INTO dbo.{} VALUES (50,1)", other.0));
+        } else {
+            s.insert(1);
+            s.settle();
+            s.rig.run_ok();
+        }
+        let switch = switch.replace("{t}", &s.table).replace("{o}", &other.0);
+        mssql_cdc_exec(&switch);
+        s.insert(2);
+        s.settle();
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            TRUNCATED,
+            vec![
+                Remedy::wrong(
+                    "moves the destination's files out and nothing else",
+                    Then::Refuses(TRUNCATED),
+                    |r| {
+                        let out = r.out_dir();
+                        let _ = std::fs::rename(&out, out.with_extension("aside"));
+                        std::fs::create_dir_all(&out).expect("recreate the destination");
+                    },
+                ),
+                Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
+                    apply_rebaseline_remedy(r, false)
+                }),
+            ],
+        );
+        assert!(
+            said.contains(&switch),
+            "the refusal quotes `{switch}`:\n{said}"
+        );
+    }
+}
+
+/// A login that may not read `cdc.ddl_history` still reads the stream, and every run says the switch check is off.
+#[test]
+#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
+fn mssql_cdc_says_when_it_may_not_look_for_a_switch() {
+    let _mssql_cdc = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    let mut s = CdcScenario::mssql("cdc_swdeny", "id INT PRIMARY KEY, v INT");
+    let login = DeniedDdlHistory::new(&s.table);
+    s.rig = s.rig.source_url(&login.url());
+    for id in 1..=2 {
+        s.insert(id);
+        s.settle();
+        let out = s.rig.run_args(&[]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert!(
+            said.contains("may not read cdc.ddl_history")
+                && said.contains("GRANT SELECT ON SCHEMA::cdc"),
+            "{said}"
+        );
+    }
+    assert_eq!(cdc_id_ops(&s.rig.out_dir()).len(), 2);
+}
+
+/// A login with the documented grants but no SELECT on `cdc.ddl_history`; dropped with it.
+struct DeniedDdlHistory(String);
+
+impl DeniedDdlHistory {
+    fn new(table: &str) -> Self {
+        let name = unique_name("rivet_cdc_deny");
+        mssql_cdc_exec(&format!(
+            "CREATE LOGIN [{name}] WITH PASSWORD = 'Dn_Passw0rd1', CHECK_POLICY = OFF; \
+             CREATE USER [{name}] FOR LOGIN [{name}]; \
+             GRANT SELECT ON dbo.{table} TO [{name}]; \
+             GRANT SELECT ON SCHEMA::cdc TO [{name}]; \
+             DENY SELECT ON cdc.ddl_history TO [{name}]; \
+             GRANT VIEW DATABASE PERFORMANCE STATE TO [{name}];"
+        ));
+        Self(name)
+    }
+
+    fn url(&self) -> String {
+        mssql_cdc_url().replace("sa:Rivet_Passw0rd!@", &format!("{}:Dn_Passw0rd1@", self.0))
+    }
+}
+
+impl Drop for DeniedDdlHistory {
+    fn drop(&mut self) {
+        mssql_cdc_try_exec(&format!("DROP USER [{n}]; DROP LOGIN [{n}];", n = self.0));
+    }
+}
+
 /// A quiet table's checkpoint must move to the drained open-time bound.
 #[test]
 #[ignore = "live: requires docker compose stand"]
