@@ -20,7 +20,7 @@ const LONGEST: usize = 4;
 const DIGITS: &str = "(SELECT '0' h UNION ALL SELECT '1' UNION ALL SELECT '2' UNION ALL SELECT '3' UNION ALL SELECT '4' UNION ALL SELECT '5' UNION ALL SELECT '6' UNION ALL SELECT '7' UNION ALL SELECT '8' UNION ALL SELECT '9' UNION ALL SELECT 'A' UNION ALL SELECT 'B' UNION ALL SELECT 'C' UNION ALL SELECT 'D' UNION ALL SELECT 'E' UNION ALL SELECT 'F')";
 
 /// How the bytes of one character set read as UTF-8.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) enum Charset {
     /// Two-byte units, big-endian (`ucs2`, `utf16`) or little-endian (`utf16le`).
     Utf16(fn([u8; 2]) -> u16),
@@ -253,7 +253,7 @@ mod tests {
             assert_eq!(of(name).text(&bytes[..bytes.len() - 1]), None, "{name}");
         }
         assert_eq!(of("utf16").text(b"\xd8\x3d"), None);
-        assert_eq!(Charset::of_units("latin1"), None);
+        assert!(Charset::of_units("latin1").is_none());
     }
 
     /// Only the text cells of a named column change; a cell that is no text of its set is named by its position.
