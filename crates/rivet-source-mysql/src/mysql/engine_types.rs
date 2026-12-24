@@ -1,6 +1,7 @@
 //! What MySQL knows about its own column types, as the override table asks it.
 
 use crate::config::SourceType;
+use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_bit_native};
 use crate::types::{EngineTypes, RivetType};
 
@@ -9,6 +10,10 @@ use super::MysqlEngine;
 impl EngineTypes for MysqlEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Mysql
+    }
+
+    fn common_kinds(&self) -> Vec<CommonKind> {
+        super::arrow_convert::common_kinds()
     }
 
     fn reads(&self, native: &str, src: Kind, tgt: Kind) -> bool {
