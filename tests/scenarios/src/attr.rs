@@ -3291,6 +3291,30 @@ define_scenarios! {
             test: "mysql_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it",
         }),
     };
+    CdcColumnRetypedWhileARunIsOpen => {
+        matrix: Cdc,
+        id: "cdc_column_retyped_while_a_run_is_open",
+        what: "an integer column retyped to text while a run is open: a value written after it lands as written ('007', not 7), in a new part under the new type, on PostgreSQL, MySQL and SQL Server; Oracle refuses an open run (`until_current: false`), and MongoDB carries the value in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "a_column_retyped_while_a_run_is_open_lands_as_written",
+            stem: "a_column_retyped_while_a_run_is_open_lands_as_written",
+        }),
+    };
+    CdcValueWrittenBeforeATypeChange => {
+        matrix: Cdc,
+        id: "cdc_value_written_before_a_type_change",
+        what: "a value written under one column type and read after the column was retyped is the value written, not its log form read by the new type: PostgreSQL, SQL Server and MySQL (ENUM and SET labels, MEDIUMINT sign, BINARY padding, BIT, TIMESTAMP); Oracle refuses a change older than the DDL, and MongoDB carries the value in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "a_value_written_before_a_type_change_lands_as_written",
+            stem: "a_value_written_before_a_type_change_lands_as_written",
+        }),
+    };
     CdcColumnAddedWhileARunIsOpenMssql => {
         matrix: Cdc,
         id: "cdc_column_added_while_a_run_is_open_mssql",
@@ -5360,6 +5384,30 @@ define_scenarios! {
             stem: "run_validate_fails_the_run_over_a_failed_validation",
         }),
     };
+    ContractMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "missing_success_marker_is_a_delivery",
+        what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_missing_success_marker_is_a_delivery",
+            stem: "a_missing_success_marker_is_a_delivery",
+        }),
+    };
+    ContractCdcMissingSuccessMarker => {
+        matrix: OperatorContract,
+        id: "cdc_missing_success_marker_is_a_delivery",
+        what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again",
+        codes: &[codes::DEST_SUCCESS_MARKER_NOT_WRITTEN],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_run_without_its_success_marker_is_a_delivery",
+            stem: "a_cdc_run_without_its_success_marker_is_a_delivery",
+        }),
+    };
     ContractRunReconcileFailure => {
         matrix: OperatorContract,
         id: "run_reconcile_failure_is_a_failed_run",
@@ -5821,6 +5869,19 @@ define_scenarios! {
             file: "tests/live/live_operator_contract.rs",
             body: "a_cdc_truncate_is_refused_by_code",
             stem: "a_cdc_truncate_is_refused_by_code",
+        }),
+    };
+    ContractCdcReplacedColumnCode => {
+        matrix: OperatorContract,
+        also: &[Matrix::Sabotage],
+        id: "cdc_replaced_column_code",
+        what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name",
+        codes: &[codes::SOURCE_CDC_UNDECODABLE],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_cdc_column_replaced_after_the_write_never_takes_its_value",
+            stem: "a_cdc_column_replaced_after_the_write_never_takes_its_value",
         }),
     };
     ContractLogGoneBeforeTheFirstChangesRun => {
@@ -7891,9 +7952,10 @@ define_scenarios! {
     SabotageRefusalLoadRebaselineOverChanges => {
         matrix: Sabotage,
         id: "refusal_load_rebaseline_over_changes",
-        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES: a CDC re-baseline snapshot over a change log that already holds changes",
+        what: "RIVET_LOAD_REBASELINE_OVER_CHANGES into ClickHouse: a row is deleted at the source and a second CDC baseline is taken under a new `destination.prefix`, while the change log holds only the first baseline; two loads are refused, exit 5, and append nothing, another run leaves the refusal, a load that dies after its append is refused again, and the printed TRUNCATE, then load deliver the source without the deleted row",
         codes: &[codes::LOAD_REBASELINE_OVER_CHANGES],
-        body: Body::Open("asserted by its code offline (live_only_decisions::each_load_glue_stop_carries_its_code); the walk needs a CDC load cell: refuse twice, TRUNCATE the change log, and one wrong remedy"),
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_second_baseline_waits_for_an_emptied_log", stem: "a_second_baseline_waits_for_an_emptied_log" }),
     };
     SabotageRefusalLoadCdcPositionUnorderable => {
         matrix: Sabotage,

@@ -656,6 +656,7 @@ impl Assembler {
             before_names: None,
             before_poison: None,
             image_labels: None,
+            image_types: None,
         };
         self.tx
             .push(ev, crate::source::cdc::spill::encode_event, &self.at)?;

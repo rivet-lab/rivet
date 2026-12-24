@@ -1455,7 +1455,7 @@ pub(crate) fn run_pool(
         super::split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
-                finalize::repair_missing_split_marker(&r.dest, &r.family);
+                finalize::repair_missing_split_marker(&r.dest, &r.family)?;
             }
             log::warn!("{}", nothing_to_run_message(realized.is_some()));
             return Ok(());
@@ -1521,12 +1521,13 @@ pub(crate) fn run_pool(
     #[expect(clippy::unwrap_used)]
     let PoolTally {
         summaries,
-        failures,
+        mut failures,
         pool_windows,
         oks,
     } = PoolTally::from_outcomes(collected.into_inner().unwrap());
     if let Some(r) = &realized {
-        super::split::seal(r, summaries.iter().zip(oks.iter().copied()));
+        let outcomes = summaries.iter().zip(oks.iter().copied());
+        failures.extend(super::split::seal(r, outcomes).err());
     }
     let entries = summaries
         .iter()

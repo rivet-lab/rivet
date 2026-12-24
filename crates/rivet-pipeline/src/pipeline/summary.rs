@@ -121,6 +121,8 @@ pub struct RunSummary {
     pub reconciled: Option<bool>,
     /// Whether `--reconcile` alone failed this run: every row it read is at the destination.
     pub failed_by_reconcile: bool,
+    /// Whether the run delivered and only its `_SUCCESS` is missing, so its exit fails while its rows are done.
+    pub delivered_unmarked: bool,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -264,6 +266,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_by_reconcile: false,
+            delivered_unmarked: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -331,6 +334,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_by_reconcile: false,
+            delivered_unmarked: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,

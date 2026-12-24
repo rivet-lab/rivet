@@ -75,7 +75,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::run_to_files#1",
-        184,
+        154,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
@@ -95,7 +95,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::execute_resolved_plan#1",
-        196,
+        195,
     ),
     (
         "crates/rivet-pipeline/src/pipeline/job.rs::run_export_job_inner#1",
@@ -142,7 +142,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         290,
     ),
-    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 221),
+    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 215),
     (
         "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,

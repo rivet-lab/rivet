@@ -61,6 +61,24 @@ scenarios:
     oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle }
     mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo }
 
+  - id: missing_success_marker_is_a_delivery
+    what: "an incremental (MongoDB: `resume`) run whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN and moves its cursor: the next run takes no row again and marks the prefix"
+    code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
+    postgres: { test: a_missing_success_marker_is_a_delivery_postgres }
+    mysql: { test: a_missing_success_marker_is_a_delivery_mysql }
+    mssql: { test: a_missing_success_marker_is_a_delivery_mssql }
+    oracle: { test: a_missing_success_marker_is_a_delivery_oracle }
+    mongo: { test: a_missing_success_marker_is_a_delivery_mongo }
+
+  - id: cdc_missing_success_marker_is_a_delivery
+    what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again"
+    code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]
+    postgres: { test: a_cdc_run_without_its_success_marker_is_a_delivery_postgres }
+    mysql: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mysql }
+    mssql: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mssql }
+    oracle: { test: a_cdc_run_without_its_success_marker_is_a_delivery_oracle }
+    mongo: { test: a_cdc_run_without_its_success_marker_is_a_delivery_mongo }
+
   - id: run_reconcile_failure_is_a_failed_run
     what: "`run --reconcile` whose count does not match exits 3 and is recorded failed with no `_SUCCESS`: `rivet load` keeps the last good run, and the next run and load deliver the source"
     postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres }
@@ -345,6 +363,15 @@ scenarios:
     mssql: { test: a_cdc_truncate_is_refused_by_code_mssql }
     oracle: { test: a_cdc_truncate_is_refused_by_code_oracle }
     mongo: { test: a_cdc_truncate_is_refused_by_code_mongo }
+
+  - id: cdc_replaced_column_code
+    what: "a column dropped and another added after a change was written never takes the change's value: PostgreSQL and MySQL refuse as RIVET_SOURCE_CDC_UNDECODABLE (exit 5) until the old column is put back, which delivers each value under the name it was written by; SQL Server refuses a capture instance without the new column, Oracle a change older than the DDL, and MongoDB carries the field in the `document` column under its own name"
+    code: [RIVET_SOURCE_CDC_UNDECODABLE]
+    postgres: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_postgres }
+    mysql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mysql }
+    mssql: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mssql }
+    oracle: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_oracle }
+    mongo: { test: a_cdc_column_replaced_after_the_write_never_takes_its_value_mongo }
 
   - id: log_gone_before_the_first_changes_run
     what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
