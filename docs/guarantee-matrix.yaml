@@ -470,6 +470,17 @@ guarantees:
       oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
       mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
 
+  - id: a_run_that_failed_reconcile_is_a_failed_run
+    stated:
+      - file: docs/reference/cli.md
+        sentence: "a run that does not pass `--reconcile` is recorded failed and leaves no `_SUCCESS`, an earlier run's included (a run that wrote no part leaves the prefix as it was, as any failed run does). Its parts stay, `rivet load` does not read them"
+    held_by:
+      postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres, asserts: "the failed run is not loaded" }
+      mysql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql, asserts: "the failed run is not loaded" }
+      mssql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql, asserts: "the failed run is not loaded" }
+      oracle: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle, asserts: "the failed run is not loaded" }
+      mongo: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo, asserts: "the failed run is not loaded" }
+
   - id: an_unmeetable_content_verify_is_refused_before_extraction
     stated:
       - file: docs/reference/cli.md

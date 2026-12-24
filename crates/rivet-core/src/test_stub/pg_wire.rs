@@ -14,6 +14,62 @@ pub enum Answer {
     Slot(bool, i64),
     /// One `int4` cell per execution: these pids in turn, the last one again once they run out.
     Pids(Vec<i32>),
+    /// Each statement by the first script whose text it holds.
+    Scripted(Vec<Script>),
+}
+
+/// The answer to one prepared statement: its parameter and column type oids and its rows of binary cells.
+pub struct Script {
+    pub statement: &'static str,
+    pub params: Vec<u32>,
+    pub columns: Vec<u32>,
+    pub rows: Vec<Vec<Option<Vec<u8>>>>,
+}
+
+/// A count as the wire writes it.
+fn count(n: usize) -> [u8; 2] {
+    u16::try_from(n)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .to_be_bytes()
+}
+
+impl Script {
+    /// The ParameterDescription and RowDescription of the statement.
+    fn described(&self) -> Vec<u8> {
+        let mut params = count(self.params.len()).to_vec();
+        params.extend(self.params.iter().flat_map(|oid| oid.to_be_bytes()));
+        let mut columns = count(self.columns.len()).to_vec();
+        for oid in &self.columns {
+            columns.extend(b"c\0");
+            columns.extend([0u8; 6]);
+            columns.extend(oid.to_be_bytes());
+            columns.extend((-1i16).to_be_bytes());
+            columns.extend((-1i32).to_be_bytes());
+            columns.extend(1u16.to_be_bytes());
+        }
+        [message(b't', &params), message(b'T', &columns)].concat()
+    }
+
+    /// The DataRows and the CommandComplete of one execution.
+    fn executed(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for row in &self.rows {
+            let mut body = count(row.len()).to_vec();
+            for cell in row {
+                let len = cell.as_ref().map_or(-1, |c| {
+                    i32::try_from(c.len()).unwrap_or_else(|e| panic!("{e:?}"))
+                });
+                body.extend(len.to_be_bytes());
+                body.extend(cell.iter().flatten());
+            }
+            out.extend(message(b'D', &body));
+        }
+        out.extend(message(
+            b'C',
+            format!("SELECT {}\0", self.rows.len()).as_bytes(),
+        ));
+        out
+    }
 }
 
 /// A PostgreSQL server for one client: every simple query is answered (with an error when it says `fail`); a prepared statement is recorded and the connection closed. The statements are handed over when the client leaves.
@@ -156,6 +212,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
         let mut tag = [0u8; 1];
         let mut skipping = false;
         let mut executed = 0usize;
+        let mut script = 0usize;
         while conn.read_exact(&mut tag).is_ok() {
             let Some(body) = read_body(&mut conn) else {
                 break;
@@ -177,6 +234,15 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     seen.push(String::from_utf8_lossy(text).to_string());
                     match answer {
                         None => break,
+                        Some(Answer::Scripted(scripts)) => {
+                            let sql = String::from_utf8_lossy(text);
+                            let Some(at) = scripts.iter().position(|s| sql.contains(s.statement))
+                            else {
+                                break;
+                            };
+                            script = at;
+                            message(b'1', b"")
+                        }
                         Some(Answer::Error(sqlstate)) => {
                             skipping = true;
                             error(sqlstate)
@@ -225,6 +291,8 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                     reply.extend(message(b'T', &body));
                     reply
                 }
+                (b'D', Some(Answer::Scripted(scripts))) => scripts[script].described(),
+                (b'E', Some(Answer::Scripted(scripts))) => scripts[script].executed(),
                 (b'B', Some(_)) => message(b'2', b""),
                 (b'E', Some(Answer::Rows(_, rows))) => {
                     let mut reply: Vec<u8> = rows.iter().flat_map(|r| data_row(r)).collect();

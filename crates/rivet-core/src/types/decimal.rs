@@ -261,6 +261,11 @@ fn decimal_parts(s: &str) -> Option<(bool, String, i64)> {
     Some((neg, digits, point - i64::try_from(lead).ok()? - 1 + exp))
 }
 
+/// Largest integer magnitude up to which a `float8` holds every integer (2^53).
+pub const F64_EXACT_INT_MAX: i128 = 1 << 53;
+/// Largest integer magnitude up to which a `float4` holds every integer (2^24).
+pub const F32_EXACT_INT_MAX: i128 = 1 << 24;
+
 /// What a `float8` makes of decimal text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DecimalAsF64 {
@@ -304,6 +309,38 @@ pub fn exact_f64_of_text(column: &str, text: &str) -> crate::error::Result<Optio
     }
 }
 
+/// The integer as a float when `|v|` is at most `max`, the range in which the float holds every integer; `None` past it.
+fn exact_float_of_int<T>(v: i128, max: i128) -> Option<T>
+where
+    T: From<u16>
+        + std::ops::Add<Output = T>
+        + std::ops::Mul<Output = T>
+        + std::ops::Neg<Output = T>,
+{
+    let float = |bytes: [u8; 16]| {
+        bytes.into_iter().fold(T::from(0), |sum, byte| {
+            sum * T::from(256) + T::from(u16::from(byte))
+        })
+    };
+    seeded!(
+        "integer-float-override-rounded",
+        true,
+        v.unsigned_abs() <= max.unsigned_abs()
+    )
+    .then(|| float(v.unsigned_abs().to_be_bytes()))
+    .map(|f| if v.is_negative() { -f } else { f })
+}
+
+/// An integer as the `float8` that holds it exactly, `None` past 2^53.
+pub fn exact_f64_of_int(v: i128) -> Option<f64> {
+    exact_float_of_int(v, F64_EXACT_INT_MAX)
+}
+
+/// An integer as the `float4` that holds it exactly, `None` past 2^24.
+pub fn exact_f32_of_int(v: i128) -> Option<f32> {
+    exact_float_of_int(v, F32_EXACT_INT_MAX)
+}
+
 /// The refusal text for decimal `text` that a `float8` declared for `column` would round.
 pub(crate) fn rounded_f64_refusal(column: &str, text: &str) -> String {
     format!(
@@ -318,6 +355,29 @@ pub(crate) fn rounded_f64_refusal(column: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{i256, scaled_i256_to_decimal_str};
+
+    /// An integer reads as a float up to the last one every neighbour of which the float still tells apart, on both signs.
+    #[test]
+    fn an_integer_is_a_float_only_where_the_float_is_exact() {
+        for sign in [1, -1] {
+            assert_eq!(
+                exact_f64_of_int(sign * F64_EXACT_INT_MAX).map(f64::abs),
+                Some(2f64.powi(53))
+            );
+            assert_eq!(exact_f64_of_int(sign * (F64_EXACT_INT_MAX + 1)), None);
+            assert_eq!(
+                exact_f32_of_int(sign * F32_EXACT_INT_MAX).map(f32::abs),
+                Some(2f32.powi(24))
+            );
+            assert_eq!(exact_f32_of_int(sign * (F32_EXACT_INT_MAX + 1)), None);
+        }
+        assert_eq!(exact_f64_of_int(-7), Some(-7.0));
+        assert_eq!(
+            exact_f64_of_int(9_007_199_254_740_991),
+            Some(9_007_199_254_740_991.0)
+        );
+        assert_eq!(exact_f32_of_int(16_777_215), Some(16_777_215.0));
+    }
 
     /// `Decimal256` text is exact at both ends of the 76-digit range.
     #[test]

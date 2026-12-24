@@ -528,18 +528,6 @@ KNOWN_RED: tuple[KnownRed, ...] = (
              _EXPIRES, _dt.date(2026, 11, 14),
              alt=tuple(nightly_red("refusal_names_true_cause", kind, cause) for kind, cause in (
                  ("reader", "the"), ("word", "printed"), ("wording", "remedy")))),
-    _open("live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream",
-          "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
-          Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, Cause.PRODUCT, _dt.date(2026, 11, 25),
-          "2026-11-25: a PostgreSQL timestamp declared `text` is delivered by batch as the server's text (2024-02-29 13:14:15.5) while the stream writes chrono's text (2024-02-29 13:14:15.500); every CDC export (a pending baseline, a baseline already done and a stream-only export) refuses the declaration by RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH so one `__changes` never holds both spellings, while batch still delivers; closes when the stream writes the server's text; found in #1162, narrowed by the value-refusal text remedy; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-30 on the #1275 branch: the open-defects grader ran the cell on the live stand, printed this symptom, 1 as recorded; re-keyed 2026-12-18 to the side token run_cells now prints (Side::refused), derived from the cell's code, not re-run on the stand; " + RENEWED),
-    _open("live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream",
-          "assertion `left == right` failed: a zero datetime declared text reads differently on the stream and on batch",
-          Panic.ASSERT_EQ, Cause.PRODUCT, _dt.date(2026, 11, 22),
-          "2026-11-22: a MySQL `0000-00-00 00:00:00` declared `text` is `0000-00-00 00:00:00.000000` on batch and NULL on the stream; closes when the stream writes the batch text; found in #1162, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; " + RENEWED),
-    _open("live_cdc_oracledb::open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it",
-          "stream was refused: side=stream refused[RIVET_SOURCE_CDC_CELL_UNSUPPORTED exit 5]",
-          Code.RIVET_SOURCE_CDC_CELL_UNSUPPORTED, Cause.PRODUCT, _dt.date(2026, 11, 22),
-          "2026-11-22: an Oracle DATE only the Julian calendar holds (1500-02-29) declared `text` is delivered by batch and refused by the stream; closes when the stream delivers the text batch delivers; found in #1162, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-keyed 2026-12-18 to the side token run_cells now prints (Side::refused), derived from the cell's code, not re-run on the stand; " + RENEWED),
     _open("live_partition_cloud::open_defect_gcs_anonymous_partition_names",
           "rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes)",
           Leftover.SUCCESS_MARKER, Cause.PRODUCT, _dt.date(2026, 12, 5),
@@ -1084,6 +1072,11 @@ _DRIFTED = _entry(replace(_DRIFT_LINE, detail="src/a.rs", seen=_DRIFT_LINE.detai
                   "2026-12-16: an untyped line (RIVET_X is no product code) whose recorded words carry a location, timings and a temp path", _EXPIRES)
 
 
+_SIDED = _entry(held("m::open_defect_sided — batch and the stream disagree on a timestamp declared text: batch delivered, "
+                     "stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]", Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH),
+                "2026-12-24: a line that names which of two legs refused", _EXPIRES)
+
+
 def _drift_in_numbers_and_paths_stays_known() -> None:
     """A red line that differs from its recorded line only by a gate class's count and digest, a perf reading, a live frame, or a token of the kind and at the place the recorded line has one, is KNOWN; a token where the recorded line has none is FAIL."""
     from . import known_red as kr
@@ -1093,7 +1086,7 @@ def _drift_in_numbers_and_paths_stays_known() -> None:
     known = (
         "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 41 source->override pairs #0badf00d",
         "perf[mssql/incremental]: mssql_logical_reads 90 < 1359/4: either the counter lost the run's cursors or the run improved more than 4x; run again, and when the reading holds raise RIVET_LOSS_RATIO above 4",
-        "live FAILED · live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] (see /tmp/gate-77/live.log)",
+        "live FAILED · m::open_defect_sided — batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] (see /tmp/gate-77/live.log)",
         "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:812:9 after 600s reading /private/var/folders/xy/T/rivet-9/rivet.yaml (0.3s)",
         "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 41ms reading /home/u/rivet/.claude/worktrees/agent-1/rivet.yaml (7ms)",
     )
@@ -1105,7 +1098,7 @@ def _drift_in_numbers_and_paths_stays_known() -> None:
         "m::open_defect_drift — refused[RIVET_Y exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
         "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml",
     )
-    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED)):
+    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)):
         for line in known + blocked:
             led = Ledger(colour=False)
             led._buf = []
@@ -1165,11 +1158,10 @@ PROBE = (
     "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — ended with [RIVET_SOURCE_CONNECT_FAILED] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING]",
     "live_partition_cloud::open_defect_gcs_anonymous_partition_names — success-marker: missing; 0 of 12 partitions written",
     "no_silent_null_cdc[mssql]: SILENT_NULL over 2 pairs #ab (was CHECK_RUN_SPLIT)",
-    "live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream — panicked: batch export crashed before the zero datetime declared text was read",
 )
 
 
-_PG_TS = "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — "
+_SIDED_CELL = "m::open_defect_sided — "
 _CHECK = "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with "
 
 
@@ -1180,14 +1172,13 @@ REJECTED = (
     "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT",
     " no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3",
     "m::open_defect_drift — refused[RIVET_X exit 1] at src/b.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
-    "live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream — called `Result::unwrap()` on an `Err` value: a zero datetime declared text",
     "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: orphan-part: created_at=2023-01-01/{export}/part-0.parquet added (22 bytes)",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace('prev exit 1', 'this exit 1')}",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace('cycle1/', 'cycle2/')}",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} [RIVET_SOURCE_CONNECT_FAILED]",
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in rows, files — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-    "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — BATCH refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH] (batch regressed)",
-    *(f"{_PG_TS}{d}" for d in (
+    "m::open_defect_sided — BATCH refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH] (batch regressed)",
+    *(f"{_SIDED_CELL}{d}" for d in (
         "batch and the stream both refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch regressed too; stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "BATCH at /tmp/stream/x refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] (batch regressed)",
@@ -1224,9 +1215,8 @@ REJECTED = (
 
 
 REWORDED = (
-    ("live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and stream give two verdicts for a timestamp declared text: "
+    ("m::open_defect_sided — batch and stream give two verdicts for a timestamp declared text: "
      "the stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], batch delivered"),
-    "live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream — assertion `left == right` failed: the stream and batch read a zero datetime declared text apart",
 )
 
 
@@ -1238,7 +1228,7 @@ BENIGN = (
     "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
     "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes) /permission-denied",
     f"{_CHECK}success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1] at src/check.rs:1",
-    "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: "
+    "m::open_defect_sided — batch and the stream disagree on a timestamp declared text: "
     "batch delivered, stream /refused/elsewhere side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
 )
 
@@ -1248,7 +1238,7 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
     from dev.seeded.recall import PLATFORMS
 
     day = _dt.date(2026, 12, 16)
-    entries = (*KNOWN_RED, _DRIFTED)
+    entries = (*KNOWN_RED, _DRIFTED, _SIDED)
     keys = [key for k in entries for key in (k.key, *k.alt)]
     recorded = {key.recorded.text for key in keys}
     lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE) | set(REJECTED)
@@ -1266,13 +1256,14 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
 def _the_side_is_part_of_the_key() -> None:
     """A batch-side regression is refused by the stream-side entry, the stream-side red and its benign rewordings stay held, and the side and each refusal's code and exit are read only from the harness's own token, whose forms the view `Side::refused` and `refusal` print."""
     day = _dt.date(2026, 12, 16)
-    entry = next(k for k in KNOWN_RED if k.key.cell == _PG_TS.partition(" — ")[0])
+    entry = _SIDED
     wire = Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH.value
-    stream, batch = (RedKey.parse(f"{_PG_TS}{d}") for d in (entry.key.recorded.detail, f"BATCH refused[{wire}] (batch regressed)"))
+    stream, batch = (RedKey.parse(f"{_SIDED_CELL}{d}") for d in (entry.key.recorded.detail, f"BATCH refused[{wire}] (batch regressed)"))
     assert (code_of(stream).side, code_of(batch).side) == (Side.STREAM, Side.NONE), (code_of(stream), code_of(batch))
     assert not holds(batch, entry.key) and holds(stream, entry.key), "the batch regression is refused by the stream entry, the stream red is held"
-    assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
-    assert all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)):
+        assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
+        assert all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
     for slug, form in SIDE_FORMS.items():
         assert refusal_of(f"x: {form}, y") == (Side(slug), (("RIVET_CODE", 1),)), f"the form Side::refused prints is read back: {form}"
     for code, exit_, form in REFUSAL_FORMS:
@@ -1282,7 +1273,7 @@ def _the_side_is_part_of_the_key() -> None:
     for detail in ("side=batch refused[X exit 1], side=stream refused[X exit 1]", "side=stream refused[X exit 1] side=stream refused[X exit 1]",
                    "/tmp/side=stream refused[X exit 1]", "side=STREAM refused[X exit 1]", "side=stream refused[X]", "side=stream ok, refused[X exit 1]"):
         assert refusal_of(detail)[0] is Side.AMBIGUOUS, f"several or a malformed side token is ambiguous: {detail}"
-    for bad in (f"{_PG_TS}side=batch refused[{wire} exit 1], side=stream refused[{wire} exit 1]", f"{_PG_TS}/tmp/side=stream refused[{wire} exit 1]"):
+    for bad in (f"{_SIDED_CELL}side=batch refused[{wire} exit 1], side=stream refused[{wire} exit 1]", f"{_SIDED_CELL}/tmp/side=stream refused[{wire} exit 1]"):
         try:
             held(bad, Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH)
         except ValueError:
@@ -1324,7 +1315,7 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
     for this in PLATFORMS:
         known = []
-        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
+        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
             for line in PROBE + REJECTED:
                 led = Ledger(colour=False)
                 led._buf = []

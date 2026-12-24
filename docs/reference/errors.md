@@ -102,7 +102,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_RELATIVE_PATH_MOVED` | refusal | 5 | move the export's files from the directory under the working directory to the one beside the config, or make `destination.path` absolute |
 | `RIVET_DEST_ALREADY_COMPLETE` | refusal | 5 | pass `--force` with `--resume` to continue an interrupted run or, with none, run as a plain run does (new parts beside the complete export); or use another destination prefix |
 | `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` | refusal | 5 | the warehouse type cannot hold this value; declare a wider type (e.g. String) for the column, or fix the source value |
-| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the warehouse table with the run's manifest before re-running; the source is kept |
+| `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |
 | `RIVET_LOAD_LEASE_LOST_DURING_WRITE` | integrity | 3 | compare the warehouse table with the source before relying on it: another load or compact may have written it at the same time; the next `rivet load` loads the same runs again |
 | `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside |
 | `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load: drop or rename it, or load into another table |
@@ -120,7 +120,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED` | usage | 1 | CAST or drop the column in the export's `query:`, or add a `columns:` override to a type the target takes |
 | `RIVET_LOAD_TLS_CA_INVALID` | usage | 1 | point `load.ca_file` at a PEM bundle holding the server's CA certificate |
 | `RIVET_LOAD_EMPTY_RUN_UNSUPPORTED` | refusal | 5 | TRUNCATE the warehouse table by hand, or keep its previous rows knowingly; nothing was written |
-| `RIVET_LOAD_RUN_NOT_LOADABLE` | refusal | 5 | re-run the export so a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load |
+| `RIVET_LOAD_RUN_NOT_LOADABLE` | refusal | 5 | follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load |
 | `RIVET_LOAD_STAGING_OBJECT_UNSAFE` | refusal | 5 | investigate the staging bucket: remove the object the message names, then re-run the export and the load |
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
@@ -189,7 +189,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_DEST_CONTROL_ARTIFACT_INVALID` | refusal | 5 | inspect the manifest at the prefix: one rivet wrote parses and is small; restore or remove it, then run again |
 | `RIVET_DEST_PART_ROWS_MISMATCH` | integrity | 3 | stop and report it: a writer bug or a damaged disk; the part was not committed |
 | `RIVET_RUN_UNITS_FAILED` | environment | 2 if its cause is transient, else 1 | fix the first cause the message names and run again; a checkpointed run resumes from where it stopped |
-| `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run again to obtain the reconcile assurance, or drop `--reconcile`; the export completed |
+| `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |
 | `RIVET_CONFIG_SOURCE_URL_INVALID` | usage | 1 | write the source URL in the form the message shows (`<scheme>://user:password@host:port/<database or service>`) |
 | `RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED` | usage | 1 | remove the setting the message names: this source type does not support it |
