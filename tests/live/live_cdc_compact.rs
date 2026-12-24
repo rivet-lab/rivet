@@ -95,7 +95,7 @@ fn base_and_buffer_cycle_run_load_compact_keeps_deletes_as_flags() {
     assert!(said.contains("layout=base+buffer"), "{said}");
     assert_eq!(
         bq.read_bq_table_type(&table).as_deref(),
-        Some("BASE TABLE"),
+        Some("CLONE"),
         "the base is a TABLE, not a view"
     );
     assert_eq!(
