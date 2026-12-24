@@ -1827,7 +1827,16 @@ mod tests {
             "ranges on another key do not make a parallel anchor on this one"
         );
         assert_eq!(
-            resume_anchor(None, "e", "p", Some("x".into()), true, "id", false).unwrap(),
+            resume_anchor(
+                None,
+                ("e", "p"),
+                Some("x".into()),
+                true,
+                "id",
+                false,
+                &|_, _| Ok(())
+            )
+            .unwrap(),
             Some("x".into())
         );
     }
