@@ -2901,6 +2901,16 @@ impl ChangeStream for MysqlChangeStream {
 
 #[cfg(test)]
 mod tests {
+    /// An image with fewer values than its table has columns is refused, whichever of the two it is.
+    #[test]
+    fn a_row_image_that_lacks_a_column_is_refused() {
+        let image = |n: usize| Some((vec![RivetValue::Null; n], Vec::new()));
+        let refused = |images| refuse_partial_images(&images, 2, ("s", "t")).is_err();
+        assert!(!refused([None, image(2)]));
+        assert!(refused([image(1), image(2)]));
+        assert!(refused([None, image(1)]));
+    }
+
     /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.
     #[test]
     fn only_a_whole_image_is_turned_into_utf8() {

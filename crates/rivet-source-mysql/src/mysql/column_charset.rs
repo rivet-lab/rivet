@@ -256,6 +256,27 @@ mod tests {
         assert!(Charset::of_units("latin1").is_none());
     }
 
+    /// Each character set is asked for the lengths of code it has, and every half byte of a code joins the query.
+    #[test]
+    fn a_charset_is_asked_for_the_code_lengths_it_has() {
+        for (charset, longest, digits) in [
+            ("latin1", 1, &[2][..]),
+            ("gbk", 2, &[2, 4]),
+            ("ujis", 3, &[2, 4, 6]),
+            ("gb18030", 4, &[2, 4, 8]),
+        ] {
+            let patterns = code_patterns(charset, longest);
+            assert!(patterns.iter().map(|p| p.len()).eq(digits.iter().copied()));
+        }
+        let query = characters_query("gbk", &["8", "AB"]);
+        for part in [
+            "UNHEX(CONCAT(d0.h, d1.h)) USING gbk)",
+            "LOCATE(d0.h, '8') > 0 AND LOCATE(d1.h, 'AB') > 0",
+        ] {
+            assert!(query.contains(part), "{query}");
+        }
+    }
+
     /// Only the text cells of a named column change; a cell that is no text of its set is named by its position.
     #[test]
     fn a_row_takes_utf8_in_the_named_columns_only() {
