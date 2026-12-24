@@ -162,7 +162,7 @@ fn lost_part_remedy(mode: LoadMode) -> &'static str {
              set a new `destination.prefix` for this export, not one inside the old prefix, and \
              keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
              `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
-             source, TRUNCATE `<table>__changes` before that load"
+             source, TRUNCATE `<table>__changes`, if it exists, before that load"
         }
     }
 }
