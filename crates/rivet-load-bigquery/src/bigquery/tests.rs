@@ -1629,7 +1629,11 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
         loader.changes_has_prior_changes("denied").unwrap_err()
     );
     assert!(denied.contains("Access Denied"), "{denied}");
-    assert!(statements(&stand)[0].contains("WHERE __op IS NOT NULL LIMIT 1"));
+    assert!(
+        statements(&stand)[0].contains("FROM `p.d.some__changes` LIMIT 1"),
+        "a row of a baseline counts too: {:?}",
+        statements(&stand)
+    );
 }
 
 /// A table's rows are its metadata count, with no job; a view's are counted by a query.

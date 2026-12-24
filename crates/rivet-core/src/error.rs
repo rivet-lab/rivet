@@ -1439,7 +1439,7 @@ pub(crate) mod codes {
             "RIVET_LOAD_BUFFER_NOT_COMPACTED",
             "run `rivet compact` first if the buffer belongs to the current base, or drop the buffer, then re-run the load",
         );
-        /// A CDC re-baseline snapshot over a change log that already holds changes.
+        /// A CDC re-baseline snapshot over a change log that already holds rows of earlier loads.
         pub const LOAD_REBASELINE_OVER_CHANGES: Code = refusal(
             "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             "TRUNCATE the change log the message names, then re-run the same `rivet load`",

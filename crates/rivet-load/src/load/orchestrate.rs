@@ -1613,12 +1613,11 @@ pub fn snapshot_over_full_table_stop(
 fn rebaseline_refusal_text(quoted_changes: &str) -> String {
     format!(
         "refusing to append a RE-baseline: this load carries snapshot parquet, but \
-         {quoted_changes} already holds real change rows — a re-baseline row \
-         carries NULL `__pos` and LOSES the dedup to every prior change, so the \
-         current-state view would keep serving PRE-GAP values for exactly the rows \
-         this re-baseline fixed — and even an anchor-stamped baseline cannot \
-         express a PK DELETED during the gap (no row, no tombstone: its stale \
-         pre-gap rows would win). Nothing was consumed by this refusal. Recovery: \
+         {quoted_changes} already holds rows of earlier loads. A key the source \
+         DELETED since then has no row in the new baseline, so its old row would stay \
+         live in the current-state view; and a baseline row without `__pos` loses the \
+         dedup to every older change of its key, so the view would keep serving the \
+         older value. Nothing was consumed by this refusal. Recovery: \
          1) TRUNCATE TABLE {quoted_changes}; 2) re-run this same `rivet load` \
          — it will then append the baseline into the empty log and proceed \
          (cdc-failure-modes.md)."
