@@ -142,6 +142,19 @@ mod tests {
         grants: false,
     };
 
+    const READS_NOTHING: Engines = Engines {
+        of: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres)),
+        all: || &[],
+    };
+
+    /// A config of one batch export from PostgreSQL.
+    fn config_over_postgres() -> Config {
+        Config::from_yaml(
+            "source: {type: postgres, url: \"postgresql://u@127.0.0.1:1/db\"}\nexports:\n  - {name: orders, table: orders, format: parquet, destination: {type: local, path: ./out}}\n",
+        )
+        .unwrap()
+    }
+
     fn batch() -> ExportConfig {
         ExportConfig {
             table: Some("orders".to_string()),
@@ -154,6 +167,20 @@ mod tests {
             mode: ExportMode::Cdc,
             ..batch()
         }
+    }
+
+    /// The check for hidden columns opens the source for a batch export under `columns_from: grants`, and for nothing else.
+    #[test]
+    fn the_hidden_column_check_reads_only_for_a_batch_export_under_grants() {
+        let mut config = config_over_postgres();
+        let mut reads = |columns_from, export: &ExportConfig| {
+            config.source.columns_from = columns_from;
+            refuse_hidden_columns(READS_NOTHING, &config, &[export]).is_err()
+        };
+        let grants = Some(crate::config::ColumnsFrom::Grants);
+        assert!(reads(grants, &batch()));
+        assert!(!reads(grants, &stream()));
+        assert!(!reads(None, &batch()));
     }
 
     /// The tables the CDC vetting reads are those of the `mode: cdc` exports only, and a batch export names none.
@@ -187,14 +214,7 @@ mod tests {
     /// Both entry points open the probe of the engine the config names, so its refusal reaches the caller.
     #[test]
     fn a_probe_that_does_not_open_refuses_the_diagnosis() {
-        let engines = Engines {
-            of: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres)),
-            all: || &[],
-        };
-        let config = Config::from_yaml(
-            "source: {type: postgres, url: \"postgresql://u@127.0.0.1:1/db\"}\nexports:\n  - {name: orders, table: orders, format: parquet, destination: {type: local, path: ./out}}\n",
-        )
-        .unwrap();
+        let (engines, config) = (READS_NOTHING, config_over_postgres());
         let export = &config.exports[0];
         let refusals = [
             diagnose_exports(engines, &config, &[export]).err(),

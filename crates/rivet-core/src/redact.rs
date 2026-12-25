@@ -774,6 +774,19 @@ mod logger_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The line the run history keeps begins with the code and hides a password; an error without a code is its text alone.
+    #[test]
+    fn a_coded_line_begins_with_the_code_and_keeps_no_secret() {
+        let text = "cannot reach postgresql://u:hunter2@db/x";
+        let coded = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, text);
+        let line = coded_line(&coded);
+        assert!(
+            line.starts_with("[RIVET_SOURCE_CONNECT_FAILED] cannot reach"),
+            "{line}"
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+        assert_eq!(coded_line(&test_anyhow!("plain")), "plain");
+    }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {

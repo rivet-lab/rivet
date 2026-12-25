@@ -2385,6 +2385,17 @@ mod tests {
         assert_eq!(super::PreclassifiedExit(5).to_string(), "exit class 5");
     }
 
+    /// A library error met at a surface exits by the surface's code, and a stop is a refused value only when its site said so.
+    #[test]
+    fn a_surface_code_fixes_the_exit_and_a_stop_refuses_a_value_only_when_told() {
+        use super::{classify_exit, coded, codes};
+        let library = std::io::Error::other("cut short");
+        let met = anyhow::Error::surfaced(&codes::SOURCE_CDC_CHECKPOINT_INVALID, library);
+        assert_eq!(classify_exit(&met), 5);
+        let stop = coded(codes::SOURCE_QUERY_FAILED, "the server refused the read");
+        assert!(!super::retry::is_value_conversion(&stop));
+    }
+
     /// The cli.md exit-code table lists exactly 0 plus every code an [`ExitClass`] maps to.
     #[test]
     fn the_cli_exit_code_table_lists_every_exit_class() {

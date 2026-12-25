@@ -333,6 +333,12 @@ mod tests {
         let err = raised().with_context(|| "export").expect_err("stopped");
         assert_eq!((err.surface(), err.named()), (None, Some(NAMED)));
         assert!(err.is::<Stop>());
+        assert!(!err.is::<std::io::Error>());
+        let debug = format!("{err:?}");
+        assert!(
+            debug.contains("export") && debug.contains("stopped"),
+            "{debug}"
+        );
     }
 
     #[test]

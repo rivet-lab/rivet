@@ -762,6 +762,38 @@ mod tests {
         }
     }
 
+    /// A PostgreSQL driver error is told by the server's SQLSTATE, and one without it by its closed connection.
+    #[test]
+    fn a_pg_driver_error_is_told_by_its_sqlstate_or_its_closed_connection() {
+        use crate::test_stub::pg_wire::{Answer, answering_server, recording_server};
+        let met = |url: String, reads: usize| {
+            let mut client = postgres::Client::connect(&url, postgres::NoTls).expect("connected");
+            let mut last = None;
+            for _ in 0..reads {
+                last = client.query("SELECT 1", &[]).err();
+            }
+            classify_error(&anyhow::Error::uncoded(last.expect("the read fails")))
+        };
+        let (deadlock, _queries) = answering_server(Answer::Error("40P01"));
+        assert_eq!(met(deadlock, 1), transient(false, 1_000));
+        let (gone, _queries) = recording_server();
+        assert_eq!(met(gone, 2), TRANSIENT_RECONNECT);
+    }
+
+    /// A MongoDB lock wait that timed out keeps the connection; another command number is final.
+    #[test]
+    fn a_mongo_lock_timeout_waits_on_the_same_connection() {
+        let met = |code: i32| {
+            let refused = serde_json::from_value(serde_json::json!({ "code": code }));
+            let refused = mongodb::error::ErrorKind::Command(refused.expect("a command error"));
+            classify_error(&anyhow::Error::uncoded(mongodb::error::Error::from(
+                refused,
+            )))
+        };
+        assert_eq!(met(24), TRANSIENT_SAME_CONN);
+        assert_eq!(met(26), PERMANENT);
+    }
+
     /// Each Oracle number maps to its class by number, and one the table does not list is final.
     #[cfg(feature = "oracle")]
     #[test]
