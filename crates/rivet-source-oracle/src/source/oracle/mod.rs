@@ -1064,6 +1064,11 @@ impl OracleSource {
 }
 
 impl Source for OracleSource {
+    /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
+    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+        Ok(())
+    }
+
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
     fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {

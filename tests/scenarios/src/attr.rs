@@ -6863,6 +6863,18 @@ define_scenarios! {
             test: "an_mssql_read_blocked_past_its_lock_timeout_exits_retryable",
         }),
     };
+    ContractTimeLimitsHoldForEveryStatement => {
+        matrix: OperatorContract,
+        id: "time_limits_hold_for_every_statement",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "every_statement_of_a_run_keeps_the_time_limits",
+            stem: "time_limits_hold_for_every_statement",
+        }),
+    };
     TransitionFullThenIncremental => {
         matrix: ModeTransition,
         id: "full_then_incremental",
