@@ -375,6 +375,7 @@ mod tests {
             exact_f64_of_int(9_007_199_254_740_991),
             Some(9_007_199_254_740_991.0)
         );
+        assert_eq!(exact_f32_of_int(-7), Some(-7.0));
         assert_eq!(exact_f32_of_int(16_777_215), Some(16_777_215.0));
     }
 

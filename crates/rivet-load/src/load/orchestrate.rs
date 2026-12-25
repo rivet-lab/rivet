@@ -2426,6 +2426,20 @@ mod load_message_tests {
         assert!(holds(&take_table_lease(Some(&state), &key).unwrap()));
     }
 
+    /// A plan gets the journal made for it, and a plan without one is a coded error, not another plan's journal.
+    #[test]
+    fn a_plan_gets_its_own_journal_or_a_coded_error() {
+        let journals = [false, true].map(load::result::JobJournal::new);
+        assert!(std::ptr::eq(
+            journal_at(&journals, 1).unwrap(),
+            &journals[1]
+        ));
+        assert_eq!(
+            crate::error::error_code(&journal_at(&journals, 2).unwrap_err()),
+            Some(crate::error::codes::INTERNAL_LOAD_INVARIANT)
+        );
+    }
+
     /// A lease its keeper lost is not held, and the load stops on it by code on either side of the write.
     #[test]
     fn a_lease_its_keeper_lost_stops_the_load() {

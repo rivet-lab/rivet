@@ -1473,6 +1473,16 @@ mod type_map_tests {
 mod tests {
     use super::*;
 
+    /// A date is its count of days from 1970-01-01, negative before it.
+    #[test]
+    fn a_date_is_its_days_from_the_unix_epoch() {
+        let day = |y, m, d| epoch_day(NaiveDate::from_ymd_opt(y, m, d).unwrap());
+        assert_eq!(day(1970, 1, 1), 0);
+        assert_eq!(day(1969, 12, 31), -1);
+        assert_eq!(day(1, 1, 1), -719_162);
+        assert_eq!(day(9999, 12, 31), 2_932_896);
+    }
+
     /// Two text columns: an nvarchar, and a sql_variant holding an int then NULL.
     fn text_rows() -> Vec<Row> {
         let row = |s: &str, v: ColumnData<'static>| {

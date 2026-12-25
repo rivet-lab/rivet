@@ -256,6 +256,17 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 mod tests {
     use super::*;
 
+    /// A day count is its date, and one past the calendar is the calendar's end on that side.
+    #[test]
+    fn a_day_count_past_the_calendar_is_its_nearest_date() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(date_of_day(0), day(1970, 1, 1));
+        assert_eq!(date_of_day(-1), day(1969, 12, 31));
+        assert_eq!(date_of_day(i64::from(i32::MIN)), NaiveDate::MIN);
+        assert_eq!(date_of_day(i64::MIN), NaiveDate::MIN);
+        assert_eq!(date_of_day(i64::MAX), NaiveDate::MAX);
+    }
+
     #[test]
     fn chunk_by_days_windows_use_exclusive_upper_bound() {
         use crate::sql::dialect::SqlEngine;
