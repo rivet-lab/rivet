@@ -4326,20 +4326,17 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("INSERT INTO {tbl} VALUES (77,770)"), &[])
         .unwrap();
     let _still_wedged = rig.run_expect_fail();
-    assert!(
-        said.contains("pg_replication_slot_advance"),
-        "the refusal must name the way OUT of the wedge, not only the re-snapshot: \
-         re-snapshotting alone leaves the slot where it is. Got:\n{said}"
-    );
     let past: String = c
         .query_one(&past_the_truncate_sql(&slot, &tbl), &[])
         .unwrap()
         .get(0);
-    c.execute(
-        &format!("SELECT pg_replication_slot_advance('{slot}', '{past}')"),
-        &[],
-    )
-    .unwrap();
+    let advance = format!("SELECT pg_replication_slot_advance('{slot}', '{past}')");
+    assert!(
+        said.contains(&format!("`{advance}`")),
+        "the refusal must print the way OUT of the wedge, not only the re-snapshot: \
+         re-snapshotting alone leaves the slot where it is. Want {advance}, got:\n{said}"
+    );
+    c.execute(&advance, &[]).unwrap();
     c.execute(&format!("INSERT INTO {tbl} VALUES (88,880)"), &[])
         .unwrap();
     let resumed = Rig::pg_cdc(&format!("public.{tbl}"), &slot)

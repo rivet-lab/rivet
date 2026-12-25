@@ -922,7 +922,8 @@ impl PgChangeStream {
         let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
         let mut stopped_to_spool = false;
         let mut yielded_any = false;
-        for r in rows {
+        let mut rows = rows.into_iter();
+        while let Some(r) = rows.next() {
             let lsn: String = r.get(0);
             let data: String = r.get(1);
             if data.starts_with("COMMIT") {
@@ -988,7 +989,10 @@ impl PgChangeStream {
                 .into_iter()
                 .find(|(sc, tb)| routes(&self.configured_tables, &self.bare_schema, sc, tb))
             {
-                let why = truncate_refusal_message(&self.slot, &schema, &table);
+                let past = rows
+                    .find(|r| r.get::<_, &str>(1).starts_with("COMMIT"))
+                    .map_or(lsn, |r| r.get(0));
+                let why = truncate_refusal_message(&self.slot, &past, &schema, &table);
                 if !yielded_any {
                     return Err(crate::source::cdc::checkpoint_identity::truncated(why));
                 }
@@ -1630,8 +1634,13 @@ pub(crate) fn truncate_targets(data: &str) -> Vec<(String, String)> {
     })
 }
 
-/// Refuse a TRUNCATE on a captured table, naming why re-running cannot fix it.
-pub(crate) fn truncate_refusal_message(slot: &str, schema: &str, table: &str) -> String {
+/// Refuse a TRUNCATE on a captured table, naming why re-running cannot fix it; `past` is the end of the transaction that truncated.
+pub(crate) fn truncate_refusal_message(
+    slot: &str,
+    past: &str,
+    schema: &str,
+    table: &str,
+) -> String {
     let qualified = if schema.is_empty() {
         table.to_string()
     } else {
@@ -1651,9 +1660,8 @@ pub(crate) fn truncate_refusal_message(slot: &str, schema: &str, table: &str) ->
          failing identically. \
          \
          First get the slot past this commit: \
-         `SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())` \
-         (on a standby `pg_last_wal_replay_lsn()` in place of `pg_current_wal_lsn()`); the changes \
-         it passes are in the table the new baseline reads. \
+         `SELECT pg_replication_slot_advance('{slot}', '{past}')`. That passes the whole \
+         transaction, with its changes to other tables of this stream, so re-baseline every table. \
          Re-baselining ALONE leaves the capture wedged, because the slot has not moved. \
          Then: {}",
         crate::source::cdc::checkpoint_identity::RECOVER
@@ -3892,16 +3900,16 @@ mod tests {
             "a list naming only OTHER tables must not fail this run"
         );
 
-        let msg = truncate_refusal_message("s1", "public", "orders");
+        let msg = truncate_refusal_message("s1", "0/2A", "public", "orders");
         assert!(
             msg.contains("public.orders")
-                && msg.contains("`SELECT pg_replication_slot_advance('s1', pg_current_wal_lsn())`")
+                && msg.contains("`SELECT pg_replication_slot_advance('s1', '0/2A')`")
                 && msg.ends_with(crate::source::cdc::checkpoint_identity::RECOVER),
             "the refusal must name the table AND the re-snapshot that recovers from \
              it; a bail with no way forward just moves the operator's problem: {msg}"
         );
         assert!(
-            truncate_refusal_message("s1", "", "orders").contains("`orders`"),
+            truncate_refusal_message("s1", "0/2A", "", "orders").contains("`orders`"),
             "a schema-less identity must not render a leading dot"
         );
     }

@@ -280,8 +280,9 @@ impl PgChangeStream {
         types.render(&mut self.client, cells)?;
         reader.assembler.reopen();
         let before = self.frontier;
-        for (lsn, msg) in batch {
-            if let Step::Stop = self.take_message(&mut reader.assembler, lsn, msg, before)? {
+        let mut rest = batch.into_iter();
+        while let Some(next) = rest.next() {
+            if let Step::Stop = self.take_message(&mut reader.assembler, next, &mut rest, before)? {
                 return Ok(());
             }
         }
@@ -317,12 +318,12 @@ impl PgChangeStream {
             .collect()
     }
 
-    /// Feed one message: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
+    /// Feed one message, `rest` being what follows it: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
     fn take_message(
         &mut self,
         assembler: &mut Assembler,
-        lsn: String,
-        msg: Message,
+        (lsn, msg): (String, Message),
+        rest: &mut impl Iterator<Item = (String, Message)>,
         before: u64,
     ) -> Result<Step> {
         if self
@@ -354,7 +355,10 @@ impl PgChangeStream {
             let Some((schema, table)) = ours else {
                 return Ok(Step::Next);
             };
-            let why = truncate_refusal_message(&self.slot, schema, table);
+            let past = rest
+                .find(|(_, m)| matches!(m, Message::Commit { .. }))
+                .map_or(lsn, |(end, _)| end);
+            let why = truncate_refusal_message(&self.slot, &past, schema, table);
             if self.frontier == before {
                 return Err(crate::source::cdc::checkpoint_identity::truncated(why));
             }
@@ -1267,7 +1271,11 @@ mod tests {
                 "DROP PUBLICATION @; INSERT INTO k VALUES (1); CREATE PUBLICATION @ FOR TABLE k",
                 dropped,
             ),
-            ("truncate", "TRUNCATE k", "SELECT true"),
+            (
+                "truncate",
+                "BEGIN; TRUNCATE k; INSERT INTO k VALUES (6); COMMIT; INSERT INTO k VALUES (7)",
+                "SELECT true",
+            ),
         ] {
             let mut p = Pair::new(&format!("runs_{tag}"), ddl, "public.k");
             let slot = format!("{}_new", p.db);
@@ -1285,8 +1293,13 @@ mod tests {
             let did = p.client.query_one(&done.replace('@', &slot), &[]);
             assert!(did.unwrap().get::<_, bool>(0), "{tag}: {}", ran[0]);
             if tag == "truncate" {
-                p.client.batch_execute("INSERT INTO k VALUES (7)").unwrap();
-                assert_eq!(left(&mut p.open("new", &["public.k"], 100)).len(), 1);
+                let got = p.drain("new", &["public.k"], 100);
+                let ids: Vec<_> = got.iter().map(|e| &e.after.as_ref().unwrap()[0]).collect();
+                assert_eq!(
+                    ids,
+                    [&RivetValue::Int(7)],
+                    "only the truncating transaction is passed"
+                );
             }
         }
     }
