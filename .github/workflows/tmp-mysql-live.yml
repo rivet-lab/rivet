@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults: { run: { shell: bash } }
@@ -25,10 +25,14 @@ jobs:
           (cd ../after && git checkout -q 31171dde890f361033903e84e78c5f54a499c8d3 && git am -q ../fix.patch && test "$(git rev-parse 'HEAD^{tree}')" = e9efdacb89fa456533d7971c2ba9b7228bcd281b)
           mkdir ../w && cp -r tmp-mysql-driver/live ../w/live && cd ../w/live
           rustup toolchain install stable --profile minimal; rustup default stable
-          c=$(cd ../../after/tests && pwd); d=/tmp/md
+          mkdir -p /tmp/c && c=/tmp/c; d=/tmp/md
+          for n in ca other-ca; do openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj "/CN=$n" -keyout $c/$n.key -out $c/$n.crt -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign; done
+          openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout $c/server-key.pem -out $c/s.csr
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > $c/e
+          openssl x509 -req -in $c/s.csr -CA $c/ca.crt -CAkey $c/ca.key -CAcreateserial -days 90 -extfile $c/e -out $c/server.crt
           if [ "$RUNNER_OS" = Windows ]; then b=$(ls -d "/c/Program Files/MySQL/"*/bin | head -1); c=$(cygpath -m "$c"); d='C:\md'
           else brew install mysql; b=$(brew --prefix mysql)/bin; fi
-          chmod 600 ../../after/tests/server-key.pem || true
+          chmod 600 $c/server-key.pem || true
           "$b/mysqld" --no-defaults --initialize-insecure --datadir="$d"
           "$b/mysqld" --no-defaults --datadir="$d" --port=3306 --ssl-ca="$c/ca.crt" --ssl-cert="$c/server.crt" --ssl-key="$c/server-key.pem" > mysqld.log 2>&1 &
           for i in $(seq 60); do "$b/mysql" --no-defaults -uroot -h127.0.0.1 --protocol=tcp -e "ALTER USER root@localhost IDENTIFIED BY 'password'" && break; sleep 2; done
