@@ -844,6 +844,26 @@ fn partition_ranges(
     ranges
 }
 
+/// A connection to read a range on: an idle one that still answers over the export's query, or a fresh one.
+fn range_source(
+    idle: &super::chunked::IdleSources,
+    plan: &ResolvedRunPlan,
+) -> Result<Box<dyn Source>> {
+    if let Some(mut open) = idle.idle() {
+        let no_rows = format!(
+            "SELECT COUNT(*) FROM ({}) {} WHERE 1 = 0",
+            plan.base_query,
+            crate::sql::derived(plan.sql_engine()?, "_rivet_live")
+        );
+        if open.query_scalar(&no_rows).is_ok() {
+            return Ok(open);
+        }
+    }
+    idle.engines
+        .create_source(&plan.source)
+        .map_err(|e| super::single::attach_connect_hint(e, &plan.source))
+}
+
 /// Sampled ranges as the worker seeks them: a composite key's lead-column bounds become one-value key tuples.
 #[allow(clippy::type_complexity)]
 fn lead_bounds(
@@ -1161,6 +1181,7 @@ pub(crate) fn run_keyset_parallel(
     let slots = crate::resource::Semaphore::new(parallel.max(1));
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
+    let idle = super::chunked::IdleSources::new(engines);
     std::thread::scope(|scope| {
         governor.spawn_into(
             scope,
@@ -1174,15 +1195,14 @@ pub(crate) fn run_keyset_parallel(
             let dest = std::sync::Arc::clone(&dest);
             let (plan_r, key_plan_r, ext_r, tag_r, key_r) =
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
-            let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
+            let (fan_r, rfirst_r, rmax_r, idle_r) = (&fan, &range_first, &range_max, &idle);
             let (sref_r, rid_r, sem_r, slots_r) = (&state_ref, run_id.as_str(), &semaphore, &slots);
             #[expect(clippy::as_conversions)]
-            let unit = super::commit::UnitId::Range(ridx as i64);
+            let nth = ridx as i64;
+            let unit = super::commit::UnitId::Range(nth);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = engines
-                    .create_source(&plan_r.source)
-                    .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
+                let mut wsrc = range_source(idle_r, plan_r)?;
                 let mut cursor = lo;
                 let mut pages = 0usize;
                 let mut rmax: Option<String> = None;
@@ -1256,6 +1276,9 @@ pub(crate) fn run_keyset_parallel(
                         None => break,
                     }
                 }
+                if seeded!("keyset-connection-per-range", false, true) {
+                    idle_r.give(wsrc);
+                }
                 if let Some(sref) = sref_r {
                     commit_range_checkpoint(
                         sref,
@@ -1266,11 +1289,7 @@ pub(crate) fn run_keyset_parallel(
                         &range_parts,
                     )?;
                 }
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_exit_at_index(
-                    "keyset_parallel_range_committed",
-                    ridx as i64,
-                );
+                crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
                 rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
                 for c in local_checks {
                     fan_r.contribute(unit, c);
@@ -1638,6 +1657,28 @@ pub(crate) fn run_keyset(
 
 #[cfg(test)]
 mod tests {
+    /// A range reads on an idle connection that still answers; one the server closed meanwhile is dropped and a new one is dialled.
+    #[test]
+    fn a_range_takes_an_idle_connection_only_while_it_answers() {
+        use crate::source::catalog::scripted::ScriptedSource;
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
+        plan.source.url = Some("postgresql://nobody@/x?host=/nowhere".into());
+        let idle = crate::pipeline::chunked::IdleSources::new(crate::pipeline::TEST_ENGINES);
+        idle.give(Box::new(
+            ScriptedSource::default().scalar_with(|_| Ok(Some("0".into()))),
+        ));
+        assert!(super::range_source(&idle, &plan).is_ok(), "no dial");
+        idle.give(Box::new(ScriptedSource::default().scalar_with(|_| {
+            Err(crate::error::coded(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "closed",
+            ))
+        })));
+        assert!(super::range_source(&idle, &plan).is_err(), "a new dial");
+        assert!(idle.idle().is_none(), "the closed one is not kept");
+    }
+
     /// A keyset page the destination holds at another size than the state logged is refused on resume, never declared.
     #[test]
     fn a_keyset_page_of_another_size_is_refused_on_resume() {
