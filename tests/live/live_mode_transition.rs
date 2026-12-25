@@ -971,7 +971,7 @@ fn an_interrupted_run_table_created_again(e: SqlEngine) {
                 },
             ),
             crate::common::Remedy::new(
-                "abandons it and the next run starts with a full pass",
+                "and the next run reads the new table from the start",
                 Then::DeliversTheSource,
                 |r| {
                     let reset = r.cli(&["state", "reset-chunks", "--export", &table]);
