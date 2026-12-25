@@ -503,7 +503,7 @@ fn dispatch_check(
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let plans = batch_plans(&config, export.as_deref(), p.as_ref(), strict)?;
-    let type_clean = preflight::check(
+    let checked = preflight::check(
         &config,
         export.as_deref(),
         p.as_ref(),
@@ -512,7 +512,11 @@ fn dispatch_check(
         json,
         tgt,
         &planned_strategies(&plans),
-    )?;
+    );
+    let type_clean = match checked {
+        Ok(clean) => clean,
+        Err(probe) => return Err(refusal_of_run(plans).unwrap_or(probe)),
+    };
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
     crate::load::probe_load_target(&cfg, &declared, &crate::targets::targets())?;
@@ -671,6 +675,14 @@ fn plan_report(plans: Vec<BatchPlan>, json_output: bool) -> (Vec<String>, Option
         }
     }
     (lines, refused)
+}
+
+/// The first refusal `run` would raise over `plans`; a probe of `check` that failed on the same config gives way to it.
+fn refusal_of_run(plans: Vec<BatchPlan>) -> Option<anyhow::Error> {
+    plans
+        .into_iter()
+        .find_map(|(_, plan)| plan.err())
+        .filter(|_| seeded!("check-probe-hides-the-refusal", false, true))
 }
 
 /// Print each plan's diagnostics (text mode) and refuse with the first refusal `run` would raise, under `--json` too.

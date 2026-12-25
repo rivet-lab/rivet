@@ -930,6 +930,14 @@ impl Catalog for MysqlSource {
         Ok(Vec::new())
     }
 
+    fn refuse_read(
+        &mut self,
+        _query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>> {
         let mut conn = self.pool.get_conn()?;
         let default_db: Option<String> = if table.contains('.') {

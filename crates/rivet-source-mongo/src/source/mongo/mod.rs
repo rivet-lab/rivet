@@ -636,6 +636,20 @@ fn flush(
     Ok(())
 }
 
+/// The collection a read names, or the refusal of a `query` that is not a whole collection.
+fn collection_of<'a>(collection: Option<&'a str>, query: &str) -> Result<&'a str> {
+    collection.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
+            format!(
+                "MongoDB source supports only `table: <collection>` with `mode: full` — a \
+                 hand-written `query:` or a filtered/wrapped form has no MongoDB equivalent. \
+                 Got query: {query}"
+            ),
+        )
+    })
+}
+
 impl Catalog for MongoSource {
     /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
@@ -664,6 +678,14 @@ impl Catalog for MongoSource {
 
     fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    fn refuse_read(
+        &mut self,
+        query: &str,
+        _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
+    ) -> Result<()> {
+        collection_of(crate::sql::strip_select_star_from(query), query).map(|_| ())
     }
 
     fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
@@ -757,17 +779,7 @@ impl Source for MongoSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let coll_name = request.base_relation.ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
-                format!(
-                    "MongoDB source supports only `table: <collection>` with `mode: full` — a \
-                 hand-written `query:` or a filtered/wrapped form has no MongoDB equivalent. \
-                 Got query: {}",
-                    request.query
-                ),
-            )
-        })?;
+        let coll_name = collection_of(request.base_relation, request.query)?;
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let mappings = self.flat_mappings(Some(coll_name), request.column_overrides)?;

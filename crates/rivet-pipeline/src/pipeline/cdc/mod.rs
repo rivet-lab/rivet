@@ -78,6 +78,24 @@ type Probe = (
     Option<crate::source::cdc::ReadableColumns>,
 );
 
+/// Refuse a change stream whose `load.pk` names a column its table does not have.
+pub(super) fn refuse_undeclared_key(
+    export: &str,
+    table: &str,
+    key: &[String],
+    columns: &[crate::types::TypeMapping],
+) -> Result<()> {
+    if let Some(missing) = undeclared_key_column(key, columns) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_KEY_COLUMN_INVALID,
+            "export '{export}' table '{table}': `load.pk` names `{missing}`, which the table \
+             does not have, so rivet cannot tell an UPDATE that changes the key \
+             from one that does not. Fix `pk:` in the `load:` block."
+        );
+    }
+    Ok(())
+}
+
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub fn run_capture(
     engines: crate::source::engine_interface::Engines,
@@ -148,22 +166,9 @@ pub fn run_capture(
             return (Vec::new(), Err(e));
         }
         let key = match o.key {
-            Some(k) => match undeclared_key_column(&k, &columns) {
-                Some(missing) => {
-                    return (
-                        Vec::new(),
-                        Err(crate::error::coded(
-                            crate::error::codes::LOAD_KEY_COLUMN_INVALID,
-                            format!(
-                                "export '{}' table '{}': `load.pk` names `{missing}`, which the table \
-                             does not have, so rivet cannot tell an UPDATE that changes the key \
-                             from one that does not. Fix `pk:` in the `load:` block.",
-                                cap.export_name, o.table
-                            ),
-                        )),
-                    );
-                }
-                None => k,
+            Some(k) => match refuse_undeclared_key(&cap.export_name, &o.table, &k, &columns) {
+                Ok(()) => k,
+                Err(e) => return (Vec::new(), Err(e)),
             },
             None => match crate::source::catalog::primary_key_or_empty(
                 resolver.source().catalog(),
