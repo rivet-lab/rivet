@@ -23,8 +23,7 @@ seams:
       - "last_run_failed ("
       - "list_prefix ( \"\" )"
     exceptions:
-      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::initial_snapshot_pending, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
-      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::pending_snapshot_legs, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
+      - {at: crates/rivet-pipeline/src/pipeline/cdc_job.rs::baseline_is_marked, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
       - {at: crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions, dated: 2026-12-04, reason: "chunked resume preamble lists the prefix itself; its unreadable arm still falls back to state", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing and refuses Unreadable"}
       - {at: crates/rivet-pipeline/src/pipeline/chunked/resume_m8.rs::present_basenames, dated: 2026-12-04, reason: "chunked part probe lists the prefix itself", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing"}
       - {at: crates/rivet-pipeline/src/pipeline/finalize.rs::destination_has_success, dated: 2026-12-04, reason: "marker probe of the split-marker repair", closes: "ADR-0041 step 2: split asks the verdict"}

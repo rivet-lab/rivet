@@ -260,8 +260,8 @@ fn roast_mysql_cdc_requires_checkpoint() {
     // Nothing downstream catches it. The `cdc.initial.is_some()` rule does not
     // apply (no `initial:` here), and the run-time backstop `ensure_anchor` — which
     // does demand a checkpoint for Mysql|Mssql|Mongo — is unreachable, because its
-    // only production caller sits inside `initial_snapshot_pending`, which returns
-    // early when `cdc.initial` is absent. Measured before the fix: two runs with
+    // only production caller sits inside `AdmittedStream::begin`, which skips it
+    // when `cdc.initial` is absent. Measured before the fix: two runs with
     // three changes between them captured ZERO events, both exiting 0, while
     // `rivet doctor` on the same config printed the exact diagnosis nobody sees
     // because `run` does not invoke it.
