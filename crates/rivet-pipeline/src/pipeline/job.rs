@@ -1133,17 +1133,44 @@ pub(super) fn ledger_begin_run(
     Ok(started_at)
 }
 
+/// The interrupted run whose parts this run adopts instead of reading their rows again.
+fn continued_run(plan: &ResolvedRunPlan, progress: &ProgressClaim<'_>) -> Result<Option<String>> {
+    match &plan.strategy {
+        ExtractionStrategy::Chunked(cp) if cp.checkpoint => {
+            Ok(progress.chunk_run()?.map(|(run_id, _)| run_id))
+        }
+        ExtractionStrategy::Keyset(_) => progress.resume_run_id(),
+        ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::TimeWindow { .. } => Ok(None),
+    }
+}
+
+/// [`begin_batch_run`] for a run that holds `progress`, keeping the parts of the run it continues.
+fn begin_claimed_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    run_id: &str,
+    progress: &ProgressClaim<'_>,
+) -> Result<()> {
+    let continued = continued_run(plan, progress)?;
+    begin_batch_run(state, plan, export_family, run_id, continued.as_deref())
+}
+
 /// Mark a batch run `running` at its START: the parts of the runs it closes are removed, then its ledger row, then its running marker.
 pub(super) fn begin_batch_run(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     export_family: &str,
     run_id: &str,
+    continued: Option<&str>,
 ) -> Result<()> {
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?
+        super::dead_parts::remove_dead_parts(state, plan, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -1154,7 +1181,7 @@ pub(super) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        super::dead_parts::remove_dead_snapshot_parts(state, plan)?,
+        super::dead_parts::remove_dead_parts(state, plan, continued)?,
         ()
     );
     super::finalize::write_running_manifest(plan, export_family, run_id, &started_at);
@@ -1594,7 +1621,7 @@ fn execute_resolved_plan(
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut summary = RunSummary::new(plan);
     summary.apply_context = tail.apply_context;
-    if let Err(e) = begin_batch_run(state, plan, tail.family, &summary.run_id) {
+    if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         rss_sampler.stop();
         let summary = synthetic_failed_summary(&plan.export_name, &e);
         return (Err(e), summary);
@@ -2768,6 +2795,43 @@ mod tests {
     }
 
     #[test]
+    fn a_run_goes_on_with_the_run_its_own_strategy_resumes() {
+        let keyset = keyset_plan(false);
+        let st = anchored_state(&keyset);
+        let on = continued_run(&keyset, &claimed(&st, &keyset)).unwrap();
+        assert_eq!(on.as_deref(), Some("r1"), "a keyset run");
+
+        let plain = chunked_plan_with_quality(None);
+        let mut kept = plain.clone();
+        if let ExtractionStrategy::Chunked(cp) = &mut kept.strategy {
+            cp.checkpoint = true;
+        }
+        let st = StateStore::open_in_memory().unwrap();
+        st.create_chunk_run("c1", "orders", "h", 3).unwrap();
+        let progress = claimed(&st, &kept);
+        let on = continued_run(&kept, &progress).unwrap();
+        assert_eq!(on.as_deref(), Some("c1"), "a checkpointed chunk run");
+        let on = continued_run(&plain, &progress).unwrap();
+        assert_eq!(on, None, "a chunk run without its checkpoint");
+    }
+
+    #[test]
+    fn a_claimed_run_is_recorded_running_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = keyset_plan(false);
+        plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
+        let st = anchored_state(&plan);
+        begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
+        let running: Vec<String> = st
+            .dead_runs(&plan.export_name, &plan.source.state_key())
+            .unwrap()
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
+        assert_eq!(running, ["r2"]);
+    }
+
+    #[test]
     fn a_plan_without_its_checkpoint_is_refused_beside_the_run_its_checkpointed_twin_left() {
         let checkpointed = keyset_plan(false);
         let mut plain = keyset_plan(false);
@@ -3520,9 +3584,11 @@ mod tests {
     #[test]
     fn a_run_that_begins_closes_the_running_rows_of_the_runs_that_died_before_it() {
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        let plan = chunked_plan_with_quality(None);
-        begin_batch_run(&state, &plan, "orders", "run_dead").expect("a writable state");
-        begin_batch_run(&state, &plan, "orders", "run_next").expect("a writable state");
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        begin_batch_run(&state, &plan, "orders", "run_dead", None).expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_next", None).expect("a writable state");
         let rows = state.recent_run_status(10, false).unwrap();
         let mut seen: Vec<(String, String)> =
             rows.into_iter().map(|r| (r.run_id, r.status)).collect();
@@ -3541,9 +3607,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let state = crate::state::StateStore::open_at_path(&db).expect("a state DB");
-        let plan = chunked_plan_with_quality(None);
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(dir.path().join("out").display().to_string());
         let prefix = crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination);
-        begin_batch_run(&state, &plan, "orders", "run_ok").expect("a writable state");
+        begin_batch_run(&state, &plan, "orders", "run_ok", None).expect("a writable state");
         let open_runs = || {
             let mut ids: Vec<String> = state
                 .active_run_ids_on_prefix(&prefix)
@@ -3566,7 +3633,7 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'the state is not writable'); END;",
             )
             .unwrap();
-        let err = begin_batch_run(&state, &plan, "orders", "run_refused").unwrap_err();
+        let err = begin_batch_run(&state, &plan, "orders", "run_refused", None).unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_NOT_WRITABLE")

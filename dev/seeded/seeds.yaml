@@ -3955,6 +3955,38 @@ seeds:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_mongo", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
       oracle:
         cells: ["a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:the_parts_of_a_dead_snapshot_run_are_removed_and_nothing_else"]
+  - name: dead-cursor-or-chunk-parts-kept
+    class: "an incremental, range-chunked or keyset run that died after publishing a part leaves it in the destination, and the next run delivers the same rows beside it"
+    history: "2026-12-24 - #1447 (matrix cell no_debris_after_stop, rows:duplicate, a known red since 2026-12-08); fixed by removing the unpublished parts of a dead run in every mode that reads their rows again"
+    scope: source
+    switch: dead-cursor-or-chunk-parts-kept
+    engines:
+      postgres:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_postgres", "a_range_run_killed_at_each_point_recovers_postgres", "a_keyset_run_killed_at_each_point_recovers_postgres", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_postgres", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mysql:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_mysql", "a_range_run_killed_at_each_point_recovers_mysql", "a_keyset_run_killed_at_each_point_recovers_mysql", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_mysql", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mssql:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_mssql", "a_range_run_killed_at_each_point_recovers_mssql", "a_keyset_run_killed_at_each_point_recovers_mssql", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_mssql", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      oracle:
+        cells: ["a_incremental_run_killed_at_each_point_recovers_oracle", "a_range_run_killed_at_each_point_recovers_oracle", "a_keyset_run_killed_at_each_point_recovers_oracle", "a_stopped_export_leaves_no_debris_and_an_equal_rerun_oracle", "lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+      mongo:
+        cells: ["lib:every_re_reading_strategy_removes_the_parts_of_a_dead_run_but_not_of_the_run_it_continues"]
+  - name: resume-keeps-a-part-of-an-unfinished-chunk
+    class: "a resumed checkpoint run reads an unfinished chunk again and leaves the part the crashed run wrote for it in the prefix, so a reader that globs the prefix counts the chunk twice"
+    history: "2026-12-24 - #1477 (a run killed after a chunk's file was written, then --resume: 121 rows in the prefix for 101)"
+    scope: source
+    switch: resume-keeps-a-part-of-an-unfinished-chunk
+    engines:
+      postgres:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_postgres", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mysql:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_mysql", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mssql:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_mssql", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mssql", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      oracle:
+        cells: ["a_range_checkpoint_run_killed_at_each_point_recovers_oracle", "a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle", "lib:a_resume_sets_aside_the_parts_of_a_chunk_it_reads_again"]
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only, so it has no range-chunk checkpoint"
   - name: dead-run-evidence-ignored
     class: "a part named by a published manifest is removed because the run that wrote it is still recorded as running (its status row could not be closed after it finished), so a complete snapshot loses data to the next run"
     history: "2026-12-08 - found by review of #1441 (a state database dropped at finalize left the row running while the manifest and _SUCCESS were published, and the next run removed the committed part); fixed by removing a part only when no manifest the destination holds names it or its run"
