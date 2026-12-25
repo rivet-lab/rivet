@@ -679,12 +679,12 @@ scenarios:
   - id: query_over_a_collection_is_one_verdict
     what: "2026-12-25 finding: a MongoDB export with `query:` instead of `table:`: `check`, `doctor` and `plan` said good and `run` refused; all four now give one refusal"
     varies: none
-    cell: { test: a_query_over_a_collection_is_refused_by_every_command_mongo }
+    cell: { test: a_query_over_a_mongo_collection_is_refused_by_every_command }
 
   - id: url_without_a_database_is_one_verdict
     what: "2026-12-25 finding: a MySQL URL without a database over a bare `table:` in chunked mode: `check --strict` named a failed type report while `check`, `doctor`, `plan` and `run` named the URL; all five now give one refusal"
     varies: none
-    cell: { test: a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql }
+    cell: { test: a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict }
 
   - id: stream_columns_are_one_verdict
     what: "2026-12-25 finding: a change stream with a `row_hash` list naming a missing column, or over a table with a column `_rivet_row_hash` or `__op`: `check` and `doctor` said good and `run` refused, or wrote `_rivet_row_hash` twice in one file; `check`, `doctor` and `run` now give one refusal"

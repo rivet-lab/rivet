@@ -6605,7 +6605,7 @@ define_scenarios! {
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_query_over_a_collection_is_refused_by_every_command_mongo",
+            test: "a_query_over_a_mongo_collection_is_refused_by_every_command",
         }),
     };
     ContractUrlWithoutADatabaseIsOneVerdict => {
@@ -6616,7 +6616,7 @@ define_scenarios! {
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql",
+            test: "a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict",
         }),
     };
     ContractStreamColumnsAreOneVerdict => {

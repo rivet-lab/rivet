@@ -9196,7 +9196,7 @@ seeds:
           - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
       mysql:
         cells:
-          - a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql
+          - a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict
       mssql:
         na: "the server finds a name in another case, so no probe of `check` fails on it"
       oracle:
@@ -9244,7 +9244,7 @@ seeds:
           - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_oracle
       mongo:
         cells:
-          - a_query_over_a_collection_is_refused_by_every_command_mongo
+          - a_query_over_a_mongo_collection_is_refused_by_every_command
 
   - name: config-admits-a-bucketless-store
     class: "a cloud destination without `bucket` is a valid config, so `plan` exits 0, `doctor` names a failed probe, and only `check`, `run` and `apply` name the missing setting"
@@ -9253,7 +9253,7 @@ seeds:
     switch: config-admits-a-bucketless-store
     engines:
       local:
-        na: "a local directory has no bucket"
+        na: "a local directory is written by `path`; it has no bucket setting to leave out"
       s3:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
       gcs:
@@ -9261,7 +9261,7 @@ seeds:
       azure:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
       stdout:
-        na: "stdout has no bucket"
+        na: "stdout is a stream of bytes; it has no bucket setting to leave out"
       lib:
         cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
 

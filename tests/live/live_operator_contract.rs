@@ -5008,7 +5008,7 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_query_over_a_collection_is_refused_by_every_command_mongo() {
+fn a_query_over_a_mongo_collection_is_refused_by_every_command() {
     let (url, _m, _guard) = mongo_db("oc_query", 3);
     let rig = Rig::mongo_batch("t").source_url(&url);
     every_command_accepts(&rig, 3);
@@ -5022,7 +5022,7 @@ fn a_query_over_a_collection_is_refused_by_every_command_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql() {
+fn a_mysql_url_without_a_database_is_refused_by_every_command_and_by_check_strict() {
     let (rig, key, _guard) = full_rig(SourceType::Mysql, "oc_nodb", 3);
     let (server, _) = MYSQL_URL.rsplit_once('/').unwrap();
     let rig = rig
