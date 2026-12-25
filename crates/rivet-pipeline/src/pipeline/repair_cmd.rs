@@ -740,8 +740,8 @@ pub mod test_support {
         let dir = tempfile::tempdir()?;
         let exp = dir.path().join("exp");
         std::fs::create_dir_all(&exp)?;
-        let chunk0 = chunk_part_filename("orders", 0, "parquet");
-        let chunk1 = chunk_part_filename("orders", 1, "parquet");
+        let chunk0 = chunk_part_filename(0, "orders", 0, "parquet");
+        let chunk1 = chunk_part_filename(0, "orders", 1, "parquet");
         let sums0 = write_part(&exp, &chunk0, 1..=3)?;
         let sums1 = write_part(&exp, &chunk1, 4..=5)?;
         let m = RunManifest {
@@ -788,7 +788,7 @@ pub mod test_support {
         }
         /// Write the repair part of chunk 1 (ids 4..=6) and record it; returns (its name, its checksums).
         pub fn repair(&self, run: &str, name: Option<String>) -> Result<(String, Vec<u64>)> {
-            let name = name.unwrap_or_else(|| chunk_part_filename("orders", 1, "parquet"));
+            let name = name.unwrap_or_else(|| chunk_part_filename(0, "orders", 1, "parquet"));
             let sums = write_part(&self.exp(), &name, 4..=6)?;
             let repair = [("id".to_string(), sums[0]), ("v".to_string(), sums[1])].into();
             record_repair_parts_in_manifest(
@@ -1244,7 +1244,7 @@ mod tests {
         assert_eq!(f.manifest().unwrap().row_count, 8);
 
         let f = fixture().unwrap();
-        f.repair("r1", Some(chunk_part_filename("orders", 0, "parquet")))
+        f.repair("r1", Some(chunk_part_filename(0, "orders", 0, "parquet")))
             .unwrap();
         assert_eq!(f.status_of(&f.chunk1).unwrap(), PartStatus::Committed);
         assert_eq!(f.status_of(&f.chunk0).unwrap(), PartStatus::Committed);
@@ -1254,20 +1254,20 @@ mod tests {
             ..RunManifest::for_test(
                 "r1",
                 &[
-                    (&chunk_part_filename("orders", 1, "parquet"), 2),
+                    (&chunk_part_filename(0, "orders", 1, "parquet"), 2),
                     ("orders_stray.parquet", 1),
                 ],
             )
         };
         let repaired = [(
             1,
-            vec![mpart(0, &chunk_part_filename("orders", 1, "parquet"), 3)],
+            vec![mpart(0, &chunk_part_filename(0, "orders", 1, "parquet"), 3)],
         )];
         assert!(superseded_parts(&m, &repaired, Some("r1")).is_empty());
 
         let m = RunManifest {
             export_name: "orders".into(),
-            ..RunManifest::for_test("r1", &[(&chunk_part_filename("items", 1, "parquet"), 2)])
+            ..RunManifest::for_test("r1", &[(&chunk_part_filename(0, "items", 1, "parquet"), 2)])
         };
         assert!(superseded_parts(&m, &repaired, Some("r1")).is_empty());
     }
