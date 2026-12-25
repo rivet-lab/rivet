@@ -10775,7 +10775,8 @@ seeds:
         cells:
           - an_incremental_read_the_table_cannot_carry_is_refused_by_every_command_postgres
       mysql:
-        na: "the server finds a name in another case, so no probe of `check` fails on it"
+        cells:
+          - a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql
       mssql:
         na: "the server finds a name in another case, so no probe of `check` fails on it"
       oracle:
@@ -10923,3 +10924,22 @@ seeds:
         na: "the reader fetches from an open query - the server holds no fetched rows"
       mongo:
         na: "a cursor's getMore returns documents as they are read - the server holds no batch in a sort area"
+
+  - name: config-admits-a-bucketless-store
+    class: "a cloud destination without `bucket` is a valid config, so `plan` exits 0, `doctor` names a failed probe, and only `check`, `run` and `apply` name the missing setting"
+    history: "2026-12-25 - the comparison of `run` with the commands before it, main a7423a2"
+    scope: destination
+    switch: config-admits-a-bucketless-store
+    engines:
+      local:
+        na: "a local directory has no bucket"
+      s3:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      gcs:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      azure:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]
+      stdout:
+        na: "stdout has no bucket"
+      lib:
+        cells: ["lib:a_cloud_store_without_a_bucket_is_refused_at_load"]

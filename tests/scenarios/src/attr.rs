@@ -6545,6 +6545,17 @@ define_scenarios! {
             test: "a_query_over_a_collection_is_refused_by_every_command_mongo",
         }),
     };
+    ContractUrlWithoutADatabaseIsOneVerdict => {
+        matrix: OperatorContract,
+        id: "url_without_a_database_is_one_verdict",
+        what: "2026-12-25 finding: a MySQL URL without a database over a bare `table:` in chunked mode: `check --strict` named a failed type report while `check`, `doctor`, `plan` and `run` named the URL; all five now give one refusal",
+        codes: &[],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_operator_contract.rs",
+            test: "a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql",
+        }),
+    };
     ContractStreamColumnsAreOneVerdict => {
         matrix: OperatorContract,
         id: "stream_columns_are_one_verdict",

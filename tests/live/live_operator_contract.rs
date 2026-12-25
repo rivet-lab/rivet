@@ -4860,6 +4860,21 @@ fn a_query_over_a_collection_is_refused_by_every_command_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_url_without_a_database_is_refused_by_every_command_and_by_check_strict_mysql() {
+    let (rig, key, _guard) = full_rig(SourceType::Mysql, "oc_nodb", 3);
+    let (server, _) = MYSQL_URL.rsplit_once('/').unwrap();
+    let rig = rig
+        .mode("chunked")
+        .export_line(&format!("chunk_by_key: {key}"));
+    every_command_accepts(&rig, 3);
+    let rig = rig.source_url(server);
+    let want = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
+    assert_refused(&rig.cli(&["check", "--strict"]), want);
+    every_command_refuses(&rig, true, want);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_collection_that_does_not_exist_as_run_does_mongo() {
     let (url, _m, _guard) = mongo_db("oc_checkabsent", 1);
     let rig = Rig::mongo_batch("absent").source_url(&url);
