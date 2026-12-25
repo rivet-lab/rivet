@@ -1,7 +1,7 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
 use super::cdc_job::{
-    RunGrants, SnapshotTarget, cdc_tables, checkpoint_of, dir_of, export_args,
+    RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, cdc_tables, checkpoint_of, dir_of,
     refuse_lost_file_anchor, refuse_mixed_id_types, refuse_unmet_prerequisites,
     rejoins_over_a_baseline, resolve_grants, snapshot_leg, snapshot_plan, snapshot_targets,
     writes_before_the_drain,
@@ -10,7 +10,7 @@ use super::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::cdc::PriorRun;
-use crate::source::engine_interface::{CdcAnchor, Engines};
+use crate::source::engine_interface::{CdcAnchor, EngineInterface, Engines};
 use crate::state::{ProgressKey, StateStore};
 
 /// One CDC export and what its admission is asked against.
@@ -184,38 +184,9 @@ impl<'a> AdmittedStream<'a> {
     /// Ask this stream's engine `what` of the anchor the stream reads from.
     fn at_its_anchor(
         &self,
-        what: impl FnOnce(
-            &dyn crate::source::engine_interface::EngineInterface,
-            &CdcAnchor<'_>,
-        ) -> Result<()>,
+        what: impl FnOnce(&dyn EngineInterface, &CdcAnchor<'_>) -> Result<()>,
     ) -> Result<()> {
-        let Stream {
-            engines,
-            config,
-            export,
-            config_path,
-        } = self.stream;
-        let cdc = export.cdc.clone().unwrap_or_default();
-        let (tables, _) = cdc_tables(export)?;
-        let url = config.source.resolve_url()?;
-        let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
-        what(
-            (engines.of)(config.source.source_type),
-            &CdcAnchor {
-                url: url.expose(),
-                slot: cdc
-                    .slot
-                    .as_deref()
-                    .unwrap_or(crate::config::DEFAULT_PG_SLOT),
-                publication: cdc.publication.as_deref(),
-                tables: &tables,
-                capture_instance: cdc.capture_instance.as_deref(),
-                checkpoint: checkpoint.as_deref(),
-                tls: config.source.tls.as_ref(),
-                prior: self.prior,
-                export_args: Some(&export_args(config_path, &export.name)),
-            },
-        )
+        at_the_anchor(self.stream, self.prior, what)
     }
 }
 
@@ -270,8 +241,7 @@ impl Baselines {
     ) -> Result<Self> {
         let (mut recorded, mut marked) = (Vec::new(), Vec::new());
         for target in &targets {
-            let dest = crate::destination::create_destination(&target.dcfg)?;
-            marked.push(dest.head("_SUCCESS")?.is_some());
+            marked.push(baseline_is_marked(target)?);
             let row = |state: &StateStore| {
                 state.snapshot_done(&export.name, &target.label, &target.dcfg.state_key())
             };

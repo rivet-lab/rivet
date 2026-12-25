@@ -514,6 +514,47 @@ pub(crate) fn refuse_unmet_prerequisites(
     )
 }
 
+/// Whether the baseline of `target` left its `_SUCCESS` marker.
+pub(super) fn baseline_is_marked(target: &SnapshotTarget) -> Result<bool> {
+    let dest = crate::destination::create_destination(&target.dcfg)?;
+    Ok(dest.head("_SUCCESS")?.is_some())
+}
+
+/// Ask the engine of `stream` `what` of the anchor it reads from, with the evidence `prior` runs left.
+pub(super) fn at_the_anchor(
+    stream: super::cdc_admission::Stream<'_>,
+    prior: crate::source::cdc::PriorRun,
+    what: impl FnOnce(
+        &dyn crate::source::engine_interface::EngineInterface,
+        &crate::source::engine_interface::CdcAnchor<'_>,
+    ) -> Result<()>,
+) -> Result<()> {
+    let super::cdc_admission::Stream {
+        engines,
+        config,
+        export,
+        config_path,
+    } = stream;
+    let cdc = export.cdc.clone().unwrap_or_default();
+    let (tables, _) = cdc_tables(export)?;
+    let url = config.source.resolve_url()?;
+    let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
+    what(
+        (engines.of)(config.source.source_type),
+        &crate::source::engine_interface::CdcAnchor {
+            url: url.expose(),
+            slot: cdc.slot.as_deref().unwrap_or(crate::config::DEFAULT_PG_SLOT),
+            publication: cdc.publication.as_deref(),
+            tables: &tables,
+            capture_instance: cdc.capture_instance.as_deref(),
+            checkpoint: checkpoint.as_deref(),
+            tls: config.source.tls.as_ref(),
+            prior,
+            export_args: Some(&export_args(config_path, &export.name)),
+        },
+    )
+}
+
 /// The directory of the config at `config_path`.
 pub(super) fn dir_of(config_path: &str) -> &std::path::Path {
     std::path::Path::new(config_path)
@@ -522,7 +563,7 @@ pub(super) fn dir_of(config_path: &str) -> &std::path::Path {
 }
 
 /// The arguments that name `export` of the config at `config_path` to a printed rivet command.
-pub(super) fn export_args(config_path: &str, export: &str) -> String {
+fn export_args(config_path: &str, export: &str) -> String {
     use super::report::shell_quote;
     format!("-c {} -e {}", shell_quote(config_path), shell_quote(export))
 }
